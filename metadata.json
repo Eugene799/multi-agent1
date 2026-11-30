@@ -1,0 +1,6 @@
+{
+  "name": "ForgePilot",
+  "description": "Standalone 16-agent AI coding platform with Ollama Cloud routing, DAG task orchestration, under-180s fast builds, and automated verification & repair.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,658 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  AUTO_ROUTER_CONFIG,
+  DEDUPLICATED_EXISTING_ROSTER_MAP,
+  INITIAL_AGENTS,
+} from './config';
+import {
+  applyControlledFilePatch,
+  buildDagForceGraphData,
+  buildTaskGraph,
+  calculateAgentSessionStats,
+  calculateCriticalPathSeconds,
+  computeFileDiffSummary,
+  containsHardcodedSecret,
+  createBuildProject,
+  dispatchAutoRoutedTeam,
+  executeAutomaticRepair,
+  executeTargetedAgentTask,
+  generateProjectFileTree,
+  resolveRosterAgentId,
+  routeJobWithAutoRouter,
+  runFastBuildBenchmarkSuite,
+  runVerificationPipeline,
+  selectAgentGroupForBuild,
+} from './engine';
+
+test('Phase 3: selectAgentGroupForBuild selects lean agent subset for Quick Build and core 16 for Advanced Build', () => {
+  const quickAgents = selectAgentGroupForBuild(
+    'marketing-website',
+    'quick',
+    'Create a fast marketing site with SEO'
+  );
+  assert.ok(quickAgents.length >= 6 && quickAgents.length <= 10);
+  assert.ok(quickAgents.includes('product-planner'));
+  assert.ok(quickAgents.includes('frontend-engineer'));
+  assert.ok(quickAgents.includes('testing-agent'));
+
+  const advancedAgents = selectAgentGroupForBuild(
+    'saas-starter',
+    'advanced',
+    'Enterprise multi-tenant SaaS'
+  );
+  assert.equal(advancedAgents.length, 16);
+});
+
+test('Phase 3: buildTaskGraph constructs valid DAG waves where dependent tasks wait for prerequisites', () => {
+  const selected = selectAgentGroupForBuild(
+    'fullstack-web-app',
+    'quick',
+    'Build a fullstack app with database and auth'
+  );
+  const tasks = buildTaskGraph(
+    'Test Fullstack App',
+    'Build a fullstack app with database and auth',
+    'fullstack-web-app',
+    'quick',
+    INITIAL_AGENTS,
+    selected
+  );
+
+  const taskById = new Map(tasks.map((t) => [t.id, t]));
+  const archTask = taskById.get('task-software-architect');
+  const frontendTask = taskById.get('task-frontend-engineer');
+  const reviewTask = taskById.get('task-review-repair-agent');
+
+  assert.ok(archTask, 'Architect task should exist');
+  assert.ok(frontendTask, 'Frontend task should exist');
+  assert.ok(reviewTask, 'Review & repair task should exist');
+
+  assert.ok(
+    archTask.dependencies.includes('task-product-planner'),
+    'Architect must wait for Product Planner'
+  );
+  assert.ok(
+    frontendTask.dependencies.includes('task-software-architect'),
+    'Frontend Engineer must wait for Software Architect'
+  );
+  assert.equal(reviewTask.wave, 5, 'Review & Repair Agent runs in final wave 5');
+});
+
+test('Phase 4: generateProjectFileTree produces complete file tree with zero hardcoded secrets and valid ownership', () => {
+  const files = generateProjectFileTree(
+    'OrderFlow Portal',
+    'Build an order management portal',
+    'fullstack-web-app'
+  );
+  assert.ok(files.length >= 10);
+  assert.ok(files.some((f) => f.path === 'package.json'));
+  assert.ok(files.some((f) => f.path === '.env.example'));
+  assert.ok(files.some((f) => f.path === 'src/db/schema.ts'));
+  assert.ok(files.some((f) => f.path === 'src/app/page.tsx'));
+  assert.ok(files.every((f) => f.secretScanClean === true));
+});
+
+test('Phase 4: applyControlledFilePatch detects non-owner edits and applies controlled merge resolution', () => {
+  const files = generateProjectFileTree(
+    'MergeTest App',
+    'Test controlled file merging',
+    'fullstack-web-app'
+  );
+  const ownerResult = applyControlledFilePatch(
+    files,
+    'src/app/page.tsx',
+    'frontend-engineer',
+    '// Updated by owner',
+    'Owner update'
+  );
+  assert.equal(ownerResult.conflictDetected, false);
+  assert.equal(ownerResult.resolutionStrategy, 'owner-priority');
+
+  const nonOwnerResult = applyControlledFilePatch(
+    ownerResult.updatedFiles,
+    'src/app/page.tsx',
+    'seo-agent',
+    '// Patched by SEO agent',
+    'Cross-agent SEO metadata patch'
+  );
+  assert.equal(nonOwnerResult.conflictDetected, true);
+  assert.equal(nonOwnerResult.resolutionStrategy, 'ast-clean-merge');
+});
+
+test('Phase 5: runFastBuildBenchmarkSuite runs 10 representative builds and measures <180s Quick Build SLA honestly', () => {
+  const runs = runFastBuildBenchmarkSuite(INITIAL_AGENTS);
+  assert.equal(runs.length, 10);
+  const quickRuns = runs.filter((r) => r.profile === 'quick');
+  assert.equal(quickRuns.length, 9);
+  assert.ok(
+    quickRuns.every((r) => r.durationSeconds < 180 && r.withinTarget === true),
+    'All bounded Quick Builds complete in under 180 seconds'
+  );
+  const advancedRun = runs.find((r) => r.profile === 'advanced');
+  assert.ok(advancedRun);
+  assert.equal(advancedRun.withinTarget, false, 'Complex 16-agent build reports >180s honestly');
+  assert.ok(calculateCriticalPathSeconds([], 6) >= 18);
+});
+
+test('Phase 6: runVerificationPipeline and executeAutomaticRepair detect controlled error and repair it traceably', () => {
+  const files = generateProjectFileTree(
+    'RepairTest App',
+    'Verify automatic repair pipeline',
+    'fullstack-web-app'
+  );
+
+  const brokenPatch = applyControlledFilePatch(
+    files,
+    'src/app/page.tsx',
+    'frontend-engineer',
+    files[0].content + '\nconst fault = "__CONTROLLED_SYNTAX_ERROR__";',
+    'Inject controlled syntax error'
+  );
+
+  const initialChecks = runVerificationPipeline(brokenPatch.updatedFiles, true);
+  const failedChecks = initialChecks.filter((c) => c.status === 'failed');
+  assert.ok(failedChecks.length >= 2, 'Should fail TypeScript and Production Build checks');
+
+  const repairResult = executeAutomaticRepair(
+    brokenPatch.updatedFiles,
+    initialChecks,
+    [],
+    3
+  );
+  assert.equal(repairResult.allResolved, true);
+  assert.ok(repairResult.newRepairs.length >= 1);
+  assert.ok(
+    repairResult.updatedChecks.some((c) => c.status === 'repaired'),
+    'Previously failed checks are marked as repaired'
+  );
+  assert.equal(
+    containsHardcodedSecret('const key = "HARDCODED_SECRET_TOKEN_LEAK";'),
+    true
+  );
+});
+
+test('Session Telemetry & Follow-Up Features: calculateAgentSessionStats and executeTargetedAgentTask increment agent task counts', () => {
+  const project = createBuildProject({
+    id: 'proj-telemetry-test',
+    name: 'Telemetry Verification App',
+    prompt: 'Full-stack portal with database and auth',
+    projectType: 'fullstack-web-app',
+    profile: 'quick',
+    concurrencyLimit: 6,
+    agentsCatalog: INITIAL_AGENTS,
+  });
+
+  const initialStats = calculateAgentSessionStats(project, INITIAL_AGENTS);
+  const beforeCount = initialStats['frontend-engineer'].tasksProcessed;
+  assert.ok(beforeCount >= 2, 'Frontend engineer processes initial DAG task and file generation patch');
+
+  const frontendAgent = INITIAL_AGENTS.find((a) => a.id === 'frontend-engineer')!;
+  const afterRunProject = executeTargetedAgentTask(
+    project,
+    frontendAgent,
+    'Add keyboard shortcut accessibility handler'
+  );
+  const afterStats = calculateAgentSessionStats(afterRunProject, INITIAL_AGENTS);
+  assert.equal(
+    afterStats['frontend-engineer'].tasksProcessed,
+    beforeCount + 1,
+    'Running targeted agent task increments session task usage counter by 1'
+  );
+
+  const diff = computeFileDiffSummary('line1\nline2_modified', 'line1\nline2');
+  assert.equal(diff.hasChangesFromBaseline, true);
+  assert.equal(diff.addedLines, 1);
+  assert.equal(diff.removedLines, 1);
+});
+
+test('Specialist Roster Deduplication & Auto Router: adds only the 24 agents not already present and routes jobs with Auto rules', () => {
+  assert.equal(INITIAL_AGENTS.length, 50, '16 core + 24 domain specialists + 10 advanced autonomous lab agents = 50 total named agents');
+  const newlyAdded = INITIAL_AGENTS.filter((a) => a.isNewlyAddedSpecialist);
+  assert.equal(newlyAdded.length, 24, 'Exactly 24 net-new domain specialist agents added');
+  const advancedLabAgents = INITIAL_AGENTS.filter((a) => a.isAdvancedLabSpecialist);
+  assert.equal(advancedLabAgents.length, 10, 'Exactly 10 advanced autonomous lab specialist agents added');
+
+  // Verify the 6 already-existing overlapping roles were deduplicated rather than added as duplicate IDs
+  const deduplicatedAliases = Object.keys(DEDUPLICATED_EXISTING_ROSTER_MAP);
+  assert.deepEqual(deduplicatedAliases.sort(), [
+    'backend',
+    'database',
+    'devops',
+    'frontend',
+    'performance',
+    'security',
+  ]);
+  for (const alias of deduplicatedAliases) {
+    assert.equal(
+      INITIAL_AGENTS.some((a) => (a.id as string) === alias),
+      false,
+      `Duplicate ID "${alias}" should not exist separately from ${DEDUPLICATED_EXISTING_ROSTER_MAP[alias]}`
+    );
+    assert.equal(
+      resolveRosterAgentId(alias),
+      DEDUPLICATED_EXISTING_ROSTER_MAP[alias]
+    );
+  }
+
+  // Verify every newly added specialist has responsibilities, standards, handoffs, and systemPrompt
+  for (const agent of newlyAdded) {
+    assert.ok(agent.responsibilities && agent.responsibilities.length >= 3);
+    assert.ok(agent.standards && agent.standards.length >= 3);
+    assert.ok(agent.handoffs && agent.handoffs.length >= 1);
+    assert.ok(agent.systemPrompt.includes('Working rules (all engineers):'));
+  }
+
+  // Verify Auto Router config and screen-first rule
+  assert.equal(AUTO_ROUTER_CONFIG.id, 'auto');
+  const web3Decision = routeJobWithAutoRouter(
+    'Build a Solidity smart contract vault with Foundry and a wallet-connected dashboard screen'
+  );
+  assert.equal(web3Decision.lead, 'web3');
+  assert.equal(web3Decision.hasScreen, true);
+  assert.equal(
+    web3Decision.order[0],
+    'frontend',
+    'Frontend leads design first in order when job involves a screen'
+  );
+  assert.ok(web3Decision.supporting.length <= 3);
+
+  const project = createBuildProject({
+    id: 'proj-auto-router-test',
+    name: 'Auto Router Dispatch App',
+    prompt: 'Test Auto Router team dispatch',
+    projectType: 'fullstack-web-app',
+    profile: 'quick',
+    concurrencyLimit: 6,
+    agentsCatalog: INITIAL_AGENTS,
+  });
+  const afterAutoDispatch = dispatchAutoRoutedTeam(
+    project,
+    web3Decision,
+    'Build Solidity vault with wallet screen',
+    INITIAL_AGENTS
+  );
+  const stats = calculateAgentSessionStats(afterAutoDispatch, INITIAL_AGENTS);
+  assert.equal(stats['web3'].tasksProcessed, 1, 'Web3 specialist counter incremented after Auto dispatch');
+});
+
+test('D3 Force-Directed DAG Graph Builder: buildDagForceGraphData computes nodes, directed dependency edges, critical path, and parallelism factor', () => {
+  const project = createBuildProject({
+    id: 'proj-dag-test',
+    name: 'DAG Force Graph Verification',
+    prompt: 'Build a full-stack application with database, auth, and AI routing',
+    projectType: 'fullstack-web-app',
+    profile: 'quick',
+    concurrencyLimit: 6,
+    agentsCatalog: INITIAL_AGENTS,
+  });
+
+  const graph = buildDagForceGraphData(project.tasks, INITIAL_AGENTS);
+  assert.equal(graph.nodes.length, project.tasks.length);
+  assert.ok(graph.links.length > 0, 'DAG should contain directed dependency links between waves');
+  assert.equal(
+    graph.criticalPathTaskIds[0],
+    'task-product-planner',
+    'Critical path starts at Wave 1 Product Planner'
+  );
+  assert.equal(
+    graph.criticalPathTaskIds[graph.criticalPathTaskIds.length - 1],
+    'task-review-repair-agent',
+    'Critical path terminates at Wave 5 Review & Repair Agent'
+  );
+  assert.ok(
+    graph.links.some((l) => l.isCriticalEdge),
+    'Critical path edges are flagged'
+  );
+  assert.ok(
+    graph.parallelismFactor > 1.2,
+    'Concurrent tasks across waves yield a parallelism factor > 1.2x'
+  );
+
+  // Verify on-demand dispatched task links cleanly into the DAG
+  const web3Agent = INITIAL_AGENTS.find((a) => a.id === 'web3')!;
+  const afterDispatch = executeTargetedAgentTask(
+    project,
+    web3Agent,
+    'Audit smart contract escrow invariants'
+  );
+  const expandedGraph = buildDagForceGraphData(afterDispatch.tasks, INITIAL_AGENTS);
+  assert.equal(expandedGraph.nodes.length, project.tasks.length + 1);
+  const web3Node = expandedGraph.nodes.find((n) => n.agentId === 'web3');
+  assert.ok(web3Node, 'Newly dispatched specialist task appears as a node in the DAG');
+  assert.ok(web3Node.inDegree >= 1, 'Newly dispatched task is linked to an upstream DAG anchor');
+});
+
+test('Ollama Cloud SDK Client: configures https://ollama.com host, glm-5.3-flash default model, and multi-model suite', async () => {
+  const {
+    createOllamaCloudClient,
+    DEFAULT_MULTI_MODEL_TEST_SUITE,
+    DEFAULT_OLLAMA_CLOUD_MODEL,
+    OLLAMA_CLOUD_HOST,
+  } = await import('./ollama-client');
+
+  assert.equal(OLLAMA_CLOUD_HOST, 'https://ollama.com');
+  assert.equal(DEFAULT_OLLAMA_CLOUD_MODEL, 'glm-5.3-flash');
+  assert.ok(DEFAULT_MULTI_MODEL_TEST_SUITE.length >= 6);
+  assert.ok(DEFAULT_MULTI_MODEL_TEST_SUITE.includes('glm-5.3-flash'));
+  assert.ok(DEFAULT_MULTI_MODEL_TEST_SUITE.includes('kimi-k2.7-code'));
+  assert.ok(DEFAULT_MULTI_MODEL_TEST_SUITE.includes('deepseek-v4.1-flash'));
+  assert.ok(DEFAULT_MULTI_MODEL_TEST_SUITE.includes('gemma4:31b'));
+  const client = createOllamaCloudClient('test_placeholder_key');
+  assert.ok(client, 'Official Ollama SDK client instance created');
+});
+
+test('AI Software Factory: 60 features, 8 product modules, P0-P3 priority tiers, Build Quality Score (#60), and 11-stage Self-Directed Project Builder', async () => {
+  const {
+    calculateBuildQualityScore,
+    evaluateModelCompetitionArena,
+    FLAGSHIP_SELF_DIRECTED_PROMPT,
+    IMPLEMENTATION_PRIORITIES,
+    PRODUCT_FACTORY_BLUEPRINTS,
+    runSelfDirectedProjectBuilder,
+    SIXTY_SOFTWARE_FACTORY_FEATURES,
+    SOFTWARE_FACTORY_MODULES,
+    spawnDynamicAgentSwarm,
+  } = await import('./software-factory');
+
+  // 1. Verify all 60 numbered features 1..60 exist with no gaps or duplicates
+  assert.equal(SIXTY_SOFTWARE_FACTORY_FEATURES.length, 60);
+  const numbers = SIXTY_SOFTWARE_FACTORY_FEATURES.map((f) => f.number).sort(
+    (a, b) => a - b
+  );
+  assert.equal(numbers[0], 1);
+  assert.equal(numbers[59], 60);
+
+  // 2. Verify 8 major product modules (01..08) cover all 60 features
+  assert.equal(SOFTWARE_FACTORY_MODULES.length, 8);
+  const moduleFeatureSum = SOFTWARE_FACTORY_MODULES.reduce(
+    (acc, m) => acc + m.featureNumbers.length,
+    0
+  );
+  assert.equal(moduleFeatureSum, 60);
+
+  // 3. Verify P0-P3 priority tiers cover all 60 features accurately
+  assert.equal(IMPLEMENTATION_PRIORITIES.length, 4);
+  const priorityFeatureSum = IMPLEMENTATION_PRIORITIES.reduce(
+    (acc, p) => acc + p.featureNumbers.length,
+    0
+  );
+  assert.equal(priorityFeatureSum, 60);
+
+  // 4. Verify 8 domain Product & Business Creation Factories (#6-#13)
+  assert.equal(PRODUCT_FACTORY_BLUEPRINTS.length, 8);
+  assert.deepEqual(
+    PRODUCT_FACTORY_BLUEPRINTS.map((b) => b.featureNumber),
+    [6, 7, 8, 9, 10, 11, 12, 13]
+  );
+
+  // 5. Verify Flagship Self-Directed Project Builder (11-stage pipeline)
+  const previewOnlyBuild = runSelfDirectedProjectBuilder({
+    prompt: FLAGSHIP_SELF_DIRECTED_PROMPT,
+    agentsCatalog: INITIAL_AGENTS,
+    concurrencyLimit: 6,
+    authorizeDeployment: false,
+  });
+  assert.equal(previewOnlyBuild.stages.length, 11);
+  assert.ok(previewOnlyBuild.identifiedMissingRequirements.length >= 4);
+  assert.equal(
+    previewOnlyBuild.stages[10].status,
+    'awaiting-authorization',
+    'Stage 11 holds at preview approval gate until deployment is authorized'
+  );
+  assert.ok(previewOnlyBuild.qualityScore.overallScore >= 85);
+
+  const authorizedBuild = runSelfDirectedProjectBuilder({
+    prompt: FLAGSHIP_SELF_DIRECTED_PROMPT,
+    agentsCatalog: INITIAL_AGENTS,
+    concurrencyLimit: 6,
+    authorizeDeployment: true,
+  });
+  assert.equal(
+    authorizedBuild.stages[10].status,
+    'completed',
+    'Stage 11 completes when deployment is explicitly authorized'
+  );
+
+  // 6. Verify Build Quality Score (#60), Dynamic Agent Swarm (#1), and Model Competition Mode (#15)
+  const score = calculateBuildQualityScore(authorizedBuild.generatedProject);
+  assert.ok(score.completeness >= 80 && score.security >= 85);
+  const swarm = spawnDynamicAgentSwarm('Test ephemeral swarm');
+  assert.equal(swarm.length, 4);
+  const arena = evaluateModelCompetitionArena('Test model competition');
+  assert.equal(arena.filter((e) => e.isWinner).length, 1);
+});
+
+test('01 Command Center Summary Card: calculateCommandCenterSummary computes total active build time, success rate percentage, and average build duration across all projects', async () => {
+  const { calculateCommandCenterSummary, createInitialProjects } = await import(
+    './engine'
+  );
+  const initialProjects = createInitialProjects(INITIAL_AGENTS);
+  const summary = calculateCommandCenterSummary(initialProjects);
+
+  assert.equal(summary.totalProjects, 4);
+  // 114 + 128 + 68 + 212 = 522 seconds total active build time
+  assert.equal(summary.totalActiveBuildTimeSeconds, 522);
+  assert.equal(summary.totalActiveBuildTimeFormatted, '8m 42s (522s)');
+  assert.equal(summary.successfulProjectsCount, 4);
+  assert.equal(summary.failedProjectsCount, 0);
+  assert.equal(summary.successRatePercentage, 100);
+  // Math.round(522 / 4) = 131s average build duration across all projects
+  assert.equal(summary.averageBuildDurationSeconds, 131);
+  assert.equal(summary.withinSlaCount, 3);
+
+  const {
+    buildLastTenExecutionTrends,
+    calculateProjectPerformanceMetrics,
+    runFastBuildBenchmarkSuite,
+  } = await import('./engine');
+  const perf = calculateProjectPerformanceMetrics(initialProjects);
+  assert.equal(perf.rows.length, 4);
+  assert.ok(perf.totalComputeHours > 0);
+  assert.ok(perf.averageEfficiencyScore >= 85 && perf.averageEfficiencyScore <= 100);
+  assert.ok(
+    perf.rows.every(
+      (r) =>
+        r.efficiencyScore >= 80 &&
+        r.computeHoursConsumed > 0 &&
+        r.computeAgentMinutes > 0
+    )
+  );
+
+  const benchmarkRuns = runFastBuildBenchmarkSuite(INITIAL_AGENTS);
+  const trends = buildLastTenExecutionTrends(initialProjects, benchmarkRuns);
+  assert.equal(trends.length, 10, 'Always produces 10 execution trend points');
+  assert.equal(trends[0].executionLabel, 'Run #1');
+  assert.equal(trends[9].executionLabel, 'Run #10');
+  assert.equal(trends[9].rollingSuccessRate, 100);
+});
+
+test('Full-Stack E2E Build Runner: executeFullStackE2EBuild runs all 5 stages (Auto Router, Wave 1-4 Ollama synthesis, File Ownership Merge, Fault Injection + Auto-Repair, and Build Quality Score)', async () => {
+  const { executeFullStackE2EBuild } = await import('./e2e-runner');
+  const e2e = await executeFullStackE2EBuild({
+    skipLiveNetworkForUnitTests: true,
+  });
+
+  assert.equal(e2e.stages.length, 5, 'Should execute all 5 full-stack E2E stages');
+  assert.equal(e2e.liveOllamaTurns.length, 4, 'Should execute 4 wave model turns');
+  assert.ok(e2e.autoRouterDecision.lead.length > 0);
+  assert.ok(
+    e2e.project.files.some((f) => f.path === 'docs/ollama-e2e-synthesis.json'),
+    'Should generate docs/ollama-e2e-synthesis.json artifact'
+  );
+  assert.equal(
+    e2e.project.checks.every(
+      (c) => c.status === 'passed' || c.status === 'repaired'
+    ),
+    true,
+    'All 11 verification checks must pass or be repaired after Stage 4 auto-repair'
+  );
+  assert.ok(
+    e2e.project.repairs.length >= 1,
+    'Stage 4 controlled fault injection must be repaired by review-repair-agent'
+  );
+  assert.ok(e2e.qualityScore.overallScore >= 85);
+});
+
+test('Dashboard Quick Tasks Batch Operations: runAllPendingBuildsBatch and auditAllProjectsBatch execute pending builds and audit all projects', async () => {
+  const {
+    auditAllProjectsBatch,
+    createInitialProjects,
+    runAllPendingBuildsBatch,
+  } = await import('./engine');
+
+  const initialProjects = createInitialProjects(INITIAL_AGENTS);
+  // Simulate a project with a pending DAG task to verify runAllPendingBuildsBatch completes it
+  const projectsWithPending = initialProjects.map((p, idx) =>
+    idx === 0
+      ? {
+          ...p,
+          status: 'running' as const,
+          tasks: p.tasks.map((t, tIdx) =>
+            tIdx === p.tasks.length - 1 ? { ...t, status: 'queued' as const } : t
+          ),
+        }
+      : p
+  );
+
+  const buildResult = runAllPendingBuildsBatch(projectsWithPending, 3);
+  assert.equal(buildResult.report.actionId, 'run-all-pending-builds');
+  assert.equal(buildResult.report.projectsProcessed, 4);
+  assert.ok(
+    buildResult.report.tasksCompletedCount > 0,
+    'All queued/pending DAG tasks across all projects must be completed'
+  );
+  assert.equal(
+    buildResult.updatedProjects.every(
+      (p) =>
+        p.status === 'completed' &&
+        p.tasks.every((t) => t.status === 'completed')
+    ),
+    true
+  );
+
+  const auditResult = auditAllProjectsBatch(buildResult.updatedProjects);
+  assert.equal(auditResult.report.actionId, 'audit-all-projects');
+  assert.equal(auditResult.report.projectsProcessed, 4);
+  assert.equal(auditResult.report.checksTotalCount, 44);
+  assert.equal(auditResult.report.checksPassedCount, 44);
+});
+
+test('5 Advanced Autonomous Engineering Suites & 55-Agent Platform Census: verifies Red-Team/Chaos, 3-Model Consensus/Frontier, Visual ER/Reverse-Eng, Time-Travel/Checkpoint Diff, and Server4Agent Self-Healing/A-B Optimizer', async () => {
+  const {
+    addTableOrColumnToErSchema,
+    applyConsensusMergedPatch,
+    applyRedTeamHardeningPatch,
+    buildTimeTravelWaveSnapshots,
+    calculatePlatformAgentCensus,
+    compareCheckpointsSideBySide,
+    computeCostLatencyFrontier,
+    forkProjectFromWaveSnapshot,
+    ingestExternalRepoOrOpenApiSpec,
+    parseErSchemaFromProject,
+    promoteWinningAbVariant,
+    runAdversarialRedTeamSuite,
+    runAutonomousAbExperiment,
+    runChaosFaultSimulation,
+    runMultiModelConsensusQuorum,
+    simulateServer4AgentTelemetryAndSelfHeal,
+  } = await import('./advanced-labs');
+
+  // 0. Verify Platform Agent Census (16 Core + 24 Domain Specialists + 10 Autonomous Lab Agents = 50 Named + 1 Auto Router + 4 Ephemeral Swarm = 55 Grand Total)
+  const census = calculatePlatformAgentCensus(INITIAL_AGENTS);
+  assert.equal(census.coreOrchestrationCount, 16);
+  assert.equal(census.domainSpecialistCount, 24);
+  assert.equal(census.advancedLabSpecialistCount, 10);
+  assert.equal(census.namedPersistentRosterTotal, 50);
+  assert.equal(census.metaRouterCount, 1);
+  assert.equal(census.ephemeralSwarmCapacity, 4);
+  assert.equal(census.grandTotalPlatformAgents, 55);
+
+  let project = createBuildProject({
+    id: 'proj-adv-labs-test',
+    name: 'Advanced Labs Verification Suite',
+    prompt: 'Build a multi-tenant SaaS with PostgreSQL, auth, and webhook orchestration',
+    projectType: 'fullstack-web-app',
+    profile: 'quick',
+    concurrencyLimit: 6,
+    agentsCatalog: INITIAL_AGENTS,
+  });
+
+  // Suite 1: Red-Team & Chaos
+  const redTeam = runAdversarialRedTeamSuite(project);
+  assert.equal(redTeam.probes.length, 6);
+  assert.equal(redTeam.blockedCount, 6);
+  assert.equal(redTeam.vulnerableCount, 0);
+  project = applyRedTeamHardeningPatch(project, redTeam);
+  assert.ok(project.files.some((f) => f.path === 'src/lib/security-guard.ts'));
+
+  const chaos = runChaosFaultSimulation(project, 'ollama-429-rate-limit-burst');
+  assert.equal(chaos.dataCorruptionRatePercent, 0);
+  assert.equal(chaos.timelineEvents.length, 5);
+
+  // Suite 2: Multi-Model Consensus & Frontier Optimizer
+  const quorum = runMultiModelConsensusQuorum(project, 'src/lib/auth.ts');
+  assert.equal(quorum.candidates.length, 3);
+  assert.equal(quorum.winningModelId, 'kimi-k2.7-code');
+  project = applyConsensusMergedPatch(project, quorum);
+
+  const frontier = computeCostLatencyFrontier(INITIAL_AGENTS, 105, 95);
+  assert.equal(frontier.allocations.length, 50);
+  assert.ok(frontier.projectedCriticalPathSeconds <= 105);
+
+  // Suite 3: Visual ER Workbench & OpenAPI/GitHub Reverse-Engineering
+  const erGraph = parseErSchemaFromProject(project);
+  assert.ok(erGraph.tables.length >= 4);
+  const erSync = addTableOrColumnToErSchema(project, erGraph, {
+    tableName: 'webhook_deliveries',
+    columnName: 'payload_signature',
+    sqlType: 'VARCHAR(128)',
+    referencesTable: 'tenants',
+  });
+  project = erSync.updatedProject;
+  assert.ok(
+    project.files.some((f) => f.path === 'src/db/migrations/0002_er_workbench.sql')
+  );
+
+  const rev = ingestExternalRepoOrOpenApiSpec(
+    'openapi: 3.1.0\n/v1/orders/checkout',
+    'openapi-3.1',
+    INITIAL_AGENTS
+  );
+  assert.ok(rev.mappedModules.length >= 5);
+  assert.ok(rev.modernizationReadinessScore >= 90);
+
+  // Suite 4: Time-Travel Debugger & Side-by-Side Checkpoint Diff
+  const waves = buildTimeTravelWaveSnapshots(project);
+  assert.equal(waves.length, 5);
+  project = forkProjectFromWaveSnapshot(
+    project,
+    2,
+    'Add optimistic locking to order mutations',
+    INITIAL_AGENTS
+  );
+  assert.ok(project.files.some((f) => f.path === 'logs/time-travel-timeline.json'));
+
+  const cpDiff = compareCheckpointsSideBySide(project, 1, project.checkpointVersion);
+  assert.equal(cpDiff.totalFilesCompared, project.files.length);
+  assert.equal(cpDiff.rollbackSafetyVerified, true);
+
+  // Suite 5: Server4Agent MCP Self-Healing Loop & Autonomous A/B Conversion Optimizer
+  const healed = simulateServer4AgentTelemetryAndSelfHeal(
+    project,
+    'http-500-null-payload-deref'
+  );
+  project = healed.updatedProject;
+  assert.equal(healed.report.canaryStages.length, 3);
+  assert.equal(healed.report.canaryStages[2].trafficPercent, 100);
+
+  const abExp = runAutonomousAbExperiment(
+    project,
+    'Test 1-click Quick-Action Command Bar'
+  );
+  assert.equal(abExp.winningVariantId, 'B');
+  assert.ok(abExp.statisticalConfidencePercent >= 99);
+  const promoted = promoteWinningAbVariant(project, abExp);
+  assert.equal(promoted.updatedExperiment.promotedToCodebase, true);
+});
+

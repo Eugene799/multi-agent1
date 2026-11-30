@@ -1,0 +1,402 @@
+export type AgentId =
+  | 'product-planner'
+  | 'research-agent'
+  | 'software-architect'
+  | 'ui-ux-designer'
+  | 'frontend-engineer'
+  | 'backend-engineer'
+  | 'database-engineer'
+  | 'ai-integration-agent'
+  | 'authentication-agent'
+  | 'content-agent'
+  | 'seo-agent'
+  | 'testing-agent'
+  | 'security-agent'
+  | 'performance-agent'
+  | 'devops-agent'
+  | 'review-repair-agent'
+  | 'fullstack'
+  | 'mobile'
+  | 'embedded'
+  | 'design-eng'
+  | 'api'
+  | 'desktop'
+  | 'extension'
+  | 'game'
+  | 'cli'
+  | 'growth'
+  | 'web3'
+  | 'i18n'
+  | 'sre'
+  | 'migration'
+  | 'realtime'
+  | 'qa'
+  | 'accessibility'
+  | 'docs'
+  | 'data-engineering'
+  | 'data-science'
+  | 'ml-engineering'
+  | 'mlops'
+  | 'ai-engineering'
+  | 'aiops'
+  | 'red-team-agent'
+  | 'chaos-engineer'
+  | 'consensus-judge-agent'
+  | 'frontier-optimizer-agent'
+  | 'schema-architect-agent'
+  | 'reverse-engineer-agent'
+  | 'time-travel-debugger'
+  | 'checkpoint-diff-auditor'
+  | 'self-healing-agent'
+  | 'ab-experiment-optimizer';
+
+export interface AutoRouterConfig {
+  id: 'auto';
+  name: string;
+  description: string;
+  systemPrompt: string;
+  default: boolean;
+}
+
+export interface AutoRouterDecision {
+  lead: string;
+  supporting: string[];
+  reason: string;
+  order: string[];
+  hasScreen: boolean;
+}
+
+export type ProjectType =
+  | 'fullstack-web-app'
+  | 'marketing-website'
+  | 'blog-content-site'
+  | 'sales-funnel'
+  | 'saas-starter'
+  | 'ai-powered-app'
+  | 'business-ops-dashboard';
+
+export type BuildProfileId = 'quick' | 'standard' | 'advanced';
+
+export type NavigationTabId =
+  | 'dashboard'
+  | 'software-factory'
+  | 'advanced-labs'
+  | 'new-project'
+  | 'workspace'
+  | 'agents'
+  | 'models'
+  | 'history'
+  | 'files'
+  | 'tests'
+  | 'deployment'
+  | 'account';
+
+export interface AgentDefinition {
+  id: AgentId;
+  index: number;
+  name: string;
+  category: 'Planning' | 'Engineering' | 'Specialists' | 'Verification';
+  rosterCategory?:
+    | 'Core Planning'
+    | 'Product'
+    | 'Platform'
+    | 'Quality and security'
+    | 'Data and AI'
+    | 'Autonomous Labs';
+  roleSummary: string;
+  systemPrompt: string;
+  responsibilities?: string[];
+  standards?: string[];
+  handoffs?: string[];
+  inputSchema: string[];
+  outputSchema: string[];
+  acceptanceCriteria: string[];
+  defaultModel: string;
+  assignedModel: string;
+  temperature: number;
+  maxTokens: number;
+  timeoutMs: number;
+  ownedPaths: string[];
+  enabledByDefaultInQuickBuild: boolean;
+  isNewlyAddedSpecialist?: boolean;
+  isAdvancedLabSpecialist?: boolean;
+  deduplicatedRosterAlias?: string;
+}
+
+export type TaskStatus =
+  | 'pending'
+  | 'queued'
+  | 'running'
+  | 'completed'
+  | 'failed'
+  | 'repaired'
+  | 'cancelled';
+
+export interface OrchestrationTask {
+  id: string;
+  title: string;
+  description: string;
+  agentId: AgentId;
+  dependencies: string[];
+  wave: number;
+  priority: 'critical' | 'high' | 'normal';
+  status: TaskStatus;
+  assignedModel: string;
+  startedAt?: string;
+  completedAt?: string;
+  durationMs: number;
+  retryCount: number;
+  targetFiles: string[];
+  outputSummary?: string;
+  acceptancePassed: boolean;
+  providerSource?: 'ollama-cloud' | 'deterministic-engine';
+}
+
+export interface FilePatchRecord {
+  id: string;
+  agentId: AgentId;
+  timestamp: string;
+  operation: 'create' | 'update' | 'merge' | 'repair';
+  summary: string;
+  conflictDetected: boolean;
+  resolutionStrategy?: 'owner-priority' | 'ast-clean-merge' | 'repair-override';
+}
+
+export interface GeneratedProjectFile {
+  path: string;
+  language: 'typescript' | 'tsx' | 'css' | 'json' | 'sql' | 'markdown' | 'env';
+  ownerAgentId: AgentId;
+  content: string;
+  sizeBytes: number;
+  version: number;
+  lastModifiedAt: string;
+  secretScanClean: boolean;
+  patches: FilePatchRecord[];
+}
+
+export type VerificationCheckId =
+  | 'dependency-install'
+  | 'typescript-validation'
+  | 'linting'
+  | 'production-build'
+  | 'unit-tests'
+  | 'route-page-checks'
+  | 'api-endpoint-checks'
+  | 'database-schema-checks'
+  | 'secret-scanning'
+  | 'security-review'
+  | 'responsive-layout';
+
+export interface VerificationCheckResult {
+  id: VerificationCheckId;
+  name: string;
+  category: 'Build' | 'Quality' | 'Security' | 'Runtime';
+  agentId: AgentId;
+  status: 'passed' | 'failed' | 'repaired' | 'running' | 'pending';
+  durationMs: number;
+  details: string;
+  diagnostics?: string;
+}
+
+export interface RepairAttemptRecord {
+  id: string;
+  attemptNumber: number;
+  timestamp: string;
+  checkId: VerificationCheckId;
+  failureSymptom: string;
+  rootCause: string;
+  targetFile: string;
+  patchSummary: string;
+  resolved: boolean;
+  durationMs: number;
+}
+
+export interface DeploymentRecord {
+  id: string;
+  environment: 'preview' | 'production';
+  provider:
+    | 'ForgePilot Preview Sandbox'
+    | 'Server4Agent MCP'
+    | 'Cloud Run'
+    | 'Vercel'
+    | 'Docker Self-Hosted';
+  status: 'ready-for-preview' | 'awaiting-authorization' | 'blocked-missing-credentials' | 'deployed' | 'failed';
+  url?: string;
+  timestamp: string;
+  userAuthorized: boolean;
+  credentialsConfigured: boolean;
+  notes: string;
+}
+
+export interface BuildLogEntry {
+  id: string;
+  timestamp: string;
+  level: 'info' | 'success' | 'warn' | 'error';
+  agentId?: AgentId;
+  message: string;
+  durationMs?: number;
+}
+
+export interface BuildProject {
+  id: string;
+  name: string;
+  prompt: string;
+  projectType: ProjectType;
+  profile: BuildProfileId;
+  status: 'completed' | 'running' | 'failed' | 'repaired' | 'cancelled';
+  createdAt: string;
+  updatedAt: string;
+  elapsedSeconds: number;
+  targetSeconds: number;
+  metFastBuildTarget: boolean;
+  targetMissReason?: string;
+  concurrencyLimit: number;
+  selectedAgents: AgentId[];
+  tasks: OrchestrationTask[];
+  files: GeneratedProjectFile[];
+  checks: VerificationCheckResult[];
+  repairs: RepairAttemptRecord[];
+  logs: BuildLogEntry[];
+  deployments: DeploymentRecord[];
+  checkpointVersion: number;
+}
+
+export interface OllamaConnectionTestResult {
+  connected: boolean;
+  configured: boolean;
+  endpoint: string;
+  modelTested: string;
+  statusCode: number;
+  latencyMs: number;
+  responsePreview: string;
+  errorReason?: string;
+  usage?: {
+    promptTokens: number;
+    completionTokens: number;
+    totalTokens: number;
+  };
+  timestamp: string;
+}
+
+export interface FastBuildBenchmarkRun {
+  id: string;
+  title: string;
+  projectType: ProjectType;
+  profile: BuildProfileId;
+  agentsUsed: number;
+  wavesCount: number;
+  durationSeconds: number;
+  targetSeconds: number;
+  withinTarget: boolean;
+  buildSuccess: boolean;
+  testsPassed: number;
+  testsTotal: number;
+  filesGenerated: number;
+}
+
+export interface AgentSessionTelemetry {
+  agentId: AgentId;
+  tasksProcessed: number;
+  dagTasksCount: number;
+  patchCount: number;
+  checkCount: number;
+  totalDurationMs: number;
+  lastTaskTitle?: string;
+  isActiveInSession: boolean;
+}
+
+export interface FileDiffSummary {
+  addedLines: number;
+  removedLines: number;
+  unchangedLines: number;
+  hasChangesFromBaseline: boolean;
+  lines: Array<{
+    type: 'added' | 'removed' | 'unchanged';
+    text: string;
+    lineNumber: number;
+  }>;
+}
+
+export interface DagForceNode {
+  id: string;
+  taskId: string;
+  title: string;
+  agentId: AgentId;
+  agentName: string;
+  category: AgentDefinition['category'];
+  wave: number;
+  status: TaskStatus;
+  priority: OrchestrationTask['priority'];
+  durationMs: number;
+  assignedModel: string;
+  targetFiles: string[];
+  outputSummary: string;
+  dependencies: string[];
+  dependents: string[];
+  inDegree: number;
+  outDegree: number;
+  isOnCriticalPath: boolean;
+  earliestStartMs: number;
+  earliestFinishMs: number;
+  executionOrder: number;
+}
+
+export interface DagForceLink {
+  id: string;
+  sourceId: string;
+  targetId: string;
+  sourceWave: number;
+  targetWave: number;
+  isCriticalEdge: boolean;
+}
+
+export interface DagForceGraphData {
+  nodes: DagForceNode[];
+  links: DagForceLink[];
+  criticalPathTaskIds: string[];
+  criticalPathDurationMs: number;
+  totalTaskDurationMs: number;
+  parallelismFactor: number;
+}
+
+export interface CommandCenterSummaryStats {
+  totalProjects: number;
+  totalActiveBuildTimeSeconds: number;
+  totalActiveBuildTimeFormatted: string;
+  successfulProjectsCount: number;
+  failedProjectsCount: number;
+  successRatePercentage: number;
+  averageBuildDurationSeconds: number;
+  withinSlaCount: number;
+}
+
+export interface BuildSuccessTrendPoint {
+  executionNumber: number;
+  executionLabel: string;
+  projectName: string;
+  rollingSuccessRate: number;
+  verificationScore: number;
+  efficiencyScore: number;
+  durationSeconds: number;
+  targetSeconds: number;
+  succeeded: boolean;
+}
+
+export interface ProjectPerformanceMetricRow {
+  projectId: string;
+  projectName: string;
+  projectType: ProjectType;
+  profile: BuildProfileId;
+  status: BuildProject['status'];
+  agentsCount: number;
+  elapsedSeconds: number;
+  targetSeconds: number;
+  checkPassPercentage: number;
+  efficiencyScore: number;
+  computeHoursConsumed: number;
+  computeAgentMinutes: number;
+}
+
+
+
+
