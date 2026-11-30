@@ -1,56 +1,182 @@
-# ForgePilot — Standalone 16-Agent AI Coding Platform
+# ForgePilot — Standalone AI Software Factory & 55-Agent Engineering Platform
 
-ForgePilot is an independent, standalone multi-agent coding platform designed to coordinate up to 16 specialized AI engineering agents from a single prompt to build full-stack web applications, marketing websites, blogs, sales funnels, SaaS starters, AI applications, and business operations systems.
+ForgePilot is an independent, standalone multi-agent AI Software Factory built with **Next.js 15 (App Router)**, **React 19**, **TypeScript**, **Tailwind CSS v4**, **Recharts**, **D3.js Force-Directed DAG Visualization**, and the official **Ollama Cloud SDK (`ollama` -> `https://ollama.com`)**.
 
-## Project Boundary & Isolation
-ForgePilot is an independent software repository with its own architecture, configuration, durable state, and product identity. It has **zero** connection to or dependency on NEXUS FORGE.
+From a single natural-language prompt, OpenAPI specification, or factory blueprint, ForgePilot plans, architects, builds, red-teams, verifies, previews, deploys, and self-heals complete digital products and SaaS businesses.
 
-## Core Architecture
-1. **Prompt & Scope Planner**: Accepts a single natural-language specification, project type, and build profile (`Quick Build <180s`, `Standard Build`, `Advanced Build`).
-2. **DAG Orchestrator & Task Planner**: Decomposes requests into a Directed Acyclic Graph (DAG) of tasks with explicit prerequisites, concurrency slots (up to 16), acceptance criteria, and file ownership boundaries.
-3. **16 Specialized Agents**:
-   - `product-planner` — Product Planner
-   - `research-agent` — Research Agent
-   - `software-architect` — Software Architect
-   - `ui-ux-designer` — UI/UX Designer
-   - `frontend-engineer` — Frontend Engineer
-   - `backend-engineer` — Backend Engineer
-   - `database-engineer` — Database Engineer
-   - `ai-integration-agent` — AI Integration Agent
-   - `authentication-agent` — Authentication Agent
-   - `content-agent` — Content Agent
-   - `seo-agent` — SEO Agent
-   - `testing-agent` — Testing Agent
-   - `security-agent` — Security Agent
-   - `performance-agent` — Performance Agent
-   - `devops-agent` — DevOps Agent
-   - `review-repair-agent` — Review & Repair Agent
-4. **Ollama Cloud Provider Adapter (`/api/ollama/*`)**: Server-side integration with `https://ollama.com/v1` using bearer authentication (`OLLAMA_API_KEY`). Keeps credentials strictly server-side, records latency and token usage metadata, and supports per-agent model routing.
-5. **Code & File Merge Engine**: Generates structured project file trees, enforces path ownership per agent, detects conflicting edits, and merges compatible patches safely without exposing secrets in client files.
-6. **11-Point Verification & Auto-Repair Pipeline**: Runs dependency checks, TypeScript validation, ESLint, production build checks, unit tests, route checks, API checks, database schema checks, secret scanning, security review, and responsive layout checks, with automated patch synthesis via the Review & Repair Agent.
+---
 
-## Environment Variables
-See `.env.example` for full documentation:
-- `OLLAMA_API_KEY`: Server-side API key for Ollama Cloud (`https://ollama.com/v1`).
-- `OLLAMA_BASE_URL`: Defaults to `https://ollama.com/v1`.
-- `FORGEPILOT_MAX_CONCURRENCY`: Configurable concurrent agent execution slots (default `6`, max `16`).
-- `FORGEPILOT_FAST_BUILD_TARGET_SECONDS`: Fast-build SLA target in seconds (`180`).
+## 1. Platform Agent Census: 55 Total Platform Agents
 
-## Development & Build Instructions
-- **Install dependencies**: `npm install`
-- **Run development server (port 3000)**: `npm run dev`
-- **Run unit test suite**: `npx --yes tsx --test lib/forgepilot/engine.test.ts`
-- **Run linter**: `npm run lint`
-- **Production build**: `npm run build`
+ForgePilot coordinates **50 Named Persistent Engineering Agents**, **1 `auto` Meta-Router**, and **4 Dynamic Ephemeral Swarm Sub-Agent Slots** (**55 Total Agents**):
 
-## Build Phases & Roadmap Checklist
-- [x] Phase 0 — Independent repository, modular TypeScript foundation, central config
-- [x] Phase 1 — Multi-Agent Platform UI (10 functional views with real state)
-- [x] Phase 2 — Server-side Ollama Cloud integration (`https://ollama.com/v1`) and per-agent model routing
-- [x] Phase 3 — 16-agent DAG task orchestration engine with concurrency control
-- [x] Phase 4 — Coding engine, structured file generation, ownership locks, and conflict merge
-- [x] Phase 5 — Under-180-second fast-build pipeline and benchmark runner (10 representative Quick Builds)
-- [x] Phase 6 — 11-step testing, security scanning, and automatic repair pipeline
-- [x] Phase 7 — Live application preview, downloadable source export, and gated deployment
-- [x] Phase 8 — Persistent build history, project memory, checkpoints, and recovery
-- [x] Phase 9 — Product readiness audit and deferred billing architecture
+### Tier 1 · Core 16 DAG Orchestration Agents (`#1–#16`)
+Execute across the 5-wave Directed Acyclic Graph (DAG) build pipeline with deterministic file ownership locks:
+1. `product-planner` — Product Planner (Wave 1)
+2. `research-agent` — Research Agent (Wave 1)
+3. `software-architect` — Software Architect (Wave 2)
+4. `ui-ux-designer` — UI/UX Designer (Wave 2)
+5. `frontend-engineer` — Frontend Engineer (Wave 3 · deduplicated with `frontend`)
+6. `backend-engineer` — Backend Engineer (Wave 3 · deduplicated with `backend`)
+7. `database-engineer` — Database Engineer (Wave 3 · deduplicated with `database`)
+8. `ai-integration-agent` — AI Integration Agent (Wave 3)
+9. `authentication-agent` — Authentication Agent (Wave 3)
+10. `content-agent` — Content Agent (Wave 3)
+11. `seo-agent` — SEO Agent (Wave 4)
+12. `testing-agent` — Testing Agent (Wave 4)
+13. `security-agent` — Security Agent (Wave 4 · deduplicated with `security`)
+14. `performance-agent` — Performance Agent (Wave 4 · deduplicated with `performance`)
+15. `devops-agent` — DevOps Agent (Wave 4 · deduplicated with `devops`)
+16. `review-repair-agent` — Review & Repair Agent (Wave 5)
+
+### Tier 2 · 24 Domain & Engineering Specialist Agents (`#17–#40`)
+Net-new specialists deduplicated against the Core 16 roster and routed by the **Auto (`auto`)** screen-first meta-router:
+17. `fullstack` — Full stack (`Database, API and UI as one working product`)
+18. `mobile` — Mobile (`iOS and Android apps with native feel, offline support and push`)
+19. `embedded` — Embedded (`Firmware, drivers and devices with tight memory and timing`)
+20. `design-eng` — Design eng (`Design systems, motion and the final 10% of polish`)
+21. `api` — API (`Public APIs, SDKs, webhooks and third-party integrations`)
+22. `desktop` — Desktop (`Electron and Tauri apps with native menus and auto-update`)
+23. `extension` — Extension (`Manifest V3 browser extensions with safe permissions`)
+24. `game` — Game (`Phaser, PixiJS, Three.js, Godot or Unity games`)
+25. `cli` — CLI (`Command-line tools, codemods and dev scripts`)
+26. `growth` — Growth (`Funnels, experiments, SEO and activation loops`)
+27. `web3` — Web3 (`Solidity with Foundry/Hardhat, wallet frontends and invariants`)
+28. `i18n` — i18n (`Locale catalogs, plurals, dates, currencies and RTL`)
+29. `sre` — SRE (`SLOs, alerting, runbooks, capacity and incident readiness`)
+30. `migration` — Migration (`Framework upgrades, library swaps and zero-downtime DB moves`)
+31. `realtime` — Realtime (`WebSockets, SSE, presence, queues and event streams`)
+32. `qa` — QA (`Test strategy, browser automation and flaky-test hunting`)
+33. `accessibility` — Accessibility (`WCAG 2.2 AA audits: keyboard, screen readers, contrast`)
+34. `docs` — Docs (`READMEs, guides, API references and ADRs`)
+35. `data-engineering` — Data engineering (`Pipelines, warehouses and data quality checks`)
+36. `data-science` — Data science (`Analysis, experiments and models with honest statistics`)
+37. `ml-engineering` — ML engineering (`Training, fine-tuning and reproducible evaluations`)
+38. `mlops` — MLOps (`Model pipelines, registries, serving and drift monitoring`)
+39. `ai-engineering` — AI engineering (`LLM features, RAG, agents and production evals`)
+40. `aiops` — AIOps (`Anomaly detection, alert correlation and safe auto-remediation`)
+
+### Tier 3 · 10 Autonomous Lab Specialist Agents (`#41–#50`)
+Power the 5 Advanced Autonomous Engineering Suites:
+41. `red-team-agent` — Red-Team Adversarial Agent (`deepseek-r1:32b`)
+42. `chaos-engineer` — Chaos & Fault-Injection Engineer (`qwen3-coder-next`)
+43. `consensus-judge-agent` — Multi-Model Consensus Judge (`qwen3-coder-next`)
+44. `frontier-optimizer-agent` — Cost/Latency Frontier Optimizer (`glm-5.3-flash`)
+45. `schema-architect-agent` — ER Schema & Migration Architect (`kimi-k2.7-code`)
+46. `reverse-engineer-agent` — Legacy & OpenAPI Reverse Engineer (`qwen3-coder-next`)
+47. `time-travel-debugger` — Time-Travel Replay & Forensics Agent (`deepseek-v4.1-flash`)
+48. `checkpoint-diff-auditor` — Side-by-Side Checkpoint Diff Auditor (`glm-5.3-flash`)
+49. `self-healing-agent` — Server4Agent MCP Self-Healing Agent (`kimi-k2.7-code`)
+50. `ab-experiment-optimizer` — Autonomous A/B Conversion Optimizer (`gemma4:31b`)
+
+### Tier 4 & 5 · Meta-Router (`+1`) & Dynamic Ephemeral Swarm (`+4`)
+- **Auto Meta-Router (`auto`)**: Picks 1 lead engineer + up to 3 supporting engineers; enforces the rule that Frontend leads design whenever a job involves a screen.
+- **Dynamic Agent Swarm (`#1`)**: Spawns 4 temporary task-scoped sub-agents (`swarm-1..4`), coordinates dependencies, and terminates them on completion.
+
+---
+
+## 2. Twelve Platform Views & Eight AI Software Factory Modules
+
+1. **1. Dashboard (`01 Command Center`)**:
+   - **High-Level Cross-Project Summary Card**: Aggregated total active build time, average build success percentage (`100%`), and mean build duration across all projects in state.
+   - **Build Success Trends LineChart (Recharts)**: Rolling success rate, verification pass score, and build efficiency (%) over the last 10 executions.
+   - **Performance Metrics Table**: Individual project efficiency scores and total multi-agent compute hours consumed.
+   - **Quick Tasks Floating Action Button (FAB) & Header Menu**: One-click batch access to **Run All Pending Builds**, **Audit All Projects** (11-point verification + secret scan across every repo), **Run Full-Stack E2E Build**, and **Re-Run 10-Build Benchmark Suite**.
+2. **11. AI Software Factory (60 Features · 8 Product Modules · P0–P3 Priorities)**:
+   - Complete catalog of all **60 numbered Software Factory features** organized across 8 modules (`01 Command Center` through `08 Marketplace & Admin`) and 4 implementation priority tiers (`P0`–`P3`).
+   - **Flagship 11-Stage Self-Directed Project Builder**: Turns a high-level business prompt into a complete SaaS business while enforcing preview approval before production deployment.
+   - **8 Domain Product & Business Creation Factories (`#6–#13`)**: App Factory, Website Factory, Blog Factory, Funnel Factory, E-commerce Factory, Business Factory, Automation Factory, and AI Agent Factory.
+   - **Build Quality Score (`#60`)**: 6-pillar automated rubric (Completeness, Functionality, Testing, Security, Accessibility, Performance).
+3. **12. Advanced Engineering Labs (5 Enterprise Suites · Agents `#41–#50`)**:
+   - **Suite 01 · Autonomous Red-Team & Chaos Engineering Lab**: 6 OWASP adversarial probes (SQLi, XSS, JWT `"alg: none"`, mass-assignment, SSRF, secret exfiltration) + `src/lib/security-guard.ts` auto-commit + 4 Chaos Fault-Injection scenarios with 5-phase circuit-breaker timelines.
+   - **Suite 02 · Multi-Model Consensus & Cost/Latency Frontier Arena**: 3-model code review quorum (`kimi-k2.7-code`, `deepseek-v4.1-flash`, `glm-5.3-flash`) arbitrated by `qwen3-coder-next` + 50-agent Pareto Frontier Router.
+   - **Suite 03 · Visual ER Architecture & Reverse-Engineering Studio**: Interactive Entity-Relationship graph & Drizzle/SQL migration workbench (`src/db/migrations/0002_er_workbench.sql`) + OpenAPI 3.1 / legacy GitHub repo ingestion.
+   - **Suite 04 · Time-Travel Debugger & Side-by-Side Checkpoint Diff**: Step-by-step Wave 1–5 DAG scrubber, forensic prompt/response inspector, intermediate wave branch forking, and side-by-side checkpoint diff matrix.
+   - **Suite 05 · Server4Agent MCP Self-Healing Loop & Autonomous A/B Optimizer**: Post-deploy runtime exception interceptor (`https://mcp.server4agent.com`) with automated hotfix branch patching and 3-stage canary rollouts (`10% -> 50% -> 100%`), plus a 10,000-visitor cohort A/B experiment simulator with 1-click promotion into `src/app/page.tsx`.
+4. **2. New Project (`03 Build Studio`)**: Prompt planner, project type selector, and Quick (`<180s`) vs Standard vs Advanced profile selector.
+5. **3. Build Workspace (`04 Workflow & DAG`)**: Interactive **D3.js Force-Directed DAG Task Graph** with zoom/pan/drag, critical-path highlighting, live file lock matrix, and embedded **Interactive Runtime Sandbox Preview**.
+6. **4. Agent Control Center (`02 Agent Intelligence`)**: Per-agent model routing, system prompt editor, timeout controls, session task telemetry, and the interactive **Auto (`auto`) Meta-Router Workbench**.
+7. **5. Model Settings (`Ollama Cloud Models`)**: Live connection tester and multi-model benchmark runner against `https://ollama.com` (`glm-5.3-flash`, `kimi-k2.7-code`, `qwen3-coder-next`, `deepseek-v4.1-flash`, `gemma4:31b`, `deepseek-r1:32b`, `qwen2.5-coder:32b`).
+8. **6. Build History (`Checkpoints`)**: Checkpoint creation, retention controls, and rollback recovery.
+9. **7. Project Files (`05 Code Editor`)**: Single-owner file lock inspector, AST diff summary, controlled patch simulator, JSON bundle export, and split-pane **Interactive Runtime Sandbox Preview**.
+10. **8. Test Results (`05 Verification Lab`)**: 11-point verification gate runner, controlled fault injector, and automated repair loop (`review-repair-agent`).
+11. **9. Deployment Settings (`06 Deployment Center`)**: Gated production deployment to **Server4Agent MCP (`https://mcp.server4agent.com`)** via `POST /api/deploy` using server-side `DEPLOYMENT_PROVIDER_TOKEN`, plus Cloud Run, Vercel, and Docker targets.
+12. **10. Account Settings (`08 Admin & Readiness`)**: 10-phase architectural readiness report and workspace isolation boundaries.
+
+---
+
+## 3. Repository Structure
+
+```text
+├── app/
+│   ├── api/
+│   │   ├── deploy/route.ts       # Server-side gated deployment proxy to Server4Agent MCP (https://mcp.server4agent.com)
+│   │   ├── e2e-build/route.ts    # 5-stage Full-Stack E2E multi-model build runner endpoint
+│   │   ├── ollama/route.ts       # Server-side Ollama Cloud SDK adapter & multi-model benchmark API
+│   │   └── projects/route.ts     # Durable project, checkpoint, and 50-agent state persistence API
+│   ├── globals.css               # Tailwind CSS v4 global stylesheet
+│   ├── layout.tsx                # Root application layout & metadata
+│   └── page.tsx                  # Primary 12-screen ForgePilot platform shell
+├── components/forgepilot/
+│   ├── AdvancedEngineeringLabsView.tsx # View 12: 55-Agent Census + 5 Advanced Autonomous Engineering Suites
+│   ├── AgentsAndModelsView.tsx         # Views 4 & 5: Agent Control Center, Auto Router & Ollama Cloud Settings
+│   ├── BuildWorkspaceView.tsx          # View 3: Live DAG execution workspace & preview toggle
+│   ├── DagForceDirectedGraph.tsx       # Interactive D3.js Force-Directed DAG Task Graph & Node Inspector
+│   ├── DashboardAndNewProjectView.tsx  # Views 1 & 2: 01 Command Center, Recharts Trends, Performance Table, Quick Tasks FAB
+│   ├── FilesAndTestsView.tsx           # Views 7 & 8: Live Code Editor, Ownership Locks & 11-Gate Verification Lab
+│   ├── HistoryDeployAccountView.tsx    # Views 6, 9 & 10: Checkpoints, Server4Agent MCP Deploy & Readiness Report
+│   ├── InteractiveProjectPreview.tsx   # Multi-route interactive runtime sandbox (/app, /api/items, /db-studio, /openapi)
+│   └── SoftwareFactoryView.tsx         # View 11: 60 Features, 8 Modules, 8 Factories & 11-Stage Self-Directed Builder
+├── lib/forgepilot/
+│   ├── advanced-labs.ts          # Pure logic for 55-Agent Census & all 5 Advanced Engineering Suites
+│   ├── config.ts                 # 50 Named Persistent Agents (#1–#50), Auto Router, and Ollama Cloud model catalog
+│   ├── e2e-runner.ts             # 5-stage Full-Stack E2E orchestrator (Auto Router -> Ollama Waves 1–4 -> Repair -> Score)
+│   ├── engine.ts                 # Core DAG planner, file ownership merge, 11-gate verification, Quick Tasks batch runner
+│   ├── engine.test.ts            # 15-suite Node.js unit & integration test harness (node:test)
+│   ├── ollama-client.ts          # Official Ollama Cloud SDK wrapper (https://ollama.com)
+│   ├── run-e2e-build.ts          # CLI runner for Full-Stack E2E verification
+│   ├── software-factory.ts       # 60 Software Factory features, 8 domain factories, 11-stage Self-Directed Builder
+│   ├── test-ollama.ts            # CLI multi-model connectivity & benchmark tester
+│   └── types.ts                  # Strict TypeScript interfaces across all modules
+└── .env.example                  # Documented environment variable template (no hardcoded secrets)
+```
+
+---
+
+## 4. Environment Variables
+
+Copy `.env.example` to `.env.local` and configure your server-side credentials (never prefix secrets with `NEXT_PUBLIC_`):
+
+| Variable | Default / Target | Purpose |
+| :--- | :--- | :--- |
+| `OLLAMA_API_KEY` | *(Server-side secret)* | Bearer token for Ollama Cloud (`https://ollama.com/api/chat` & `/api/tags`) |
+| `OLLAMA_BASE_URL` | `https://ollama.com` | Ollama Cloud API host |
+| `OLLAMA_DEFAULT_MODEL` | `glm-5.3-flash` | Default model for low-latency agent routing |
+| `DEPLOYMENT_PROVIDER_TOKEN` | *(Server-side secret)* | Server-side token for gated deployments to **Server4Agent MCP** |
+| `SERVER4AGENT_MCP_URL` | `https://mcp.server4agent.com` | Target Server4Agent MCP endpoint used by `POST /api/deploy` |
+| `FORGEPILOT_MAX_CONCURRENCY` | `6` (max `16`) | Concurrent DAG agent execution slots |
+| `FORGEPILOT_FAST_BUILD_TARGET_SECONDS` | `180` | Quick-Build SLA target in seconds |
+
+---
+
+## 5. Local Development & Verification Commands
+
+```bash
+# 1. Install dependencies
+npm install
+
+# 2. Run the 15-suite unit & architectural test harness
+npx --yes tsx --test lib/forgepilot/engine.test.ts
+
+# 3. Execute a live 5-stage Full-Stack E2E Build via CLI
+npx --yes tsx lib/forgepilot/run-e2e-build.ts
+
+# 4. Run ESLint verification
+npm run lint
+
+# 5. Build production bundle
+npm run build
+
+# 6. Start the development server on http://localhost:3000
+npm run dev
+```
