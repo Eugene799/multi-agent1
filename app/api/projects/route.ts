@@ -1,97 +1,49 @@
 import { NextResponse } from 'next/server';
-import fs from 'node:fs';
-import path from 'node:path';
-import { INITIAL_AGENTS } from '@/lib/forgepilot/config';
-import { createInitialProjects } from '@/lib/forgepilot/engine';
-import type { AgentDefinition, BuildProject } from '@/lib/forgepilot/types';
+import { readPlatformState, writePlatformState } from '@/lib/forgepilot/store';
+import { validatePlatformState } from '@/lib/forgepilot/state-validation';
 
-const STATE_FILE_PATH = path.join(process.cwd(), '.forgepilot-state.json');
-
-interface PersistedPlatformState {
-  agents: AgentDefinition[];
-  projects: BuildProject[];
-  concurrencyLimit: number;
-  retentionDays: number;
-  updatedAt: string;
-}
-
-function loadStateFromDisk(): PersistedPlatformState {
-  try {
-    if (fs.existsSync(STATE_FILE_PATH)) {
-      const raw = fs.readFileSync(STATE_FILE_PATH, 'utf8');
-      const parsed = JSON.parse(raw) as PersistedPlatformState;
-      if (
-        Array.isArray(parsed.agents) &&
-        parsed.agents.length === INITIAL_AGENTS.length &&
-        Array.isArray(parsed.projects)
-      ) {
-        return parsed;
-      }
-    }
-  } catch {
-    // Fall back to fresh default state if corrupted
-  }
-
-  const initial: PersistedPlatformState = {
-    agents: INITIAL_AGENTS,
-    projects: createInitialProjects(INITIAL_AGENTS),
-    concurrencyLimit: 6,
-    retentionDays: 90,
-    updatedAt: new Date().toISOString(),
-  };
-
-  try {
-    fs.writeFileSync(STATE_FILE_PATH, JSON.stringify(initial, null, 2), 'utf8');
-  } catch {
-    // Ignore write failure on read-only fs
-  }
-  return initial;
-}
-
-function saveStateToDisk(state: PersistedPlatformState) {
-  try {
-    fs.writeFileSync(STATE_FILE_PATH, JSON.stringify(state, null, 2), 'utf8');
-  } catch {
-    // Ignore write failure if filesystem is read-only
-  }
-}
+export const dynamic = 'force-dynamic';
+export const runtime = 'nodejs';
 
 export async function GET() {
-  const state = loadStateFromDisk();
-  return NextResponse.json(state);
+  try {
+    const state = readPlatformState();
+    return NextResponse.json(state, {
+      headers: { 'Cache-Control': 'no-store' },
+    });
+  } catch (error) {
+    console.error('Failed to read platform state', error);
+    return NextResponse.json(
+      { error: 'Could not load the workspace state. Please retry.' },
+      { status: 503 }
+    );
+  }
 }
 
 export async function POST(request: Request) {
+  let payload: unknown;
   try {
-    const incoming = (await request.json()) as Partial<PersistedPlatformState>;
-    const current = loadStateFromDisk();
-
-    const updated: PersistedPlatformState = {
-      agents:
-        Array.isArray(incoming.agents) &&
-        incoming.agents.length === INITIAL_AGENTS.length
-          ? incoming.agents
-          : current.agents,
-      projects: Array.isArray(incoming.projects)
-        ? incoming.projects
-        : current.projects,
-      concurrencyLimit:
-        typeof incoming.concurrencyLimit === 'number'
-          ? Math.min(16, Math.max(1, incoming.concurrencyLimit))
-          : current.concurrencyLimit,
-      retentionDays:
-        typeof incoming.retentionDays === 'number'
-          ? incoming.retentionDays
-          : current.retentionDays,
-      updatedAt: new Date().toISOString(),
-    };
-
-    saveStateToDisk(updated);
-    return NextResponse.json(updated);
+    payload = await request.json();
   } catch {
+    return NextResponse.json({ error: 'Request body must be valid JSON.' }, { status: 400 });
+  }
+
+  const result = validatePlatformState(payload);
+  if (!result.ok) {
     return NextResponse.json(
-      { error: 'Invalid state payload' },
+      { error: 'Workspace state failed validation.', issues: result.issues },
       { status: 400 }
+    );
+  }
+
+  try {
+    const saved = writePlatformState(result.state);
+    return NextResponse.json({ ok: true, updatedAt: saved.updatedAt });
+  } catch (error) {
+    console.error('Failed to save platform state', error);
+    return NextResponse.json(
+      { error: 'Could not save the workspace state. Please retry.' },
+      { status: 503 }
     );
   }
 }

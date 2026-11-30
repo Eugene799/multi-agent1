@@ -9,7 +9,6 @@ import {
 import {
   applyControlledFilePatch,
   createBuildProject,
-  createInitialProjects,
   dispatchAutoRoutedTeam,
   executeAutomaticRepair,
   executeTargetedAgentTask,
@@ -46,38 +45,12 @@ import {
 } from '@/components/forgepilot/HistoryDeployAccountView';
 import { SoftwareFactoryView } from '@/components/forgepilot/SoftwareFactoryView';
 import { AdvancedEngineeringLabsView } from '@/components/forgepilot/AdvancedEngineeringLabsView';
+import { PlatformShell, type SaveStatus } from '@/components/forgepilot/PlatformShell';
 import {
-  Cpu,
-  FileCode2,
-  FolderPlus,
-  History,
-  LayoutDashboard,
-  Plus,
-  Rocket,
-  Settings,
-  ShieldCheck,
-  Sliders,
-  Terminal,
-} from 'lucide-react';
-
-const NAV_ITEMS: Array<{
-  id: NavigationTabId;
-  label: string;
-  shortLabel: string;
-}> = [
-  { id: 'dashboard', label: '1. Dashboard', shortLabel: '01 Command Center' },
-  { id: 'software-factory', label: '11. AI Software Factory', shortLabel: 'AI Software Factory (60 Features)' },
-  { id: 'advanced-labs', label: '12. Advanced Engineering Labs', shortLabel: '5 Autonomous Labs (55 Agents)' },
-  { id: 'new-project', label: '2. New Project', shortLabel: '03 Build Studio' },
-  { id: 'workspace', label: '3. Build Workspace', shortLabel: '04 Workflow & DAG' },
-  { id: 'agents', label: '4. Agent Control Center', shortLabel: '02 Agent Intelligence' },
-  { id: 'models', label: '5. Model Settings', shortLabel: 'Ollama Cloud Models' },
-  { id: 'history', label: '6. Build History', shortLabel: 'Checkpoints' },
-  { id: 'files', label: '7. Project Files', shortLabel: '05 Code Editor' },
-  { id: 'tests', label: '8. Test Results', shortLabel: '05 Verification Lab' },
-  { id: 'deployment', label: '9. Deployment Settings', shortLabel: '06 Deployment Center' },
-  { id: 'account', label: '10. Account Settings', shortLabel: '08 Admin & Readiness' },
-];
+  DashboardSkeleton,
+  EmptyWorkspaceState,
+  LoadErrorState,
+} from '@/components/forgepilot/StateViews';
 
 export default function ForgePilotPlatformPage() {
   const [activeTab, setActiveTab] = useState<NavigationTabId>('dashboard');
@@ -85,11 +58,14 @@ export default function ForgePilotPlatformPage() {
   const [availableModels, setAvailableModels] = useState<string[]>(
     CONFIGURABLE_OLLAMA_MODELS
   );
-  const [projects, setProjects] = useState<BuildProject[]>(() =>
-    createInitialProjects(INITIAL_AGENTS)
-  );
-  const [activeProjectId, setActiveProjectId] =
-    useState<string>('proj-sla-portal');
+  const [projects, setProjects] = useState<BuildProject[]>([]);
+  const [stateLoaded, setStateLoaded] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [loadAttempt, setLoadAttempt] = useState(0);
+  const [saveStatus, setSaveStatus] = useState<SaveStatus>('connecting');
+  const lastSavePayloadRef = useRef<string | null>(null);
+  const saveSeqRef = useRef(0);
+  const [activeProjectId, setActiveProjectId] = useState<string>('');
   const [concurrencyLimit, setConcurrencyLimit] = useState<number>(
     PLATFORM_CONFIG.defaultConcurrency
   );
@@ -106,22 +82,23 @@ export default function ForgePilotPlatformPage() {
   const activeProject =
     projects.find((p) => p.id === activeProjectId) || projects[0];
 
-  // Load persisted server state on mount
+  // Load the durable server state once, and again after a failed load retry.
   useEffect(() => {
     let mounted = true;
-    fetch('/api/projects')
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (!mounted || !data) return;
-        if (
-          Array.isArray(data.agents) &&
-          data.agents.length === INITIAL_AGENTS.length
-        ) {
-          setAgents(data.agents);
+
+    fetch('/api/projects', { cache: 'no-store' })
+      .then(async (res) => {
+        if (!res.ok) {
+          const info = (await res.json().catch(() => null)) as { error?: string } | null;
+          throw new Error(info?.error || `The server responded with HTTP ${res.status}.`);
         }
-        if (Array.isArray(data.projects) && data.projects.length > 0) {
-          setProjects(data.projects);
-          setActiveProjectId(data.projects[0].id);
+        return res.json();
+      })
+      .then((data) => {
+        if (!mounted) return;
+        const loadedProjects: BuildProject[] = Array.isArray(data.projects) ? data.projects : [];
+        if (Array.isArray(data.agents) && data.agents.length > 0) {
+          setAgents(data.agents);
         }
         if (typeof data.concurrencyLimit === 'number') {
           setConcurrencyLimit(data.concurrencyLimit);
@@ -129,14 +106,55 @@ export default function ForgePilotPlatformPage() {
         if (typeof data.retentionDays === 'number') {
           setRetentionDays(data.retentionDays);
         }
+        setProjects(loadedProjects);
+        setActiveProjectId((current) =>
+          loadedProjects.some((project) => project.id === current)
+            ? current
+            : (loadedProjects[0]?.id ?? '')
+        );
+        setStateLoaded(true);
+        setSaveStatus('saved');
       })
-      .catch(() => {
-        // Fallback to initial in-memory state
+      .catch((error: unknown) => {
+        if (!mounted) return;
+        setLoadError(
+          error instanceof Error
+            ? error.message
+            : 'The workspace could not be loaded from the server.'
+        );
+        setStateLoaded(true);
+        setSaveStatus('error');
       });
+
     return () => {
       mounted = false;
     };
-  }, []);
+  }, [loadAttempt]);
+
+  const sendPlatformState = (body: string) => {
+    const seq = ++saveSeqRef.current;
+    setSaveStatus('saving');
+
+    fetch('/api/projects', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body,
+    })
+      .then(async (res) => {
+        if (!res.ok) {
+          const info = (await res.json().catch(() => null)) as { error?: string } | null;
+          throw new Error(info?.error || `The server responded with HTTP ${res.status}.`);
+        }
+        if (seq === saveSeqRef.current) {
+          setSaveStatus('saved');
+        }
+      })
+      .catch(() => {
+        if (seq === saveSeqRef.current) {
+          setSaveStatus('error');
+        }
+      });
+  };
 
   const persistPlatformState = (next: {
     agents?: AgentDefinition[];
@@ -144,18 +162,28 @@ export default function ForgePilotPlatformPage() {
     concurrencyLimit?: number;
     retentionDays?: number;
   }) => {
-    fetch('/api/projects', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        agents: next.agents ?? agents,
-        projects: next.projects ?? projects,
-        concurrencyLimit: next.concurrencyLimit ?? concurrencyLimit,
-        retentionDays: next.retentionDays ?? retentionDays,
-      }),
-    }).catch(() => {
-      // Non-blocking persistence
+    const body = JSON.stringify({
+      agents: next.agents ?? agents,
+      projects: next.projects ?? projects,
+      concurrencyLimit: next.concurrencyLimit ?? concurrencyLimit,
+      retentionDays: next.retentionDays ?? retentionDays,
     });
+    lastSavePayloadRef.current = body;
+    sendPlatformState(body);
+  };
+
+  const handleRetryLoad = () => {
+    setLoadError(null);
+    setSaveStatus('connecting');
+    setLoadAttempt((attempt) => attempt + 1);
+  };
+
+  const handleRetrySave = () => {
+    if (lastSavePayloadRef.current) {
+      sendPlatformState(lastSavePayloadRef.current);
+      return;
+    }
+    handleRetryLoad();
   };
 
   const handleSelectProject = (
@@ -201,6 +229,7 @@ export default function ForgePilotPlatformPage() {
     projectType: ProjectType;
     profile: BuildProfileId;
   }) => {
+    if (!activeProject) return;
     if (timerRef.current) clearInterval(timerRef.current);
     setIsRunningBuild(true);
     setLiveElapsedSeconds(1);
@@ -234,6 +263,7 @@ export default function ForgePilotPlatformPage() {
   };
 
   const handleCancelBuild = () => {
+    if (!activeProject) return;
     if (timerRef.current) clearInterval(timerRef.current);
     setIsRunningBuild(false);
     const updated: BuildProject = {
@@ -257,6 +287,7 @@ export default function ForgePilotPlatformPage() {
   };
 
   const handleRetryBuild = () => {
+    if (!activeProject) return;
     handleRunBuildFromWorkspace({
       prompt: activeProject.prompt,
       projectType: activeProject.projectType,
@@ -303,6 +334,7 @@ export default function ForgePilotPlatformPage() {
     agent: AgentDefinition,
     customDirective?: string
   ) => {
+    if (!activeProject) return;
     const updatedProject = executeTargetedAgentTask(
       activeProject,
       agent,
@@ -319,6 +351,7 @@ export default function ForgePilotPlatformPage() {
     decision: AutoRouterDecision,
     jobDescription: string
   ) => {
+    if (!activeProject) return;
     const updatedProject = dispatchAutoRoutedTeam(
       activeProject,
       decision,
@@ -338,6 +371,7 @@ export default function ForgePilotPlatformPage() {
     newContent: string;
     summary: string;
   }) => {
+    if (!activeProject) return;
     const patchRes = applyControlledFilePatch(
       activeProject.files,
       params.filePath,
@@ -367,6 +401,7 @@ export default function ForgePilotPlatformPage() {
   };
 
   const handleInjectControlledError = () => {
+    if (!activeProject) return;
     const targetFile =
       activeProject.files.find((f) => f.path === 'src/app/page.tsx') ||
       activeProject.files[0];
@@ -407,6 +442,7 @@ export default function ForgePilotPlatformPage() {
   };
 
   const handleRunAutoRepair = () => {
+    if (!activeProject) return;
     const repairOutcome = executeAutomaticRepair(
       activeProject.files,
       activeProject.checks,
@@ -443,6 +479,7 @@ export default function ForgePilotPlatformPage() {
   };
 
   const handleReRunChecks = () => {
+    if (!activeProject) return;
     const freshChecks = runVerificationPipeline(activeProject.files, false);
     const hasFailure = freshChecks.some((c) => c.status === 'failed');
     const updatedProject: BuildProject = {
@@ -466,6 +503,9 @@ export default function ForgePilotPlatformPage() {
     userAuthorized: boolean;
     gitRepoUrl: string;
   }): Promise<{ deployed: boolean; message: string }> => {
+    if (!activeProject) {
+      return { deployed: false, message: 'Select a build before deploying.' };
+    }
     try {
       const res = await fetch('/api/deploy', {
         method: 'POST',
@@ -527,96 +567,59 @@ export default function ForgePilotPlatformPage() {
     }
   };
 
-  return (
-    <div className="min-h-screen flex flex-col lg:flex-row bg-slate-50 text-slate-900">
-      {/* Left Sidebar Navigation (260px on Desktop) */}
-      <aside className="w-full lg:w-64 bg-slate-900 text-slate-100 border-b lg:border-b-0 lg:border-r border-slate-800 shrink-0 flex flex-col justify-between">
-        <div>
-          <div className="px-6 py-5 border-b border-slate-800 flex items-center justify-between">
-            <span className="text-lg font-bold tracking-tight text-white font-display whitespace-nowrap">
-              ForgePilot
-            </span>
-            <span className="text-xs font-mono text-slate-400 tabular-nums">
-              16-Agent Engine
-            </span>
-          </div>
+  if (!stateLoaded) {
+    return (
+      <PlatformShell
+        activeTab={activeTab}
+        onNavigate={setActiveTab}
+        activeProject={undefined}
+        agentCount={0}
+        saveStatus={saveStatus}
+        onRetrySave={handleRetrySave}
+      >
+        <DashboardSkeleton />
+      </PlatformShell>
+    );
+  }
 
-          {/* 10 Core Navigation Pages */}
-          <nav
-            aria-label="Primary platform views"
-            className="p-3 flex lg:flex-col gap-1 overflow-x-auto"
-          >
-            {NAV_ITEMS.map((item) => {
-              const active = activeTab === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => setActiveTab(item.id)}
-                  className={`px-3.5 py-2.5 rounded-lg text-xs font-medium text-left transition-colors whitespace-nowrap shrink-0 ${
-                    active
-                      ? 'bg-blue-600 text-white'
-                      : 'text-slate-300 hover:bg-slate-800 hover:text-white'
-                  }`}
-                >
-                  {item.label}
-                </button>
-              );
-            })}
-          </nav>
-        </div>
+  if (loadError) {
+    return (
+      <PlatformShell
+        activeTab={activeTab}
+        onNavigate={setActiveTab}
+        activeProject={undefined}
+        agentCount={0}
+        saveStatus={saveStatus}
+        onRetrySave={handleRetrySave}
+      >
+        <LoadErrorState
+          message={loadError}
+          onRetry={handleRetryLoad}
+          retrying={saveStatus === 'connecting'}
+        />
+      </PlatformShell>
+    );
+  }
 
-        {/* Active Workspace Summary Footer in Sidebar */}
-        <div className="hidden lg:block p-4 m-3 rounded-lg bg-slate-800/80 border border-slate-700/80 text-xs space-y-1.5">
-          <div className="text-slate-400">Active Workspace</div>
-          <div className="font-semibold text-white truncate">
-            {activeProject.name}
-          </div>
-          <div className="font-mono text-slate-300 tabular-nums">
-            {activeProject.selectedAgents.length}/16 Agents ·{' '}
-            {activeProject.elapsedSeconds}s
-          </div>
-          <div className="text-emerald-400 font-mono">
-            Ollama Cloud Adapter Ready
-          </div>
-        </div>
-      </aside>
+  if (!activeProject) {
+    return (
+      <PlatformShell
+        activeTab={activeTab}
+        onNavigate={setActiveTab}
+        activeProject={undefined}
+        agentCount={0}
+        saveStatus={saveStatus}
+        onRetrySave={handleRetrySave}
+      >
+        <EmptyWorkspaceState onCreate={() => setActiveTab('new-project')} />
+      </PlatformShell>
+    );
+  }
 
-      {/* Main Content Area */}
-      <div className="flex-1 flex flex-col min-w-0">
-        {/* Top Bar Contract: Breadcrumb on Left, Primary Actions on Right */}
-        <header className="bg-white border-b border-slate-200 px-6 py-3.5 flex items-center justify-between gap-8">
-          <div className="flex items-center gap-2 text-xs text-slate-600 truncate">
-            <span className="font-semibold text-slate-900">ForgePilot</span>
-            <span aria-hidden="true">/</span>
-            <span className="truncate">{activeProject.name}</span>
-            <span aria-hidden="true">/</span>
-            <span className="font-medium text-blue-700">
-              {NAV_ITEMS.find((n) => n.id === activeTab)?.shortLabel}
-            </span>
-          </div>
-
-          <div className="flex items-center gap-3 shrink-0">
-            <button
-              type="button"
-              onClick={() => setActiveTab('models')}
-              className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
-            >
-              Ollama Cloud ({agents.length} Models)
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('new-project')}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              New Build
-            </button>
-          </div>
-        </header>
-
-        {/* Active View Canvas */}
-        <main className="flex-1 p-6 lg:p-8 max-w-7xl w-full mx-auto">
+  const activeContent = (
+    <div className="min-w-0">
+      <div>
+        <main>
           {activeTab === 'dashboard' && (
             <DashboardView
               projects={projects}
@@ -839,5 +842,18 @@ export default function ForgePilotPlatformPage() {
         </main>
       </div>
     </div>
+  );
+
+  return (
+    <PlatformShell
+      activeTab={activeTab}
+      onNavigate={setActiveTab}
+      activeProject={activeProject}
+      agentCount={activeProject.selectedAgents.length}
+      saveStatus={saveStatus}
+      onRetrySave={handleRetrySave}
+    >
+      {activeContent}
+    </PlatformShell>
   );
 }

@@ -161,7 +161,7 @@ export function BuildHistoryView({
                   <button
                     type="button"
                     onClick={() => onCreateCheckpoint(proj.id)}
-                    className="px-3 py-1.5 rounded-lg bg-slate-100 text-slate-800 text-xs font-medium hover:bg-slate-200 whitespace-nowrap shrink-0"
+                    className="px-3 py-1.5 rounded-lg bg-[#e9edf3] text-[#1f242c] text-xs font-medium hover:bg-[#dde3ec] whitespace-nowrap shrink-0"
                   >
                     Save Checkpoint (+1)
                   </button>

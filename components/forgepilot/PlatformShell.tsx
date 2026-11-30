@@ -1,0 +1,420 @@
+'use client';
+
+import React, { useEffect, useState } from 'react';
+import {
+  Boxes,
+  Bot,
+  ChevronRight,
+  CircleAlert,
+  Cpu,
+  Factory,
+  FileCode2,
+  FlaskConical,
+  Hammer,
+  History,
+  LayoutDashboard,
+  Menu,
+  Plus,
+  Rocket,
+  Settings,
+  ShieldCheck,
+  Terminal,
+  X,
+} from 'lucide-react';
+import type { BuildProject, NavigationTabId } from '@/lib/forgepilot/types';
+
+export type SaveStatus = 'connecting' | 'saving' | 'saved' | 'error';
+
+const NAV_GROUPS: Array<{
+  label: string;
+  items: Array<{
+    id: NavigationTabId;
+    label: string;
+    icon: React.ComponentType<{ className?: string; strokeWidth?: number }>;
+  }>;
+}> = [
+  {
+    label: 'Operate',
+    items: [
+      { id: 'dashboard', label: 'Command center', icon: LayoutDashboard },
+      { id: 'new-project', label: 'Build studio', icon: Hammer },
+      { id: 'workspace', label: 'Workspace', icon: Terminal },
+    ],
+  },
+  {
+    label: 'Factory',
+    items: [
+      { id: 'software-factory', label: 'Software factory', icon: Factory },
+      { id: 'advanced-labs', label: 'Advanced labs', icon: FlaskConical },
+    ],
+  },
+  {
+    label: 'Fleet',
+    items: [
+      { id: 'agents', label: 'Agents', icon: Bot },
+      { id: 'models', label: 'Models', icon: Cpu },
+    ],
+  },
+  {
+    label: 'Deliver',
+    items: [
+      { id: 'history', label: 'Build history', icon: History },
+      { id: 'files', label: 'Project files', icon: FileCode2 },
+      { id: 'tests', label: 'Test results', icon: ShieldCheck },
+      { id: 'deployment', label: 'Deployment', icon: Rocket },
+      { id: 'account', label: 'Settings', icon: Settings },
+    ],
+  },
+];
+
+export const TAB_META: Record<NavigationTabId, { label: string; group: string }> = NAV_GROUPS.reduce(
+  (acc, group) => {
+    for (const item of group.items) {
+      acc[item.id] = { label: item.label, group: group.label };
+    }
+    return acc;
+  },
+  {} as Record<NavigationTabId, { label: string; group: string }>
+);
+
+const STATUS_LABEL: Record<BuildProject['status'], string> = {
+  completed: 'Complete',
+  running: 'Building',
+  failed: 'Failed',
+  repaired: 'Repaired',
+  cancelled: 'Cancelled',
+};
+
+function BrandMark() {
+  return (
+    <div className="flex items-center gap-2.5">
+      <div className="relative flex h-8 w-8 items-center justify-center rounded-control bg-accent">
+        <Boxes className="h-4 w-4 text-white" strokeWidth={2} />
+      </div>
+      <div className="leading-none">
+        <div className="text-[15px] font-semibold tracking-tight text-white">ForgePilot</div>
+        <div className="mt-1 font-mono text-[10px] uppercase tracking-[0.16em] text-white/45">
+          AI software factory
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function StatusDot({ status }: { status: SaveStatus }) {
+  const color =
+    status === 'error'
+      ? 'bg-danger'
+      : status === 'saving' || status === 'connecting'
+        ? 'bg-warn'
+        : 'bg-success';
+  return (
+    <span className="relative flex h-1.5 w-1.5">
+      {(status === 'saving' || status === 'connecting') && (
+        <span className={`absolute inline-flex h-full w-full animate-ping rounded-full opacity-60 ${color}`} />
+      )}
+      <span className={`relative inline-flex h-1.5 w-1.5 rounded-full ${color}`} />
+    </span>
+  );
+}
+
+function SaveIndicator({
+  status,
+  onRetry,
+}: {
+  status: SaveStatus;
+  onRetry: () => void;
+}) {
+  if (status === 'error') {
+    return (
+      <button
+        type="button"
+        onClick={onRetry}
+        className="inline-flex min-h-9 items-center gap-2 rounded-control border border-danger/25 bg-danger-soft px-2.5 text-xs font-medium text-danger transition-colors hover:bg-danger/10"
+      >
+        <CircleAlert className="h-3.5 w-3.5" />
+        Save failed — retry
+      </button>
+    );
+  }
+  return (
+    <span
+      className="hidden items-center gap-2 rounded-control border border-line bg-surface px-2.5 py-1.5 text-xs text-muted sm:inline-flex"
+      role="status"
+      aria-live="polite"
+    >
+      <StatusDot status={status} />
+      {status === 'connecting' ? 'Connecting…' : status === 'saving' ? 'Saving…' : 'All changes saved'}
+    </span>
+  );
+}
+
+function NavList({
+  activeTab,
+  onNavigate,
+}: {
+  activeTab: NavigationTabId;
+  onNavigate: (tab: NavigationTabId) => void;
+}) {
+  return (
+    <nav aria-label="Primary" className="flex-1 overflow-y-auto scroll-thin px-3 pb-4">
+      {NAV_GROUPS.map((group) => (
+        <div key={group.label} className="pt-5 first:pt-2">
+          <div className="px-2 pb-1.5 font-mono text-[10px] uppercase tracking-[0.16em] text-[#8f939a]">
+            {group.label}
+          </div>
+          <ul className="space-y-0.5">
+            {group.items.map((item) => {
+              const Icon = item.icon;
+              const active = activeTab === item.id;
+              return (
+                <li key={item.id}>
+                  <button
+                    type="button"
+                    onClick={() => onNavigate(item.id)}
+                    aria-current={active ? 'page' : undefined}
+                    className={`group relative flex min-h-10 w-full items-center gap-2.5 rounded-control px-2 text-[13px] transition-colors duration-150 ${
+                      active
+                        ? 'bg-white/[0.08] text-white'
+                        : 'text-[#b6b9bf] hover:bg-white/[0.05] hover:text-white'
+                    }`}
+                  >
+                    {active && (
+                      <span className="absolute left-0 top-2 bottom-2 w-0.5 rounded-full bg-accent" />
+                    )}
+                    <Icon
+                      className={`h-4 w-4 shrink-0 ${active ? 'text-accent-soft' : 'text-[#8f939a] group-hover:text-white'}`}
+                      strokeWidth={1.75}
+                    />
+                    <span className="truncate">{item.label}</span>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      ))}
+    </nav>
+  );
+}
+
+function ActiveBuildCard({
+  project,
+  agentCount,
+  onNavigate,
+}: {
+  project: BuildProject | undefined;
+  agentCount: number;
+  onNavigate: (tab: NavigationTabId) => void;
+}) {
+  if (!project) {
+    return (
+      <div className="rounded-card border border-dashed border-white/15 p-3 text-xs text-white/45">
+        No build selected yet.
+      </div>
+    );
+  }
+  const pct = Math.min(100, Math.round((project.elapsedSeconds / Math.max(project.targetSeconds, 1)) * 100));
+  return (
+    <div className="rounded-card border border-white/10 bg-white/[0.04] p-3">
+      <div className="flex items-center justify-between gap-2">
+        <span className="font-mono text-[10px] uppercase tracking-[0.14em] text-[#b3b6bc]">
+          Active build
+        </span>
+        <span className="inline-flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-[0.08em] text-[#eceef0]">
+          <span className="h-1.5 w-1.5 rounded-full bg-success" />
+          {STATUS_LABEL[project.status]}
+        </span>
+      </div>
+      <div className="mt-1.5 truncate text-[13px] font-medium text-white">{project.name}</div>
+      <div className="mt-2 h-1 w-full overflow-hidden rounded-full bg-white/10">
+        <div
+          className="h-full rounded-full bg-accent"
+          style={{ width: `${Math.max(4, pct)}%` }}
+        />
+      </div>
+      <div className="mt-2 flex items-center justify-between font-mono text-[10px] text-white/45 tabular-nums">
+        <span>
+          {project.elapsedSeconds}s / {project.targetSeconds}s
+        </span>
+        <span>{agentCount} agents</span>
+      </div>
+      <button
+        type="button"
+        onClick={() => onNavigate('workspace')}
+        className="mt-3 inline-flex min-h-8 w-full items-center justify-between rounded-control border border-white/15 px-2.5 text-xs text-[#eceef0] transition-colors hover:border-white/30 hover:text-white"
+      >
+        Open workspace
+        <ChevronRight className="h-3.5 w-3.5" />
+      </button>
+    </div>
+  );
+}
+
+function Sidebar({
+  activeTab,
+  onNavigate,
+  activeProject,
+  agentCount,
+}: {
+  activeTab: NavigationTabId;
+  onNavigate: (tab: NavigationTabId) => void;
+  activeProject: BuildProject | undefined;
+  agentCount: number;
+}) {
+  return (
+    <>
+      <div className="px-5 pt-5 pb-2">
+        <BrandMark />
+      </div>
+      <NavList activeTab={activeTab} onNavigate={onNavigate} />
+      <div className="border-t border-white/10 p-3">
+        <ActiveBuildCard project={activeProject} agentCount={agentCount} onNavigate={onNavigate} />
+      </div>
+    </>
+  );
+}
+
+export function PlatformShell({
+  activeTab,
+  onNavigate,
+  activeProject,
+  agentCount,
+  saveStatus,
+  onRetrySave,
+  children,
+}: {
+  activeTab: NavigationTabId;
+  onNavigate: (tab: NavigationTabId) => void;
+  activeProject: BuildProject | undefined;
+  agentCount: number;
+  saveStatus: SaveStatus;
+  onRetrySave: () => void;
+  children: React.ReactNode;
+}) {
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const meta = TAB_META[activeTab];
+
+  useEffect(() => {
+    if (!drawerOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setDrawerOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    document.body.style.overflow = 'hidden';
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      document.body.style.overflow = '';
+    };
+  }, [drawerOpen]);
+
+  const navigate = (tab: NavigationTabId) => {
+    onNavigate(tab);
+    setDrawerOpen(false);
+  };
+
+  return (
+    <div className="min-h-screen bg-canvas text-text">
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-[60] focus:rounded-control focus:bg-ink focus:px-4 focus:py-2 focus:text-sm focus:text-white"
+      >
+        Skip to content
+      </a>
+
+      {/* Desktop rail */}
+      <div className="hidden lg:fixed lg:inset-y-0 lg:left-0 lg:z-40 lg:flex lg:w-64 lg:flex-col lg:bg-ink">
+        <Sidebar
+          activeTab={activeTab}
+          onNavigate={navigate}
+          activeProject={activeProject}
+          agentCount={agentCount}
+        />
+      </div>
+
+      {/* Mobile header */}
+      <header className="sticky top-0 z-40 flex h-14 items-center justify-between bg-ink px-4 lg:hidden">
+        <button
+          type="button"
+          onClick={() => setDrawerOpen(true)}
+          className="inline-flex h-10 w-10 items-center justify-center rounded-control text-white/80 hover:bg-white/10"
+          aria-label="Open navigation"
+          aria-expanded={drawerOpen}
+        >
+          <Menu className="h-5 w-5" />
+        </button>
+        <BrandMark />
+        <div className="w-10 text-right">
+          <span className="inline-flex h-2 w-2 rounded-full bg-success" aria-hidden />
+        </div>
+      </header>
+
+      {/* Mobile drawer */}
+      {drawerOpen && (
+        <div className="fixed inset-0 z-50 lg:hidden">
+          <div
+            className="absolute inset-0 bg-ink/60 backdrop-blur-sm"
+            onClick={() => setDrawerOpen(false)}
+            aria-hidden
+          />
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Navigation"
+            className="absolute inset-y-0 left-0 flex w-[288px] flex-col bg-ink shadow-pop"
+          >
+            <div className="flex items-center justify-between px-5 pt-5 pb-2">
+              <BrandMark />
+              <button
+                type="button"
+                onClick={() => setDrawerOpen(false)}
+                className="inline-flex h-10 w-10 items-center justify-center rounded-control text-white/70 hover:bg-white/10"
+                aria-label="Close navigation"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <NavList activeTab={activeTab} onNavigate={navigate} />
+            <div className="border-t border-white/10 p-3">
+              <ActiveBuildCard
+                project={activeProject}
+                agentCount={agentCount}
+                onNavigate={navigate}
+              />
+            </div>
+          </div>
+        </div>
+      )}
+
+      <div className="lg:pl-64">
+        <div className="sticky top-0 z-30 hidden h-14 items-center justify-between border-b border-line bg-canvas/90 px-8 backdrop-blur lg:flex">
+          <div className="flex min-w-0 items-center gap-2 text-[13px]">
+            <span className="text-subtle">ForgePilot</span>
+            <ChevronRight className="h-3.5 w-3.5 text-subtle" />
+            <span className="text-subtle">{meta.group}</span>
+            <ChevronRight className="h-3.5 w-3.5 text-subtle" />
+            <span className="truncate font-medium text-text">{meta.label}</span>
+          </div>
+          <div className="flex items-center gap-3">
+            <SaveIndicator status={saveStatus} onRetry={onRetrySave} />
+            <button
+              type="button"
+              onClick={() => navigate('new-project')}
+              className="btn-primary !min-h-9"
+            >
+              <Plus className="h-4 w-4" />
+              New build
+            </button>
+          </div>
+        </div>
+
+        <div
+          id="main-content"
+          className="mx-auto w-full max-w-[1440px] px-4 py-6 sm:px-6 lg:px-8 lg:py-8"
+        >
+          {children}
+        </div>
+      </div>
+    </div>
+  );
+}

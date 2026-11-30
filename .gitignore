@@ -6,3 +6,7 @@ coverage/
 .env*
 !.env.example
 .forgepilot-state.json
+data/
+*.db
+*.db-shm
+*.db-wal

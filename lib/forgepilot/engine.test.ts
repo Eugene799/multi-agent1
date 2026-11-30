@@ -5,6 +5,7 @@ import {
   DEDUPLICATED_EXISTING_ROSTER_MAP,
   INITIAL_AGENTS,
 } from './config';
+import { validatePlatformState } from './state-validation';
 import {
   applyControlledFilePatch,
   buildDagForceGraphData,
@@ -656,3 +657,82 @@ test('5 Advanced Autonomous Engineering Suites & 55-Agent Platform Census: verif
   assert.equal(promoted.updatedExperiment.promotedToCodebase, true);
 });
 
+
+test('API contract: validatePlatformState accepts a well-formed workspace state', () => {
+  const result = validatePlatformState({
+    agents: INITIAL_AGENTS,
+    projects: [],
+    concurrencyLimit: 6,
+    retentionDays: 30,
+  });
+
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.equal(result.state.agents.length, INITIAL_AGENTS.length);
+  assert.equal(result.state.concurrencyLimit, 6);
+  assert.equal(result.state.retentionDays, 30);
+  assert.equal(result.state.projects.length, 0);
+});
+
+test('API contract: validatePlatformState reports every missing top-level field', () => {
+  const result = validatePlatformState({});
+
+  assert.equal(result.ok, false);
+  if (result.ok) return;
+  const paths = result.issues.map((issue) => issue.path);
+  for (const path of ['agents', 'projects', 'concurrencyLimit', 'retentionDays']) {
+    assert.ok(paths.includes(path), `expected an issue at "${path}", got ${paths.join(', ')}`);
+  }
+  assert.equal(validatePlatformState('not-an-object').ok, false);
+  assert.equal(validatePlatformState(null).ok, false);
+});
+
+test('API contract: validatePlatformState rejects out-of-range scalar settings', () => {
+  const base = { agents: INITIAL_AGENTS, projects: [] };
+
+  const tooConcurrent = validatePlatformState({ ...base, concurrencyLimit: 99, retentionDays: 30 });
+  assert.equal(tooConcurrent.ok, false);
+  if (!tooConcurrent.ok) {
+    assert.ok(tooConcurrent.issues.some((issue) => issue.path === 'concurrencyLimit'));
+  }
+
+  const zeroRetention = validatePlatformState({ ...base, concurrencyLimit: 6, retentionDays: 0 });
+  assert.equal(zeroRetention.ok, false);
+  if (!zeroRetention.ok) {
+    assert.ok(zeroRetention.issues.some((issue) => issue.path === 'retentionDays'));
+  }
+
+  const fractional = validatePlatformState({ ...base, concurrencyLimit: 2.5, retentionDays: 30 });
+  assert.equal(fractional.ok, false);
+});
+
+test('API contract: validatePlatformState rejects an unknown build status', () => {
+  const result = validatePlatformState({
+    agents: INITIAL_AGENTS,
+    projects: [
+      {
+        id: 'p1',
+        name: 'Contrast audit build',
+        status: 'not-a-status',
+        profile: 'quick',
+        projectType: 'fullstack-web-app',
+        selectedAgents: [],
+        tasks: [],
+        files: [],
+        checks: [],
+        repairs: [],
+        logs: [],
+        deployments: [],
+      },
+    ],
+    concurrencyLimit: 6,
+    retentionDays: 30,
+  });
+
+  assert.equal(result.ok, false);
+  if (result.ok) return;
+  assert.ok(
+    result.issues.some((issue) => issue.path.startsWith('projects[0]')),
+    `expected a project-level issue, got ${result.issues.map((issue) => issue.path).join(', ')}`
+  );
+});
