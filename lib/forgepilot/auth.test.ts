@@ -9,8 +9,15 @@ process.env.FORGEPILOT_DB_PATH = path.join(dbDir, 'test.db');
 
 const { resetStoreForTests, readPlatformState, writePlatformState, listAudit, recordAudit } =
   await import('./store');
-const { authenticate, canWrite, createAccount, createSession, destroySession, resolveSession } =
-  await import('./auth');
+const {
+  authenticate,
+  canWrite,
+  createAccount,
+  createSession,
+  destroySession,
+  resolveSession,
+  sessionCookieOptions,
+} = await import('./auth');
 
 before(async () => {
   await resetStoreForTests();
@@ -100,5 +107,42 @@ describe('sessions', () => {
 
     await destroySession(token);
     assert.equal(await resolveSession(token), null);
+  });
+});
+
+describe('session cookie', () => {
+  test('is not Secure when the browser is on http behind an https proxy', () => {
+    const request = new Request('http://preview-check.vercel.run:3000/api/auth/login', {
+      method: 'POST',
+      headers: {
+        origin: 'http://preview-check.vercel.run:3000',
+        'x-forwarded-proto': 'https',
+      },
+    });
+
+    assert.equal(sessionCookieOptions(request).secure, false);
+  });
+
+  test('is Secure when the browser is on https', () => {
+    const request = new Request('https://forgepilot.app/api/auth/login', {
+      method: 'POST',
+      headers: {
+        origin: 'https://forgepilot.app',
+        'x-forwarded-proto': 'https',
+      },
+    });
+
+    assert.equal(sessionCookieOptions(request).secure, true);
+  });
+
+  test('falls back to the forwarded protocol without an Origin header', () => {
+    const forwarded = new Request('http://internal:3000/api/auth/login', {
+      method: 'POST',
+      headers: { 'x-forwarded-proto': 'https' },
+    });
+    const plain = new Request('http://internal:3000/api/auth/login', { method: 'POST' });
+
+    assert.equal(sessionCookieOptions(forwarded).secure, true);
+    assert.equal(sessionCookieOptions(plain).secure, false);
   });
 });

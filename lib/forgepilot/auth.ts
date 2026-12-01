@@ -229,10 +229,24 @@ export function readSessionCookie(cookieHeader: string | null): string | undefin
 }
 
 export function sessionCookieOptions(request: Request) {
+  // A proxy can report https while the browser is on http (TLS terminated in front of
+  // a plain-http origin). The Origin header is the browser's own scheme, so it wins.
+  const origin = request.headers.get('origin');
+  let clientProtocol: string | null = null;
+  if (origin && origin !== 'null') {
+    try {
+      clientProtocol = new URL(origin).protocol;
+    } catch {
+      clientProtocol = null;
+    }
+  }
+
   const forwarded = request.headers.get('x-forwarded-proto');
-  const https = forwarded
-    ? forwarded.split(',')[0].trim() === 'https'
-    : new URL(request.url).protocol === 'https:';
+  const https = clientProtocol
+    ? clientProtocol === 'https:'
+    : forwarded
+      ? forwarded.split(',')[0].trim() === 'https'
+      : new URL(request.url).protocol === 'https:';
 
   return {
     httpOnly: true,
