@@ -8,8 +8,22 @@ import {
   OLLAMA_CLOUD_HOST,
 } from '@/lib/forgepilot/ollama-client';
 import type { OllamaConnectionTestResult } from '@/lib/forgepilot/types';
+import { readSessionCookie, resolveSession } from '@/lib/forgepilot/auth';
 
-export async function GET() {
+async function currentUser(request: Request) {
+  return resolveSession(readSessionCookie(request.headers.get('cookie')));
+}
+
+function unauthenticated() {
+  return NextResponse.json(
+    { error: { code: 'unauthenticated', message: 'Sign in to use this workspace.' } },
+    { status: 401 }
+  );
+}
+
+export async function GET(request: Request) {
+  if (!(await currentUser(request))) return unauthenticated();
+
   const apiKey = process.env.OLLAMA_API_KEY?.trim();
   const cloudModels = await listOllamaCloudModels();
 
@@ -31,6 +45,8 @@ export async function GET() {
 }
 
 export async function POST(request: Request) {
+  if (!(await currentUser(request))) return unauthenticated();
+
   let rawBody: unknown;
 
   try {

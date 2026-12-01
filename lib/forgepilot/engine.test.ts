@@ -884,10 +884,39 @@ test('Server4Agent credentials still resolve from its own variables', () => {
   assert.equal(customEndpoint.configured, false);
 });
 
-test('API /api/ollama route: GET reports the cloud contract and POST returns a typed result', async () => {
-  const { GET, POST } = await import('../../app/api/ollama/route');
+test('API /api/ollama route: requires a session, then reports the cloud contract and returns a typed result', async () => {
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const dbDir = fs.mkdtempSync(path.join(os.tmpdir(), 'forgepilot-ollama-route-'));
+  process.env.FORGEPILOT_DB_PATH = path.join(dbDir, 'route.db');
 
-  const getResponse = await GET();
+  const { createAccount, createSession, sessionCookieName } = await import('./auth');
+  const user = await createAccount({
+    email: `route-${Date.now()}@team.dev`,
+    password: 'correct horse battery',
+  });
+  const token = await createSession(user.id);
+  const cookie = `${sessionCookieName()}=${token}`;
+
+  const route = await import('../../app/api/ollama/route');
+  const withSession = async (request: Request) => {
+    const headers = new Headers(request.headers);
+    headers.set('cookie', cookie);
+    const body = request.body ? await request.text() : undefined;
+    return new Request(request.url, { method: request.method, headers, body });
+  };
+  const GET = (request: Request) => route.GET(request);
+  const POST = async (request: Request) => route.POST(await withSession(request));
+
+  const anonymousGet = await route.GET(new Request('http://localhost/api/ollama'));
+  assert.equal(anonymousGet.status, 401, 'GET refuses a caller with no session');
+  const anonymousPost = await route.POST(
+    new Request('http://localhost/api/ollama', { method: 'POST', body: '{}' })
+  );
+  assert.equal(anonymousPost.status, 401, 'POST refuses a caller with no session');
+
+  const getResponse = await route.GET(await withSession(new Request('http://localhost/api/ollama')));
   const getBody = await getResponse.json();
   assert.equal(getResponse.status, 200);
   assert.equal(getBody.endpoint, 'https://ollama.com');
