@@ -473,7 +473,7 @@ export function DagForceDirectedGraph({
             type="button"
             onClick={handleStartFlowReplay}
             disabled={activeReplayStep !== null}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-60 transition-colors whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-slate-900 rounded-lg hover:bg-ink-2 disabled:opacity-60 transition-colors whitespace-nowrap shrink-0"
           >
             <Play className="w-3.5 h-3.5" />
             {activeReplayStep !== null
@@ -559,7 +559,7 @@ export function DagForceDirectedGraph({
       {/* Main Split: D3 Force-Directed SVG Canvas (Left) + Selected Node Execution Inspector (Right) */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
         {/* Left 8 Columns: D3 Force-Directed SVG Canvas */}
-        <div className="lg:col-span-8 border border-slate-200 rounded-lg bg-slate-950 overflow-hidden flex flex-col justify-between">
+        <div className="lg:col-span-8 border border-slate-200 rounded-lg bg-ink overflow-hidden flex flex-col justify-between">
           <div className="px-4 py-2.5 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-300">
             <div className="flex items-center gap-2 font-mono">
               <GitBranch className="w-3.5 h-3.5 text-blue-400" />
@@ -916,8 +916,8 @@ export function DagForceDirectedGraph({
                     isSelected
                       ? 'bg-sky-500 text-slate-950 font-semibold'
                       : node.isOnCriticalPath
-                        ? 'bg-slate-800 text-amber-300 hover:bg-slate-700'
-                        : 'bg-slate-800/70 text-slate-300 hover:bg-slate-800'
+                        ? 'bg-ink-2 text-amber-300 hover:bg-slate-700'
+                        : 'bg-ink-2/70 text-slate-300 hover:bg-ink-2'
                   }`}
                 >
                   #{node.executionOrder} {node.agentName} (W{node.wave})

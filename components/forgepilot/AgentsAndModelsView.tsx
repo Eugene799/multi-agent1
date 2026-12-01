@@ -183,34 +183,34 @@ export function AgentControlCenterView({
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 border-b border-slate-200 pb-5">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 border-b border-line pb-5">
         <div>
-          <p className="text-xs font-medium text-slate-500">
+          <p className="text-xs font-medium text-muted">
             Auto Router + {agents.length} Specialist Engineers ({coreExistingCount} Core +{' '}
             {newlyAddedCount} Newly Added · 6 Overlapping Deduplicated) · Active Session:{' '}
-            <strong className="text-slate-800">{activeProject.name}</strong>
+            <strong className="text-text">{activeProject.name}</strong>
           </p>
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900 mt-1">
+          <h1 className="text-2xl font-bold tracking-tight text-text mt-1">
             Agent Control Center, Auto Router & Session Usage Telemetry
           </h1>
         </div>
 
         <div className="flex flex-wrap items-center gap-3 shrink-0">
-          <div className="px-3.5 py-2 rounded-lg bg-white border border-slate-200 text-xs font-mono tabular-nums">
+          <div className="px-3.5 py-2 rounded-lg bg-surface border border-line text-xs font-mono tabular-nums">
             Session Tasks Processed:{' '}
-            <strong className="text-slate-900">{totalSessionTasks}</strong> ·{' '}
+            <strong className="text-text">{totalSessionTasks}</strong> ·{' '}
             <span className="text-blue-700">
               {activeAgentsInSession}/{agents.length} active
             </span>
           </div>
-          <div className="px-3.5 py-2 rounded-lg bg-white border border-slate-200 text-xs font-mono tabular-nums">
+          <div className="px-3.5 py-2 rounded-lg bg-surface border border-line text-xs font-mono tabular-nums">
             Max Concurrency:{' '}
             <strong className="text-blue-700">{concurrencyLimit} / 16 slots</strong>
           </div>
           <button
             type="button"
             onClick={onResetAgents}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-text bg-surface border border-line-strong rounded-lg hover:bg-surface-2 transition-colors whitespace-nowrap shrink-0"
           >
             <RotateCcw className="w-3.5 h-3.5" />
             Reset Defaults
@@ -219,22 +219,22 @@ export function AgentControlCenterView({
       </div>
 
       {/* Auto Router ('auto') Specialist Selector & Deduplication Summary */}
-      <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
-        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 border-b border-slate-200 pb-3">
+      <div className="surface p-5 space-y-4">
+        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 border-b border-line pb-3">
           <div>
             <div className="flex items-center gap-2">
               <span className="px-2 py-0.5 rounded bg-blue-600 text-white font-mono text-xs font-semibold">
                 router: {AUTO_ROUTER_CONFIG.id}
               </span>
-              <h2 className="text-sm font-bold text-slate-900">
+              <h2 className="text-sm font-bold text-text">
                 {AUTO_ROUTER_CONFIG.name} Router — Specialist Team Selector
               </h2>
             </div>
-            <p className="text-xs text-slate-600 mt-1">
+            <p className="text-xs text-muted mt-1">
               {AUTO_ROUTER_CONFIG.description}
             </p>
           </div>
-          <div className="text-xs text-slate-500 font-mono">
+          <div className="text-xs text-muted font-mono">
             Deduplicated Existing (6):{' '}
             {Object.entries(DEDUPLICATED_EXISTING_ROSTER_MAP)
               .map(([alias, id]) => `${alias}→${id}`)
@@ -250,7 +250,7 @@ export function AgentControlCenterView({
             <div>
               <label
                 htmlFor="auto-router-job-input"
-                className="block text-xs font-semibold text-slate-800 mb-1"
+                className="block text-xs font-semibold text-text mb-1"
               >
                 Job Prompt for Auto Router (Picks 1 Lead + up to 3 Supporting Engineers; Frontend leads design on anything with a screen)
               </label>
@@ -264,7 +264,7 @@ export function AgentControlCenterView({
                     setAutoDispatchNotice('');
                   }}
                   placeholder="Describe any engineering job (e.g. mobile offline sync, Solidity vault with wallet UI, RAG eval suite)..."
-                  className="flex-1 rounded-lg border border-slate-300 px-3 py-2 text-xs text-slate-900"
+                  className="flex-1 rounded-lg border border-line-strong px-3 py-2 text-xs text-text"
                 />
                 <button
                   type="submit"
@@ -277,7 +277,7 @@ export function AgentControlCenterView({
             </div>
 
             <div className="flex flex-wrap items-center gap-2 text-xs">
-              <span className="text-slate-500 font-medium">Sample Jobs:</span>
+              <span className="text-muted font-medium">Sample Jobs:</span>
               {[
                 {
                   label: 'Web3 Vault + Wallet Screen',
@@ -307,17 +307,17 @@ export function AgentControlCenterView({
                     setAutoJobPrompt(preset.prompt);
                     setAutoDispatchNotice('');
                   }}
-                  className="px-2.5 py-1 rounded border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 text-xs transition-colors"
+                  className="px-2.5 py-1 rounded border border-line bg-surface-2 hover:bg-surface-2 text-text text-xs transition-colors"
                 >
                   {preset.label}
                 </button>
               ))}
             </div>
 
-            <div className="p-3.5 rounded-lg bg-slate-50 border border-slate-200 text-xs space-y-2">
+            <div className="p-3.5 rounded-lg bg-surface-2 border border-line text-xs space-y-2">
               <div className="flex flex-wrap items-center gap-3">
                 <span>
-                  <strong className="text-slate-900">Lead Engineer:</strong>{' '}
+                  <strong className="text-text">Lead Engineer:</strong>{' '}
                   <button
                     type="button"
                     onClick={() => handleJumpToHandoff(autoDecision.lead)}
@@ -327,14 +327,14 @@ export function AgentControlCenterView({
                   </button>
                 </span>
                 <span>
-                  <strong className="text-slate-900">Supporting:</strong>{' '}
+                  <strong className="text-text">Supporting:</strong>{' '}
                   {autoDecision.supporting.map((sup, i) => (
                     <React.Fragment key={sup}>
                       {i > 0 && ', '}
                       <button
                         type="button"
                         onClick={() => handleJumpToHandoff(sup)}
-                        className="font-mono text-slate-700 hover:underline"
+                        className="font-mono text-text hover:underline"
                       >
                         {sup}
                       </button>
@@ -342,14 +342,14 @@ export function AgentControlCenterView({
                   ))}
                 </span>
                 <span>
-                  <strong className="text-slate-900">Execution Order:</strong>{' '}
+                  <strong className="text-text">Execution Order:</strong>{' '}
                   <span className="font-mono text-emerald-700">
                     {autoDecision.order.join(' → ')}
                   </span>
                 </span>
               </div>
-              <p className="text-slate-700">
-                <strong className="text-slate-900">Why Auto chose this team:</strong>{' '}
+              <p className="text-text">
+                <strong className="text-text">Why Auto chose this team:</strong>{' '}
                 {autoDecision.reason}
               </p>
               {autoDispatchNotice && (
@@ -360,8 +360,8 @@ export function AgentControlCenterView({
             </div>
           </div>
 
-          <div className="bg-slate-900 text-slate-100 rounded-lg p-3.5 font-mono text-xs overflow-x-auto">
-            <div className="text-slate-400 mb-1.5">
+          <div className="bg-ink text-white rounded-lg p-3.5 font-mono text-xs overflow-x-auto">
+            <div className="text-subtle mb-1.5">
               Auto Router JSON Response:
             </div>
             <pre className="text-xs leading-relaxed text-emerald-300 whitespace-pre-wrap">
@@ -372,8 +372,8 @@ export function AgentControlCenterView({
       </div>
 
       {/* Category Filter Bar & Concurrency Slider */}
-      <div className="bg-white border border-slate-200 rounded-lg p-5 flex flex-col md:flex-row md:items-center md:justify-between gap-4">
-        <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg self-start">
+      <div className="surface p-5 flex flex-col md:flex-row md:items-center md:justify-between gap-4">
+        <div className="flex flex-wrap items-center gap-1 p-1 bg-surface-2 rounded-lg self-start">
           {(
             [
               { id: 'all', label: `All ${agents.length} Agents` },
@@ -392,8 +392,8 @@ export function AgentControlCenterView({
               onClick={() => setCategoryFilter(tab.id)}
               className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
                 categoryFilter === tab.id
-                  ? 'bg-white text-slate-900 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
+                  ? 'bg-surface text-text shadow-xs'
+                  : 'text-muted hover:text-text'
               }`}
             >
               {tab.label}
@@ -404,7 +404,7 @@ export function AgentControlCenterView({
         <div className="flex items-center gap-3">
           <label
             htmlFor="agent-concurrency-range"
-            className="text-xs font-medium text-slate-700 whitespace-nowrap"
+            className="text-xs font-medium text-text whitespace-nowrap"
           >
             Parallel Agent Slots:
           </label>
@@ -417,7 +417,7 @@ export function AgentControlCenterView({
             onChange={(e) => onUpdateConcurrency(Number(e.target.value))}
             className="w-36 accent-blue-600"
           />
-          <span className="font-mono text-xs font-semibold text-slate-900 tabular-nums w-12">
+          <span className="font-mono text-xs font-semibold text-text tabular-nums w-12">
             {concurrencyLimit} slots
           </span>
         </div>
@@ -426,11 +426,11 @@ export function AgentControlCenterView({
       {/* Master 2-Column Split: Specialist Agents Table + Agent Inspector */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-start">
         {/* Left 2 Columns: Specialist Agents Table with Per-Agent Session Task Usage Counter */}
-        <div className="lg:col-span-2 bg-white border border-slate-200 rounded-lg p-4">
+        <div className="lg:col-span-2 surface p-4">
           <div className="overflow-x-auto max-h-[720px] overflow-y-auto">
             <table className="w-full text-left border-collapse">
-              <thead className="sticky top-0 bg-white z-10">
-                <tr className="border-b border-slate-200 text-xs font-medium text-slate-500">
+              <thead className="sticky top-0 bg-surface z-10">
+                <tr className="border-b border-line text-xs font-medium text-muted">
                   <th className="py-2 pr-2">#</th>
                   <th className="py-2 px-2">Specialized Agent & Role</th>
                   <th className="py-2 px-2">Session Usage Counter</th>
@@ -455,18 +455,18 @@ export function AgentControlCenterView({
                       className={`cursor-pointer transition-colors ${
                         isSelected
                           ? 'bg-blue-50/60'
-                          : 'hover:bg-slate-50'
+                          : 'hover:bg-surface-2'
                       }`}
                     >
-                      <td className="py-2.5 pr-2 font-mono text-slate-500 tabular-nums">
+                      <td className="py-2.5 pr-2 font-mono text-muted tabular-nums">
                         {String(agent.index).padStart(2, '0')}
                       </td>
                       <td className="py-2.5 px-2 max-w-[225px]">
                         <div className="flex items-center gap-1.5 flex-wrap">
-                          <span className="font-semibold text-slate-900 truncate">
+                          <span className="font-semibold text-text truncate">
                             {agent.name}
                           </span>
-                          <span className="font-mono text-slate-400">
+                          <span className="font-mono text-subtle">
                             ({agent.id})
                           </span>
                           {agent.isNewlyAddedSpecialist && (
@@ -480,7 +480,7 @@ export function AgentControlCenterView({
                             </span>
                           )}
                         </div>
-                        <div className="text-slate-500 truncate mt-0.5">
+                        <div className="text-muted truncate mt-0.5">
                           {agent.rosterCategory || agent.category} —{' '}
                           {agent.roleSummary}
                         </div>
@@ -491,14 +491,14 @@ export function AgentControlCenterView({
                           className={`font-semibold whitespace-nowrap ${
                             stat.tasksProcessed > 0
                               ? 'text-blue-700'
-                              : 'text-slate-400'
+                              : 'text-subtle'
                           }`}
                         >
                           {stat.tasksProcessed}{' '}
                           {stat.tasksProcessed === 1 ? 'task' : 'tasks'} ·{' '}
                           {(stat.totalDurationMs / 1000).toFixed(1)}s
                         </div>
-                        <div className="text-slate-500 whitespace-nowrap mt-0.5">
+                        <div className="text-muted whitespace-nowrap mt-0.5">
                           {stat.dagTasksCount} DAG · {stat.patchCount} patch ·{' '}
                           {stat.checkCount} check
                         </div>
@@ -513,7 +513,7 @@ export function AgentControlCenterView({
                           onChange={(e) =>
                             onUpdateAgentModel(agent.id, e.target.value)
                           }
-                          className="rounded border border-slate-300 bg-white px-1.5 py-1 font-mono text-xs text-slate-800 max-w-[148px]"
+                          className="rounded border border-line-strong bg-surface px-1.5 py-1 font-mono text-xs text-text max-w-[148px]"
                         >
                           {availableModels.map((m) => (
                             <option key={m} value={m}>
@@ -530,7 +530,7 @@ export function AgentControlCenterView({
                           type="button"
                           aria-label={`Run session task for ${agent.name}`}
                           onClick={() => onRunTargetedAgentTask(agent)}
-                          className="px-2 py-1 rounded border border-slate-300 bg-white hover:bg-slate-100 text-slate-800 font-medium whitespace-nowrap shrink-0 transition-colors"
+                          className="px-2 py-1 rounded border border-line-strong bg-surface hover:bg-surface-2 text-text font-medium whitespace-nowrap shrink-0 transition-colors"
                         >
                           +1 Task
                         </button>
@@ -544,10 +544,10 @@ export function AgentControlCenterView({
         </div>
 
         {/* Right Column: Selected Agent Schema, Responsibilities, Standards, Handoffs & On-Demand Task Runner */}
-        <div className="bg-white border border-slate-200 rounded-lg p-5 flex flex-col space-y-5">
+        <div className="surface p-5 flex flex-col space-y-5">
           <form onSubmit={handleSaveSpec} className="space-y-4">
-            <div className="border-b border-slate-200 pb-3">
-              <div className="flex items-center justify-between text-xs font-mono text-slate-500 tabular-nums">
+            <div className="border-b border-line pb-3">
+              <div className="flex items-center justify-between text-xs font-mono text-muted tabular-nums">
                 <span>
                   Agent #{String(selectedAgent.index).padStart(2, '0')} ·{' '}
                   {selectedAgent.rosterCategory || selectedAgent.category}
@@ -557,10 +557,10 @@ export function AgentControlCenterView({
                 </span>
               </div>
               <div className="flex items-center gap-2 mt-0.5">
-                <h2 className="text-base font-bold text-slate-900">
+                <h2 className="text-base font-bold text-text">
                   {selectedAgent.name}
                 </h2>
-                <span className="font-mono text-xs text-slate-500">
+                <span className="font-mono text-xs text-muted">
                   ({selectedAgent.id})
                 </span>
                 {selectedAgent.isNewlyAddedSpecialist && (
@@ -569,7 +569,7 @@ export function AgentControlCenterView({
                   </span>
                 )}
               </div>
-              <p className="text-xs text-slate-600 mt-1">
+              <p className="text-xs text-muted mt-1">
                 {selectedAgent.roleSummary}
               </p>
             </div>
@@ -577,10 +577,10 @@ export function AgentControlCenterView({
             {selectedAgent.responsibilities &&
               selectedAgent.responsibilities.length > 0 && (
                 <div className="space-y-1 text-xs">
-                  <div className="font-semibold text-slate-800">
+                  <div className="font-semibold text-text">
                     Responsibilities:
                   </div>
-                  <ul className="space-y-1 text-slate-600 pl-3 list-disc">
+                  <ul className="space-y-1 text-muted pl-3 list-disc">
                     {selectedAgent.responsibilities.map((item, idx) => (
                       <li key={idx}>{item}</li>
                     ))}
@@ -590,10 +590,10 @@ export function AgentControlCenterView({
 
             {selectedAgent.standards && selectedAgent.standards.length > 0 && (
               <div className="space-y-1 text-xs">
-                <div className="font-semibold text-slate-800">
+                <div className="font-semibold text-text">
                   Engineering Standards:
                 </div>
-                <ul className="space-y-1 text-slate-600 pl-3 list-disc">
+                <ul className="space-y-1 text-muted pl-3 list-disc">
                   {selectedAgent.standards.map((std, idx) => (
                     <li key={idx}>{std}</li>
                   ))}
@@ -603,7 +603,7 @@ export function AgentControlCenterView({
 
             {selectedAgent.handoffs && selectedAgent.handoffs.length > 0 && (
               <div className="space-y-1.5 text-xs">
-                <div className="font-semibold text-slate-800">
+                <div className="font-semibold text-text">
                   Specialist Handoffs (Click to inspect):
                 </div>
                 <div className="flex flex-wrap gap-1.5">
@@ -612,7 +612,7 @@ export function AgentControlCenterView({
                       key={h}
                       type="button"
                       onClick={() => handleJumpToHandoff(h)}
-                      className="px-2 py-1 rounded border border-slate-200 bg-slate-50 hover:bg-blue-50 hover:border-blue-300 font-mono text-xs text-blue-700 transition-colors"
+                      className="px-2 py-1 rounded border border-line bg-surface-2 hover:bg-blue-50 hover:border-blue-300 font-mono text-xs text-blue-700 transition-colors"
                     >
                       → {h}
                     </button>
@@ -624,7 +624,7 @@ export function AgentControlCenterView({
             <div>
               <label
                 htmlFor="agent-system-prompt"
-                className="block text-xs font-semibold text-slate-800 mb-1"
+                className="block text-xs font-semibold text-text mb-1"
               >
                 System Prompt Directive
               </label>
@@ -633,7 +633,7 @@ export function AgentControlCenterView({
                 rows={5}
                 value={promptDraft}
                 onChange={(e) => setPromptDraft(e.target.value)}
-                className="w-full rounded-lg border border-slate-300 p-2.5 text-xs font-mono text-slate-900"
+                className="w-full rounded-lg border border-line-strong p-2.5 text-xs font-mono text-text"
               />
             </div>
 
@@ -641,7 +641,7 @@ export function AgentControlCenterView({
               <div>
                 <label
                   htmlFor="agent-timeout-input"
-                  className="block font-semibold text-slate-700 mb-1"
+                  className="block font-semibold text-text mb-1"
                 >
                   Task Timeout (ms)
                 </label>
@@ -650,14 +650,14 @@ export function AgentControlCenterView({
                   type="number"
                   value={timeoutDraft}
                   onChange={(e) => setTimeoutDraft(Number(e.target.value))}
-                  className="w-full rounded border border-slate-300 px-2.5 py-1.5 font-mono tabular-nums"
+                  className="w-full rounded border border-line-strong px-2.5 py-1.5 font-mono tabular-nums"
                 />
               </div>
               <div>
-                <span className="block font-semibold text-slate-700 mb-1">
+                <span className="block font-semibold text-text mb-1">
                   Session Breakdown
                 </span>
-                <div className="py-1.5 font-mono text-slate-700 tabular-nums">
+                <div className="py-1.5 font-mono text-text tabular-nums">
                   {selectedStat?.dagTasksCount ?? 0} DAG ·{' '}
                   {selectedStat?.patchCount ?? 0} patch ·{' '}
                   {selectedStat?.checkCount ?? 0} check
@@ -665,9 +665,9 @@ export function AgentControlCenterView({
               </div>
             </div>
 
-            <div className="space-y-1.5 text-xs border-t border-slate-200 pt-3">
+            <div className="space-y-1.5 text-xs border-t border-line pt-3">
               <div>
-                <span className="font-semibold text-slate-800">
+                <span className="font-semibold text-text">
                   Owned Paths Lock:
                 </span>{' '}
                 <span className="font-mono text-blue-700">
@@ -684,7 +684,7 @@ export function AgentControlCenterView({
 
             <button
               type="submit"
-              className="w-full py-2 px-4 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 transition-colors"
+              className="w-full py-2 px-4 rounded-lg bg-ink text-white text-xs font-semibold hover:bg-ink-2 transition-colors"
             >
               Save Agent Configuration
             </button>
@@ -693,13 +693,13 @@ export function AgentControlCenterView({
           {/* Interactive Targeted Session Task Dispatcher */}
           <form
             onSubmit={handleDispatchSessionTask}
-            className="pt-4 border-t border-slate-200 space-y-2.5"
+            className="pt-4 border-t border-line space-y-2.5"
           >
             <div className="flex items-center justify-between text-xs">
-              <span className="font-semibold text-slate-900">
+              <span className="font-semibold text-text">
                 Dispatch On-Demand Session Task
               </span>
-              <span className="font-mono text-slate-500">
+              <span className="font-mono text-muted">
                 {selectedAgent.assignedModel}
               </span>
             </div>
@@ -709,7 +709,7 @@ export function AgentControlCenterView({
               value={taskDirectiveDraft}
               onChange={(e) => setTaskDirectiveDraft(e.target.value)}
               placeholder="Enter custom task instruction for this agent..."
-              className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-xs text-slate-900"
+              className="w-full rounded-lg border border-line-strong px-3 py-1.5 text-xs text-text"
             />
             <button
               type="submit"
@@ -870,28 +870,28 @@ export function ModelSettingsView({
 
   return (
     <div className="space-y-8">
-      <div className="border-b border-slate-200 pb-5">
-        <p className="text-xs font-medium text-slate-500">
+      <div className="border-b border-line pb-5">
+        <p className="text-xs font-medium text-muted">
           Phase 2 · Official Ollama Cloud SDK Endpoint (https://ollama.com · default model: glm-5.3-flash)
         </p>
-        <h1 className="text-2xl font-bold tracking-tight text-slate-900 mt-1">
+        <h1 className="text-2xl font-bold tracking-tight text-text mt-1">
           Ollama Cloud Provider Adapter & Per-Agent Model Routing
         </h1>
       </div>
 
       {/* Server-Side Connection Verification Panel */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-stretch">
-        <div className="bg-white border border-slate-200 rounded-lg p-6 space-y-4">
-          <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+        <div className="surface p-6 space-y-4">
+          <div className="flex items-center justify-between border-b border-line pb-3">
             <div>
-              <h2 className="text-base font-semibold text-slate-900">
+              <h2 className="text-base font-semibold text-text">
                 Server-Side Ollama Cloud Connection Test
               </h2>
-              <p className="text-xs text-slate-500 mt-0.5">
+              <p className="text-xs text-muted mt-0.5">
                 Dispatches real server-side requests via new Ollama(&#123; host: &quot;https://ollama.com&quot;, headers: &#123; Authorization: &quot;Bearer &quot; + key &#125; &#125;) using process.env.OLLAMA_API_KEY
               </p>
             </div>
-            <span className="font-mono text-xs text-slate-600">
+            <span className="font-mono text-xs text-muted">
               Bearer Auth · Server-Only
             </span>
           </div>
@@ -901,7 +901,7 @@ export function ModelSettingsView({
               <div>
                 <label
                   htmlFor="ollama-test-model"
-                  className="block font-semibold text-slate-700 mb-1"
+                  className="block font-semibold text-text mb-1"
                 >
                   Model Identifier to Test
                 </label>
@@ -909,7 +909,7 @@ export function ModelSettingsView({
                   id="ollama-test-model"
                   value={testModel}
                   onChange={(e) => setTestModel(e.target.value)}
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-xs text-slate-900 bg-white"
+                  className="w-full rounded-lg border border-line-strong px-3 py-2 font-mono text-xs text-text bg-surface"
                 >
                   {availableModels.map((m) => (
                     <option key={m} value={m}>
@@ -919,10 +919,10 @@ export function ModelSettingsView({
                 </select>
               </div>
               <div>
-                <span className="block font-semibold text-slate-700 mb-1">
+                <span className="block font-semibold text-text mb-1">
                   Endpoint & Secret Boundary
                 </span>
-                <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 font-mono text-slate-700 truncate">
+                <div className="rounded-lg border border-line bg-surface-2 px-3 py-2 font-mono truncate" style={{ color: '#1f2937', backgroundColor: '#f8fafc' }}>
                   https://ollama.com · OLLAMA_API_KEY
                 </div>
               </div>
@@ -931,7 +931,7 @@ export function ModelSettingsView({
             <div>
               <label
                 htmlFor="ollama-test-prompt"
-                className="block font-semibold text-slate-700 mb-1"
+                className="block font-semibold text-text mb-1"
               >
                 Verification Prompt Payload
               </label>
@@ -940,16 +940,16 @@ export function ModelSettingsView({
                 type="text"
                 value={testPrompt}
                 onChange={(e) => setTestPrompt(e.target.value)}
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs text-slate-900"
+                className="w-full rounded-lg border border-line-strong px-3 py-2 text-xs text-text"
               />
             </div>
 
-            <div className="flex flex-wrap items-center gap-2.5">
+            <div className="flex flex-wrap items-start gap-2.5">
               <button
                 type="button"
                 disabled={isTestingConnection || isTestingMultiModels}
                 onClick={handleRunLiveConnectionTest}
-                className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold text-white bg-blue-600 rounded-lg hover:bg-blue-700 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
+                className="inline-flex min-w-0 items-center justify-center gap-2 px-4 py-2.5 text-xs font-semibold text-center text-white bg-blue-600 rounded-lg hover:bg-blue-700 disabled:opacity-50 transition-colors"
               >
                 <Play className="w-3.5 h-3.5" />
                 {isTestingConnection
@@ -961,7 +961,7 @@ export function ModelSettingsView({
                 type="button"
                 disabled={isTestingConnection || isTestingMultiModels}
                 onClick={handleRunMultiModelSweep}
-                className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
+                className="inline-flex min-w-0 items-center justify-center gap-2 px-4 py-2.5 text-xs font-semibold text-center text-white bg-ink rounded-lg hover:bg-ink-2 disabled:opacity-50 transition-colors"
               >
                 <Play className="w-3.5 h-3.5" />
                 {isTestingMultiModels
@@ -973,23 +973,23 @@ export function ModelSettingsView({
         </div>
 
         {/* Live Telemetry & Honest Credential Status Result */}
-        <div className="bg-white border border-slate-200 rounded-lg p-6 flex flex-col justify-between">
+        <div className="surface p-6 flex flex-col justify-between">
           <div>
-            <div className="flex items-center justify-between border-b border-slate-200 pb-3">
-              <h2 className="text-base font-semibold text-slate-900">
+            <div className="flex items-center justify-between border-b border-line pb-3">
+              <h2 className="text-base font-semibold text-text">
                 Provider Response & Telemetry Output
               </h2>
               {connectionResult && (
-                <span className="font-mono text-xs text-slate-500 tabular-nums">
+                <span className="font-mono text-xs text-muted tabular-nums">
                   HTTP {connectionResult.statusCode} · {connectionResult.latencyMs}ms
                 </span>
               )}
             </div>
 
             {!connectionResult ? (
-              <div className="py-8 text-xs text-slate-500 space-y-2">
+              <div className="py-8 text-xs text-muted space-y-2">
                 <p>
-                  Click <strong>Send Real Verification Request to Ollama Cloud</strong> or <strong>Call 6 Open Models on Ollama Cloud</strong> to verify live connectivity via the server-side provider adapter.
+                  Run either verification request to check live connectivity through the server-side provider adapter.
                 </p>
                 <p>
                   Security policy: <code className="font-mono">OLLAMA_API_KEY</code> is read exclusively on the server and is never exposed in client bundles or fabricated.
@@ -998,39 +998,40 @@ export function ModelSettingsView({
             ) : (
               <div className="mt-4 space-y-3 text-xs">
                 <div
-                  className={`p-3.5 rounded-lg border ${
+                  className="p-3.5 rounded-lg border"
+                  style={
                     connectionResult.connected
-                      ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
-                      : 'bg-amber-50 border-amber-200 text-amber-900'
-                  }`}
+                      ? { backgroundColor: '#ecfdf5', borderColor: '#a7f3d0', color: '#064e3b' }
+                      : { backgroundColor: '#fffbeb', borderColor: '#fde68a', color: '#451a03' }
+                  }
                 >
-                  <div className="font-semibold">
+                  <div className="font-semibold" style={{ color: 'inherit' }}>
                     {connectionResult.connected
                       ? 'Connected to Ollama Cloud API — Live Response Received'
                       : !connectionResult.configured
                         ? 'Live Verification Blocked by Missing Server Secret (OLLAMA_API_KEY)'
                         : 'Ollama Cloud Provider Request Error'}
                   </div>
-                  <div className="mt-1 font-mono text-xs">
+                  <div className="mt-1 font-mono text-xs" style={{ color: 'inherit' }}>
                     Endpoint: {connectionResult.endpoint} · Model:{' '}
                     {connectionResult.modelTested}
                   </div>
                 </div>
 
                 {connectionResult.responsePreview && (
-                  <div className="p-3 rounded-lg bg-slate-900 text-slate-100 font-mono text-xs">
+                  <div className="p-3 rounded-lg bg-ink text-white font-mono text-xs">
                     {connectionResult.responsePreview}
                   </div>
                 )}
 
                 {connectionResult.errorReason && (
-                  <div className="p-3 rounded-lg bg-slate-100 border border-slate-200 text-slate-800 font-mono text-xs">
+                  <div className="p-3 rounded-lg border border-line font-mono text-xs" style={{ color: '#111827', backgroundColor: '#f1f5f9' }}>
                     {connectionResult.errorReason}
                   </div>
                 )}
 
                 {connectionResult.usage && (
-                  <div className="flex items-center gap-4 font-mono text-slate-600 tabular-nums">
+                  <div className="flex items-center gap-4 font-mono text-muted tabular-nums">
                     <span>Prompt Tokens: {connectionResult.usage.promptTokens}</span>
                     <span>Completion: {connectionResult.usage.completionTokens}</span>
                     <span>Total: {connectionResult.usage.totalTokens}</span>
@@ -1040,7 +1041,7 @@ export function ModelSettingsView({
             )}
           </div>
 
-          <div className="mt-4 pt-3 border-t border-slate-200 text-xs text-slate-500 font-mono">
+          <div className="mt-4 pt-3 border-t border-line text-xs text-muted font-mono">
             Adapter Docs: docs.ollama.com/api/introduction.md · authentication.md
           </div>
         </div>
@@ -1050,14 +1051,14 @@ export function ModelSettingsView({
       {multiModelResults.length > 0 && (
         <div
           data-testid="multi-model-results-table"
-          className="bg-white border border-slate-200 rounded-lg p-6 space-y-4"
+          className="surface p-6 space-y-4"
         >
-          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 border-b border-slate-200 pb-3">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 border-b border-line pb-3">
             <div>
-              <h2 className="text-base font-bold text-slate-900">
+              <h2 className="text-base font-bold text-text">
                 Multi-Model Live Responses from Ollama Cloud (https://ollama.com/api/chat)
               </h2>
-              <p className="text-xs text-slate-500">
+              <p className="text-xs text-muted">
                 Concurrent responses across {multiModelResults.length} open models via official Ollama JS SDK
               </p>
             </div>
@@ -1070,7 +1071,7 @@ export function ModelSettingsView({
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse text-xs">
               <thead>
-                <tr className="border-b border-slate-200 text-slate-500 font-medium">
+                <tr className="border-b border-line text-muted font-medium">
                   <th className="py-2 pr-3">Open Model (ollama.com/api/tags)</th>
                   <th className="py-2 px-3">Status</th>
                   <th className="py-2 px-3 text-right">Latency</th>
@@ -1080,8 +1081,8 @@ export function ModelSettingsView({
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {multiModelResults.map((res) => (
-                  <tr key={res.modelTested} className="hover:bg-slate-50">
-                    <td className="py-2.5 pr-3 font-mono font-semibold text-slate-900 whitespace-nowrap">
+                  <tr key={res.modelTested} className="hover:bg-surface-2">
+                    <td className="py-2.5 pr-3 font-mono font-semibold text-text whitespace-nowrap">
                       {res.modelTested}
                     </td>
                     <td className="py-2.5 px-3 font-mono tabular-nums whitespace-nowrap">
@@ -1095,13 +1096,13 @@ export function ModelSettingsView({
                         HTTP {res.statusCode}
                       </span>
                     </td>
-                    <td className="py-2.5 px-3 font-mono text-right text-slate-700 tabular-nums whitespace-nowrap">
+                    <td className="py-2.5 px-3 font-mono text-right text-text tabular-nums whitespace-nowrap">
                       {res.latencyMs}ms
                     </td>
-                    <td className="py-2.5 px-3 font-mono text-right text-slate-600 tabular-nums whitespace-nowrap">
+                    <td className="py-2.5 px-3 font-mono text-right text-muted tabular-nums whitespace-nowrap">
                       {res.usage?.totalTokens ?? 0}
                     </td>
-                    <td className="py-2.5 pl-3 font-mono text-slate-800">
+                    <td className="py-2.5 pl-3 font-mono text-text">
                       {res.responsePreview || res.errorReason}
                     </td>
                   </tr>
@@ -1113,12 +1114,12 @@ export function ModelSettingsView({
       )}
 
       {/* Add Configurable Model Identifier & Bulk Routing */}
-      <div className="bg-white border border-slate-200 rounded-lg p-6 space-y-6">
+      <div className="surface p-6 space-y-6">
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
           <form onSubmit={handleAddModel} className="space-y-2">
             <label
               htmlFor="add-custom-model-input"
-              className="block text-xs font-semibold text-slate-800"
+              className="block text-xs font-semibold text-text"
             >
               Register Configurable Ollama Model Identifier
             </label>
@@ -1129,11 +1130,11 @@ export function ModelSettingsView({
                 value={customModelInput}
                 onChange={(e) => setCustomModelInput(e.target.value)}
                 placeholder="e.g., qwen2.5-coder:7b or deepseek-coder-v2:16b"
-                className="flex-1 rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono text-slate-900"
+                className="flex-1 rounded-lg border border-line-strong px-3 py-2 text-xs font-mono text-text"
               />
               <button
                 type="submit"
-                className="px-4 py-2 rounded-lg bg-slate-900 text-white text-xs font-medium hover:bg-slate-800 whitespace-nowrap shrink-0"
+                className="px-4 py-2 rounded-lg bg-ink text-white text-xs font-medium hover:bg-ink-2 whitespace-nowrap shrink-0"
               >
                 Add Model ID
               </button>
@@ -1144,7 +1145,7 @@ export function ModelSettingsView({
           </form>
 
           <div className="space-y-2">
-            <span className="block text-xs font-semibold text-slate-800">
+            <span className="block text-xs font-semibold text-text">
               Bulk Assign Model by Agent Category
             </span>
             <div className="flex flex-wrap gap-2">
@@ -1156,7 +1157,7 @@ export function ModelSettingsView({
                     e.target.value as AgentDefinition['category'] | 'all'
                   )
                 }
-                className="rounded-lg border border-slate-300 px-3 py-2 text-xs bg-white"
+                className="rounded-lg border border-line-strong px-3 py-2 text-xs bg-surface"
               >
                 <option value="all">All 16 Agents</option>
                 <option value="Planning">Planning Agents</option>
@@ -1168,7 +1169,7 @@ export function ModelSettingsView({
                 aria-label="Select model for bulk assignment"
                 value={bulkModel}
                 onChange={(e) => setBulkModel(e.target.value)}
-                className="flex-1 rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono bg-white"
+                className="flex-1 rounded-lg border border-line-strong px-3 py-2 text-xs font-mono bg-surface"
               >
                 {availableModels.map((m) => (
                   <option key={m} value={m}>
@@ -1188,21 +1189,21 @@ export function ModelSettingsView({
         </div>
 
         {/* Per-Agent Routing Matrix */}
-        <div className="pt-4 border-t border-slate-200">
-          <h3 className="text-sm font-semibold text-slate-900 mb-3">
+        <div className="pt-4 border-t border-line">
+          <h3 className="text-sm font-semibold text-text mb-3">
             Per-Agent Model Routing Matrix (Editable Without Source Code Changes)
           </h3>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             {agents.map((agent) => (
               <div
                 key={agent.id}
-                className="p-3 rounded-lg border border-slate-200 bg-slate-50/40 space-y-2"
+                className="p-3 rounded-lg border border-line bg-surface-2/40 space-y-2"
               >
                 <div className="flex items-center justify-between text-xs">
-                  <span className="font-semibold text-slate-900">
+                  <span className="font-semibold text-text">
                     {agent.index}. {agent.name}
                   </span>
-                  <span className="text-slate-500">{agent.category}</span>
+                  <span className="text-muted">{agent.category}</span>
                 </div>
                 <select
                   aria-label={`Model routing for ${agent.name}`}
@@ -1210,7 +1211,7 @@ export function ModelSettingsView({
                   onChange={(e) =>
                     onUpdateAgentModel(agent.id, e.target.value)
                   }
-                  className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900"
+                  className="w-full rounded border border-line-strong bg-surface px-2.5 py-1.5 font-mono text-xs text-text"
                 >
                   {availableModels.map((m) => (
                     <option key={m} value={m}>

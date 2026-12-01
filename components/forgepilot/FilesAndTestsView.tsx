@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState } from 'react';
+import { InlineEmptyState } from './StateViews';
 import {
   computeFileDiffSummary,
   generateProjectFileTree,
@@ -140,33 +141,41 @@ export function ProjectFilesView({
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 border-b border-slate-200 pb-5">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 border-b border-line pb-5">
         <div>
-          <p className="text-xs font-medium text-slate-500">
+          <p className="text-xs font-medium text-muted">
             Phase 4 Coding Engine · Structured File Assembly, Line Diff & Conflict Merge
           </p>
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900 mt-1">
+          <h1 className="text-2xl font-bold tracking-tight text-text mt-1">
             Generated Project File Tree & Ownership Ledger
           </h1>
         </div>
-        <div className="text-xs font-mono text-slate-600 tabular-nums">
-          Project: <strong className="text-slate-900">{project.name}</strong> ·{' '}
+        <div className="text-xs font-mono text-muted tabular-nums">
+          Project: <strong className="text-text">{project.name}</strong> ·{' '}
           {project.files.length} files
         </div>
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-stretch">
         {/* Left Column: File Tree & Ownership Lock List */}
-        <div className="bg-white border border-slate-200 rounded-lg p-4 flex flex-col justify-between">
+        <div className="surface p-4 flex flex-col justify-between">
           <div>
-            <div className="flex items-center justify-between pb-3 border-b border-slate-200">
-              <h2 className="text-sm font-semibold text-slate-900">
+            <div className="flex items-center justify-between pb-3 border-b border-line">
+              <h2 className="text-sm font-semibold text-text">
                 Workspace Files ({project.files.length})
               </h2>
-              <span className="text-xs text-slate-500">Single-Owner Locks</span>
+              <span className="text-xs text-muted">Single-Owner Locks</span>
             </div>
 
             <ul className="mt-3 space-y-1.5">
+              {project.files.length === 0 && (
+                <li>
+                  <InlineEmptyState
+                    title="No files in this build yet"
+                    hint="Generate a build from the Build studio and its files will appear here with owners and secret-scan results."
+                  />
+                </li>
+              )}
               {project.files.map((file) => {
                 const isSelected = file.path === currentFile?.path;
                 const owner = agentMap.get(file.ownerAgentId);
@@ -178,18 +187,18 @@ export function ProjectFilesView({
                       className={`w-full text-left p-2.5 rounded-lg border transition-colors ${
                         isSelected
                           ? 'border-blue-600 bg-blue-50/50'
-                          : 'border-transparent hover:bg-slate-50'
+                          : 'border-transparent hover:bg-surface-2'
                       }`}
                     >
                       <div className="flex items-center justify-between text-xs">
-                        <span className="font-mono font-semibold text-slate-900 truncate">
+                        <span className="font-mono font-semibold text-text truncate">
                           {file.path}
                         </span>
-                        <span className="font-mono text-slate-500 tabular-nums shrink-0 ml-2">
+                        <span className="font-mono text-muted tabular-nums shrink-0 ml-2">
                           v{file.version} · {file.sizeBytes}B
                         </span>
                       </div>
-                      <div className="flex items-center justify-between text-xs text-slate-500 mt-1">
+                      <div className="flex items-center justify-between text-xs text-muted mt-1">
                         <span>Owner: {owner?.name || file.ownerAgentId}</span>
                         <span
                           className={
@@ -208,22 +217,22 @@ export function ProjectFilesView({
             </ul>
           </div>
 
-          <div className="mt-4 pt-3 border-t border-slate-200 text-xs text-slate-500">
+          <div className="mt-4 pt-3 border-t border-line text-xs text-muted">
             Non-owner edits automatically trigger conflict detection and controlled merge resolution.
           </div>
         </div>
 
         {/* Right 2 Columns: Source Editor, Line Diff Inspector & Patch History */}
         {currentFile && (
-          <div className="lg:col-span-2 bg-white border border-slate-200 rounded-lg p-6 space-y-5">
-            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pb-3 border-b border-slate-200">
+          <div className="lg:col-span-2 surface p-6 space-y-5">
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pb-3 border-b border-line">
               <div>
-                <div className="font-mono text-sm font-bold text-slate-900">
+                <div className="font-mono text-sm font-bold text-text">
                   {currentFile.path}
                 </div>
-                <div className="text-xs text-slate-500 mt-0.5">
+                <div className="text-xs text-muted mt-0.5">
                   Primary Lock Owner:{' '}
-                  <strong className="text-slate-800">
+                  <strong className="text-text">
                     {agentMap.get(currentFile.ownerAgentId)?.name ||
                       currentFile.ownerAgentId}
                   </strong>{' '}
@@ -233,14 +242,14 @@ export function ProjectFilesView({
               </div>
 
               <div className="flex flex-wrap items-center gap-2 shrink-0">
-                <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
+                <div className="flex items-center gap-1 p-1 bg-surface-2 rounded-lg">
                   <button
                     type="button"
                     onClick={() => setViewMode('editor')}
                     className={`px-3 py-1 text-xs font-medium rounded transition-colors ${
                       viewMode === 'editor'
-                        ? 'bg-white text-slate-900 shadow-xs'
-                        : 'text-slate-600'
+                        ? 'bg-surface text-text shadow-xs'
+                        : 'text-muted'
                     }`}
                   >
                     Code Editor
@@ -250,8 +259,8 @@ export function ProjectFilesView({
                     onClick={() => setViewMode('diff')}
                     className={`px-3 py-1 text-xs font-medium rounded transition-colors ${
                       viewMode === 'diff'
-                        ? 'bg-white text-slate-900 shadow-xs'
-                        : 'text-slate-600'
+                        ? 'bg-surface text-text shadow-xs'
+                        : 'text-muted'
                     }`}
                   >
                     Line Diff (+{diffSummary.addedLines} / -{diffSummary.removedLines})
@@ -262,8 +271,8 @@ export function ProjectFilesView({
                     onClick={() => setViewMode('preview')}
                     className={`px-3 py-1 text-xs font-medium rounded transition-colors ${
                       viewMode === 'preview'
-                        ? 'bg-white text-slate-900 shadow-xs'
-                        : 'text-slate-600'
+                        ? 'bg-surface text-text shadow-xs'
+                        : 'text-muted'
                     }`}
                   >
                     Live App Preview
@@ -273,7 +282,7 @@ export function ProjectFilesView({
                 <button
                   type="button"
                   onClick={handleRevertToBaseline}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-line-strong text-xs font-medium text-text hover:bg-surface-2 whitespace-nowrap shrink-0"
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
                   Revert Baseline
@@ -281,7 +290,7 @@ export function ProjectFilesView({
                 <button
                   type="button"
                   onClick={handleDownloadSingleFile}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-line-strong text-xs font-medium text-text hover:bg-surface-2 whitespace-nowrap shrink-0"
                 >
                   <Download className="w-3.5 h-3.5" />
                   Export File
@@ -294,7 +303,7 @@ export function ProjectFilesView({
                 <div>
                   <label
                     htmlFor="file-code-editor"
-                    className="block text-xs font-semibold text-slate-700 mb-1"
+                    className="block text-xs font-semibold text-text mb-1"
                   >
                     Structured File Content (Editable for Targeted Patch / Conflict Merge Testing)
                   </label>
@@ -303,7 +312,7 @@ export function ProjectFilesView({
                     rows={13}
                     value={editorContent}
                     onChange={(e) => setEditorContent(e.target.value)}
-                    className="w-full rounded-lg border border-slate-300 bg-slate-950 text-slate-100 p-4 font-mono text-xs leading-relaxed focus:border-blue-600 focus:outline-none"
+                    className="w-full rounded-lg border border-line-strong bg-ink text-white p-4 font-mono text-xs leading-relaxed focus:border-blue-600 focus:outline-none"
                   />
                 </div>
 
@@ -311,7 +320,7 @@ export function ProjectFilesView({
                   <div>
                     <label
                       htmlFor="patch-author-select"
-                      className="block text-xs font-semibold text-slate-700 mb-1"
+                      className="block text-xs font-semibold text-text mb-1"
                     >
                       Authoring Agent
                     </label>
@@ -321,7 +330,7 @@ export function ProjectFilesView({
                       onChange={(e) =>
                         setPatchAgentId(e.target.value as AgentId)
                       }
-                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs bg-white"
+                      className="w-full rounded-lg border border-line-strong px-3 py-2 text-xs bg-surface"
                     >
                       {agents.map((a) => (
                         <option key={a.id} value={a.id}>
@@ -335,7 +344,7 @@ export function ProjectFilesView({
                   <div className="sm:col-span-2">
                     <label
                       htmlFor="patch-summary-input"
-                      className="block text-xs font-semibold text-slate-700 mb-1"
+                      className="block text-xs font-semibold text-text mb-1"
                     >
                       Patch Commit Summary
                     </label>
@@ -345,7 +354,7 @@ export function ProjectFilesView({
                         type="text"
                         value={patchSummary}
                         onChange={(e) => setPatchSummary(e.target.value)}
-                        className="flex-1 rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                        className="flex-1 rounded-lg border border-line-strong px-3 py-2 text-xs"
                       />
                       <button
                         type="submit"
@@ -365,7 +374,7 @@ export function ProjectFilesView({
               </form>
             ) : viewMode === 'diff' ? (
               <div className="space-y-3">
-                <div className="flex items-center justify-between text-xs font-mono text-slate-600 tabular-nums">
+                <div className="flex items-center justify-between text-xs font-mono text-muted tabular-nums">
                   <span>
                     Baseline Comparison vs v1 Template:{' '}
                     {diffSummary.hasChangesFromBaseline
@@ -377,7 +386,7 @@ export function ProjectFilesView({
                     removed · {diffSummary.unchangedLines} unchanged
                   </span>
                 </div>
-                <div className="rounded-lg border border-slate-300 bg-slate-950 p-4 font-mono text-xs max-h-80 overflow-y-auto space-y-0.5">
+                <div className="rounded-lg border border-line-strong bg-ink p-4 font-mono text-xs max-h-80 overflow-y-auto space-y-0.5">
                   {diffSummary.lines.map((line, idx) => (
                     <div
                       key={idx}
@@ -389,7 +398,7 @@ export function ProjectFilesView({
                             : 'text-slate-300'
                       }`}
                     >
-                      <span className="inline-block w-8 text-slate-500 select-none tabular-nums">
+                      <span className="inline-block w-8 text-muted select-none tabular-nums">
                         {line.lineNumber}
                       </span>
                       <span className="inline-block w-4 select-none">
@@ -409,27 +418,27 @@ export function ProjectFilesView({
             )}
 
             {/* File Change & Conflict Merge History */}
-            <div className="pt-4 border-t border-slate-200">
-              <h3 className="text-xs font-semibold text-slate-900 mb-2">
+            <div className="pt-4 border-t border-line">
+              <h3 className="text-xs font-semibold text-text mb-2">
                 File Change & Conflict Resolution History ({currentFile.patches.length})
               </h3>
               <div className="space-y-2">
                 {currentFile.patches.map((patch) => (
                   <div
                     key={patch.id}
-                    className="p-2.5 rounded border border-slate-200 bg-slate-50 text-xs flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2"
+                    className="p-2.5 rounded border border-line bg-surface-2 text-xs flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2"
                   >
                     <div>
-                      <span className="font-semibold text-slate-900">
+                      <span className="font-semibold text-text">
                         [{patch.operation.toUpperCase()}]
                       </span>{' '}
-                      <span className="text-slate-700">{patch.summary}</span>
-                      <span className="text-slate-500">
+                      <span className="text-text">{patch.summary}</span>
+                      <span className="text-muted">
                         {' '}
                         · by {agentMap.get(patch.agentId)?.name || patch.agentId}
                       </span>
                     </div>
-                    <div className="font-mono text-slate-500 shrink-0">
+                    <div className="font-mono text-muted shrink-0">
                       {patch.conflictDetected
                         ? `Conflict Merged (${patch.resolutionStrategy})`
                         : patch.resolutionStrategy || 'Owner Direct Lock'}
@@ -467,12 +476,12 @@ export function TestResultsView({
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 border-b border-slate-200 pb-5">
+      <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 border-b border-line pb-5">
         <div>
-          <p className="text-xs font-medium text-slate-500">
+          <p className="text-xs font-medium text-muted">
             Phase 6 Verification & Auto-Repair · Testing, Security & Review Agents
           </p>
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900 mt-1">
+          <h1 className="text-2xl font-bold tracking-tight text-text mt-1">
             11-Point Verification Pipeline & Traceable Auto-Repair
           </h1>
         </div>
@@ -481,7 +490,7 @@ export function TestResultsView({
           <button
             type="button"
             onClick={onReRunChecks}
-            className="px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
+            className="px-3.5 py-2 text-xs font-medium text-text bg-surface border border-line-strong rounded-lg hover:bg-surface-2 transition-colors whitespace-nowrap shrink-0"
           >
             Re-Run All 11 Checks
           </button>
@@ -529,15 +538,15 @@ export function TestResultsView({
       </div>
 
       {/* 11 Verification Checks Table */}
-      <div className="bg-white border border-slate-200 rounded-lg p-6">
-        <h2 className="text-base font-semibold text-slate-900 pb-3 border-b border-slate-200">
+      <div className="surface p-6">
+        <h2 className="text-base font-semibold text-text pb-3 border-b border-line">
           Structured Verification Checks (11 Pipeline Gates)
         </h2>
 
         <div className="overflow-x-auto mt-3">
           <table className="w-full text-left border-collapse">
             <thead>
-              <tr className="border-b border-slate-200 text-xs font-medium text-slate-500">
+              <tr className="border-b border-line text-xs font-medium text-muted">
                 <th className="py-2.5 pr-4">Verification Gate</th>
                 <th className="py-2.5 px-3">Category</th>
                 <th className="py-2.5 px-3">Inspecting Agent</th>
@@ -548,12 +557,12 @@ export function TestResultsView({
             </thead>
             <tbody className="divide-y divide-slate-100 text-xs">
               {project.checks.map((check) => (
-                <tr key={check.id} className="hover:bg-slate-50">
-                  <td className="py-3 pr-4 font-semibold text-slate-900">
+                <tr key={check.id} className="hover:bg-surface-2">
+                  <td className="py-3 pr-4 font-semibold text-text">
                     {check.name}
                   </td>
-                  <td className="py-3 px-3 text-slate-600">{check.category}</td>
-                  <td className="py-3 px-3 font-mono text-slate-600">
+                  <td className="py-3 px-3 text-muted">{check.category}</td>
+                  <td className="py-3 px-3 font-mono text-muted">
                     {check.agentId}
                   </td>
                   <td className="py-3 px-3 font-mono font-semibold">
@@ -569,11 +578,11 @@ export function TestResultsView({
                       {check.status.toUpperCase()}
                     </span>
                   </td>
-                  <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-600">
+                  <td className="py-3 px-3 text-right font-mono tabular-nums text-muted">
                     {check.durationMs}ms
                   </td>
                   <td className="py-3 pl-3">
-                    <div className="text-slate-800">{check.details}</div>
+                    <div className="text-text">{check.details}</div>
                     {check.diagnostics && (
                       <div className="mt-1 p-2 rounded bg-red-50 border border-red-200 font-mono text-red-800">
                         {check.diagnostics}
@@ -588,23 +597,23 @@ export function TestResultsView({
       </div>
 
       {/* Traceable Automatic Repair Ledger */}
-      <div className="bg-white border border-slate-200 rounded-lg p-6">
-        <div className="flex items-center justify-between pb-3 border-b border-slate-200">
+      <div className="surface p-6">
+        <div className="flex items-center justify-between pb-3 border-b border-line">
           <div>
-            <h2 className="text-base font-semibold text-slate-900">
+            <h2 className="text-base font-semibold text-text">
               Review & Repair Agent · Traceable Patch Ledger
             </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
+            <p className="text-xs text-muted mt-0.5">
               Records every automated diagnostic analysis, root cause, surgical file patch, and re-verification outcome
             </p>
           </div>
-          <span className="font-mono text-xs text-slate-600 tabular-nums">
+          <span className="font-mono text-xs text-muted tabular-nums">
             {project.repairs.length} recorded repair(s)
           </span>
         </div>
 
         {project.repairs.length === 0 ? (
-          <div className="py-6 text-xs text-slate-500">
+          <div className="py-6 text-xs text-muted">
             No repair attempts needed yet for this build. Use{' '}
             <strong>Inject Controlled Build Error</strong> followed by{' '}
             <strong>Run Review & Repair Agent</strong> to test the Phase 6 acceptance gate.
@@ -614,10 +623,10 @@ export function TestResultsView({
             {project.repairs.map((rep) => (
               <div
                 key={rep.id}
-                className="p-4 rounded-lg border border-slate-200 bg-slate-50 text-xs space-y-1.5"
+                className="p-4 rounded-lg border border-line bg-surface-2 text-xs space-y-1.5"
               >
                 <div className="flex items-center justify-between">
-                  <span className="font-bold text-slate-900">
+                  <span className="font-bold text-text">
                     Repair Attempt #{rep.attemptNumber} · Target File:{' '}
                     <code className="font-mono text-blue-700">
                       {rep.targetFile}
@@ -628,13 +637,13 @@ export function TestResultsView({
                     {rep.durationMs}ms)
                   </span>
                 </div>
-                <div className="text-slate-700">
+                <div className="text-text">
                   <strong>Symptom:</strong> {rep.failureSymptom}
                 </div>
-                <div className="text-slate-700">
+                <div className="text-text">
                   <strong>Root Cause:</strong> {rep.rootCause}
                 </div>
-                <div className="text-slate-800 font-mono">
+                <div className="text-text font-mono">
                   <strong>Applied Patch:</strong> {rep.patchSummary}
                 </div>
               </div>

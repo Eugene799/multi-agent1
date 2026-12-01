@@ -461,26 +461,26 @@ export function SoftwareFactoryView({
   return (
     <div className="space-y-8">
       {/* Section Header & Architecture Summary */}
-      <div className="bg-white border border-slate-200 rounded-lg p-6">
+      <div className="surface p-6">
         <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
           <div className="space-y-1.5">
-            <div className="text-xs font-mono text-slate-500">
+            <div className="text-xs font-mono text-muted">
               AI Software Factory · 8 Product Modules · 60 Features + Flagship Self-Directed Builder
             </div>
-            <h1 className="text-2xl font-bold tracking-tight text-slate-900">
+            <h1 className="text-2xl font-bold tracking-tight text-text">
               AI Software Factory & Autonomous Product Studio
             </h1>
-            <p className="text-sm text-slate-600 max-w-3xl">
+            <p className="text-sm text-muted max-w-3xl">
               Plan, build, test, launch, improve, and maintain complete digital products across 8 unified modules and P0–P3 engineering priorities powered by the 40-specialist roster and Ollama Cloud.
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-3 shrink-0">
             <div className="text-right">
-              <div className="text-xs text-slate-500">Active Build Quality Score (#60)</div>
+              <div className="text-xs text-muted">Active Build Quality Score (#60)</div>
               <div
                 data-testid="factory-overall-quality-score"
-                className="text-lg font-bold font-mono text-slate-900 tabular-nums"
+                className="text-lg font-bold font-mono text-text tabular-nums"
               >
                 {activeQualityScore.overallScore}/100 ({activeQualityScore.grade})
               </div>
@@ -488,7 +488,7 @@ export function SoftwareFactoryView({
             <button
               type="button"
               onClick={() => onNavigate('workspace')}
-              className="px-4 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              className="px-4 py-2 text-xs font-semibold text-white bg-ink hover:bg-ink-2 rounded-lg transition-colors whitespace-nowrap shrink-0"
             >
               Inspect Active DAG Workspace
             </button>
@@ -496,9 +496,9 @@ export function SoftwareFactoryView({
         </div>
 
         {/* 8 Major Product Modules Navigation Strip (01 to 08) */}
-        <div className="mt-6 pt-6 border-t border-slate-200">
+        <div className="mt-6 pt-6 border-t border-line">
           <div className="flex items-center justify-between mb-3">
-            <h2 className="text-xs font-semibold text-slate-700">
+            <h2 className="text-xs font-semibold text-text">
               8 Major Product Modules (AI Software Factory Architecture)
             </h2>
             {selectedModuleFilter !== 'all' && (
@@ -526,8 +526,8 @@ export function SoftwareFactoryView({
                   }
                   className={`p-3.5 rounded-lg border text-left transition-colors ${
                     isSelected
-                      ? 'bg-slate-900 text-white border-slate-900'
-                      : 'bg-slate-50/70 hover:bg-slate-100 text-slate-900 border-slate-200'
+                      ? 'bg-ink text-white border-slate-900'
+                      : 'bg-surface-2/70 hover:bg-surface-2 text-text border-line'
                   }`}
                 >
                   <div className="flex items-center justify-between gap-2 text-xs font-mono tabular-nums">
@@ -540,7 +540,7 @@ export function SoftwareFactoryView({
                     </span>
                     <span
                       className={`whitespace-nowrap shrink-0 ${
-                        isSelected ? 'text-slate-300' : 'text-slate-500'
+                        isSelected ? 'text-slate-300' : 'text-muted'
                       }`}
                     >
                       {mod.featureNumbers.length} features
@@ -548,7 +548,7 @@ export function SoftwareFactoryView({
                   </div>
                   <div
                     className={`mt-1 text-xs line-clamp-1 ${
-                      isSelected ? 'text-slate-200' : 'text-slate-600'
+                      isSelected ? 'text-slate-200' : 'text-muted'
                     }`}
                   >
                     {mod.subtitle}
@@ -562,40 +562,40 @@ export function SoftwareFactoryView({
         {/* 01 Command Center Build Performance Summary Strip */}
         <div
           data-testid="factory-command-center-summary"
-          className="mt-6 pt-5 border-t border-slate-200 grid grid-cols-1 md:grid-cols-3 gap-4"
+          className="mt-6 pt-5 border-t border-line grid grid-cols-1 md:grid-cols-3 gap-4"
         >
-          <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50/70">
-            <div className="text-xs text-slate-500">
+          <div className="p-3.5 rounded-lg border border-line bg-surface-2/70">
+            <div className="text-xs text-muted">
               01 Command Center · Total Active Build Time
             </div>
-            <div className="mt-1 text-lg font-bold font-mono text-slate-900 tabular-nums">
+            <div className="mt-1 text-lg font-bold font-mono text-text tabular-nums">
               {commandCenterSummary.totalActiveBuildTimeFormatted}
             </div>
-            <div className="text-[11px] font-mono text-slate-500 tabular-nums">
+            <div className="text-[11px] font-mono text-muted tabular-nums">
               Across {commandCenterSummary.totalProjects} projects
             </div>
           </div>
 
-          <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50/70">
-            <div className="text-xs text-slate-500">
+          <div className="p-3.5 rounded-lg border border-line bg-surface-2/70">
+            <div className="text-xs text-muted">
               01 Command Center · Success Rate Percentage
             </div>
             <div className="mt-1 text-lg font-bold font-mono text-emerald-700 tabular-nums">
               {commandCenterSummary.successRatePercentage}%
             </div>
-            <div className="text-[11px] font-mono text-slate-500 tabular-nums">
+            <div className="text-[11px] font-mono text-muted tabular-nums">
               {commandCenterSummary.successfulProjectsCount} passed · {commandCenterSummary.failedProjectsCount} failed
             </div>
           </div>
 
-          <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50/70">
-            <div className="text-xs text-slate-500">
+          <div className="p-3.5 rounded-lg border border-line bg-surface-2/70">
+            <div className="text-xs text-muted">
               01 Command Center · Average Build Duration
             </div>
-            <div className="mt-1 text-lg font-bold font-mono text-slate-900 tabular-nums">
+            <div className="mt-1 text-lg font-bold font-mono text-text tabular-nums">
               {commandCenterSummary.averageBuildDurationSeconds}s
             </div>
-            <div className="text-[11px] font-mono text-slate-500 tabular-nums">
+            <div className="text-[11px] font-mono text-muted tabular-nums">
               {commandCenterSummary.withinSlaCount}/{commandCenterSummary.totalProjects} within &lt;180s target
             </div>
           </div>
@@ -605,20 +605,20 @@ export function SoftwareFactoryView({
       {/* FLAGSHIP CAPABILITY: 10. Self-Directed Project Builder */}
       <section
         aria-labelledby="self-directed-builder-heading"
-        className="bg-white border border-slate-200 rounded-lg p-6 space-y-6"
+        className="surface p-6 space-y-6"
       >
-        <div className="flex flex-col lg:flex-row lg:items-start lg:justify-between gap-4 border-b border-slate-200 pb-5">
+        <div className="flex flex-col lg:flex-row lg:items-start lg:justify-between gap-4 border-b border-line pb-5">
           <div className="space-y-1">
             <div className="text-xs font-mono text-blue-700">
               Flagship Capability · Section 10 Recommendation · 11-Stage Autonomous Pipeline
             </div>
             <h2
               id="self-directed-builder-heading"
-              className="text-xl font-bold text-slate-900"
+              className="text-xl font-bold text-text"
             >
               Self-Directed Project Builder (Idea to Complete SaaS Business)
             </h2>
-            <p className="text-xs text-slate-600 max-w-3xl">
+            <p className="text-xs text-muted max-w-3xl">
               Describe an entire business or SaaS product in a single sentence. The platform automatically converts the idea into a full specification, identifies missing requirements, designs architecture, assigns specialists in parallel, integrates, tests, repairs issues, generates documentation, presents a working preview, and deploys when authorized.
             </p>
           </div>
@@ -635,7 +635,7 @@ export function SoftwareFactoryView({
             <button
               type="button"
               onClick={() => handleRunSelfDirectedPipeline(true)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-text bg-surface-2 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
             >
               Build & Open in DAG Workspace
             </button>
@@ -647,7 +647,7 @@ export function SoftwareFactoryView({
           <div className="lg:col-span-2 space-y-2">
             <label
               htmlFor="self-directed-prompt-input"
-              className="block text-xs font-semibold text-slate-700"
+              className="block text-xs font-semibold text-text"
             >
               Single Customer Prompt (Full Business Specification Input)
             </label>
@@ -656,7 +656,7 @@ export function SoftwareFactoryView({
               rows={3}
               value={selfDirectedPrompt}
               onChange={(e) => setSelfDirectedPrompt(e.target.value)}
-              className="w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
+              className="w-full rounded-lg border border-line-strong px-3.5 py-2.5 text-xs text-text focus:outline-none focus:ring-2 focus:ring-blue-600"
             />
           </div>
 
@@ -664,7 +664,7 @@ export function SoftwareFactoryView({
             <div>
               <label
                 htmlFor="self-directed-project-name"
-                className="block text-xs font-semibold text-slate-700 mb-1"
+                className="block text-xs font-semibold text-text mb-1"
               >
                 Generated Business Product Name
               </label>
@@ -673,16 +673,16 @@ export function SoftwareFactoryView({
                 type="text"
                 value={selfDirectedProjectName}
                 onChange={(e) => setSelfDirectedProjectName(e.target.value)}
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                className="w-full rounded-lg border border-line-strong px-3 py-2 text-xs text-text focus:outline-none focus:ring-2 focus:ring-blue-600"
               />
             </div>
 
-            <label className="flex items-start gap-2.5 text-xs text-slate-700 cursor-pointer pt-1">
+            <label className="flex items-start gap-2.5 text-xs text-text cursor-pointer pt-1">
               <input
                 type="checkbox"
                 checked={authorizeDeployOnBuild}
                 onChange={(e) => setAuthorizeDeployOnBuild(e.target.checked)}
-                className="mt-0.5 rounded border-slate-300 text-blue-600 focus:ring-blue-600"
+                className="mt-0.5 rounded border-line-strong text-blue-600 focus:ring-blue-600"
               />
               <span>
                 Authorize Stage 11 Production Promotion (when unchecked, pipeline holds safely at Stage 10 Preview Approval Gate)
@@ -692,12 +692,12 @@ export function SoftwareFactoryView({
         </div>
 
         {/* Identified Missing Requirements & Auto-Resolutions */}
-        <div className="border-t border-slate-200 pt-5">
+        <div className="border-t border-line pt-5">
           <div className="flex items-center justify-between mb-3">
-            <h3 className="text-xs font-semibold text-slate-800">
+            <h3 className="text-xs font-semibold text-text">
               Stage 2 Output: Automatically Identified Missing Requirements ({selfDirectedResult.identifiedMissingRequirements.length} Implicit Gaps Resolved)
             </h3>
-            <span className="text-xs font-mono text-slate-500 tabular-nums">
+            <span className="text-xs font-mono text-muted tabular-nums">
               Total Pipeline Time: {selfDirectedResult.totalDurationSeconds}s · Quality Score: {selfDirectedResult.qualityScore.overallScore}/100 ({selfDirectedResult.qualityScore.grade})
             </span>
           </div>
@@ -705,12 +705,12 @@ export function SoftwareFactoryView({
             {selfDirectedResult.identifiedMissingRequirements.map((req) => (
               <div
                 key={req.id}
-                className="p-3.5 rounded-lg border border-slate-200 bg-slate-50/60 text-xs space-y-1"
+                className="p-3.5 rounded-lg border border-line bg-surface-2/60 text-xs space-y-1"
               >
-                <div className="font-semibold text-slate-900">
+                <div className="font-semibold text-text">
                   {req.category} · {req.requirement}
                 </div>
-                <div className="text-slate-600">
+                <div className="text-muted">
                   Auto-Resolution: {req.autoResolution}
                 </div>
               </div>
@@ -719,17 +719,17 @@ export function SoftwareFactoryView({
         </div>
 
         {/* 11-Stage Autonomous Pipeline Execution Table */}
-        <div className="border-t border-slate-200 pt-5">
-          <h3 className="text-xs font-semibold text-slate-800 mb-3">
+        <div className="border-t border-line pt-5">
+          <h3 className="text-xs font-semibold text-text mb-3">
             11-Stage Self-Directed Execution Pipeline ({selfDirectedResult.projectName})
           </h3>
-          <div className="overflow-x-auto border border-slate-200 rounded-lg">
+          <div className="overflow-x-auto border border-line rounded-lg">
             <table
               data-testid="self-directed-pipeline-table"
               className="w-full text-left border-collapse text-xs"
             >
               <thead>
-                <tr className="bg-slate-50 border-b border-slate-200 text-slate-600">
+                <tr className="bg-surface-2 border-b border-line text-muted">
                   <th className="py-2.5 px-3 font-semibold">Stage</th>
                   <th className="py-2.5 px-3 font-semibold">Assigned Specialists</th>
                   <th className="py-2.5 px-3 font-semibold">Deliverable & Verification</th>
@@ -739,20 +739,20 @@ export function SoftwareFactoryView({
               </thead>
               <tbody className="divide-y divide-slate-200">
                 {selfDirectedResult.stages.map((st) => (
-                  <tr key={st.id} className="hover:bg-slate-50/80">
-                    <td className="py-2.5 px-3 font-semibold text-slate-900 whitespace-nowrap">
+                  <tr key={st.id} className="hover:bg-surface-2/80">
+                    <td className="py-2.5 px-3 font-semibold text-text whitespace-nowrap">
                       {st.title}
                     </td>
-                    <td className="py-2.5 px-3 font-mono text-slate-600">
+                    <td className="py-2.5 px-3 font-mono text-muted">
                       {st.agentIds.join(', ')}
                     </td>
-                    <td className="py-2.5 px-3 text-slate-700">
-                      <div className="font-medium text-slate-900">
+                    <td className="py-2.5 px-3 text-text">
+                      <div className="font-medium text-text">
                         {st.artifactSummary}
                       </div>
-                      <div className="text-slate-500">{st.details[0]}</div>
+                      <div className="text-muted">{st.details[0]}</div>
                     </td>
-                    <td className="py-2.5 px-3 text-right font-mono text-slate-600 tabular-nums whitespace-nowrap">
+                    <td className="py-2.5 px-3 text-right font-mono text-muted tabular-nums whitespace-nowrap">
                       {(st.durationMs / 1000).toFixed(1)}s
                     </td>
                     <td className="py-2.5 px-3 text-right font-mono whitespace-nowrap">
@@ -777,21 +777,21 @@ export function SoftwareFactoryView({
       {/* SECTION 2: 8 Complete App and Business Creation Factories (#6 - #13) */}
       <section
         aria-labelledby="product-factories-heading"
-        className="bg-white border border-slate-200 rounded-lg p-6 space-y-5"
+        className="surface p-6 space-y-5"
       >
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 border-b border-slate-200 pb-4">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 border-b border-line pb-4">
           <div>
-            <div className="text-xs font-mono text-slate-500">
+            <div className="text-xs font-mono text-muted">
               Module 03 · Build Studio · Features #6–#13
             </div>
             <h2
               id="product-factories-heading"
-              className="text-lg font-bold text-slate-900"
+              className="text-lg font-bold text-text"
             >
               Complete App & Business Creation Factories (8 Domain Factories)
             </h2>
           </div>
-          <span className="text-xs text-slate-500">
+          <span className="text-xs text-muted">
             Click any factory to synthesize a complete project in the active workspace
           </span>
         </div>
@@ -803,31 +803,31 @@ export function SoftwareFactoryView({
           {PRODUCT_FACTORY_BLUEPRINTS.map((bp) => (
             <div
               key={bp.id}
-              className="p-4 rounded-lg border border-slate-200 flex flex-col justify-between gap-4 bg-slate-50/40"
+              className="p-4 rounded-lg border border-line flex flex-col justify-between gap-4 bg-surface-2/40"
             >
               <div className="space-y-1.5">
                 <div className="text-xs font-mono text-blue-700 tabular-nums">
                   Feature #{bp.featureNumber} · {bp.leadAgents.length} Agents
                 </div>
-                <h3 className="text-sm font-bold text-slate-900">{bp.name}</h3>
-                <p className="text-xs text-slate-600">{bp.deliverables}</p>
-                <div className="pt-1 text-xs font-mono text-slate-500 truncate">
+                <h3 className="text-sm font-bold text-text">{bp.name}</h3>
+                <p className="text-xs text-muted">{bp.deliverables}</p>
+                <div className="pt-1 text-xs font-mono text-muted truncate">
                   Output: {bp.includedArtifacts.join(' · ')}
                 </div>
               </div>
 
-              <div className="flex items-center gap-2 pt-2 border-t border-slate-200/80">
+              <div className="flex items-center gap-2 pt-2 border-t border-line/80">
                 <button
                   type="button"
                   onClick={() => handleLaunchProductFactory(bp, false)}
-                  className="flex-1 px-3 py-1.5 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-md transition-colors whitespace-nowrap"
+                  className="flex-1 px-3 py-1.5 text-xs font-semibold text-white bg-ink hover:bg-ink-2 rounded-md transition-colors whitespace-nowrap"
                 >
                   Launch Factory
                 </button>
                 <button
                   type="button"
                   onClick={() => handleLaunchProductFactory(bp, true)}
-                  className="px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-slate-200/70 hover:bg-slate-200 rounded-md transition-colors whitespace-nowrap"
+                  className="px-2.5 py-1.5 text-xs font-medium text-text bg-slate-200/70 hover:bg-slate-200 rounded-md transition-colors whitespace-nowrap"
                 >
                   Open DAG
                 </button>
@@ -842,15 +842,15 @@ export function SoftwareFactoryView({
         {/* Workbench A: Dynamic Agent Swarm (#1) & Visual Workflow Builder (#2) */}
         <section
           aria-labelledby="swarm-workflow-heading"
-          className="bg-white border border-slate-200 rounded-lg p-6 space-y-5"
+          className="surface p-6 space-y-5"
         >
-          <div className="border-b border-slate-200 pb-3">
-            <div className="text-xs font-mono text-slate-500">
+          <div className="border-b border-line pb-3">
+            <div className="text-xs font-mono text-muted">
               Module 04 · Workflow Studio · Priority P0 (Features #1 & #2)
             </div>
             <h2
               id="swarm-workflow-heading"
-              className="text-base font-bold text-slate-900"
+              className="text-base font-bold text-text"
             >
               1. Dynamic Agent Swarm & 2. Visual Workflow Builder
             </h2>
@@ -860,7 +860,7 @@ export function SoftwareFactoryView({
           <div className="space-y-3">
             <label
               htmlFor="swarm-objective-input"
-              className="block text-xs font-semibold text-slate-700"
+              className="block text-xs font-semibold text-text"
             >
               Dynamic Agent Swarm Task Objective (Spawns Temporary Specialists & Auto-Terminates)
             </label>
@@ -870,7 +870,7 @@ export function SoftwareFactoryView({
                 type="text"
                 value={swarmObjective}
                 onChange={(e) => setSwarmObjective(e.target.value)}
-                className="flex-1 rounded-lg border border-slate-300 px-3 py-1.5 text-xs text-slate-900"
+                className="flex-1 rounded-lg border border-line-strong px-3 py-1.5 text-xs text-text"
               />
               <button
                 type="button"
@@ -881,17 +881,17 @@ export function SoftwareFactoryView({
               </button>
             </div>
 
-            <div className="divide-y divide-slate-200 border border-slate-200 rounded-lg">
+            <div className="divide-y divide-slate-200 border border-line rounded-lg">
               {swarmInstances.map((inst) => (
                 <div
                   key={inst.id}
                   className="p-2.5 text-xs flex items-center justify-between gap-3"
                 >
                   <div className="min-w-0">
-                    <div className="font-semibold text-slate-900 truncate">
-                      {inst.title} · <span className="font-mono text-slate-500">{inst.assignedModel}</span>
+                    <div className="font-semibold text-text truncate">
+                      {inst.title} · <span className="font-mono text-muted">{inst.assignedModel}</span>
                     </div>
-                    <div className="text-slate-600 truncate">{inst.taskScope}</div>
+                    <div className="text-muted truncate">{inst.taskScope}</div>
                   </div>
                   <span className="font-mono text-emerald-700 whitespace-nowrap shrink-0 tabular-nums">
                     {inst.durationMs}ms · Terminated
@@ -902,12 +902,12 @@ export function SoftwareFactoryView({
           </div>
 
           {/* Visual Workflow Builder */}
-          <div className="space-y-3 pt-3 border-t border-slate-200">
+          <div className="space-y-3 pt-3 border-t border-line">
             <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-slate-800">
+              <span className="text-xs font-semibold text-text">
                 Visual Workflow Builder (Conditions, Approvals & Parallel Lanes)
               </span>
-              <span className="text-xs font-mono text-slate-500 tabular-nums">
+              <span className="text-xs font-mono text-muted tabular-nums">
                 {workflowNodes.length} workflow stages
               </span>
             </div>
@@ -919,7 +919,7 @@ export function SoftwareFactoryView({
                 aria-label="New workflow stage title"
                 value={newNodeLabel}
                 onChange={(e) => setNewNodeLabel(e.target.value)}
-                className="flex-1 rounded-lg border border-slate-300 px-3 py-1.5 text-xs text-slate-900"
+                className="flex-1 rounded-lg border border-line-strong px-3 py-1.5 text-xs text-text"
               />
               <select
                 aria-label="Workflow node type"
@@ -929,7 +929,7 @@ export function SoftwareFactoryView({
                     e.target.value as VisualWorkflowNode['type']
                   )
                 }
-                className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs text-slate-900 bg-white"
+                className="rounded-lg border border-line-strong px-2.5 py-1.5 text-xs text-text bg-surface"
               >
                 <option value="agent-task">Agent Task</option>
                 <option value="parallel-fork">Parallel Fork</option>
@@ -938,23 +938,23 @@ export function SoftwareFactoryView({
               </select>
               <button
                 type="submit"
-                className="px-3 py-1.5 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                className="px-3 py-1.5 text-xs font-semibold text-white bg-ink hover:bg-ink-2 rounded-lg transition-colors whitespace-nowrap shrink-0"
               >
                 Add Stage
               </button>
             </form>
 
-            <div className="divide-y divide-slate-200 border border-slate-200 rounded-lg">
+            <div className="divide-y divide-slate-200 border border-line rounded-lg">
               {workflowNodes.map((node) => (
                 <div
                   key={node.id}
                   className="p-2.5 text-xs flex items-center justify-between gap-3"
                 >
                   <div>
-                    <div className="font-semibold text-slate-900">
+                    <div className="font-semibold text-text">
                       {node.label}
                     </div>
-                    <div className="text-slate-500 font-mono">
+                    <div className="text-muted font-mono">
                       Lane {node.lane} · Type: {node.type}
                       {node.conditionExpression
                         ? ` · Rule: ${node.conditionExpression}`
@@ -983,15 +983,15 @@ export function SoftwareFactoryView({
         {/* Workbench B: Model Competition Mode (#15), Build Quality Score (#60) & Agent Permissions (#59) */}
         <section
           aria-labelledby="competition-quality-heading"
-          className="bg-white border border-slate-200 rounded-lg p-6 space-y-5"
+          className="surface p-6 space-y-5"
         >
-          <div className="border-b border-slate-200 pb-3">
-            <div className="text-xs font-mono text-slate-500">
+          <div className="border-b border-line pb-3">
+            <div className="text-xs font-mono text-muted">
               Module 02 & Module 01 · Features #15, #17, #59, #60
             </div>
             <h2
               id="competition-quality-heading"
-              className="text-base font-bold text-slate-900"
+              className="text-base font-bold text-text"
             >
               15. Model Competition Mode & 60. Build Quality Score
             </h2>
@@ -1002,7 +1002,7 @@ export function SoftwareFactoryView({
             <div className="flex items-center justify-between gap-2">
               <label
                 htmlFor="competition-prompt-input"
-                className="text-xs font-semibold text-slate-700"
+                className="text-xs font-semibold text-text"
               >
                 Model Competition Arena (Compare 4 Open Models on Same Task)
               </label>
@@ -1022,13 +1022,13 @@ export function SoftwareFactoryView({
               type="text"
               value={competitionTaskPrompt}
               onChange={(e) => setCompetitionTaskPrompt(e.target.value)}
-              className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-xs text-slate-900"
+              className="w-full rounded-lg border border-line-strong px-3 py-1.5 text-xs text-text"
             />
 
-            <div className="overflow-x-auto border border-slate-200 rounded-lg">
+            <div className="overflow-x-auto border border-line rounded-lg">
               <table className="w-full text-left border-collapse text-xs">
                 <thead>
-                  <tr className="bg-slate-50 border-b border-slate-200 text-slate-600">
+                  <tr className="bg-surface-2 border-b border-line text-muted">
                     <th className="py-2 px-2.5 font-semibold">Model</th>
                     <th className="py-2 px-2.5 font-semibold text-right">Latency</th>
                     <th className="py-2 px-2.5 font-semibold text-right">Quality</th>
@@ -1038,13 +1038,13 @@ export function SoftwareFactoryView({
                 <tbody className="divide-y divide-slate-200">
                   {competitionResults.map((entry) => (
                     <tr key={entry.modelId}>
-                      <td className="py-2 px-2.5 font-mono font-semibold text-slate-900">
+                      <td className="py-2 px-2.5 font-mono font-semibold text-text">
                         {entry.modelId}
                       </td>
-                      <td className="py-2 px-2.5 text-right font-mono text-slate-600 tabular-nums">
+                      <td className="py-2 px-2.5 text-right font-mono text-muted tabular-nums">
                         {entry.latencyMs}ms
                       </td>
-                      <td className="py-2 px-2.5 text-right font-mono text-slate-900 tabular-nums">
+                      <td className="py-2 px-2.5 text-right font-mono text-text tabular-nums">
                         {entry.qualityScore}/100
                       </td>
                       <td className="py-2 px-2.5 text-right font-mono">
@@ -1053,7 +1053,7 @@ export function SoftwareFactoryView({
                             Selected Winner
                           </span>
                         ) : (
-                          <span className="text-slate-500">Candidate</span>
+                          <span className="text-muted">Candidate</span>
                         )}
                       </td>
                     </tr>
@@ -1064,12 +1064,12 @@ export function SoftwareFactoryView({
           </div>
 
           {/* Feature #60: Build Quality Score 6-Pillar Breakdown */}
-          <div className="pt-3 border-t border-slate-200 space-y-2.5">
+          <div className="pt-3 border-t border-line space-y-2.5">
             <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-slate-800">
+              <span className="text-xs font-semibold text-text">
                 60. Build Quality Score Breakdown ({activeProject.name})
               </span>
-              <span className="text-xs font-mono font-bold text-slate-900 tabular-nums">
+              <span className="text-xs font-mono font-bold text-text tabular-nums">
                 {activeQualityScore.overallScore}/100 ({activeQualityScore.grade})
               </span>
             </div>
@@ -1084,10 +1084,10 @@ export function SoftwareFactoryView({
               ].map((pillar) => (
                 <div
                   key={pillar.label}
-                  className="p-2.5 rounded border border-slate-200 bg-slate-50/70 flex items-center justify-between"
+                  className="p-2.5 rounded border border-line bg-surface-2/70 flex items-center justify-between"
                 >
-                  <span className="text-slate-600">{pillar.label}</span>
-                  <span className="font-mono font-bold text-slate-900 tabular-nums">
+                  <span className="text-muted">{pillar.label}</span>
+                  <span className="font-mono font-bold text-text tabular-nums">
                     {pillar.val}%
                   </span>
                 </div>
@@ -1096,11 +1096,11 @@ export function SoftwareFactoryView({
           </div>
 
           {/* Feature #59: Agent Security Permissions & Feature #17: Persistent Project Memory */}
-          <div className="pt-3 border-t border-slate-200 space-y-2">
-            <div className="text-xs font-semibold text-slate-800">
+          <div className="pt-3 border-t border-line space-y-2">
+            <div className="text-xs font-semibold text-text">
               59. Agent Security Permissions & 17. Persistent Project Memory
             </div>
-            <div className="flex flex-wrap gap-4 text-xs text-slate-700">
+            <div className="flex flex-wrap gap-4 text-xs text-text">
               <label className="flex items-center gap-1.5 cursor-pointer">
                 <input
                   type="checkbox"
@@ -1146,16 +1146,16 @@ export function SoftwareFactoryView({
                 aria-label="New project memory rule"
                 value={newMemoryEntry}
                 onChange={(e) => setNewMemoryEntry(e.target.value)}
-                className="flex-1 rounded-lg border border-slate-300 px-3 py-1 text-xs text-slate-900"
+                className="flex-1 rounded-lg border border-line-strong px-3 py-1 text-xs text-text"
               />
               <button
                 type="submit"
-                className="px-3 py-1 text-xs font-semibold text-slate-800 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap"
+                className="px-3 py-1 text-xs font-semibold text-text bg-surface-2 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap"
               >
                 Save Memory
               </button>
             </form>
-            <div className="text-xs text-slate-600 space-y-1 pt-1">
+            <div className="text-xs text-muted space-y-1 pt-1">
               {projectMemories.slice(0, 3).map((mem, idx) => (
                 <div key={idx} className="truncate font-mono text-[11px]">
                   {mem}
@@ -1169,16 +1169,16 @@ export function SoftwareFactoryView({
       {/* SECTION 9: Recommended Implementation Priorities (P0, P1, P2, P3) & Complete 60-Feature Interactive Catalog */}
       <section
         aria-labelledby="master-roadmap-heading"
-        className="bg-white border border-slate-200 rounded-lg p-6 space-y-6"
+        className="surface p-6 space-y-6"
       >
-        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 border-b border-slate-200 pb-4">
+        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 border-b border-line pb-4">
           <div>
-            <div className="text-xs font-mono text-slate-500">
+            <div className="text-xs font-mono text-muted">
               Master 60-Feature Roadmap · Section 9 Implementation Priorities (P0–P3)
             </div>
             <h2
               id="master-roadmap-heading"
-              className="text-lg font-bold text-slate-900"
+              className="text-lg font-bold text-text"
             >
               Complete 60-Feature AI Software Factory Directory & Priority Matrix
             </h2>
@@ -1187,18 +1187,18 @@ export function SoftwareFactoryView({
           {/* Search & Filter Controls */}
           <div className="flex flex-wrap items-center gap-2">
             <div className="relative">
-              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <Search className="w-3.5 h-3.5 text-subtle absolute left-3 top-1/2 -translate-y-1/2" />
               <input
                 type="search"
                 aria-label="Filter 60 software factory features"
                 placeholder="Search 60 features (#1–#60)..."
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                className="pl-8 pr-3 py-1.5 rounded-lg border border-slate-300 text-xs text-slate-900 w-56"
+                className="pl-8 pr-3 py-1.5 rounded-lg border border-line-strong text-xs text-text w-56"
               />
             </div>
 
-            <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
+            <div className="flex items-center gap-1 p-1 bg-surface-2 rounded-lg">
               {(['all', 'P0', 'P1', 'P2', 'P3'] as const).map((prio) => (
                 <button
                   key={prio}
@@ -1206,8 +1206,8 @@ export function SoftwareFactoryView({
                   onClick={() => setSelectedPriorityFilter(prio)}
                   className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
                     selectedPriorityFilter === prio
-                      ? 'bg-white text-slate-900 shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
+                      ? 'bg-surface text-text shadow-xs'
+                      : 'text-muted hover:text-text'
                   }`}
                 >
                   {prio === 'all' ? 'All Priorities (60)' : prio}
@@ -1230,8 +1230,8 @@ export function SoftwareFactoryView({
                 }
                 className={`p-3.5 rounded-lg border text-left transition-colors ${
                   active
-                    ? 'bg-slate-900 text-white border-slate-900'
-                    : 'bg-slate-50/70 hover:bg-slate-100 text-slate-900 border-slate-200'
+                    ? 'bg-ink text-white border-slate-900'
+                    : 'bg-surface-2/70 hover:bg-surface-2 text-text border-line'
                 }`}
               >
                 <div className="flex items-center justify-between text-xs font-mono tabular-nums">
@@ -1240,14 +1240,14 @@ export function SoftwareFactoryView({
                 </div>
                 <div
                   className={`mt-1 text-xs font-semibold ${
-                    active ? 'text-blue-200' : 'text-slate-800'
+                    active ? 'text-blue-200' : 'text-text'
                   }`}
                 >
                   {tier.objective}
                 </div>
                 <div
                   className={`mt-0.5 text-[11px] font-mono ${
-                    active ? 'text-slate-300' : 'text-slate-500'
+                    active ? 'text-slate-300' : 'text-muted'
                   }`}
                 >
                   {tier.releaseStatus}
@@ -1259,19 +1259,19 @@ export function SoftwareFactoryView({
 
         {/* Live Feature Execution Ledger */}
         {executionLedger.length > 0 && (
-          <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50 text-xs space-y-1.5">
-            <div className="font-semibold text-slate-900">
+          <div className="p-3.5 rounded-lg border border-line bg-surface-2 text-xs space-y-1.5">
+            <div className="font-semibold text-text">
               Recent AI Software Factory Operations Ledger
             </div>
             {executionLedger.slice(0, 3).map((entry) => (
               <div
                 key={entry.id}
-                className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1 text-slate-700 font-mono text-[11px]"
+                className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1 text-text font-mono text-[11px]"
               >
                 <span>
                   [Module {entry.moduleCode} · {entry.priority} · Feature #{entry.featureNumber} {entry.featureTitle}] {entry.outcome}
                 </span>
-                <span className="text-slate-500 shrink-0">
+                <span className="text-muted shrink-0">
                   Lead: {entry.agentName}
                 </span>
               </div>
@@ -1280,13 +1280,13 @@ export function SoftwareFactoryView({
         )}
 
         {/* 60-Feature High-Density Data Grid */}
-        <div className="overflow-x-auto border border-slate-200 rounded-lg">
+        <div className="overflow-x-auto border border-line rounded-lg">
           <table
             data-testid="sixty-features-catalog-table"
             className="w-full text-left border-collapse text-xs"
           >
             <thead>
-              <tr className="bg-slate-50 border-b border-slate-200 text-slate-600">
+              <tr className="bg-surface-2 border-b border-line text-muted">
                 <th className="py-2.5 px-3 font-semibold">#</th>
                 <th className="py-2.5 px-3 font-semibold">Feature & Deliverable</th>
                 <th className="py-2.5 px-3 font-semibold">Module</th>
@@ -1301,33 +1301,33 @@ export function SoftwareFactoryView({
                   (m) => m.id === feat.moduleId
                 );
                 return (
-                  <tr key={feat.number} className="hover:bg-slate-50/80">
-                    <td className="py-2.5 px-3 font-mono font-bold text-slate-900 tabular-nums whitespace-nowrap">
+                  <tr key={feat.number} className="hover:bg-surface-2/80">
+                    <td className="py-2.5 px-3 font-mono font-bold text-text tabular-nums whitespace-nowrap">
                       #{feat.number}
                     </td>
                     <td className="py-2.5 px-3">
-                      <div className="font-semibold text-slate-900">
+                      <div className="font-semibold text-text">
                         {feat.title}
                       </div>
-                      <div className="text-slate-600">{feat.description}</div>
-                      <div className="text-slate-500 font-mono text-[11px]">
+                      <div className="text-muted">{feat.description}</div>
+                      <div className="text-muted font-mono text-[11px]">
                         Deliverable: {feat.deliverableSummary}
                       </div>
                     </td>
-                    <td className="py-2.5 px-3 font-mono text-slate-700 whitespace-nowrap">
+                    <td className="py-2.5 px-3 font-mono text-text whitespace-nowrap">
                       {mod ? `${mod.code} · ${mod.name}` : feat.moduleId}
                     </td>
-                    <td className="py-2.5 px-3 font-mono font-semibold text-slate-800 whitespace-nowrap">
+                    <td className="py-2.5 px-3 font-mono font-semibold text-text whitespace-nowrap">
                       {feat.priority}
                     </td>
-                    <td className="py-2.5 px-3 font-mono text-slate-600 whitespace-nowrap">
+                    <td className="py-2.5 px-3 font-mono text-muted whitespace-nowrap">
                       {feat.leadAgentId}
                     </td>
                     <td className="py-2.5 px-3 text-right whitespace-nowrap">
                       <button
                         type="button"
                         onClick={() => handleExecuteFeatureAction(feat)}
-                        className="px-3 py-1.5 text-xs font-medium text-slate-900 bg-slate-100 hover:bg-slate-200 rounded-md transition-colors whitespace-nowrap"
+                        className="px-3 py-1.5 text-xs font-medium text-text bg-surface-2 hover:bg-slate-200 rounded-md transition-colors whitespace-nowrap"
                       >
                         {feat.actionLabel}
                       </button>

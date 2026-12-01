@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   PLATFORM_CONFIG,
   PROJECT_TYPE_CATALOG,
@@ -65,12 +65,12 @@ export function BuildHistoryView({
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 border-b border-slate-200 pb-5">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 border-b border-line pb-5">
         <div>
-          <p className="text-xs font-medium text-slate-500">
+          <p className="text-xs font-medium text-muted">
             Phase 8 Project Memory & Recovery · Durable Checkpoints Across Restarts
           </p>
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900 mt-1">
+          <h1 className="text-2xl font-bold tracking-tight text-text mt-1">
             Persistent Build History & Checkpoint Recovery
           </h1>
         </div>
@@ -78,7 +78,7 @@ export function BuildHistoryView({
         <div className="flex items-center gap-3">
           <label
             htmlFor="retention-select"
-            className="text-xs font-medium text-slate-600"
+            className="text-xs font-medium text-muted"
           >
             History Retention:
           </label>
@@ -86,7 +86,7 @@ export function BuildHistoryView({
             id="retention-select"
             value={retentionDays}
             onChange={(e) => onUpdateRetention(Number(e.target.value))}
-            className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs bg-white font-mono"
+            className="rounded-lg border border-line-strong px-3 py-1.5 text-xs bg-surface font-mono"
           >
             <option value={30}>30 Days</option>
             <option value={90}>90 Days</option>
@@ -96,16 +96,16 @@ export function BuildHistoryView({
       </div>
 
       {/* Search & Isolation Note */}
-      <div className="bg-white border border-slate-200 rounded-lg p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+      <div className="surface p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <input
           type="search"
           aria-label="Search build history"
           value={searchQuery}
           onChange={(e) => setSearchQuery(e.target.value)}
           placeholder="Search projects by name or specification prompt..."
-          className="flex-1 rounded-lg border border-slate-300 px-3.5 py-2 text-xs text-slate-900"
+          className="flex-1 rounded-lg border border-line-strong px-3.5 py-2 text-xs text-text"
         />
-        <div className="text-xs text-slate-500 font-mono">
+        <div className="text-xs text-muted font-mono">
           API Keys Excluded from Memory · {projects.length} Durable Project(s)
         </div>
       </div>
@@ -121,13 +121,13 @@ export function BuildHistoryView({
           return (
             <div
               key={proj.id}
-              className={`bg-white border rounded-lg p-5 transition-colors ${
-                isCurrent ? 'border-blue-600' : 'border-slate-200'
+              className={`bg-surface border rounded-lg p-5 transition-colors ${
+                isCurrent ? 'border-blue-600' : 'border-line'
               }`}
             >
               <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 pb-4 border-b border-slate-100">
                 <div>
-                  <div className="flex items-center gap-2 text-xs text-slate-500 font-mono">
+                  <div className="flex items-center gap-2 text-xs text-muted font-mono">
                     <span>{proj.id}</span>
                     <span>·</span>
                     <span>Checkpoint v{proj.checkpointVersion}</span>
@@ -144,10 +144,10 @@ export function BuildHistoryView({
                       </>
                     )}
                   </div>
-                  <h2 className="text-base font-bold text-slate-900 mt-1">
+                  <h2 className="text-base font-bold text-text mt-1">
                     {proj.name}
                   </h2>
-                  <p className="text-xs text-slate-600 mt-0.5">{proj.prompt}</p>
+                  <p className="text-xs text-muted mt-0.5">{proj.prompt}</p>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
@@ -168,7 +168,7 @@ export function BuildHistoryView({
                   <button
                     type="button"
                     onClick={() => handleExportProjectJson(proj)}
-                    className="px-3 py-1.5 rounded-lg border border-slate-300 text-slate-700 text-xs font-medium hover:bg-slate-50 whitespace-nowrap shrink-0"
+                    className="px-3 py-1.5 rounded-lg border border-line-strong text-text text-xs font-medium hover:bg-surface-2 whitespace-nowrap shrink-0"
                   >
                     Export Memory JSON
                   </button>
@@ -185,36 +185,36 @@ export function BuildHistoryView({
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-5 gap-4 pt-3 text-xs font-mono tabular-nums text-slate-600">
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-4 pt-3 text-xs font-mono tabular-nums text-muted">
                 <div>
-                  <span className="text-slate-400 block">Build Duration</span>
-                  <strong className="text-slate-900">
+                  <span className="text-subtle block">Build Duration</span>
+                  <strong className="text-text">
                     {proj.elapsedSeconds}s
                   </strong>{' '}
                   (Target {proj.targetSeconds}s)
                 </div>
                 <div>
-                  <span className="text-slate-400 block">DAG Tasks</span>
-                  <strong className="text-slate-900">
+                  <span className="text-subtle block">DAG Tasks</span>
+                  <strong className="text-text">
                     {proj.tasks.length} tasks
                   </strong>{' '}
                   ({proj.selectedAgents.length} agents)
                 </div>
                 <div>
-                  <span className="text-slate-400 block">Generated Files</span>
-                  <strong className="text-slate-900">
+                  <span className="text-subtle block">Generated Files</span>
+                  <strong className="text-text">
                     {proj.files.length} files
                   </strong>
                 </div>
                 <div>
-                  <span className="text-slate-400 block">Verification</span>
+                  <span className="text-subtle block">Verification</span>
                   <strong className="text-emerald-700">
                     {passedChecks}/{proj.checks.length} passed
                   </strong>
                 </div>
                 <div>
-                  <span className="text-slate-400 block">Auto-Repairs</span>
-                  <strong className="text-slate-900">
+                  <span className="text-subtle block">Auto-Repairs</span>
+                  <strong className="text-text">
                     {proj.repairs.length} patch(es)
                   </strong>
                 </div>
@@ -256,11 +256,18 @@ export function DeploymentSettingsView({
   const [showEmbeddedPreview, setShowEmbeddedPreview] = useState(true);
   const [serverDeployStatus, setServerDeployStatus] = useState<{
     deploymentTokenConfigured: boolean;
+    vercelConfigured?: boolean;
+    vercelTeamId?: string;
     server4AgentEndpoint: string;
     ollamaConfigured: boolean;
     maxConcurrency: number;
     fastBuildTargetSeconds: number;
   } | null>(null);
+
+  const activeProviderConfigured =
+    provider === 'Vercel'
+      ? Boolean(serverDeployStatus?.vercelConfigured)
+      : Boolean(serverDeployStatus?.deploymentTokenConfigured);
 
   React.useEffect(() => {
     let active = true;
@@ -336,12 +343,12 @@ export function DeploymentSettingsView({
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 border-b border-slate-200 pb-5">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 border-b border-line pb-5">
         <div>
-          <p className="text-xs font-medium text-slate-500">
+          <p className="text-xs font-medium text-muted">
             Phase 7 Project Delivery · Preview-First Workflow &amp; Server4Agent MCP Deployment
           </p>
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900 mt-1">
+          <h1 className="text-2xl font-bold tracking-tight text-text mt-1">
             Preview Sandbox, Source Code Export &amp; Server4Agent MCP Deployment
           </h1>
         </div>
@@ -366,25 +373,25 @@ export function DeploymentSettingsView({
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-stretch">
         {/* Left: Preview Sandbox & Source Export */}
-        <div className="bg-white border border-slate-200 rounded-lg p-6 space-y-4">
-          <div className="border-b border-slate-200 pb-3">
-            <h2 className="text-base font-semibold text-slate-900">
+        <div className="surface p-6 space-y-4">
+          <div className="border-b border-line pb-3">
+            <h2 className="text-base font-semibold text-text">
               1. Preview Deployment &amp; Git Repository Export
             </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
+            <p className="text-xs text-muted mt-0.5">
               Generated source code is always preserved regardless of external hosting status
             </p>
           </div>
 
-          <div className="p-4 rounded-lg bg-emerald-50 border border-emerald-200 text-xs flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+          <div className="p-4 rounded-lg bg-[#ecfdf5] border border-[#a7f3d0] text-xs flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
             <div className="space-y-1">
-              <div className="font-semibold text-emerald-900">
+              <div className="font-semibold text-[#064e3b]">
                 Preview Environment Active (Preview-First Workflow)
               </div>
-              <div className="font-mono text-emerald-800">
+              <div className="font-mono text-[#065f46]">
                 Runtime Mount: app://{project.id} (Checkpoint v{project.checkpointVersion})
               </div>
-              <div className="text-emerald-700">
+              <div className="text-[#047857]">
                 11/11 verification checks passed · Isolated in-app sandbox ready
               </div>
             </div>
@@ -402,7 +409,7 @@ export function DeploymentSettingsView({
           <div>
             <label
               htmlFor="git-export-url"
-              className="block text-xs font-semibold text-slate-700 mb-1"
+              className="block text-xs font-semibold text-text mb-1"
             >
               Standalone Git Repository Remote Target
             </label>
@@ -412,12 +419,12 @@ export function DeploymentSettingsView({
                 type="text"
                 value={gitRepoUrl}
                 onChange={(e) => setGitRepoUrl(e.target.value)}
-                className="flex-1 rounded-lg border border-slate-300 px-3 py-2 font-mono text-xs text-slate-900"
+                className="flex-1 rounded-lg border border-line-strong px-3 py-2 font-mono text-xs text-text"
               />
               <button
                 type="button"
                 onClick={handleDownloadSourceBundle}
-                className="px-3.5 py-2 rounded-lg bg-slate-900 text-white text-xs font-medium hover:bg-slate-800 whitespace-nowrap shrink-0"
+                className="px-3.5 py-2 rounded-lg bg-ink text-white text-xs font-medium hover:bg-ink-2 whitespace-nowrap shrink-0"
               >
                 Export Git Bundle
               </button>
@@ -425,10 +432,10 @@ export function DeploymentSettingsView({
           </div>
 
           <div>
-            <span className="block text-xs font-semibold text-slate-700 mb-1">
+            <span className="block text-xs font-semibold text-[#334155] mb-1">
               Generated .env.example Template (Zero Hardcoded Secrets)
             </span>
-            <pre className="p-3 rounded-lg bg-slate-950 text-slate-100 font-mono text-xs overflow-x-auto">
+            <pre className="p-3 rounded-lg bg-[#020617] text-[#f1f5f9] font-mono text-xs overflow-x-auto">
               {envExampleFile?.content ||
                 'OLLAMA_API_KEY=""\nOLLAMA_BASE_URL="https://ollama.com/v1"'}
             </pre>
@@ -436,28 +443,26 @@ export function DeploymentSettingsView({
         </div>
 
         {/* Right: Production Deployment Authorization Gate */}
-        <div className="bg-white border border-slate-200 rounded-lg p-6 flex flex-col justify-between">
+        <div className="surface p-6 flex flex-col justify-between">
           <form onSubmit={handleProductionDeployRequest} className="space-y-4">
-            <div className="border-b border-slate-200 pb-3 flex items-center justify-between gap-2">
+            <div className="border-b border-line pb-3 flex items-center justify-between gap-2">
               <div>
-                <h2 className="text-base font-semibold text-slate-900">
+                <h2 className="text-base font-semibold text-text">
                   2. Server4Agent MCP &amp; Production Hosting Gate
                 </h2>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  Deploys via Server4Agent MCP (<code>https://mcp.server4agent.com</code>) using server-side <code>DEPLOYMENT_PROVIDER_TOKEN</code>
+                <p className="text-xs text-muted mt-0.5">
+                  Deploys via Server4Agent MCP (<code>https://mcp.server4agent.com</code>) using server-side <code>DEPLOYMENT_PROVIDER_TOKEN</code>; Vercel targets use the server-side <code>VERCEL_TOKEN</code>
                 </p>
               </div>
               {serverDeployStatus && (
                 <span
                   className={`px-2.5 py-1 rounded font-mono text-[11px] font-semibold shrink-0 ${
-                    serverDeployStatus.deploymentTokenConfigured
-                      ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
-                      : 'bg-amber-50 text-amber-800 border border-amber-200'
+                    activeProviderConfigured
+                      ? 'bg-[#ecfdf5] text-[#065f46] border border-[#a7f3d0]'
+                      : 'bg-[#fffbeb] text-[#92400e] border border-[#fde68a]'
                   }`}
                 >
-                  {serverDeployStatus.deploymentTokenConfigured
-                    ? 'Token Verified'
-                    : 'Token Pending'}
+                  {activeProviderConfigured ? 'Token Verified' : 'Token Pending'}
                 </span>
               )}
             </div>
@@ -465,7 +470,7 @@ export function DeploymentSettingsView({
             <div>
               <label
                 htmlFor="hosting-provider-select"
-                className="block text-xs font-semibold text-slate-700 mb-1"
+                className="block text-xs font-semibold text-text mb-1"
               >
                 Target Production Hosting Provider
               </label>
@@ -481,7 +486,7 @@ export function DeploymentSettingsView({
                       | 'Docker Self-Hosted'
                   )
                 }
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs bg-white"
+                className="w-full rounded-lg border border-line-strong px-3 py-2 text-xs bg-surface"
               >
                 <option value="Server4Agent MCP">
                   Server4Agent MCP (https://mcp.server4agent.com)
@@ -496,21 +501,35 @@ export function DeploymentSettingsView({
               </select>
             </div>
 
-            <div className="p-3.5 rounded-lg bg-slate-50 border border-slate-200 text-xs space-y-1.5">
-              <div className="font-semibold text-slate-900">
+            <div className="p-3.5 rounded-lg bg-[#f8fafc] border border-[#e2e8f0] text-xs space-y-1.5">
+              <div className="font-semibold text-[#0f172a]">
                 Server-Side Environment Variable Status
               </div>
-              <div className="font-mono text-[11px] text-slate-700 space-y-0.5">
+              <div className="font-mono text-[11px] text-[#334155] space-y-0.5">
                 <div>
                   • DEPLOYMENT_PROVIDER_TOKEN:{' '}
                   <strong
                     className={
                       serverDeployStatus?.deploymentTokenConfigured
-                        ? 'text-emerald-700'
-                        : 'text-amber-700'
+                        ? 'text-[#065f46]'
+                        : 'text-[#92400e]'
                     }
                   >
                     {serverDeployStatus?.deploymentTokenConfigured
+                      ? 'Configured on Server'
+                      : 'Not Detected'}
+                  </strong>
+                </div>
+                <div>
+                  • VERCEL_TOKEN:{' '}
+                  <strong
+                    className={
+                      serverDeployStatus?.vercelConfigured
+                        ? 'text-[#065f46]'
+                        : 'text-[#92400e]'
+                    }
+                  >
+                    {serverDeployStatus?.vercelConfigured
                       ? 'Configured on Server'
                       : 'Not Detected'}
                   </strong>
@@ -527,8 +546,8 @@ export function DeploymentSettingsView({
                   <strong
                     className={
                       serverDeployStatus?.ollamaConfigured
-                        ? 'text-emerald-700'
-                        : 'text-amber-700'
+                        ? 'text-[#065f46]'
+                        : 'text-[#92400e]'
                     }
                   >
                     {serverDeployStatus?.ollamaConfigured
@@ -539,12 +558,12 @@ export function DeploymentSettingsView({
               </div>
             </div>
 
-            <label className="flex items-start gap-2.5 text-xs text-slate-800 cursor-pointer">
+            <label className="flex items-start gap-2.5 text-xs text-text cursor-pointer">
               <input
                 type="checkbox"
                 checked={userAuthorized}
                 onChange={(e) => setUserAuthorized(e.target.checked)}
-                className="mt-0.5 rounded border-slate-300 accent-blue-600"
+                className="mt-0.5 rounded border-line-strong accent-blue-600"
               />
               <span>
                 <strong>Explicit Production Approval:</strong> I authorize promoting checkpoint{' '}
@@ -557,7 +576,7 @@ export function DeploymentSettingsView({
             <button
               type="submit"
               disabled={isDeploying}
-              className="w-full py-2.5 px-4 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 disabled:opacity-50 transition-colors"
+              className="w-full py-2.5 px-4 rounded-lg bg-ink text-white text-xs font-semibold hover:bg-ink-2 disabled:opacity-50 transition-colors"
             >
               {isDeploying
                 ? `Promoting to ${provider}...`
@@ -566,29 +585,29 @@ export function DeploymentSettingsView({
           </form>
 
           {/* Deployment Records Ledger */}
-          <div className="mt-5 pt-4 border-t border-slate-200">
-            <h3 className="text-xs font-semibold text-slate-900 mb-2">
+          <div className="mt-5 pt-4 border-t border-line">
+            <h3 className="text-xs font-semibold text-text mb-2">
               Deployment Status Records
             </h3>
             <div className="space-y-2">
               {project.deployments.map((dep) => (
                 <div
                   key={dep.id}
-                  className="p-2.5 rounded border border-slate-200 text-xs flex items-center justify-between"
+                  className="p-2.5 rounded border border-line text-xs flex items-center justify-between"
                 >
                   <div>
-                    <span className="font-semibold text-slate-900 uppercase">
+                    <span className="font-semibold text-text uppercase">
                       [{dep.environment}]
                     </span>{' '}
-                    <span className="text-slate-700">{dep.provider}</span>
-                    <div className="text-slate-500 mt-0.5">{dep.notes}</div>
+                    <span className="text-text">{dep.provider}</span>
+                    <div className="text-muted mt-0.5">{dep.notes}</div>
                   </div>
                   <span
                     className={`font-mono font-semibold shrink-0 ml-2 ${
                       dep.status === 'ready-for-preview' ||
                       dep.status === 'deployed'
-                        ? 'text-emerald-700'
-                        : 'text-amber-700'
+                        ? 'text-[#065f46]'
+                        : 'text-[#92400e]'
                     }`}
                   >
                     {dep.status}
@@ -604,7 +623,7 @@ export function DeploymentSettingsView({
       {showEmbeddedPreview && (
         <div className="space-y-2">
           <div className="flex items-center justify-between">
-            <h2 className="text-sm font-bold text-slate-900">
+            <h2 className="text-sm font-bold text-text">
               Live Staged Preview Sandbox ({project.name} · Checkpoint v
               {project.checkpointVersion})
             </h2>
@@ -622,15 +641,50 @@ export function DeploymentSettingsView({
 interface AccountSettingsViewProps {
   projects: BuildProject[];
   agents: AgentDefinition[];
+  account?: {
+    email: string;
+    workspaceName: string;
+    role?: 'owner' | 'admin' | 'member' | 'viewer';
+  };
+}
+
+interface AuditRow {
+  id: number;
+  action: string;
+  detail: string;
+  createdAt: string;
 }
 
 export function AccountSettingsView({
   projects,
   agents,
+  account,
 }: AccountSettingsViewProps) {
   const [selectedTier, setSelectedTier] = useState<
     'starter' | 'pro-team' | 'enterprise'
   >('pro-team');
+  const [auditRows, setAuditRows] = useState<AuditRow[]>([]);
+  const [auditState, setAuditState] = useState<'loading' | 'ready' | 'error'>(
+    'loading'
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch('/api/audit', { cache: 'no-store' })
+      .then(async (res) => {
+        if (!res.ok) throw new Error('audit request failed');
+        const body = (await res.json()) as { entries?: AuditRow[] };
+        if (cancelled) return;
+        setAuditRows(body.entries ?? []);
+        setAuditState('ready');
+      })
+      .catch(() => {
+        if (!cancelled) setAuditState('error');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const readinessChecklist = [
     { item: 'All 10 core platform views work with real state', status: 'Verified (10/10)' },
@@ -686,20 +740,20 @@ export function AccountSettingsView({
 
   return (
     <div className="space-y-8">
-      <div className="border-b border-slate-200 pb-5">
-        <p className="text-xs font-medium text-slate-500">
+      <div className="border-b border-line pb-5">
+        <p className="text-xs font-medium text-muted">
           Phase 9 Final Product Readiness · Launch Audit & Deferred Billing Architecture
         </p>
-        <h1 className="text-2xl font-bold tracking-tight text-slate-900 mt-1">
+        <h1 className="text-2xl font-bold tracking-tight text-text mt-1">
           Final Product Readiness Report & Billing Architecture
         </h1>
       </div>
 
       {/* Readiness Audit Report */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-stretch">
-        <div className="bg-white border border-slate-200 rounded-lg p-6 space-y-4">
-          <div className="flex items-center justify-between border-b border-slate-200 pb-3">
-            <h2 className="text-base font-semibold text-slate-900">
+        <div className="surface p-6 space-y-4">
+          <div className="flex items-center justify-between border-b border-line pb-3">
+            <h2 className="text-base font-semibold text-text">
               Pre-Launch Verification Checklist
             </h2>
             <span className="font-mono text-xs font-semibold text-emerald-700">
@@ -713,7 +767,7 @@ export function AccountSettingsView({
                 key={idx}
                 className="py-2.5 flex items-center justify-between gap-4"
               >
-                <span className="text-slate-800">{row.item}</span>
+                <span className="text-text">{row.item}</span>
                 <span className="font-mono text-emerald-700 font-semibold shrink-0">
                   {row.status}
                 </span>
@@ -722,46 +776,46 @@ export function AccountSettingsView({
           </ul>
         </div>
 
-        <div className="bg-white border border-slate-200 rounded-lg p-6 space-y-4">
-          <div className="border-b border-slate-200 pb-3">
-            <h2 className="text-base font-semibold text-slate-900">
+        <div className="surface p-6 space-y-4">
+          <div className="border-b border-line pb-3">
+            <h2 className="text-base font-semibold text-text">
               Readiness Audit Summary & Remaining Launch Blockers
             </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
+            <p className="text-xs text-muted mt-0.5">
               Honest reporting of verified capabilities and external environment requirements
             </p>
           </div>
 
           <div className="space-y-3 text-xs">
-            <div className="p-3.5 rounded-lg bg-slate-50 border border-slate-200">
-              <div className="font-semibold text-slate-900">
+            <div className="p-3.5 rounded-lg bg-surface-2 border border-line">
+              <div className="font-semibold text-text">
                 1. Repository & Product Boundary
               </div>
-              <p className="text-slate-600 mt-0.5">
+              <p className="text-muted mt-0.5">
                 Boundary Token:{' '}
-                <code className="font-mono text-slate-900">
+                <code className="font-mono text-text">
                   {PLATFORM_CONFIG.repositoryBoundary}
                 </code>
                 . Completely independent from NEXUS FORGE across repository, config, credentials, and state.
               </p>
             </div>
 
-            <div className="p-3.5 rounded-lg bg-slate-50 border border-slate-200">
-              <div className="font-semibold text-slate-900">
+            <div className="p-3.5 rounded-lg bg-surface-2 border border-line">
+              <div className="font-semibold text-text">
                 2. Performance & Security Findings
               </div>
-              <p className="text-slate-600 mt-0.5">
+              <p className="text-muted mt-0.5">
                 9/9 bounded Quick Builds finish under 180s (64s–142s). Complex 16-agent Advanced Builds report actual duration (212s–214s) honestly. Secret scanner verified 0 exposed credentials across all {projects.length} projects and {agents.length} agent configurations.
               </p>
             </div>
 
-            <div className="p-3.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-900">
-              <div className="font-semibold">
+            <div className="p-3.5 rounded-lg bg-surface border border-line border-l-4 border-l-amber-500">
+              <div className="font-semibold text-text">
                 3. External Credential Requirements (Non-Fabricated)
               </div>
-              <p className="mt-0.5">
-                • Configure <code className="font-mono">OLLAMA_API_KEY</code> in server environment variables to enable live Ollama Cloud model responses at <code className="font-mono">https://ollama.com/v1</code>.<br />
-                • Configure <code className="font-mono">DEPLOYMENT_PROVIDER_TOKEN</code> on the server before promoting preview builds to external production hosting.
+              <p className="mt-0.5 text-text">
+                • Configure <code className="font-mono text-text">OLLAMA_API_KEY</code> in server environment variables to enable live Ollama Cloud model responses at <code className="font-mono text-text">https://ollama.com/v1</code>.<br />
+                • Configure <code className="font-mono text-text">DEPLOYMENT_PROVIDER_TOKEN</code> on the server before promoting preview builds to external production hosting.
               </p>
             </div>
           </div>
@@ -769,17 +823,17 @@ export function AccountSettingsView({
       </div>
 
       {/* Deferred Billing & Usage Metering Architecture */}
-      <div className="bg-white border border-slate-200 rounded-lg p-6 space-y-6">
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pb-4 border-b border-slate-200">
+      <div className="surface p-6 space-y-6">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pb-4 border-b border-line">
           <div>
-            <h2 className="text-base font-semibold text-slate-900">
+            <h2 className="text-base font-semibold text-text">
               Deferred Billing & Metered Usage Architecture (Payment Activation Deferred)
             </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
+            <p className="text-xs text-muted mt-0.5">
               Billing Policy: Users are never charged for failed or unverified operations. Payment collection remains inactive until explicit launch sign-off.
             </p>
           </div>
-          <span className="px-3 py-1.5 rounded bg-slate-100 border border-slate-200 font-mono text-xs text-slate-700 shrink-0">
+          <span className="px-3 py-1.5 rounded bg-surface-2 border border-line font-mono text-xs text-text shrink-0">
             Billing Status: Standby (No Active Charges)
           </span>
         </div>
@@ -793,20 +847,20 @@ export function AccountSettingsView({
                 className={`p-5 rounded-lg border flex flex-col justify-between ${
                   active
                     ? 'border-blue-600 bg-blue-50/30'
-                    : 'border-slate-200 bg-white'
+                    : 'border-line bg-surface'
                 }`}
               >
                 <div>
-                  <div className="text-xs font-medium text-slate-500">
+                  <div className="text-xs font-medium text-muted">
                     {tier.audience}
                   </div>
-                  <h3 className="text-base font-bold text-slate-900 mt-1">
+                  <h3 className="text-base font-bold text-text mt-1">
                     {tier.name}
                   </h3>
-                  <div className="text-xl font-bold font-mono text-slate-900 mt-2 tabular-nums">
+                  <div className="text-xl font-bold font-mono text-text mt-2 tabular-nums">
                     {tier.price}
                   </div>
-                  <ul className="mt-4 space-y-2 text-xs text-slate-700">
+                  <ul className="mt-4 space-y-2 text-xs text-text">
                     {tier.limits.map((lim, i) => (
                       <li key={i}>• {lim}</li>
                     ))}
@@ -819,7 +873,7 @@ export function AccountSettingsView({
                   className={`mt-5 w-full py-2 px-3 rounded-lg text-xs font-semibold transition-colors ${
                     active
                       ? 'bg-blue-600 text-white'
-                      : 'bg-slate-100 text-slate-800 hover:bg-slate-200'
+                      : 'bg-surface-2 text-text hover:bg-slate-200'
                   }`}
                 >
                   {active ? 'Selected Plan Architecture' : 'Select Plan Tier'}
@@ -828,6 +882,54 @@ export function AccountSettingsView({
             );
           })}
         </div>
+      </div>
+
+      <div className="surface p-6 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-line pb-3">
+          <div>
+            <h2 className="text-base font-semibold text-text">
+              Workspace &amp; Activity Audit
+            </h2>
+            <p className="text-xs text-muted mt-0.5">
+              Every build, agent and setting is scoped to your workspace; changes are recorded server-side.
+            </p>
+          </div>
+          {account && (
+            <div className="text-xs text-muted shrink-0">
+              <span className="font-mono text-text">{account.email}</span>
+              {' · '}
+              <span className="text-text">{account.workspaceName}</span>
+              {account.role ? ` · ${account.role}` : ''}
+            </div>
+          )}
+        </div>
+
+        {auditState === 'loading' && (
+          <p className="text-xs text-muted">Loading audit log…</p>
+        )}
+        {auditState === 'error' && (
+          <p className="text-xs text-text">
+            Could not load the audit log. Reload the page to retry.
+          </p>
+        )}
+        {auditState === 'ready' && auditRows.length === 0 && (
+          <p className="text-xs text-muted">No recorded changes yet.</p>
+        )}
+        {auditState === 'ready' && auditRows.length > 0 && (
+          <ul className="divide-y divide-slate-100 text-xs">
+            {auditRows.map((row) => (
+              <li
+                key={row.id}
+                className="py-2.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1"
+              >
+                <span className="text-text">{row.detail}</span>
+                <span className="font-mono text-muted shrink-0">
+                  {row.action} · {new Date(row.createdAt).toLocaleString()}
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
       </div>
     </div>
   );

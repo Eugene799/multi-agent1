@@ -1,0 +1,247 @@
+import { createHash, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
+import { INITIAL_AGENTS } from './config';
+import {
+  getDatabase,
+  LEGACY_WORKSPACE_ID,
+  recordAudit,
+  type WorkspaceRole,
+} from './store';
+
+export interface SessionUser {
+  id: string;
+  email: string;
+  name: string | null;
+  workspaceId: string;
+  workspaceName: string;
+  role: WorkspaceRole;
+}
+
+export class AuthError extends Error {
+  constructor(
+    message: string,
+    readonly code: string,
+    readonly status: number
+  ) {
+    super(message);
+    this.name = 'AuthError';
+  }
+}
+
+const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const SESSION_COOKIE = 'fp_session';
+
+export function sessionCookieName() {
+  return SESSION_COOKIE;
+}
+
+function hashPassword(password: string): string {
+  const salt = randomBytes(16).toString('hex');
+  const derived = scryptSync(password, salt, 64).toString('hex');
+  return `scrypt$${salt}$${derived}`;
+}
+
+function verifyPassword(password: string, stored: string): boolean {
+  const [scheme, salt, expected] = stored.split('$');
+  if (scheme !== 'scrypt' || !salt || !expected) return false;
+  const derived = scryptSync(password, salt, 64);
+  const expectedBuffer = Buffer.from(expected, 'hex');
+  if (expectedBuffer.length !== derived.length) return false;
+  return timingSafeEqual(derived, expectedBuffer);
+}
+
+function normalizeEmail(email: string): string {
+  return email.trim().toLowerCase();
+}
+
+function hashToken(token: string): string {
+  return createHash('sha256').update(token).digest('hex');
+}
+
+function newId(prefix: string): string {
+  return `${prefix}_${randomBytes(9).toString('hex')}`;
+}
+
+function firstMembership(userId: string) {
+  const db = getDatabase();
+  return db
+    .prepare(
+      `SELECT m.workspace_id, m.role, w.name
+       FROM memberships m JOIN workspaces w ON w.id = m.workspace_id
+       WHERE m.user_id = ? ORDER BY m.rowid ASC LIMIT 1`
+    )
+    .get(userId);
+}
+
+function membershipCount(): number {
+  const db = getDatabase();
+  const row = db.prepare('SELECT COUNT(*) AS count FROM memberships').get();
+  return Number(row?.count ?? 0);
+}
+
+export function createAccount(input: {
+  email: string;
+  password: string;
+  name?: string;
+}): SessionUser {
+  const email = normalizeEmail(input.email ?? '');
+  const password = input.password ?? '';
+  const name = input.name?.trim() || null;
+
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    throw new AuthError('Enter a valid email address.', 'invalid_email', 400);
+  }
+  if (password.length < 8) {
+    throw new AuthError('Use a password of at least 8 characters.', 'weak_password', 400);
+  }
+
+  const db = getDatabase();
+  const existing = db.prepare('SELECT id FROM users WHERE email = ?').get(email);
+  if (existing) {
+    throw new AuthError('An account with that email already exists.', 'email_taken', 409);
+  }
+
+  const userId = newId('usr');
+  const now = new Date().toISOString();
+
+  db.exec('BEGIN IMMEDIATE;');
+  let workspaceId: string;
+  try {
+    db.prepare(
+      'INSERT INTO users (id, email, name, password_hash, created_at) VALUES (?, ?, ?, ?, ?)'
+    ).run(userId, email, name, hashPassword(password), now);
+
+    if (membershipCount() === 0) {
+      // The first account adopts the seeded demo workspace so existing
+      // projects stay available instead of orphaning the first-run seed.
+      workspaceId = LEGACY_WORKSPACE_ID;
+    } else {
+      workspaceId = newId('ws');
+      const workspaceName = name ? `${name}'s workspace` : email.split('@')[0] + "'s workspace";
+      db.prepare('INSERT INTO workspaces (id, name, created_at) VALUES (?, ?, ?)').run(
+        workspaceId,
+        workspaceName,
+        now
+      );
+      const insertAgent = db.prepare(
+        'INSERT OR IGNORE INTO agents (workspace_id, id, data) VALUES (?, ?, ?)'
+      );
+      for (const agent of INITIAL_AGENTS) {
+        insertAgent.run(workspaceId, agent.id, JSON.stringify(agent));
+      }
+    }
+
+    db.prepare('INSERT INTO memberships (workspace_id, user_id, role) VALUES (?, ?, ?)').run(
+      workspaceId,
+      userId,
+      'owner'
+    );
+    db.exec('COMMIT;');
+  } catch (error) {
+    db.exec('ROLLBACK;');
+    throw error;
+  }
+
+  recordAudit(workspaceId, userId, 'account.created', `Signed up as ${email}`);
+
+  return {
+    id: userId,
+    email,
+    name,
+    workspaceId,
+    workspaceName:
+      String(firstMembership(userId)?.name ?? 'Workspace'),
+    role: 'owner',
+  };
+}
+
+export function authenticate(email: string, password: string): SessionUser | null {
+  const db = getDatabase();
+  const row = db
+    .prepare('SELECT id, email, name, password_hash FROM users WHERE email = ?')
+    .get(normalizeEmail(email));
+  if (!row) return null;
+  if (!verifyPassword(password ?? '', String(row.password_hash))) return null;
+
+  const membership = firstMembership(String(row.id));
+  if (!membership) return null;
+
+  return {
+    id: String(row.id),
+    email: String(row.email),
+    name: row.name ? String(row.name) : null,
+    workspaceId: String(membership.workspace_id),
+    workspaceName: String(membership.name),
+    role: String(membership.role) as WorkspaceRole,
+  };
+}
+
+export function createSession(userId: string): string {
+  const db = getDatabase();
+  const token = randomBytes(32).toString('hex');
+  const now = Date.now();
+  db.prepare(
+    'INSERT INTO sessions (token_hash, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)'
+  ).run(hashToken(token), userId, now + SESSION_TTL_MS, new Date(now).toISOString());
+  db.prepare('DELETE FROM sessions WHERE expires_at < ?').run(now);
+  return token;
+}
+
+export function resolveSession(token: string | undefined): SessionUser | null {
+  if (!token) return null;
+  const db = getDatabase();
+  const row = db
+    .prepare(
+      `SELECT u.id, u.email, u.name, m.workspace_id, m.role, w.name AS workspace_name
+       FROM sessions s
+       JOIN users u ON u.id = s.user_id
+       JOIN memberships m ON m.user_id = u.id
+       JOIN workspaces w ON w.id = m.workspace_id
+       WHERE s.token_hash = ? AND s.expires_at > ?
+       ORDER BY m.rowid ASC LIMIT 1`
+    )
+    .get(hashToken(token), Date.now());
+  if (!row) return null;
+
+  return {
+    id: String(row.id),
+    email: String(row.email),
+    name: row.name ? String(row.name) : null,
+    workspaceId: String(row.workspace_id),
+    workspaceName: String(row.workspace_name),
+    role: String(row.role) as WorkspaceRole,
+  };
+}
+
+export function destroySession(token: string | undefined): void {
+  if (!token) return;
+  const db = getDatabase();
+  db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(hashToken(token));
+}
+
+export function canWrite(role: WorkspaceRole): boolean {
+  return role === 'owner' || role === 'admin' || role === 'member';
+}
+
+export function readSessionCookie(cookieHeader: string | null): string | undefined {
+  if (!cookieHeader) return undefined;
+  for (const part of cookieHeader.split(';')) {
+    const [key, ...rest] = part.trim().split('=');
+    if (key === SESSION_COOKIE) return decodeURIComponent(rest.join('='));
+  }
+  return undefined;
+}
+
+export function sessionCookieOptions(request: Request) {
+  const forwarded = request.headers.get('x-forwarded-proto');
+  const https = forwarded
+    ? forwarded.split(',')[0].trim() === 'https'
+    : new URL(request.url).protocol === 'https:';
+
+  return {
+    httpOnly: true,
+    sameSite: 'lax' as const,
+    path: '/',
+    secure: https,
+    maxAge: 60 * 60 * 24 * 30,
+  };
+}

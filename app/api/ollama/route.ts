@@ -31,31 +31,118 @@ export async function GET() {
 }
 
 export async function POST(request: Request) {
-  let body: {
+  let rawBody: unknown;
+
+  try {
+    rawBody = await request.json();
+  } catch {
+    return NextResponse.json(
+      { error: { code: 'invalid_json', message: 'Request body must be valid JSON.' } },
+      { status: 400 }
+    );
+  }
+
+  if (rawBody === null || typeof rawBody !== 'object' || Array.isArray(rawBody)) {
+    return NextResponse.json(
+      { error: { code: 'invalid_body', message: 'Request body must be a JSON object.' } },
+      { status: 400 }
+    );
+  }
+
+  const knownFields = ['model', 'models', 'prompt', 'systemPrompt'];
+  const unknownFields = Object.keys(rawBody).filter((key) => !knownFields.includes(key));
+  if (unknownFields.length > 0) {
+    return NextResponse.json(
+      {
+        error: {
+          code: 'unknown_field',
+          message: 'Request body contains fields this endpoint does not accept.',
+          details: { unknownFields, acceptedFields: knownFields },
+        },
+      },
+      { status: 400 }
+    );
+  }
+
+  const body = rawBody as {
+    model?: unknown;
+    models?: unknown;
+    prompt?: unknown;
+    systemPrompt?: unknown;
+  };
+
+  const isOptionalString = (value: unknown, maxLength: number): value is string | undefined =>
+    value === undefined || (typeof value === 'string' && value.length <= maxLength);
+
+  if (!isOptionalString(body.model, 200)) {
+    return NextResponse.json(
+      { error: { code: 'invalid_model', message: '"model" must be a string of at most 200 characters.' } },
+      { status: 400 }
+    );
+  }
+
+  if (!isOptionalString(body.prompt, 4000)) {
+    return NextResponse.json(
+      { error: { code: 'invalid_prompt', message: '"prompt" must be a string of at most 4000 characters.' } },
+      { status: 400 }
+    );
+  }
+
+  if (!isOptionalString(body.systemPrompt, 4000)) {
+    return NextResponse.json(
+      {
+        error: {
+          code: 'invalid_system_prompt',
+          message: '"systemPrompt" must be a string of at most 4000 characters.',
+        },
+      },
+      { status: 400 }
+    );
+  }
+
+  if (
+    body.models !== undefined &&
+    (!Array.isArray(body.models) ||
+      body.models.length > 10 ||
+      body.models.some((entry) => typeof entry !== 'string'))
+  ) {
+    return NextResponse.json(
+      {
+        error: {
+          code: 'invalid_models',
+          message: '"models" must be an array of at most 10 strings.',
+        },
+      },
+      { status: 400 }
+    );
+  }
+
+  const validated = body as {
     model?: string;
     models?: string[];
     prompt?: string;
     systemPrompt?: string;
-  } = {};
-
-  try {
-    body = await request.json();
-  } catch {
-    body = {};
-  }
+  };
 
   const promptText =
-    body.prompt?.trim() ||
+    validated.prompt?.trim() ||
     'Reply with a concise one-sentence architecture readiness confirmation.';
   const systemPrompt =
-    body.systemPrompt?.trim() ||
+    validated.systemPrompt?.trim() ||
     'You are a ForgePilot specialized coding agent running via Ollama Cloud.';
 
-  if (Array.isArray(body.models) && body.models.length > 0) {
-    const cleanedModels = body.models
-      .map((m) => String(m).trim())
+  if (Array.isArray(validated.models) && validated.models.length > 0) {
+    const cleanedModels = validated.models
+      .map((m) => m.trim())
       .filter(Boolean)
       .slice(0, 10);
+
+    if (cleanedModels.length === 0) {
+      return NextResponse.json(
+        { error: { code: 'invalid_models', message: '"models" must contain at least one model id.' } },
+        { status: 400 }
+      );
+    }
 
     const outputs = await chatWithMultipleOllamaModels({
       models: cleanedModels,
@@ -89,7 +176,7 @@ export async function POST(request: Request) {
     );
   }
 
-  const modelTested = body.model?.trim() || DEFAULT_OLLAMA_CLOUD_MODEL;
+  const modelTested = validated.model?.trim() || DEFAULT_OLLAMA_CLOUD_MODEL;
 
   const chatOutput = await chatWithOllamaCloud({
     model: modelTested,

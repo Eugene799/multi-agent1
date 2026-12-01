@@ -88,29 +88,29 @@ export function BuildWorkspaceView({
   return (
     <div className="space-y-6">
       {/* Top Workspace Header & Live 180s Timer Bar */}
-      <div className="bg-white border border-slate-200 rounded-lg p-5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+      <div className="surface p-5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
         <div>
-          <div className="flex items-center gap-2 text-xs text-slate-500">
+          <div className="flex items-center gap-2 text-xs text-muted">
             <span>Active Workspace</span>
             <span aria-hidden="true">·</span>
             <span className="font-mono">{project.id}</span>
             <span aria-hidden="true">·</span>
             <span>Checkpoint v{project.checkpointVersion}</span>
           </div>
-          <h1 className="text-xl font-bold text-slate-900 mt-1">
+          <h1 className="text-xl font-bold text-text mt-1">
             {project.name}
           </h1>
         </div>
 
         <div className="flex flex-wrap items-center gap-3">
           {/* Elapsed Build Timer */}
-          <div className="px-3.5 py-2 rounded-lg bg-slate-100 border border-slate-200 text-xs font-mono tabular-nums flex items-center gap-2">
-            <Clock className="w-3.5 h-3.5 text-slate-600" />
+          <div className="px-3.5 py-2 rounded-lg bg-surface-2 border border-line text-xs font-mono tabular-nums flex items-center gap-2">
+            <Clock className="w-3.5 h-3.5 text-muted" />
             <span>
-              Elapsed: <strong className="text-slate-900">{displayedSeconds}s</strong> /{' '}
+              Elapsed: <strong className="text-text">{displayedSeconds}s</strong> /{' '}
               {project.targetSeconds}s Target
             </span>
-            <span className="text-slate-400">|</span>
+            <span className="text-subtle">|</span>
             <span
               className={
                 displayedSeconds <= project.targetSeconds
@@ -129,7 +129,7 @@ export function BuildWorkspaceView({
           <button
             type="button"
             onClick={onRetryBuild}
-            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-text bg-surface border border-line-strong rounded-lg hover:bg-surface-2 transition-colors whitespace-nowrap shrink-0"
           >
             <RotateCcw className="w-3.5 h-3.5" />
             Retry Build
@@ -149,12 +149,12 @@ export function BuildWorkspaceView({
       </div>
 
       {/* Prompt Editor, Project Type, Profile & Model Summary Controls */}
-      <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
+      <div className="surface p-5 space-y-4">
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           <div>
             <label
               htmlFor="ws-project-type"
-              className="block text-xs font-semibold text-slate-700 mb-1"
+              className="block text-xs font-semibold text-text mb-1"
             >
               Project Type
             </label>
@@ -162,7 +162,7 @@ export function BuildWorkspaceView({
               id="ws-project-type"
               value={selectedType}
               onChange={(e) => setSelectedType(e.target.value as ProjectType)}
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs text-slate-900 bg-white"
+              className="w-full rounded-lg border border-line-strong px-3 py-2 text-xs text-text bg-surface"
             >
               {(Object.keys(PROJECT_TYPE_CATALOG) as ProjectType[]).map((k) => (
                 <option key={k} value={k}>
@@ -175,7 +175,7 @@ export function BuildWorkspaceView({
           <div>
             <label
               htmlFor="ws-build-profile"
-              className="block text-xs font-semibold text-slate-700 mb-1"
+              className="block text-xs font-semibold text-text mb-1"
             >
               Build Speed Profile
             </label>
@@ -185,7 +185,7 @@ export function BuildWorkspaceView({
               onChange={(e) =>
                 setSelectedProfile(e.target.value as BuildProfileId)
               }
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs text-slate-900 bg-white"
+              className="w-full rounded-lg border border-line-strong px-3 py-2 text-xs text-text bg-surface"
             >
               {(Object.keys(BUILD_PROFILES) as BuildProfileId[]).map((k) => (
                 <option key={k} value={k}>
@@ -196,11 +196,11 @@ export function BuildWorkspaceView({
           </div>
 
           <div>
-            <span className="block text-xs font-semibold text-slate-700 mb-1">
+            <span className="block text-xs font-semibold text-text mb-1">
               Ollama Cloud Model Routing
             </span>
-            <div className="flex items-center justify-between rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs">
-              <span className="font-mono text-slate-700 truncate">
+            <div className="flex items-center justify-between rounded-lg border border-line bg-surface-2 px-3 py-2 text-xs">
+              <span className="font-mono text-text truncate">
                 {project.selectedAgents.length} agents · concurrency{' '}
                 {project.concurrencyLimit}
               </span>
@@ -218,7 +218,7 @@ export function BuildWorkspaceView({
         <div>
           <label
             htmlFor="ws-prompt-input"
-            className="block text-xs font-semibold text-slate-700 mb-1"
+            className="block text-xs font-semibold text-text mb-1"
           >
             Prompt Editor (Incremental Change or Full Specification)
           </label>
@@ -228,7 +228,7 @@ export function BuildWorkspaceView({
               rows={2}
               value={promptDraft}
               onChange={(e) => setPromptDraft(e.target.value)}
-              className="flex-1 rounded-lg border border-slate-300 p-3 text-sm text-slate-900 focus:border-blue-600 focus:outline-none"
+              className="flex-1 rounded-lg border border-line-strong p-3 text-sm text-text focus:border-blue-600 focus:outline-none"
             />
             <button
               type="button"
@@ -252,16 +252,16 @@ export function BuildWorkspaceView({
       </div>
 
       {/* Workspace Mode Switcher: Task Dependency DAG | Live Application Preview | Build Logs */}
-      <div className="bg-white border border-slate-200 rounded-lg p-6">
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pb-4 border-b border-slate-200">
-          <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
+      <div className="surface p-6">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pb-4 border-b border-line">
+          <div className="flex items-center gap-1 p-1 bg-surface-2 rounded-lg">
             <button
               type="button"
               onClick={() => setActiveBottomPane('dag')}
               className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
                 activeBottomPane === 'dag'
-                  ? 'bg-white text-slate-900 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
+                  ? 'bg-surface text-text shadow-xs'
+                  : 'text-muted hover:text-text'
               }`}
             >
               Task Dependency Graph ({project.tasks.length} Tasks)
@@ -271,8 +271,8 @@ export function BuildWorkspaceView({
               onClick={() => setActiveBottomPane('preview')}
               className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
                 activeBottomPane === 'preview'
-                  ? 'bg-white text-slate-900 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
+                  ? 'bg-surface text-text shadow-xs'
+                  : 'text-muted hover:text-text'
               }`}
             >
               Interactive Application Preview
@@ -282,8 +282,8 @@ export function BuildWorkspaceView({
               onClick={() => setActiveBottomPane('logs')}
               className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
                 activeBottomPane === 'logs'
-                  ? 'bg-white text-slate-900 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
+                  ? 'bg-surface text-text shadow-xs'
+                  : 'text-muted hover:text-text'
               }`}
             >
               Build & Agent Logs ({project.logs.length})
@@ -301,7 +301,7 @@ export function BuildWorkspaceView({
             <button
               type="button"
               onClick={() => onNavigate('tests')}
-              className="text-slate-700 font-medium hover:underline whitespace-nowrap shrink-0"
+              className="text-text font-medium hover:underline whitespace-nowrap shrink-0"
             >
               Verification Checks (11/11) →
             </button>
@@ -318,12 +318,12 @@ export function BuildWorkspaceView({
               onNavigate={onNavigate}
             />
 
-            <div className="space-y-4 pt-2 border-t border-slate-200">
+            <div className="space-y-4 pt-2 border-t border-line">
               <div className="flex items-center justify-between">
-                <h2 className="text-sm font-bold text-slate-900">
+                <h2 className="text-sm font-bold text-text">
                   5-Wave Concurrent Execution Schedule
                 </h2>
-                <span className="text-xs font-mono text-slate-500 tabular-nums">
+                <span className="text-xs font-mono text-muted tabular-nums">
                   {project.tasks.length} scheduled tasks across 5 waves
                 </span>
               </div>
@@ -332,13 +332,13 @@ export function BuildWorkspaceView({
                 return (
                   <div
                     key={wave.waveNumber}
-                    className="border border-slate-200 rounded-lg p-4"
+                    className="border border-line rounded-lg p-4"
                   >
                   <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-                    <span className="text-xs font-semibold text-slate-900">
+                    <span className="text-xs font-semibold text-text">
                       {wave.waveLabel}
                     </span>
-                    <span className="text-xs font-mono text-slate-500 tabular-nums">
+                    <span className="text-xs font-mono text-muted tabular-nums">
                       {wave.tasks.length} concurrent task(s) in wave
                     </span>
                   </div>
@@ -348,11 +348,11 @@ export function BuildWorkspaceView({
                       return (
                         <div
                           key={task.id}
-                          className="p-3.5 rounded-lg border border-slate-200 bg-slate-50/60 flex flex-col justify-between"
+                          className="p-3.5 rounded-lg border border-line bg-surface-2/60 flex flex-col justify-between"
                         >
                           <div>
                             <div className="flex items-center justify-between text-xs">
-                              <span className="font-semibold text-slate-900">
+                              <span className="font-semibold text-text">
                                 {agent?.name || task.agentId}
                               </span>
                               <span
@@ -361,21 +361,21 @@ export function BuildWorkspaceView({
                                     ? 'text-emerald-700 font-medium'
                                     : task.status === 'running'
                                       ? 'text-blue-700 font-medium'
-                                      : 'text-slate-600'
+                                      : 'text-muted'
                                 }`}
                               >
                                 {task.status} · {(task.durationMs / 1000).toFixed(1)}s
                               </span>
                             </div>
-                            <div className="text-xs font-medium text-slate-800 mt-1">
+                            <div className="text-xs font-medium text-text mt-1">
                               {task.title}
                             </div>
-                            <p className="text-xs text-slate-500 mt-1">
+                            <p className="text-xs text-muted mt-1">
                               {task.outputSummary || task.description}
                             </p>
                           </div>
 
-                          <div className="mt-3 pt-2 border-t border-slate-200/80 text-xs text-slate-500 font-mono space-y-0.5">
+                          <div className="mt-3 pt-2 border-t border-line/80 text-xs text-muted font-mono space-y-0.5">
                             <div className="truncate">
                               Model: {task.assignedModel}
                             </div>
@@ -412,13 +412,13 @@ export function BuildWorkspaceView({
 
         {/* Pane 3: Build Logs */}
         {activeBottomPane === 'logs' && (
-          <div className="mt-5 bg-slate-900 text-slate-100 rounded-lg p-4 font-mono text-xs space-y-2 max-h-96 overflow-y-auto">
+          <div className="mt-5 bg-ink text-white rounded-lg p-4 font-mono text-xs space-y-2 max-h-96 overflow-y-auto">
             {project.logs.map((entry) => (
               <div
                 key={entry.id}
                 className="flex items-start gap-3 py-1 border-b border-slate-800 last:border-b-0"
               >
-                <span className="text-slate-400 shrink-0 tabular-nums">
+                <span className="text-subtle shrink-0 tabular-nums">
                   {new Date(entry.timestamp).toLocaleTimeString()}
                 </span>
                 <span

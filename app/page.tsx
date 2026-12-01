@@ -46,6 +46,7 @@ import {
 import { SoftwareFactoryView } from '@/components/forgepilot/SoftwareFactoryView';
 import { AdvancedEngineeringLabsView } from '@/components/forgepilot/AdvancedEngineeringLabsView';
 import { PlatformShell, type SaveStatus } from '@/components/forgepilot/PlatformShell';
+import { AuthScreen, type AuthUser } from '@/components/forgepilot/AuthScreen';
 import {
   DashboardSkeleton,
   EmptyWorkspaceState,
@@ -59,6 +60,8 @@ export default function ForgePilotPlatformPage() {
     CONFIGURABLE_OLLAMA_MODELS
   );
   const [projects, setProjects] = useState<BuildProject[]>([]);
+  const [authUser, setAuthUser] = useState<AuthUser | null>(null);
+  const [authChecked, setAuthChecked] = useState(false);
   const [stateLoaded, setStateLoaded] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [loadAttempt, setLoadAttempt] = useState(0);
@@ -82,12 +85,46 @@ export default function ForgePilotPlatformPage() {
   const activeProject =
     projects.find((p) => p.id === activeProjectId) || projects[0];
 
+  // Establish the session before loading any workspace data.
+  useEffect(() => {
+    let mounted = true;
+
+    fetch('/api/auth/me', { cache: 'no-store' })
+      .then(async (res) => {
+        if (!res.ok) return null;
+        const data = (await res.json()) as { user?: AuthUser };
+        return data.user ?? null;
+      })
+      .then((user) => {
+        if (!mounted) return;
+        setAuthUser(user);
+        setAuthChecked(true);
+      })
+      .catch(() => {
+        if (!mounted) return;
+        setAuthUser(null);
+        setAuthChecked(true);
+      });
+
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
   // Load the durable server state once, and again after a failed load retry.
   useEffect(() => {
+    if (!authUser) return;
     let mounted = true;
 
     fetch('/api/projects', { cache: 'no-store' })
       .then(async (res) => {
+        if (res.status === 401) {
+          if (mounted) {
+            setAuthUser(null);
+            setAuthChecked(true);
+          }
+          return null;
+        }
         if (!res.ok) {
           const info = (await res.json().catch(() => null)) as { error?: string } | null;
           throw new Error(info?.error || `The server responded with HTTP ${res.status}.`);
@@ -95,7 +132,7 @@ export default function ForgePilotPlatformPage() {
         return res.json();
       })
       .then((data) => {
-        if (!mounted) return;
+        if (!mounted || !data) return;
         const loadedProjects: BuildProject[] = Array.isArray(data.projects) ? data.projects : [];
         if (Array.isArray(data.agents) && data.agents.length > 0) {
           setAgents(data.agents);
@@ -129,7 +166,24 @@ export default function ForgePilotPlatformPage() {
     return () => {
       mounted = false;
     };
-  }, [loadAttempt]);
+  }, [loadAttempt, authUser]);
+
+  const handleSignOut = async () => {
+    try {
+      await fetch('/api/auth/logout', { method: 'POST' });
+    } finally {
+      setAuthUser(null);
+      setAuthChecked(true);
+      setStateLoaded(false);
+      setProjects([]);
+      setLoadError(null);
+      setSaveStatus('connecting');
+    }
+  };
+
+  const account = authUser
+    ? { email: authUser.email, workspaceName: authUser.workspaceName, onSignOut: handleSignOut }
+    : undefined;
 
   const sendPlatformState = (body: string) => {
     const seq = ++saveSeqRef.current;
@@ -548,7 +602,7 @@ export default function ForgePilotPlatformPage() {
         userAuthorized: params.userAuthorized,
         credentialsConfigured: false,
         notes: params.userAuthorized
-          ? `User authorized production promotion (${params.gitRepoUrl}), awaiting server-side DEPLOYMENT_PROVIDER_TOKEN confirmation.`
+          ? `User authorized production promotion (${params.gitRepoUrl}), awaiting server-side deployment credentials (${params.provider}).`
           : 'Production deployment blocked: Explicit user authorization checkbox was not confirmed.',
       };
       const updatedProject: BuildProject = {
@@ -567,6 +621,26 @@ export default function ForgePilotPlatformPage() {
     }
   };
 
+  if (!authChecked) {
+    return (
+      <main className="min-h-screen bg-canvas p-6">
+        <DashboardSkeleton />
+      </main>
+    );
+  }
+
+  if (!authUser) {
+    return (
+      <AuthScreen
+        onSignedIn={(user) => {
+          setAuthUser(user);
+          setAuthChecked(true);
+          setStateLoaded(false);
+        }}
+      />
+    );
+  }
+
   if (!stateLoaded) {
     return (
       <PlatformShell
@@ -576,6 +650,7 @@ export default function ForgePilotPlatformPage() {
         agentCount={0}
         saveStatus={saveStatus}
         onRetrySave={handleRetrySave}
+        account={account}
       >
         <DashboardSkeleton />
       </PlatformShell>
@@ -591,11 +666,40 @@ export default function ForgePilotPlatformPage() {
         agentCount={0}
         saveStatus={saveStatus}
         onRetrySave={handleRetrySave}
+        account={account}
       >
         <LoadErrorState
           message={loadError}
           onRetry={handleRetryLoad}
           retrying={saveStatus === 'connecting'}
+        />
+      </PlatformShell>
+    );
+  }
+
+  if (!activeProject && activeTab === 'account') {
+    return (
+      <PlatformShell
+        activeTab={activeTab}
+        onNavigate={setActiveTab}
+        activeProject={undefined}
+        agentCount={0}
+        saveStatus={saveStatus}
+        onRetrySave={handleRetrySave}
+        account={account}
+      >
+        <AccountSettingsView
+          projects={projects}
+          agents={agents}
+          account={
+            authUser
+              ? {
+                  email: authUser.email,
+                  workspaceName: authUser.workspaceName,
+                  role: authUser.role,
+                }
+              : undefined
+          }
         />
       </PlatformShell>
     );
@@ -610,6 +714,7 @@ export default function ForgePilotPlatformPage() {
         agentCount={0}
         saveStatus={saveStatus}
         onRetrySave={handleRetrySave}
+        account={account}
       >
         <EmptyWorkspaceState onCreate={() => setActiveTab('new-project')} />
       </PlatformShell>
@@ -837,7 +942,19 @@ export default function ForgePilotPlatformPage() {
           )}
 
           {activeTab === 'account' && (
-            <AccountSettingsView projects={projects} agents={agents} />
+            <AccountSettingsView
+              projects={projects}
+              agents={agents}
+              account={
+                authUser
+                  ? {
+                      email: authUser.email,
+                      workspaceName: authUser.workspaceName,
+                      role: authUser.role,
+                    }
+                  : undefined
+              }
+            />
           )}
         </main>
       </div>
@@ -852,6 +969,7 @@ export default function ForgePilotPlatformPage() {
       agentCount={activeProject.selectedAgents.length}
       saveStatus={saveStatus}
       onRetrySave={handleRetrySave}
+      account={account}
     >
       {activeContent}
     </PlatformShell>

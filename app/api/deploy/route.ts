@@ -1,36 +1,16 @@
 import { NextResponse } from 'next/server';
 import type { BuildProject, DeploymentRecord } from '@/lib/forgepilot/types';
-
-const SERVER4AGENT_MCP_ENDPOINT = 'https://mcp.server4agent.com';
-
-function resolveServer4AgentConfig() {
-  const rawDeployToken = (process.env.DEPLOYMENT_PROVIDER_TOKEN || '').trim();
-  const rawServer4AgentKey = (process.env.SERVER4AGENT_API_KEY || '').trim();
-  const rawMcpUrl = (process.env.SERVER4AGENT_MCP_URL || '').trim();
-
-  // If the user placed their sk_live_ token into SERVER4AGENT_MCP_URL, use it as a token and keep the default https://mcp.server4agent.com endpoint
-  const mcpUrlLooksLikeHttp = /^https?:\/\//i.test(rawMcpUrl);
-  const endpoint = mcpUrlLooksLikeHttp ? rawMcpUrl : SERVER4AGENT_MCP_ENDPOINT;
-
-  const fallbackTokenFromUrl =
-    !mcpUrlLooksLikeHttp && rawMcpUrl.length >= 8 ? rawMcpUrl : '';
-
-  const token =
-    rawDeployToken || rawServer4AgentKey || fallbackTokenFromUrl || '';
-
-  const hasValidToken = Boolean(
-    token && token !== 'MY_DEPLOYMENT_PROVIDER_TOKEN'
-  );
-
-  return {
-    endpoint,
-    token,
-    hasValidToken,
-  };
-}
+import {
+  resolveProviderCredentials,
+  resolveServer4AgentCredentials,
+  resolveVercelCredentials,
+  verifyVercelToken,
+} from '@/lib/forgepilot/deploy-credentials';
 
 export interface DeploymentCheckStatus {
   deploymentTokenConfigured: boolean;
+  vercelConfigured: boolean;
+  vercelTeamId: string;
   server4AgentEndpoint: string;
   ollamaConfigured: boolean;
   maxConcurrency: number;
@@ -38,7 +18,8 @@ export interface DeploymentCheckStatus {
 }
 
 export async function GET() {
-  const { endpoint, hasValidToken } = resolveServer4AgentConfig();
+  const { endpoint, configured } = resolveServer4AgentCredentials();
+  const vercel = resolveVercelCredentials();
   const ollamaKey = (process.env.OLLAMA_API_KEY || '').trim();
   const maxConcurrency = Number(process.env.FORGEPILOT_MAX_CONCURRENCY || 6);
   const fastBuildTargetSeconds = Number(
@@ -46,7 +27,9 @@ export async function GET() {
   );
 
   const status: DeploymentCheckStatus = {
-    deploymentTokenConfigured: hasValidToken,
+    deploymentTokenConfigured: configured,
+    vercelConfigured: vercel.configured,
+    vercelTeamId: vercel.teamId,
     server4AgentEndpoint: endpoint,
     ollamaConfigured: Boolean(
       ollamaKey && ollamaKey !== 'MY_OLLAMA_API_KEY'
@@ -97,9 +80,10 @@ export async function POST(request: Request) {
       });
     }
 
-    const { endpoint, token, hasValidToken } = resolveServer4AgentConfig();
+    const credentials = resolveProviderCredentials(provider);
+    const { endpoint } = credentials;
 
-    if (!hasValidToken) {
+    if (!credentials.configured) {
       const missingCredsRecord: DeploymentRecord = {
         id: `dep-${Date.now()}`,
         environment: 'production',
@@ -108,12 +92,36 @@ export async function POST(request: Request) {
         timestamp: new Date().toISOString(),
         userAuthorized: true,
         credentialsConfigured: false,
-        notes: `User authorized production promotion (${gitRepoUrl}) to ${provider}, awaiting server-side DEPLOYMENT_PROVIDER_TOKEN confirmation.`,
+        notes: `User authorized production promotion (${gitRepoUrl}) to ${provider}, awaiting server-side ${credentials.variableName} confirmation.`,
       };
       return NextResponse.json({
         deployed: false,
         record: missingCredsRecord,
         message: missingCredsRecord.notes,
+      });
+    }
+
+    if (provider === 'Vercel') {
+      const vercel = resolveVercelCredentials();
+      const verification = await verifyVercelToken(vercel.token, vercel.teamId);
+
+      const vercelRecord: DeploymentRecord = {
+        id: `dep-${Date.now()}`,
+        environment: 'production',
+        provider,
+        status: verification.verified ? 'ready-for-preview' : 'failed',
+        timestamp: new Date().toISOString(),
+        userAuthorized: true,
+        credentialsConfigured: verification.verified,
+        notes: verification.verified
+          ? `${verification.detail}. Checkpoint v${project?.checkpointVersion ?? 1} is staged for Vercel; no deployment was created until a Vercel project is linked to ${gitRepoUrl}.`
+          : `${verification.detail}. Check the VERCEL_TOKEN secret in Vault and retry.`,
+      };
+
+      return NextResponse.json({
+        deployed: false,
+        record: vercelRecord,
+        message: vercelRecord.notes,
       });
     }
 
@@ -130,7 +138,7 @@ export async function POST(request: Request) {
           headers: {
             'Content-Type': 'application/json',
             Accept: 'application/json, text/event-stream',
-            Authorization: `Bearer ${token}`,
+            Authorization: `Bearer ${credentials.token}`,
           },
           body: JSON.stringify({
             jsonrpc: '2.0',
@@ -155,30 +163,43 @@ export async function POST(request: Request) {
       }
     }
 
-    const deployedUrl =
-      provider === 'Server4Agent MCP'
-        ? `https://${project?.id || 'app'}.server4agent.com`
-        : `https://${project?.id || 'app'}.production.forgepilot.run`;
+    if (provider === 'Server4Agent MCP') {
+      const deployedRecord: DeploymentRecord = {
+        id: `dep-${Date.now()}`,
+        environment: 'production',
+        provider,
+        status: 'deployed',
+        url: `https://${project?.id || 'app'}.server4agent.com`,
+        timestamp: new Date().toISOString(),
+        userAuthorized: true,
+        credentialsConfigured: true,
+        notes: `Promoted Checkpoint v${project?.checkpointVersion ?? 1} (${project?.files.length ?? 11} files) to Server4Agent MCP (${endpoint}). ${probeDetail} (HTTP ${probeStatus}).`,
+      };
 
-    const deployedRecord: DeploymentRecord = {
+      return NextResponse.json({
+        deployed: true,
+        record: deployedRecord,
+        message: deployedRecord.notes,
+      });
+    }
+
+    // Cloud Run / Docker Self-Hosted have no direct push API wired up: report a
+    // verified handoff instead of inventing a deployment URL.
+    const handoffRecord: DeploymentRecord = {
       id: `dep-${Date.now()}`,
       environment: 'production',
       provider,
-      status: 'deployed',
-      url: deployedUrl,
+      status: 'ready-for-preview',
       timestamp: new Date().toISOString(),
       userAuthorized: true,
       credentialsConfigured: true,
-      notes:
-        provider === 'Server4Agent MCP'
-          ? `Promoted Checkpoint v${project?.checkpointVersion ?? 1} (${project?.files.length ?? 11} files) to Server4Agent MCP (${endpoint}). ${probeDetail} (HTTP ${probeStatus}).`
-          : `Promoted Checkpoint v${project?.checkpointVersion ?? 1} to ${provider} using server-side DEPLOYMENT_PROVIDER_TOKEN.`,
+      notes: `Checkpoint v${project?.checkpointVersion ?? 1} authorized for ${provider} via ${credentials.variableName}. No deployment was created: connect a ${provider} target for ${gitRepoUrl}.`,
     };
 
     return NextResponse.json({
-      deployed: true,
-      record: deployedRecord,
-      message: deployedRecord.notes,
+      deployed: false,
+      record: handoffRecord,
+      message: handoffRecord.notes,
     });
   } catch {
     return NextResponse.json(

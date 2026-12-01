@@ -307,10 +307,10 @@ export function InteractiveProjectPreview({
   return (
     <div
       data-testid="interactive-project-preview"
-      className="border border-slate-200 rounded-lg overflow-hidden bg-slate-50"
+      className="border border-line rounded-lg overflow-hidden bg-slate-50"
     >
       {/* Top Browser Chrome Bar */}
-      <div className="bg-slate-900 text-slate-100 px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 border-b border-slate-800">
+      <div className="bg-[#0f172a] text-white px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 border-b border-slate-800">
         <div className="flex items-center gap-2.5 min-w-0">
           <div className="flex items-center gap-1.5 shrink-0">
             <span className="w-2.5 h-2.5 rounded-full bg-red-400 inline-block" />
@@ -319,9 +319,9 @@ export function InteractiveProjectPreview({
           </div>
 
           {/* Interactive Route Bar */}
-          <div className="flex items-center gap-2 bg-slate-950 border border-slate-700 rounded-md px-2.5 py-1 text-xs font-mono text-slate-200 min-w-0">
+          <div className="flex items-center gap-2 bg-ink border border-slate-700 rounded-md px-2.5 py-1 text-xs font-mono text-slate-200 min-w-0">
             <span className="text-emerald-400 shrink-0">Sandbox</span>
-            <span className="text-slate-600">|</span>
+            <span className="text-muted">|</span>
             <select
               aria-label="Preview Route Selector"
               data-testid="preview-route-select"
@@ -334,7 +334,7 @@ export function InteractiveProjectPreview({
                   setSubMode('api');
                 if (route === '/db/workspace_items') setSubMode('database');
               }}
-              className="bg-slate-900 text-blue-300 border border-slate-700 rounded px-2 py-0.5 text-xs font-mono focus:outline-none max-w-56 truncate"
+              className="bg-[#0f172a] text-blue-300 border border-slate-700 rounded px-2 py-0.5 text-xs font-mono focus:outline-none max-w-56 truncate"
             >
               <option value="/">/ (src/app/page.tsx)</option>
               <option value="/api/items">/api/items (REST API)</option>
@@ -349,7 +349,7 @@ export function InteractiveProjectPreview({
             type="button"
             onClick={handleResetSandbox}
             title="Reload Preview State from Generated Files"
-            className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200 transition-colors shrink-0 whitespace-nowrap"
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#1e293b] hover:bg-slate-700 text-xs font-medium text-slate-200 transition-colors shrink-0 whitespace-nowrap"
           >
             <RefreshCw className="w-3.5 h-3.5" />
             Reload
@@ -358,7 +358,7 @@ export function InteractiveProjectPreview({
 
         {/* Right Controls: Sub-Mode Tabs & Viewport Switcher */}
         <div className="flex items-center gap-2 shrink-0">
-          <div className="flex items-center gap-1 bg-slate-800 p-1 rounded-lg">
+          <div className="flex items-center gap-1 bg-[#1e293b] p-1 rounded-lg">
             {(
               [
                 { id: 'app', label: 'Live UI App' },
@@ -383,7 +383,7 @@ export function InteractiveProjectPreview({
             ))}
           </div>
 
-          <div className="flex items-center gap-1 bg-slate-800 p-1 rounded-lg shrink-0">
+          <div className="flex items-center gap-1 bg-[#1e293b] p-1 rounded-lg shrink-0">
             {(
               [
                 { id: 'desktop', label: 'Desktop', icon: Monitor },
@@ -401,7 +401,7 @@ export function InteractiveProjectPreview({
                   className={`p-1.5 rounded text-xs transition-colors ${
                     viewportSize === vp.id
                       ? 'bg-slate-700 text-white'
-                      : 'text-slate-400 hover:text-white'
+                      : 'text-subtle hover:text-white'
                   }`}
                 >
                   <Icon className="w-3.5 h-3.5" />
@@ -413,19 +413,19 @@ export function InteractiveProjectPreview({
       </div>
 
       {/* Runtime Health & File Sync Strip */}
-      <div className="bg-white border-b border-slate-200 px-4 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
-        <div className="flex flex-wrap items-center gap-3 text-slate-600">
+      <div className="bg-surface border-b border-line px-4 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+        <div className="flex flex-wrap items-center gap-3 text-muted">
           <span className="inline-flex items-center gap-1.5 font-medium text-emerald-700">
             <CheckCircle2 className="w-3.5 h-3.5" />
             Live Runtime Synced ({project.files.length} files · Checkpoint v
             {project.checkpointVersion})
           </span>
           <span className="text-slate-300">|</span>
-          <span className="font-mono text-slate-600">
+          <span className="font-mono text-muted">
             Template: {PROJECT_TYPE_CATALOG[project.projectType]?.label}
           </span>
           <span className="text-slate-300">|</span>
-          <span className="font-mono text-slate-600">
+          <span className="font-mono text-muted">
             Verification: {passedChecksCount}/{project.checks.length} checks passed
           </span>
         </div>
@@ -466,15 +466,15 @@ export function InteractiveProjectPreview({
       )}
 
       {/* Main Viewport Container */}
-      <div className="p-5 bg-slate-100/80">
+      <div className="p-5 bg-[#f1f5f9]">
         <div
-          className={`${viewportWidthClass} bg-white border border-slate-200 rounded-lg shadow-xs overflow-hidden transition-all`}
+          className={`${viewportWidthClass} surface shadow-xs overflow-hidden transition-all`}
         >
           {/* SUB-MODE 1: Live Rendered Full-Stack Application UI */}
           {subMode === 'app' && (
             <div className="p-6 space-y-6">
               {/* App Header rendered from project.name & project.prompt */}
-              <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-4 border-b border-slate-200 pb-5">
+              <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-4 border-b border-line pb-5">
                 <div>
                   <div className="flex items-center gap-2">
                     <span className="px-2 py-0.5 rounded bg-blue-50 border border-blue-200 text-[11px] font-mono font-semibold text-blue-800">
@@ -484,23 +484,23 @@ export function InteractiveProjectPreview({
                       RBAC Guard: {isBearerValid ? 'Admin Verified' : 'Locked'}
                     </span>
                   </div>
-                  <h2 className="text-xl font-bold text-slate-900 mt-2">
+                  <h2 className="text-xl font-bold text-text mt-2">
                     {project.name}
                   </h2>
-                  <p className="text-xs text-slate-600 mt-1 max-w-3xl">
+                  <p className="text-xs text-muted mt-1 max-w-3xl">
                     {project.prompt}
                   </p>
                 </div>
 
                 <div className="grid grid-cols-3 gap-2.5 shrink-0 text-center">
-                  <div className="px-3 py-2 rounded-lg bg-slate-50 border border-slate-200">
-                    <div className="text-[11px] text-slate-500">Total Rows</div>
-                    <div className="text-base font-bold font-mono text-slate-900 tabular-nums">
+                  <div className="px-3 py-2 rounded-lg bg-slate-50 border border-line">
+                    <div className="text-[11px] text-[#475569]">Total Rows</div>
+                    <div className="text-base font-bold font-mono text-text tabular-nums">
                       {currentRecords.length}
                     </div>
                   </div>
-                  <div className="px-3 py-2 rounded-lg bg-slate-50 border border-slate-200">
-                    <div className="text-[11px] text-slate-500">Active</div>
+                  <div className="px-3 py-2 rounded-lg bg-slate-50 border border-line">
+                    <div className="text-[11px] text-[#475569]">Active</div>
                     <div className="text-base font-bold font-mono text-emerald-700 tabular-nums">
                       {
                         currentRecords.filter((r) => r.status === 'active')
@@ -508,8 +508,8 @@ export function InteractiveProjectPreview({
                       }
                     </div>
                   </div>
-                  <div className="px-3 py-2 rounded-lg bg-slate-50 border border-slate-200">
-                    <div className="text-[11px] text-slate-500">Mean SLA</div>
+                  <div className="px-3 py-2 rounded-lg bg-slate-50 border border-line">
+                    <div className="text-[11px] text-[#475569]">Mean SLA</div>
                     <div className="text-base font-bold font-mono text-blue-700 tabular-nums">
                       {currentRecords.length > 0
                         ? Math.round(
@@ -525,7 +525,7 @@ export function InteractiveProjectPreview({
 
               {/* Live Ollama Cloud E2E Synthesis Banner if present in project files */}
               {ollamaSynthesisFile && (
-                <div className="p-3.5 rounded-lg bg-slate-900 text-slate-100 text-xs flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                <div className="p-3.5 rounded-lg bg-[#0f172a] text-white text-xs flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
                   <div>
                     <span className="font-mono text-emerald-400 font-semibold">
                       Ollama Cloud Multi-Model Artifact Active:
@@ -548,17 +548,17 @@ export function InteractiveProjectPreview({
               {/* Interactive POST /api/items Form */}
               <form
                 onSubmit={handleCreateRecord}
-                className="p-4 rounded-lg bg-slate-50 border border-slate-200 space-y-3"
+                className="p-4 rounded-lg bg-slate-50 border border-line space-y-3"
               >
                 <div className="flex items-center justify-between text-xs">
-                  <span className="font-semibold text-slate-800">
+                  <span className="font-semibold text-text">
                     Create Workspace Record (Dispatches{' '}
                     <code className="font-mono text-blue-700">
                       POST /api/items
                     </code>{' '}
                     → Drizzle <code className="font-mono">workspace_items</code>)
                   </span>
-                  <span className="font-mono text-[11px] text-slate-500">
+                  <span className="font-mono text-[11px] text-[#475569]">
                     Auth: {isBearerValid ? '200 Bearer OK' : '401 Unauthorized'}
                   </span>
                 </div>
@@ -570,14 +570,14 @@ export function InteractiveProjectPreview({
                     value={newTitle}
                     onChange={(e) => setNewTitle(e.target.value)}
                     placeholder="Enter operational record or SLA task title..."
-                    className="sm:col-span-6 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
+                    className="sm:col-span-6 rounded-lg border border-line-strong bg-surface px-3 py-2 text-xs text-text focus:border-blue-600 focus:outline-none"
                   />
                   <input
                     type="text"
                     value={newOwner}
                     onChange={(e) => setNewOwner(e.target.value)}
                     placeholder="Owner team"
-                    className="sm:col-span-3 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
+                    className="sm:col-span-3 rounded-lg border border-line-strong bg-surface px-3 py-2 text-xs text-text focus:border-blue-600 focus:outline-none"
                   />
                   <select
                     aria-label="Record Priority"
@@ -587,7 +587,7 @@ export function InteractiveProjectPreview({
                         e.target.value as 'high' | 'medium' | 'low'
                       )
                     }
-                    className="sm:col-span-1 rounded-lg border border-slate-300 bg-white px-2 py-2 text-xs text-slate-900"
+                    className="sm:col-span-1 rounded-lg border border-line-strong bg-surface px-2 py-2 text-xs text-text"
                   >
                     <option value="high">High</option>
                     <option value="medium">Med</option>
@@ -596,7 +596,7 @@ export function InteractiveProjectPreview({
                   <button
                     type="submit"
                     data-testid="preview-add-record-btn"
-                    className="sm:col-span-2 inline-flex items-center justify-center gap-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white px-3 py-2 text-xs font-semibold transition-colors whitespace-nowrap"
+                    className="sm:col-span-2 inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#0f172a] hover:bg-[#1e293b] text-white px-3 py-2 text-xs font-semibold transition-colors whitespace-nowrap"
                   >
                     <Send className="w-3 h-3" />
                     Add Record
@@ -607,7 +607,7 @@ export function InteractiveProjectPreview({
               {/* Filter Bar & Records Table */}
               <div className="space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
+                  <div className="flex items-center gap-1 p-1 bg-surface-2 rounded-lg">
                     {(['all', 'active', 'pending', 'archived'] as const).map(
                       (st) => (
                         <button
@@ -616,8 +616,8 @@ export function InteractiveProjectPreview({
                           onClick={() => setFilter(st)}
                           className={`px-3 py-1 text-xs font-medium rounded-md transition-colors capitalize ${
                             filter === st
-                              ? 'bg-white text-slate-900 shadow-xs'
-                              : 'text-slate-600 hover:text-slate-900'
+                              ? 'bg-surface text-text shadow-xs'
+                              : 'text-muted hover:text-text'
                           }`}
                         >
                           {st === 'all'
@@ -627,23 +627,23 @@ export function InteractiveProjectPreview({
                       )
                     )}
                   </div>
-                  <div className="text-xs font-mono text-slate-500">
+                  <div className="text-xs font-mono text-[#475569]">
                     Click any row status badge to cycle status via{' '}
                     <code>PATCH /api/items/:id</code>
                   </div>
                 </div>
 
-                <div className="divide-y divide-slate-200 border border-slate-200 rounded-lg overflow-hidden">
+                <div className="divide-y divide-slate-200 border border-line rounded-lg overflow-hidden">
                   {visibleRecords.map((item) => (
                     <div
                       key={item.id}
                       className="p-3.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 hover:bg-slate-50 transition-colors text-xs"
                     >
                       <div className="space-y-0.5">
-                        <div className="font-semibold text-slate-900">
+                        <div className="font-semibold text-text">
                           {item.title}
                         </div>
-                        <div className="text-slate-500 font-mono text-[11px]">
+                        <div className="text-[#475569] font-mono text-[11px]">
                           {item.id} · Owner: {item.owner} · Priority:{' '}
                           <span className="uppercase">{item.priority}</span>
                         </div>
@@ -658,12 +658,12 @@ export function InteractiveProjectPreview({
                               ? 'bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-emerald-100'
                               : item.status === 'pending'
                                 ? 'bg-amber-50 text-amber-800 border border-amber-200 hover:bg-amber-100'
-                                : 'bg-slate-100 text-slate-700 border border-slate-300 hover:bg-slate-200'
+                                : 'bg-surface-2 text-text border border-line-strong hover:bg-slate-200'
                           }`}
                         >
                           {item.status}
                         </button>
-                        <span className="font-mono font-bold text-slate-900 tabular-nums">
+                        <span className="font-mono font-bold text-text tabular-nums">
                           SLA {item.score}%
                         </span>
                       </div>
@@ -677,16 +677,16 @@ export function InteractiveProjectPreview({
           {/* SUB-MODE 2: API & RBAC Guard Inspector */}
           {subMode === 'api' && (
             <div className="p-6 space-y-5">
-              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-slate-200 pb-4">
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-line pb-4">
                 <div>
-                  <h3 className="text-base font-bold text-slate-900">
+                  <h3 className="text-base font-bold text-text">
                     API Route & RBAC Authentication Sandbox (
                     <code className="font-mono text-blue-700">
                       src/app/api/items/route.ts
                     </code>
                     )
                   </h3>
-                  <p className="text-xs text-slate-500 mt-0.5">
+                  <p className="text-xs text-[#475569] mt-0.5">
                     Test live bearer token verification (
                     <code>src/lib/auth/guard.ts</code>) and inspect HTTP request
                     / response payloads
@@ -711,10 +711,10 @@ export function InteractiveProjectPreview({
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div className="p-4 rounded-lg bg-slate-50 border border-slate-200 space-y-2">
+                <div className="p-4 rounded-lg bg-slate-50 border border-line space-y-2">
                   <label
                     htmlFor="preview-bearer-input"
-                    className="block text-xs font-semibold text-slate-800"
+                    className="block text-xs font-semibold text-text"
                   >
                     Authorization Header (Tested by{' '}
                     <code className="font-mono">verifyBearerHeader</code>)
@@ -724,7 +724,7 @@ export function InteractiveProjectPreview({
                     type="text"
                     value={bearerToken}
                     onChange={(e) => setBearerToken(e.target.value)}
-                    className="w-full rounded border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs text-slate-900"
+                    className="w-full rounded border border-line-strong bg-surface px-3 py-1.5 font-mono text-xs text-text"
                   />
                   <div className="flex items-center justify-between text-[11px] font-mono">
                     <span
@@ -756,8 +756,8 @@ export function InteractiveProjectPreview({
                   </div>
                 </div>
 
-                <div className="p-4 rounded-lg bg-slate-950 text-slate-100 font-mono text-xs space-y-1 overflow-x-auto">
-                  <div className="text-slate-400 text-[11px]">
+                <div className="p-4 rounded-lg bg-ink text-white font-mono text-xs space-y-1 overflow-x-auto">
+                  <div className="text-subtle text-[11px]">
                     Live JSON Response Preview (GET /api/items):
                   </div>
                   <pre className="text-[11px] text-emerald-300 leading-relaxed">
@@ -779,21 +779,21 @@ export function InteractiveProjectPreview({
               </div>
 
               <div className="space-y-2">
-                <div className="text-xs font-semibold text-slate-800">
+                <div className="text-xs font-semibold text-text">
                   API Request Log ({apiLogs.length} requests in session)
                 </div>
-                <div className="divide-y divide-slate-800 rounded-lg bg-slate-900 text-slate-100 font-mono text-xs max-h-52 overflow-y-auto">
+                <div className="divide-y divide-slate-800 rounded-lg bg-[#0f172a] text-white font-mono text-xs max-h-52 overflow-y-auto">
                   {apiLogs.map((log) => (
                     <div
                       key={log.id}
                       className="px-3.5 py-2 flex items-center justify-between gap-3"
                     >
                       <div className="flex items-center gap-2.5 min-w-0">
-                        <span className="px-1.5 py-0.5 rounded bg-slate-800 text-blue-300 font-bold text-[11px]">
+                        <span className="px-1.5 py-0.5 rounded bg-[#1e293b] text-blue-300 font-bold text-[11px]">
                           {log.method}
                         </span>
                         <span className="text-slate-300">{log.endpoint}</span>
-                        <span className="text-slate-400 truncate">
+                        <span className="text-subtle truncate">
                           {log.payloadSummary}
                         </span>
                       </div>
@@ -816,16 +816,16 @@ export function InteractiveProjectPreview({
           {/* SUB-MODE 3: PostgreSQL Drizzle Schema & Live Rows */}
           {subMode === 'database' && (
             <div className="p-6 space-y-5">
-              <div className="border-b border-slate-200 pb-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+              <div className="border-b border-line pb-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
                 <div>
-                  <h3 className="text-base font-bold text-slate-900">
+                  <h3 className="text-base font-bold text-text">
                     PostgreSQL Drizzle Schema & Live Table Inspector (
                     <code className="font-mono text-blue-700">
                       workspace_items
                     </code>
                     )
                   </h3>
-                  <p className="text-xs text-slate-500 mt-0.5">
+                  <p className="text-xs text-[#475569] mt-0.5">
                     Synced with <code>src/db/schema.ts</code> and{' '}
                     <code>drizzle/0001_initial.sql</code>
                   </p>
@@ -835,10 +835,10 @@ export function InteractiveProjectPreview({
                 </span>
               </div>
 
-              <div className="overflow-x-auto border border-slate-200 rounded-lg">
+              <div className="overflow-x-auto border border-line rounded-lg">
                 <table className="w-full text-left border-collapse text-xs font-mono">
                   <thead>
-                    <tr className="bg-slate-100 border-b border-slate-200 text-slate-600">
+                    <tr className="bg-surface-2 border-b border-line text-muted">
                       <th className="py-2 px-3">id (serial)</th>
                       <th className="py-2 px-3">external_id</th>
                       <th className="py-2 px-3">title</th>
@@ -851,21 +851,21 @@ export function InteractiveProjectPreview({
                   <tbody className="divide-y divide-slate-100">
                     {currentRecords.map((row, idx) => (
                       <tr key={row.id} className="hover:bg-slate-50">
-                        <td className="py-2 px-3 text-slate-500">{idx + 1}</td>
-                        <td className="py-2 px-3 font-semibold text-slate-900">
+                        <td className="py-2 px-3 text-[#475569]">{idx + 1}</td>
+                        <td className="py-2 px-3 font-semibold text-text">
                           {row.id}
                         </td>
-                        <td className="py-2 px-3 font-sans text-slate-900">
+                        <td className="py-2 px-3 font-sans text-text">
                           {row.title}
                         </td>
-                        <td className="py-2 px-3 text-slate-600">{row.owner}</td>
+                        <td className="py-2 px-3 text-muted">{row.owner}</td>
                         <td className="py-2 px-3 text-emerald-700">
                           {row.status}
                         </td>
-                        <td className="py-2 px-3 text-slate-700">
+                        <td className="py-2 px-3 text-text">
                           {row.priority}
                         </td>
-                        <td className="py-2 px-3 text-right font-bold text-slate-900">
+                        <td className="py-2 px-3 text-right font-bold text-text">
                           {row.score}
                         </td>
                       </tr>
@@ -876,18 +876,18 @@ export function InteractiveProjectPreview({
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div>
-                  <div className="text-xs font-semibold text-slate-700 mb-1">
+                  <div className="text-xs font-semibold text-text mb-1">
                     src/db/schema.ts (v{schemaFile?.version ?? 1})
                   </div>
-                  <pre className="p-3 rounded-lg bg-slate-950 text-slate-100 font-mono text-[11px] overflow-x-auto max-h-44">
+                  <pre className="p-3 rounded-lg bg-ink text-white font-mono text-[11px] overflow-x-auto max-h-44">
                     {schemaFile?.content}
                   </pre>
                 </div>
                 <div>
-                  <div className="text-xs font-semibold text-slate-700 mb-1">
+                  <div className="text-xs font-semibold text-text mb-1">
                     drizzle/0001_initial.sql (v{sqlFile?.version ?? 1})
                   </div>
-                  <pre className="p-3 rounded-lg bg-slate-950 text-slate-100 font-mono text-[11px] overflow-x-auto max-h-44">
+                  <pre className="p-3 rounded-lg bg-ink text-white font-mono text-[11px] overflow-x-auto max-h-44">
                     {sqlFile?.content}
                   </pre>
                 </div>
@@ -898,18 +898,18 @@ export function InteractiveProjectPreview({
           {/* SUB-MODE 4: Compiled TSX & Generated Source Inspector */}
           {subMode === 'code' && (
             <div className="p-6 space-y-4">
-              <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+              <div className="flex items-center justify-between border-b border-line pb-3">
                 <div>
-                  <h3 className="text-base font-bold text-slate-900">
+                  <h3 className="text-base font-bold text-text">
                     Active Preview Source Modules
                   </h3>
-                  <p className="text-xs text-slate-500 mt-0.5">
+                  <p className="text-xs text-[#475569] mt-0.5">
                     Live code backing the current interactive preview (any
                     patches committed in Project Files immediately update this
                     bundle)
                   </p>
                 </div>
-                <span className="font-mono text-xs text-slate-600">
+                <span className="font-mono text-xs text-muted">
                   src/app/page.tsx (v{pageFile?.version ?? 1}) ·{' '}
                   src/app/api/items/route.ts (v{apiFile?.version ?? 1})
                 </span>
@@ -917,21 +917,21 @@ export function InteractiveProjectPreview({
 
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
                 <div>
-                  <div className="text-xs font-semibold text-slate-800 mb-1 font-mono">
+                  <div className="text-xs font-semibold text-text mb-1 font-mono">
                     src/app/page.tsx (v{pageFile?.version ?? 1} · Owner:{' '}
                     {pageFile?.ownerAgentId})
                   </div>
-                  <pre className="p-3.5 rounded-lg bg-slate-950 text-slate-100 font-mono text-[11px] overflow-x-auto max-h-80 leading-relaxed">
+                  <pre className="p-3.5 rounded-lg bg-ink text-white font-mono text-[11px] overflow-x-auto max-h-80 leading-relaxed">
                     {pageFile?.content}
                   </pre>
                 </div>
                 <div>
-                  <div className="text-xs font-semibold text-slate-800 mb-1 font-mono">
+                  <div className="text-xs font-semibold text-text mb-1 font-mono">
                     {ollamaSynthesisFile
                       ? 'docs/ollama-e2e-synthesis.json (Live Ollama Cloud Artifact)'
                       : `src/app/api/items/route.ts (v${apiFile?.version ?? 1})`}
                   </div>
-                  <pre className="p-3.5 rounded-lg bg-slate-950 text-emerald-300 font-mono text-[11px] overflow-x-auto max-h-80 leading-relaxed">
+                  <pre className="p-3.5 rounded-lg bg-ink text-emerald-300 font-mono text-[11px] overflow-x-auto max-h-80 leading-relaxed">
                     {ollamaSynthesisFile
                       ? ollamaSynthesisFile.content
                       : apiFile?.content}

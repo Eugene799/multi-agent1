@@ -64,13 +64,17 @@ hosted Postgres, billing, and CI deployment. Demo projects stay as first-run see
 
 Goal: a credible, fast, accessible dashboard backed by a validated SQLite API.
 
-- [ ] Design tokens, self-hosted fonts, root layout metadata.
-- [ ] Application shell with grouped navigation, mobile drawer and save status.
-- [ ] Rebuilt command center with KPI band, activity chart, active build and recent builds.
-- [ ] SQLite store with migrations, transactions and seed-on-empty.
-- [ ] Server-side payload validation and hardened `/api/projects`.
-- [ ] Loading skeleton, load-error retry, save-failure feedback, empty workspace state.
-- [ ] Verified with engine tests, production build, API round-trip and browser checks.
+- [x] Design tokens, self-hosted fonts, root layout metadata.
+- [x] Application shell with grouped navigation, mobile drawer and save status.
+- [x] Rebuilt command center with KPI band, activity chart, active build and recent builds.
+- [x] SQLite store with migrations, transactions and seed-on-empty.
+- [x] Server-side payload validation and hardened `/api/projects`.
+- [x] Loading skeleton, load-error retry, save-failure feedback, empty workspace state.
+- [x] Verified with engine tests, production build, API round-trip and browser checks.
+
+Verified 2026-11-30: `POST /api/projects` persisted a rename, survived a server restart, and the
+original state was restored. With an unopenable database the API returns `503` and the UI shows
+"Try again" plus "Nothing was lost. Your last saved state is still in the database."
 
 Acceptance: opening the app shows a coherent, responsive command center; creating or changing a
 build persists to SQLite (survives a server restart); stopping the API surfaces a retryable error
@@ -79,17 +83,38 @@ instead of silent data loss.
 ## Phase 2: Consistency across the remaining screens
 
 Goal: every operational screen matches the command center's quality.
-- [ ] Apply the shared card/table/button language to workspace, agents, models, files, tests,
+- [x] Apply the shared card/table/button language to workspace, agents, models, files, tests,
       history, deployment, factory and labs screens.
-- [ ] Empty, loading and error states on each screen.
+- [x] Empty, loading and error states on each screen.
 - Acceptance: no screen shows the old ad-hoc styling; all states checked in the browser.
+
+Completed 2026-11-30: the six remaining screens and the DAG graph moved off raw Tailwind colours
+onto the token set (`surface`, `border-line`, `border-line-strong`, `text-text`, `text-muted`,
+`text-subtle`, `bg-surface-2`, `bg-ink`/`bg-ink-2`). Loading and load-error states stay global
+(one state object); `InlineEmptyState` covers the workspace file list, the labs review file picker
+and the repair-attempts list. Every tab was rendered at 390, 768 and 1440 with zero clipped text,
+zero overlaps and no page or console errors.
 
 ## Phase 3: Accounts and workspace isolation
 
 Goal: each team's builds, agents and settings are private.
-- [ ] Authentication and session, workspace membership, role-checked mutations.
-- [ ] Row-level scoping in the store and audit log of changes.
+- [x] Authentication and session, workspace membership, role-checked mutations.
+- [x] Row-level scoping in the store and audit log of changes.
 - Acceptance: a second account cannot read the first account's projects.
+
+Completed 2026-12-01: email/password accounts (`scrypt`), HttpOnly cookie sessions (30 days),
+one personal workspace per account with an `owner` role. The first account adopts the seeded
+`ws-default` workspace; later accounts get a fresh workspace with agents but zero projects.
+Migration v2 adds `users`, `sessions`, `workspaces`, `memberships` and `audit_log`, and adds
+`workspace_id` to projects, agents and settings. `/api/projects` returns 401 without a session
+and 403 `forbidden` for viewers; reads and writes are scoped to the caller's workspace and every
+save records a `state.saved` audit row. `GET /api/audit` serves the 25 most recent entries for the
+signed-in workspace, and Settings > Account shows them with the account, workspace and role.
+Verified with a second account: Alice's rename was invisible to Bob (`bun test`, 29 pass), and a
+probe account's audit log held only its own `account.created` row. A fresh account reaches
+Settings without needing a project. Browser pass at 390, 768 and 1440: sign in, Settings, audit
+entry visible; zero clipped text, overlaps, low-contrast text or horizontal overflow.
+
 
 ## Phase 4: Hosted database and deployment
 

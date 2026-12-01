@@ -75,6 +75,52 @@ export async function listOllamaCloudModels(): Promise<
 }
 
 /**
+ * Maps an Ollama Cloud failure onto an HTTP status code and an operator-readable reason.
+ * A 403 from ollama.com means the key authenticated but the account may not run inference
+ * (observed live: "your subscription payment is past due").
+ */
+export function describeOllamaFailure(params: {
+  statusCode?: number;
+  message: string;
+  model: string;
+  configured: boolean;
+}): { statusCode: number; reason: string } {
+  const { message, model, configured } = params;
+  let statusCode = params.statusCode ?? (configured ? 502 : 401);
+
+  if (!params.statusCode) {
+    if (message.includes('401') || /unauthorized/i.test(message)) {
+      statusCode = 401;
+    } else if (message.includes('402')) {
+      statusCode = 402;
+    } else if (message.includes('403') || /forbidden|past due|payment/i.test(message)) {
+      statusCode = 403;
+    } else if (/not found/i.test(message)) {
+      statusCode = 404;
+    } else if (message.includes('429') || /rate limit/i.test(message)) {
+      statusCode = 429;
+    }
+  }
+
+  let reason = message;
+  if (statusCode === 401) {
+    reason = `HTTP 401 Unauthorized from https://ollama.com: OLLAMA_API_KEY is missing or invalid (${message}).`;
+  } else if (statusCode === 402) {
+    reason = `HTTP 402 Payment Required: model "${model}" is not included in your current Ollama Cloud plan (${message}).`;
+  } else if (statusCode === 403 && /past due|payment/i.test(message)) {
+    reason = `HTTP 403 Forbidden: the OLLAMA_API_KEY is valid (https://ollama.com/api/tags succeeds) but Ollama Cloud refuses inference for this account because its subscription payment is past due. Update the payment method at https://ollama.com/settings/billing, then retry. Raw: ${message}`;
+  } else if (statusCode === 403) {
+    reason = `HTTP 403 Forbidden from https://ollama.com: this account or key may not run model "${model}" (${message}).`;
+  } else if (statusCode === 404) {
+    reason = `HTTP 404 Not Found: model "${model}" is not available on https://ollama.com (${message}).`;
+  } else if (statusCode === 429) {
+    reason = `HTTP 429 Too Many Requests: the Ollama Cloud usage limit was reached (${message}).`;
+  }
+
+  return { statusCode, reason };
+}
+
+/**
  * Calls Ollama Cloud (https://ollama.com/api/chat) via the official `ollama` package
  * using model `glm-5.3-flash` by default (or any specified model from https://ollama.com/api/tags).
  * Call exclusively from server-side code so OLLAMA_API_KEY is never exposed to the browser.
@@ -144,32 +190,12 @@ export async function chatWithOllamaCloud(
         ? err.message
         : 'Failed to connect to Ollama Cloud API at https://ollama.com';
 
-    let statusCode = rawStatus ?? (!isConfigured ? 401 : 502);
-    if (!rawStatus) {
-      if (rawMessage.includes('401') || /unauthorized/i.test(rawMessage)) {
-        statusCode = 401;
-      } else if (rawMessage.includes('402')) {
-        statusCode = 402;
-      } else if (rawMessage.includes('404') || /not found/i.test(rawMessage)) {
-        statusCode = 404;
-      } else if (
-        rawMessage.includes('429') ||
-        /rate limit|limit/i.test(rawMessage)
-      ) {
-        statusCode = 429;
-      }
-    }
-
-    let friendlyReason = rawMessage;
-    if (statusCode === 401) {
-      friendlyReason = `HTTP 401 Unauthorized from https://ollama.com: OLLAMA_API_KEY is missing or invalid (${rawMessage}).`;
-    } else if (statusCode === 402) {
-      friendlyReason = `HTTP 402 Payment Required: Model "${model}" is not included in your current Ollama Cloud plan (${rawMessage}).`;
-    } else if (statusCode === 404) {
-      friendlyReason = `HTTP 404 Not Found: Model "${model}" was not found on https://ollama.com/api/tags (${rawMessage}).`;
-    } else if (statusCode === 429) {
-      friendlyReason = `HTTP 429 Too Many Requests: You have reached your Ollama Cloud usage limit (${rawMessage}).`;
-    }
+    const { statusCode, reason: friendlyReason } = describeOllamaFailure({
+      statusCode: rawStatus,
+      message: rawMessage,
+      model,
+      configured: isConfigured,
+    });
 
     return {
       connected: false,

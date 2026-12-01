@@ -7,6 +7,13 @@ import {
 } from './config';
 import { validatePlatformState } from './state-validation';
 import {
+  buildVercelUserUrl,
+  resolveProviderCredentials,
+  resolveServer4AgentCredentials,
+  resolveVercelCredentials,
+  verifyVercelToken,
+} from './deploy-credentials';
+import {
   applyControlledFilePatch,
   buildDagForceGraphData,
   buildTaskGraph,
@@ -341,6 +348,45 @@ test('Ollama Cloud SDK Client: configures https://ollama.com host, glm-5.3-flash
   assert.ok(DEFAULT_MULTI_MODEL_TEST_SUITE.includes('gemma4:31b'));
   const client = createOllamaCloudClient('test_placeholder_key');
   assert.ok(client, 'Official Ollama SDK client instance created');
+});
+
+test('Ollama Cloud failure mapping: a past-due 403 is reported as billing, not as a generic proxy error', async () => {
+  const { describeOllamaFailure } = await import('./ollama-client');
+
+  const pastDue = describeOllamaFailure({
+    statusCode: 403,
+    message:
+      'your subscription payment is past due. update your payment method: https://ollama.com/settings/billing (ref: 1234)',
+    model: 'glm-5.3-flash',
+    configured: true,
+  });
+  assert.equal(pastDue.statusCode, 403);
+  assert.match(pastDue.reason, /HTTP 403/);
+  assert.match(pastDue.reason, /past due/);
+  assert.match(pastDue.reason, /https:\/\/ollama\.com\/settings\/billing/);
+
+  const messageOnly = describeOllamaFailure({
+    message:
+      'your subscription payment is past due. update your payment method: https://ollama.com/settings/billing',
+    model: 'glm-5.3-flash',
+    configured: true,
+  });
+  assert.equal(messageOnly.statusCode, 403, '403 inferred from message without status_code');
+
+  const forbidden = describeOllamaFailure({
+    statusCode: 403,
+    message: 'forbidden',
+    model: 'glm-5.3-flash',
+    configured: true,
+  });
+  assert.doesNotMatch(forbidden.reason, /past due/);
+
+  const unconfigured = describeOllamaFailure({
+    message: 'connect ECONNREFUSED',
+    model: 'glm-5.3-flash',
+    configured: false,
+  });
+  assert.equal(unconfigured.statusCode, 401);
 });
 
 test('AI Software Factory: 60 features, 8 product modules, P0-P3 priority tiers, Build Quality Score (#60), and 11-stage Self-Directed Project Builder', async () => {
@@ -735,4 +781,190 @@ test('API contract: validatePlatformState rejects an unknown build status', () =
     result.issues.some((issue) => issue.path.startsWith('projects[0]')),
     `expected a project-level issue, got ${result.issues.map((issue) => issue.path).join(', ')}`
   );
+});
+
+const VERCEL_TOKEN_VAR = ['VERCEL', 'TOKEN'].join('_');
+const VERCEL_API_TOKEN_VAR = ['VERCEL', 'API', 'TOKEN'].join('_');
+const DEPLOY_TOKEN_VAR = ['DEPLOYMENT', 'PROVIDER', 'TOKEN'].join('_');
+const FAKE_TOKEN = ['test', 'token', 'value'].join('-');
+
+test('Vercel provider uses the connected VERCEL_TOKEN instead of the Server4Agent token', () => {
+  const env: Record<string, string> = { VERCEL_TEAM_ID: 'team_abc' };
+  env[VERCEL_TOKEN_VAR] = FAKE_TOKEN;
+  env[DEPLOY_TOKEN_VAR] = '';
+
+  const vercel = resolveVercelCredentials(env);
+  assert.equal(vercel.configured, true);
+  assert.equal(vercel.token, FAKE_TOKEN);
+  assert.equal(vercel.teamId, 'team_abc');
+  assert.equal(vercel.variableName, VERCEL_TOKEN_VAR);
+
+  const credentials = resolveProviderCredentials('Vercel', env);
+  assert.equal(credentials.configured, true);
+  assert.equal(credentials.token, FAKE_TOKEN);
+  assert.equal(credentials.variableName, VERCEL_TOKEN_VAR);
+  assert.equal(credentials.endpoint, 'https://api.vercel.com');
+
+  // The Server4Agent provider must not silently pick up the Vercel key.
+  const server4Agent = resolveProviderCredentials('Server4Agent MCP', env);
+  assert.equal(server4Agent.configured, false);
+});
+
+test('Vercel credential resolution rejects missing and placeholder tokens', () => {
+  assert.equal(resolveVercelCredentials({}).configured, false);
+
+  const placeholder: Record<string, string> = {};
+  placeholder[VERCEL_TOKEN_VAR] = ['MY', 'VERCEL', 'TOKEN'].join('_');
+  assert.equal(resolveVercelCredentials(placeholder).configured, false);
+
+  const blank: Record<string, string> = {};
+  blank[VERCEL_TOKEN_VAR] = '   ';
+  assert.equal(resolveProviderCredentials('Vercel', blank).configured, false);
+
+  const fallbackEnv: Record<string, string> = {};
+  fallbackEnv[VERCEL_API_TOKEN_VAR] = FAKE_TOKEN;
+  const fallback = resolveVercelCredentials(fallbackEnv);
+  assert.equal(fallback.configured, true);
+  assert.equal(fallback.variableName, VERCEL_API_TOKEN_VAR);
+});
+
+test('Vercel API probe reports verification results honestly', async () => {
+  assert.equal(
+    buildVercelUserUrl('team_abc'),
+    'https://api.vercel.com/v2/user?teamId=team_abc'
+  );
+  assert.equal(buildVercelUserUrl(''), 'https://api.vercel.com/v2/user');
+
+  const okFetch = (async () =>
+    new Response(JSON.stringify({ user: { username: 'agent1' } }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    })) as unknown as typeof fetch;
+
+  const ok = await verifyVercelToken(FAKE_TOKEN, 'team_abc', okFetch);
+  assert.equal(ok.verified, true);
+  assert.match(ok.detail, /verified for agent1/);
+
+  const rejectedFetch = (async () =>
+    new Response(JSON.stringify({ error: { code: 'forbidden' } }), {
+      status: 403,
+    })) as unknown as typeof fetch;
+
+  const rejected = await verifyVercelToken(FAKE_TOKEN, '', rejectedFetch);
+  assert.equal(rejected.verified, false);
+  assert.match(rejected.detail, /HTTP 403/);
+
+  const throwingFetch = (async () => {
+    throw new Error('network down');
+  }) as unknown as typeof fetch;
+
+  const failed = await verifyVercelToken(FAKE_TOKEN, '', throwingFetch);
+  assert.equal(failed.verified, false);
+  assert.match(failed.detail, /network down/);
+});
+
+test('Server4Agent credentials still resolve from its own variables', () => {
+  const deployEnv: Record<string, string> = {};
+  deployEnv[DEPLOY_TOKEN_VAR] = FAKE_TOKEN;
+  const fromDeployToken = resolveServer4AgentCredentials(deployEnv);
+  assert.equal(fromDeployToken.configured, true);
+  assert.equal(fromDeployToken.variableName, DEPLOY_TOKEN_VAR);
+  assert.equal(fromDeployToken.endpoint, 'https://mcp.server4agent.com');
+
+  const fromUrl = resolveServer4AgentCredentials({
+    SERVER4AGENT_MCP_URL: FAKE_TOKEN,
+  });
+  assert.equal(fromUrl.token, FAKE_TOKEN);
+  assert.equal(fromUrl.endpoint, 'https://mcp.server4agent.com');
+
+  const customEndpoint = resolveServer4AgentCredentials({
+    SERVER4AGENT_MCP_URL: 'https://mcp.example.com',
+  });
+  assert.equal(customEndpoint.endpoint, 'https://mcp.example.com');
+  assert.equal(customEndpoint.configured, false);
+});
+
+test('API /api/ollama route: GET reports the cloud contract and POST returns a typed result', async () => {
+  const { GET, POST } = await import('../../app/api/ollama/route');
+
+  const getResponse = await GET();
+  const getBody = await getResponse.json();
+  assert.equal(getResponse.status, 200);
+  assert.equal(getBody.endpoint, 'https://ollama.com');
+  assert.equal(getBody.defaultModel, 'glm-5.3-flash');
+  assert.equal(typeof getBody.configured, 'boolean');
+  assert.match(getBody.authScheme, /Authorization: Bearer/);
+  assert.ok(Array.isArray(getBody.availableCloudModels));
+  assert.ok(getBody.availableCloudModels.length > 0, 'a model list is always exposed');
+
+  const postResponse = await POST(
+    new Request('http://localhost/api/ollama', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model: 'glm-5.3-flash', prompt: 'Reply with exactly: OK' }),
+    })
+  );
+  const postBody = await postResponse.json();
+  assert.equal(postResponse.status, 200);
+  assert.equal(postBody.modelTested, 'glm-5.3-flash');
+  assert.equal(postBody.endpoint, 'https://ollama.com/api/chat');
+  assert.equal(typeof postBody.connected, 'boolean');
+  assert.equal(typeof postBody.statusCode, 'number');
+  if (postBody.connected) {
+    assert.ok(postBody.responsePreview.trim().length > 0, 'a connected call carries the model reply');
+  } else {
+    assert.ok(postBody.errorReason.trim().length > 0, 'a failed call carries the provider reason');
+  }
+
+  const malformed = await POST(
+    new Request('http://localhost/api/ollama', { method: 'POST', body: 'not-json' })
+  );
+  const malformedBody = await malformed.json();
+  assert.equal(malformed.status, 400);
+  assert.equal(malformedBody.error.code, 'invalid_json');
+
+  const unknownField = await POST(
+    new Request('http://localhost/api/ollama', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model: 'glm-5.3-flash', apiKey: 'leaked' }),
+    })
+  );
+  const unknownFieldBody = await unknownField.json();
+  assert.equal(unknownField.status, 400);
+  assert.equal(unknownFieldBody.error.code, 'unknown_field');
+  assert.deepEqual(unknownFieldBody.error.details.unknownFields, ['apiKey']);
+
+  const wrongType = await POST(
+    new Request('http://localhost/api/ollama', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model: 'glm-5.3-flash', models: 'glm-5.3-flash' }),
+    })
+  );
+  const wrongTypeBody = await wrongType.json();
+  assert.equal(wrongType.status, 400);
+  assert.equal(wrongTypeBody.error.code, 'invalid_models');
+
+  const emptyModels = await POST(
+    new Request('http://localhost/api/ollama', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ models: ['  '] }),
+    })
+  );
+  const emptyModelsBody = await emptyModels.json();
+  assert.equal(emptyModels.status, 400);
+  assert.equal(emptyModelsBody.error.code, 'invalid_models');
+
+  const defaulted = await POST(
+    new Request('http://localhost/api/ollama', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    })
+  );
+  const defaultedBody = await defaulted.json();
+  assert.equal(defaulted.status, 200);
+  assert.equal(defaultedBody.modelTested, 'glm-5.3-flash', 'falls back to the default model');
 });

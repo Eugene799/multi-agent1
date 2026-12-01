@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useMemo, useState } from 'react';
+import { InlineEmptyState } from './StateViews';
 import type {
   AgentDefinition,
   AgentId,
@@ -179,7 +180,7 @@ export function AdvancedEngineeringLabsView({
   return (
     <div className="space-y-8" data-testid="advanced-engineering-labs-view">
       {/* Header & Total Platform Agent Census Card */}
-      <div className="bg-slate-900 text-slate-100 border border-slate-800 rounded-xl p-6 space-y-5">
+      <div className="bg-ink text-white border border-slate-800 rounded-xl p-6 space-y-5">
         <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 border-b border-slate-800 pb-5">
           <div>
             <div className="inline-flex items-center gap-2 text-xs font-mono text-emerald-400">
@@ -191,7 +192,7 @@ export function AdvancedEngineeringLabsView({
             <h1 className="text-2xl font-bold tracking-tight text-white mt-1">
               Red-Team &amp; Chaos · Multi-Model Consensus · Visual ER &amp; Reverse-Eng · Time-Travel DAG · Server4Agent Self-Healing
             </h1>
-            <p className="text-xs text-slate-400 mt-1">
+            <p className="text-xs text-subtle mt-1">
               Active Target Repository:{' '}
               <span className="font-mono text-white font-semibold">
                 {activeProject.name}
@@ -217,7 +218,7 @@ export function AdvancedEngineeringLabsView({
             <button
               type="button"
               onClick={() => onNavigate('files')}
-              className="px-3.5 py-2 text-xs font-medium text-slate-200 bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-lg transition-colors whitespace-nowrap"
+              className="px-3.5 py-2 text-xs font-medium text-slate-200 bg-ink-2 hover:bg-slate-700 border border-slate-700 rounded-lg transition-colors whitespace-nowrap"
             >
               View Patched Repository Files
             </button>
@@ -229,43 +230,43 @@ export function AdvancedEngineeringLabsView({
           data-testid="platform-agent-census-grid"
           className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3"
         >
-          <div className="bg-slate-800/80 border border-slate-700 rounded-lg p-3.5">
-            <div className="text-[11px] font-mono text-slate-400">
+          <div className="bg-ink-2/80 border border-slate-700 rounded-lg p-3.5">
+            <div className="text-[11px] font-mono text-subtle">
               1. Core DAG Agents
             </div>
             <div className="text-2xl font-bold font-mono text-white mt-1 tabular-nums">
               {census.coreOrchestrationCount}
             </div>
-            <div className="text-[11px] text-slate-400 mt-0.5">
+            <div className="text-[11px] text-subtle mt-0.5">
               #1–#16 Wave 1–5 Pipeline
             </div>
           </div>
 
-          <div className="bg-slate-800/80 border border-slate-700 rounded-lg p-3.5">
-            <div className="text-[11px] font-mono text-slate-400">
+          <div className="bg-ink-2/80 border border-slate-700 rounded-lg p-3.5">
+            <div className="text-[11px] font-mono text-subtle">
               2. Domain Specialists
             </div>
             <div className="text-2xl font-bold font-mono text-blue-400 mt-1 tabular-nums">
               {census.domainSpecialistCount}
             </div>
-            <div className="text-[11px] text-slate-400 mt-0.5">
+            <div className="text-[11px] text-subtle mt-0.5">
               #17–#40 Deduplicated Roster
             </div>
           </div>
 
-          <div className="bg-slate-800/80 border border-slate-700 rounded-lg p-3.5">
-            <div className="text-[11px] font-mono text-slate-400">
+          <div className="bg-ink-2/80 border border-slate-700 rounded-lg p-3.5">
+            <div className="text-[11px] font-mono text-subtle">
               3. Autonomous Lab Agents
             </div>
             <div className="text-2xl font-bold font-mono text-amber-400 mt-1 tabular-nums">
               {census.advancedLabSpecialistCount}
             </div>
-            <div className="text-[11px] text-slate-400 mt-0.5">
+            <div className="text-[11px] text-subtle mt-0.5">
               #41–#50 Advanced Lab Leads
             </div>
           </div>
 
-          <div className="bg-slate-800/90 border border-blue-500/40 rounded-lg p-3.5">
+          <div className="bg-ink-2/90 border border-blue-500/40 rounded-lg p-3.5">
             <div className="text-[11px] font-mono text-blue-300">
               Named Roster Total
             </div>
@@ -280,14 +281,14 @@ export function AdvancedEngineeringLabsView({
             </div>
           </div>
 
-          <div className="bg-slate-800/80 border border-slate-700 rounded-lg p-3.5">
-            <div className="text-[11px] font-mono text-slate-400">
+          <div className="bg-ink-2/80 border border-slate-700 rounded-lg p-3.5">
+            <div className="text-[11px] font-mono text-subtle">
               Meta-Router + Swarm
             </div>
             <div className="text-2xl font-bold font-mono text-purple-400 mt-1 tabular-nums">
               +{census.metaRouterCount + census.ephemeralSwarmCapacity}
             </div>
-            <div className="text-[11px] text-slate-400 mt-0.5">
+            <div className="text-[11px] text-subtle mt-0.5">
               1 Auto Router + 4 Ephemeral Swarm
             </div>
           </div>
@@ -378,8 +379,8 @@ export function AdvancedEngineeringLabsView({
               onClick={() => setActiveSuite(tab.id)}
               className={`text-left p-4 rounded-xl border transition-all ${
                 isSelected
-                  ? 'bg-slate-900 text-white border-slate-900 shadow-md'
-                  : 'bg-white text-slate-800 border-slate-200 hover:border-slate-300 hover:bg-slate-50'
+                  ? 'bg-ink text-white border-slate-900 shadow-md'
+                  : 'bg-surface text-text border-line hover:border-line-strong hover:bg-surface-2'
               }`}
             >
               <div className="flex items-center justify-between">
@@ -392,14 +393,14 @@ export function AdvancedEngineeringLabsView({
                 </span>
                 <Icon
                   className={`w-4 h-4 ${
-                    isSelected ? 'text-emerald-400' : 'text-slate-500'
+                    isSelected ? 'text-emerald-400' : 'text-muted'
                   }`}
                 />
               </div>
               <div className="text-sm font-bold mt-1">{tab.title}</div>
               <div
                 className={`text-[11px] mt-0.5 ${
-                  isSelected ? 'text-slate-300' : 'text-slate-500'
+                  isSelected ? 'text-slate-300' : 'text-muted'
                 }`}
               >
                 {tab.subtitle}
@@ -418,13 +419,13 @@ export function AdvancedEngineeringLabsView({
           data-testid="suite-1-panel"
         >
           {/* Left: Adversarial Attack Agent (#41) */}
-          <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
-            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-slate-200 pb-4">
+          <div className="surface p-6 space-y-5">
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-line pb-4">
               <div>
                 <div className="text-xs font-mono text-red-700 font-semibold">
                   Agent #41 · Red-Team Adversarial Agent (deepseek-r1:32b)
                 </div>
-                <h2 className="text-base font-bold text-slate-900 mt-0.5">
+                <h2 className="text-base font-bold text-text mt-0.5">
                   Offensive OWASP API &amp; Auth Boundary Probe Suite
                 </h2>
               </div>
@@ -439,7 +440,7 @@ export function AdvancedEngineeringLabsView({
                       `Red-Team Adversarial Agent probed ${fresh.probes.length} attack vectors: ${fresh.blockedCount}/${fresh.probes.length} blocked (Posture Score: ${fresh.securityPostureScore}/100).`
                     );
                   }}
-                  className="px-3 py-1.5 text-xs font-semibold text-slate-800 bg-slate-100 hover:bg-slate-200 rounded-lg"
+                  className="px-3 py-1.5 text-xs font-semibold text-text bg-surface-2 hover:bg-slate-200 rounded-lg"
                 >
                   Re-Probe Routes
                 </button>
@@ -467,24 +468,24 @@ export function AdvancedEngineeringLabsView({
               {redTeamReport.probes.map((probe) => (
                 <div
                   key={probe.id}
-                  className="border border-slate-200 rounded-lg p-3.5 text-xs space-y-1.5 bg-slate-50/60"
+                  className="border border-line rounded-lg p-3.5 text-xs space-y-1.5 bg-surface-2/60"
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <span className="font-bold text-slate-900">
+                    <span className="font-bold text-text">
                       {probe.title}
                     </span>
                     <span className="font-mono text-[11px] px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 font-semibold">
                       HTTP {probe.httpResponseCode} · {probe.defenseStatus.toUpperCase()}
                     </span>
                   </div>
-                  <div className="text-[11px] font-mono text-slate-500">
+                  <div className="text-[11px] font-mono text-muted">
                     {probe.owaspCategory} · Target: {probe.targetEndpointOrFile} ({probe.latencyMs}ms)
                   </div>
-                  <div className="bg-slate-900 text-amber-300 font-mono text-[11px] px-2.5 py-1.5 rounded overflow-x-auto">
+                  <div className="bg-ink text-amber-300 font-mono text-[11px] px-2.5 py-1.5 rounded overflow-x-auto">
                     Payload: {probe.injectedPayload}
                   </div>
-                  <p className="text-slate-600 text-[11px]">
-                    <span className="font-semibold text-slate-800">Defense:</span>{' '}
+                  <p className="text-muted text-[11px]">
+                    <span className="font-semibold text-text">Defense:</span>{' '}
                     {probe.mitigationMechanism}
                   </p>
                 </div>
@@ -493,13 +494,13 @@ export function AdvancedEngineeringLabsView({
           </div>
 
           {/* Right: Chaos & Fault-Injection Simulator (#42) */}
-          <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
-            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-slate-200 pb-4">
+          <div className="surface p-6 space-y-5">
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-line pb-4">
               <div>
                 <div className="text-xs font-mono text-amber-700 font-semibold">
                   Agent #42 · Chaos &amp; Fault-Injection Engineer (qwen3-coder-next)
                 </div>
-                <h2 className="text-base font-bold text-slate-900 mt-0.5">
+                <h2 className="text-base font-bold text-text mt-0.5">
                   Runtime Sandbox Chaos &amp; Circuit-Breaker Simulator
                 </h2>
               </div>
@@ -543,8 +544,8 @@ export function AdvancedEngineeringLabsView({
                   }}
                   className={`p-2.5 text-left text-xs font-semibold rounded-lg border transition-colors ${
                     chaosScenario === sc.id
-                      ? 'bg-slate-900 text-white border-slate-900'
-                      : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                      ? 'bg-ink text-white border-slate-900'
+                      : 'bg-surface-2 text-text border-line hover:bg-surface-2'
                   }`}
                 >
                   {sc.label}
@@ -552,15 +553,15 @@ export function AdvancedEngineeringLabsView({
               ))}
             </div>
 
-            <div className="grid grid-cols-3 gap-3 bg-slate-900 text-white rounded-lg p-4 text-xs">
+            <div className="grid grid-cols-3 gap-3 bg-ink text-white rounded-lg p-4 text-xs">
               <div>
-                <div className="text-slate-400 text-[11px]">Baseline P95</div>
+                <div className="text-subtle text-[11px]">Baseline P95</div>
                 <div className="text-lg font-bold font-mono text-emerald-400 mt-0.5">
                   {chaosResult.baselineP95LatencyMs}ms
                 </div>
               </div>
               <div>
-                <div className="text-slate-400 text-[11px]">
+                <div className="text-subtle text-[11px]">
                   Breaker Trip Time
                 </div>
                 <div className="text-lg font-bold font-mono text-amber-400 mt-0.5">
@@ -568,7 +569,7 @@ export function AdvancedEngineeringLabsView({
                 </div>
               </div>
               <div>
-                <div className="text-slate-400 text-[11px]">
+                <div className="text-subtle text-[11px]">
                   Recovered P95 / Availability
                 </div>
                 <div className="text-lg font-bold font-mono text-blue-400 mt-0.5">
@@ -586,21 +587,21 @@ export function AdvancedEngineeringLabsView({
             </div>
 
             <div className="space-y-2">
-              <div className="text-xs font-semibold text-slate-700">
+              <div className="text-xs font-semibold text-text">
                 5-Phase Circuit-Breaker Timeline
               </div>
               {chaosResult.timelineEvents.map((ev) => (
                 <div
                   key={`${ev.offsetMs}-${ev.phase}`}
-                  className="flex items-start gap-3 text-xs border-l-2 border-slate-300 pl-3 py-1"
+                  className="flex items-start gap-3 text-xs border-l-2 border-line-strong pl-3 py-1"
                 >
-                  <span className="font-mono text-[11px] text-slate-500 w-16 shrink-0">
+                  <span className="font-mono text-[11px] text-muted w-16 shrink-0">
                     +{ev.offsetMs}ms
                   </span>
                   <span className="font-mono text-[11px] font-semibold text-blue-700 w-24 shrink-0">
                     [{ev.phase}]
                   </span>
-                  <span className="text-slate-700">{ev.detail}</span>
+                  <span className="text-text">{ev.detail}</span>
                 </div>
               ))}
             </div>
@@ -617,13 +618,13 @@ export function AdvancedEngineeringLabsView({
           data-testid="suite-2-panel"
         >
           {/* Left: 3-Model Code Review Quorum (#43) */}
-          <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
-            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-slate-200 pb-4">
+          <div className="surface p-6 space-y-5">
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-line pb-4">
               <div>
                 <div className="text-xs font-mono text-blue-700 font-semibold">
                   Agent #43 · Multi-Model Consensus Judge (qwen3-coder-next)
                 </div>
-                <h2 className="text-base font-bold text-slate-900 mt-0.5">
+                <h2 className="text-base font-bold text-text mt-0.5">
                   3-Model Speculative Code Review Quorum &amp; AST Merge
                 </h2>
               </div>
@@ -647,9 +648,17 @@ export function AdvancedEngineeringLabsView({
             </div>
 
             <div className="flex items-center gap-3">
-              <label className="text-xs font-semibold text-slate-700 shrink-0">
+              <label className="text-xs font-semibold text-text shrink-0">
                 Target Repository File:
               </label>
+              {activeProject.files.length === 0 ? (
+                <div className="flex-1">
+                  <InlineEmptyState
+                    title="No files to review"
+                    hint="This build has no repository files yet, so consensus review has nothing to compare."
+                  />
+                </div>
+              ) : (
               <select
                 value={consensusFilePath}
                 onChange={(e) => {
@@ -658,7 +667,7 @@ export function AdvancedEngineeringLabsView({
                     runMultiModelConsensusQuorum(activeProject, e.target.value)
                   );
                 }}
-                className="flex-1 text-xs font-mono border border-slate-300 rounded-lg px-3 py-2 bg-white text-slate-900"
+                className="flex-1 text-xs font-mono border border-line-strong rounded-lg px-3 py-2 bg-surface text-text"
               >
                 {activeProject.files.map((f) => (
                   <option key={f.path} value={f.path}>
@@ -666,6 +675,7 @@ export function AdvancedEngineeringLabsView({
                   </option>
                 ))}
               </select>
+              )}
             </div>
 
             <div className="space-y-3">
@@ -675,36 +685,36 @@ export function AdvancedEngineeringLabsView({
                   className={`border rounded-lg p-3.5 text-xs space-y-2 ${
                     cand.isQuorumWinner
                       ? 'border-emerald-500 bg-emerald-50/40'
-                      : 'border-slate-200 bg-slate-50/50'
+                      : 'border-line bg-surface-2/50'
                   }`}
                 >
                   <div className="flex items-center justify-between">
                     <div>
-                      <span className="font-mono font-bold text-slate-900">
+                      <span className="font-mono font-bold text-text">
                         {cand.modelId}
                       </span>{' '}
-                      <span className="text-slate-500">· {cand.agentRole}</span>
+                      <span className="text-muted">· {cand.agentRole}</span>
                     </div>
                     <span className="font-mono font-bold text-emerald-700">
                       Score: {cand.compositeScore}/100 ({cand.latencyMs}ms)
                     </span>
                   </div>
-                  <div className="grid grid-cols-3 gap-2 text-[11px] font-mono text-slate-600">
+                  <div className="grid grid-cols-3 gap-2 text-[11px] font-mono text-muted">
                     <div>AST Safety: {cand.astSafetyScore}%</div>
                     <div>Security: {cand.securityInvariantScore}%</div>
                     <div>Type Strictness: {cand.typeStrictnessScore}%</div>
                   </div>
-                  <p className="text-slate-700 text-[11px]">
+                  <p className="text-text text-[11px]">
                     {cand.keyImprovementSummary}
                   </p>
-                  <pre className="bg-slate-900 text-slate-100 font-mono text-[11px] p-2.5 rounded overflow-x-auto">
+                  <pre className="bg-ink text-white font-mono text-[11px] p-2.5 rounded overflow-x-auto">
                     {cand.proposedCodeSnippet}
                   </pre>
                 </div>
               ))}
             </div>
 
-            <div className="bg-slate-900 text-slate-200 rounded-lg p-3.5 text-xs space-y-1">
+            <div className="bg-ink text-slate-200 rounded-lg p-3.5 text-xs space-y-1">
               <div className="font-mono text-emerald-400 font-semibold">
                 Judge Arbitration ({quorumResult.judgeModelId}):
               </div>
@@ -715,13 +725,13 @@ export function AdvancedEngineeringLabsView({
           </div>
 
           {/* Right: Live Cost/Latency Frontier Optimizer (#44) */}
-          <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
-            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-slate-200 pb-4">
+          <div className="surface p-6 space-y-5">
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-line pb-4">
               <div>
                 <div className="text-xs font-mono text-purple-700 font-semibold">
                   Agent #44 · Cost/Latency Frontier Optimizer (glm-5.3-flash)
                 </div>
-                <h2 className="text-base font-bold text-slate-900 mt-0.5">
+                <h2 className="text-base font-bold text-text mt-0.5">
                   50-Agent Pareto Frontier Router (Flash vs Deep Reasoning)
                 </h2>
               </div>
@@ -738,15 +748,15 @@ export function AdvancedEngineeringLabsView({
                     `Applied Pareto Frontier routing across all ${frontierPlan.allocations.length} agents (Projected SLA: ${frontierPlan.projectedCriticalPathSeconds}s · Quality: ${frontierPlan.projectedQualityScore}/100).`
                   );
                 }}
-                className="px-3.5 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg whitespace-nowrap"
+                className="px-3.5 py-2 text-xs font-semibold text-white bg-ink hover:bg-ink-2 rounded-lg whitespace-nowrap"
               >
                 Apply Routing to All {agents.length} Agents
               </button>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 bg-slate-50 border border-slate-200 rounded-lg p-4 text-xs">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 bg-surface-2 border border-line rounded-lg p-4 text-xs">
               <div>
-                <div className="flex justify-between font-semibold text-slate-700 mb-1">
+                <div className="flex justify-between font-semibold text-text mb-1">
                   <span>Target Build SLA Ceiling:</span>
                   <span className="font-mono text-blue-700">
                     {slaTargetSeconds}s
@@ -761,13 +771,13 @@ export function AdvancedEngineeringLabsView({
                   onChange={(e) => setSlaTargetSeconds(Number(e.target.value))}
                   className="w-full"
                 />
-                <div className="text-[11px] text-slate-500 mt-1">
+                <div className="text-[11px] text-muted mt-1">
                   ≤110s shifts non-critical waves to sub-second Flash Speculative models
                 </div>
               </div>
 
               <div>
-                <div className="flex justify-between font-semibold text-slate-700 mb-1">
+                <div className="flex justify-between font-semibold text-text mb-1">
                   <span>Token Budget per Full Build:</span>
                   <span className="font-mono text-blue-700">
                     {tokenBudgetK}K tokens
@@ -782,36 +792,36 @@ export function AdvancedEngineeringLabsView({
                   onChange={(e) => setTokenBudgetK(Number(e.target.value))}
                   className="w-full"
                 />
-                <div className="text-[11px] text-slate-500 mt-1">
+                <div className="text-[11px] text-muted mt-1">
                   ≥120K upgrades architecture &amp; security waves to kimi-k2.7-code
                 </div>
               </div>
             </div>
 
             <div className="grid grid-cols-3 gap-3 text-xs">
-              <div className="border border-slate-200 rounded-lg p-3">
-                <div className="text-slate-500">Projected Critical Path</div>
+              <div className="border border-line rounded-lg p-3">
+                <div className="text-muted">Projected Critical Path</div>
                 <div className="text-lg font-bold font-mono text-emerald-700 mt-0.5">
                   {frontierPlan.projectedCriticalPathSeconds}s
                 </div>
               </div>
-              <div className="border border-slate-200 rounded-lg p-3">
-                <div className="text-slate-500">Flash / Reasoning Split</div>
-                <div className="text-lg font-bold font-mono text-slate-900 mt-0.5">
+              <div className="border border-line rounded-lg p-3">
+                <div className="text-muted">Flash / Reasoning Split</div>
+                <div className="text-lg font-bold font-mono text-text mt-0.5">
                   {frontierPlan.flashTierCount}F / {frontierPlan.deepReasoningTierCount}R
                 </div>
               </div>
-              <div className="border border-slate-200 rounded-lg p-3">
-                <div className="text-slate-500">Projected Quality</div>
+              <div className="border border-line rounded-lg p-3">
+                <div className="text-muted">Projected Quality</div>
                 <div className="text-lg font-bold font-mono text-blue-700 mt-0.5">
                   {frontierPlan.projectedQualityScore}/100
                 </div>
               </div>
             </div>
 
-            <div className="max-h-72 overflow-y-auto border border-slate-200 rounded-lg">
+            <div className="max-h-72 overflow-y-auto border border-line rounded-lg">
               <table className="w-full text-left border-collapse text-xs">
-                <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 sticky top-0">
+                <thead className="bg-surface-2 border-b border-line text-muted sticky top-0">
                   <tr>
                     <th className="py-2 px-3">Agent</th>
                     <th className="py-2 px-3">Frontier Tier</th>
@@ -821,10 +831,10 @@ export function AdvancedEngineeringLabsView({
                 <tbody className="divide-y divide-slate-100">
                   {frontierPlan.allocations.slice(0, 18).map((row) => (
                     <tr key={row.agentId}>
-                      <td className="py-2 px-3 font-medium text-slate-900">
+                      <td className="py-2 px-3 font-medium text-text">
                         {row.agentName}
                       </td>
-                      <td className="py-2 px-3 text-slate-600">{row.tier}</td>
+                      <td className="py-2 px-3 text-muted">{row.tier}</td>
                       <td className="py-2 px-3 font-mono text-blue-700">
                         {row.recommendedModel}
                       </td>
@@ -846,19 +856,19 @@ export function AdvancedEngineeringLabsView({
           data-testid="suite-3-panel"
         >
           {/* Left: Live ER Diagram & Schema Workbench (#45) */}
-          <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
-            <div className="border-b border-slate-200 pb-4">
+          <div className="surface p-6 space-y-5">
+            <div className="border-b border-line pb-4">
               <div className="text-xs font-mono text-emerald-700 font-semibold">
                 Agent #45 · ER Schema &amp; Migration Architect (kimi-k2.7-code)
               </div>
-              <h2 className="text-base font-bold text-slate-900 mt-0.5">
+              <h2 className="text-base font-bold text-text mt-0.5">
                 Interactive Entity-Relationship Graph &amp; Drizzle Migration Workbench
               </h2>
             </div>
 
             {/* Interactive Add Table / Column Form */}
-            <div className="bg-slate-50 border border-slate-200 rounded-lg p-4 space-y-3 text-xs">
-              <div className="font-semibold text-slate-800">
+            <div className="bg-surface-2 border border-line rounded-lg p-4 space-y-3 text-xs">
+              <div className="font-semibold text-text">
                 Add Table or Column to Visual ER Graph (Auto-Syncs src/db/schema.ts &amp; SQL Migration)
               </div>
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
@@ -868,7 +878,7 @@ export function AdvancedEngineeringLabsView({
                   onChange={(e) => setNewErTable(e.target.value)}
                   placeholder="Table name"
                   aria-label="ER Table Name"
-                  className="border border-slate-300 rounded px-2.5 py-1.5 font-mono bg-white text-slate-900"
+                  className="border border-line-strong rounded px-2.5 py-1.5 font-mono bg-surface text-text"
                 />
                 <input
                   type="text"
@@ -876,13 +886,13 @@ export function AdvancedEngineeringLabsView({
                   onChange={(e) => setNewErColumn(e.target.value)}
                   placeholder="Column name"
                   aria-label="ER Column Name"
-                  className="border border-slate-300 rounded px-2.5 py-1.5 font-mono bg-white text-slate-900"
+                  className="border border-line-strong rounded px-2.5 py-1.5 font-mono bg-surface text-text"
                 />
                 <select
                   value={newErType}
                   onChange={(e) => setNewErType(e.target.value)}
                   aria-label="ER SQL Type"
-                  className="border border-slate-300 rounded px-2 py-1.5 font-mono bg-white text-slate-900"
+                  className="border border-line-strong rounded px-2 py-1.5 font-mono bg-surface text-text"
                 >
                   <option value="VARCHAR(128)">VARCHAR(128)</option>
                   <option value="TEXT">TEXT</option>
@@ -920,9 +930,9 @@ export function AdvancedEngineeringLabsView({
               {erGraph.tables.map((tbl) => (
                 <div
                   key={tbl.tableName}
-                  className="border border-slate-300 rounded-lg overflow-hidden bg-white shadow-xs"
+                  className="border border-line-strong rounded-lg overflow-hidden bg-surface shadow-xs"
                 >
-                  <div className="bg-slate-900 text-white px-3 py-2 flex items-center justify-between text-xs">
+                  <div className="bg-ink text-white px-3 py-2 flex items-center justify-between text-xs">
                     <span className="font-mono font-bold">{tbl.tableName}</span>
                     <span className="text-[10px] font-mono text-emerald-400">
                       {tbl.ownerAgentId}
@@ -934,7 +944,7 @@ export function AdvancedEngineeringLabsView({
                         key={col.name}
                         className="px-3 py-1.5 flex items-center justify-between"
                       >
-                        <span className="text-slate-800">
+                        <span className="text-text">
                           {col.name}{' '}
                           {col.isPrimaryKey && (
                             <span className="text-[10px] text-amber-700 font-bold">
@@ -947,7 +957,7 @@ export function AdvancedEngineeringLabsView({
                             </span>
                           )}
                         </span>
-                        <span className="text-slate-500 text-[11px]">
+                        <span className="text-muted text-[11px]">
                           {col.sqlType}
                         </span>
                       </div>
@@ -957,19 +967,19 @@ export function AdvancedEngineeringLabsView({
               ))}
             </div>
 
-            <pre className="bg-slate-900 text-emerald-300 font-mono text-[11px] p-3.5 rounded-lg overflow-x-auto max-h-48">
+            <pre className="bg-ink text-emerald-300 font-mono text-[11px] p-3.5 rounded-lg overflow-x-auto max-h-48">
               {erGraph.generatedSqlMigration}
             </pre>
           </div>
 
           {/* Right: GitHub Repo / OpenAPI Reverse-Engineering Engine (#46) */}
-          <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
-            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-slate-200 pb-4">
+          <div className="surface p-6 space-y-5">
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-line pb-4">
               <div>
                 <div className="text-xs font-mono text-blue-700 font-semibold">
                   Agent #46 · Legacy &amp; OpenAPI Reverse Engineer (qwen3-coder-next)
                 </div>
-                <h2 className="text-base font-bold text-slate-900 mt-0.5">
+                <h2 className="text-base font-bold text-text mt-0.5">
                   GitHub Repository &amp; OpenAPI 3.1 Ingestion Workbench
                 </h2>
               </div>
@@ -991,8 +1001,8 @@ export function AdvancedEngineeringLabsView({
                 onClick={() => setIngestSourceType('openapi-3.1')}
                 className={`px-3 py-1.5 rounded-lg font-semibold ${
                   ingestSourceType === 'openapi-3.1'
-                    ? 'bg-slate-900 text-white'
-                    : 'bg-slate-100 text-slate-700'
+                    ? 'bg-ink text-white'
+                    : 'bg-surface-2 text-text'
                 }`}
               >
                 OpenAPI 3.1 Spec
@@ -1002,8 +1012,8 @@ export function AdvancedEngineeringLabsView({
                 onClick={() => setIngestSourceType('github-repo-tree')}
                 className={`px-3 py-1.5 rounded-lg font-semibold ${
                   ingestSourceType === 'github-repo-tree'
-                    ? 'bg-slate-900 text-white'
-                    : 'bg-slate-100 text-slate-700'
+                    ? 'bg-ink text-white'
+                    : 'bg-surface-2 text-text'
                 }`}
               >
                 Legacy GitHub File Tree
@@ -1033,17 +1043,17 @@ export function AdvancedEngineeringLabsView({
               value={ingestSpecInput}
               onChange={(e) => setIngestSpecInput(e.target.value)}
               aria-label="External Specification Input"
-              className="w-full font-mono text-xs border border-slate-300 rounded-lg p-3 bg-slate-50 text-slate-900"
+              className="w-full font-mono text-xs border border-line-strong rounded-lg p-3 bg-surface-2 text-text"
             />
 
             <div className="space-y-2">
               {reverseReport.mappedModules.map((mod) => (
                 <div
                   key={mod.sourcePathOrEndpoint}
-                  className="border border-slate-200 rounded-lg p-3 text-xs space-y-1"
+                  className="border border-line rounded-lg p-3 text-xs space-y-1"
                 >
                   <div className="flex items-center justify-between">
-                    <span className="font-mono font-bold text-slate-900">
+                    <span className="font-mono font-bold text-text">
                       {mod.sourcePathOrEndpoint}
                     </span>
                     <span className="font-mono text-[11px] text-blue-700 bg-blue-50 px-2 py-0.5 rounded">
@@ -1053,7 +1063,7 @@ export function AdvancedEngineeringLabsView({
                   <div className="font-mono text-[11px] text-emerald-700">
                     → {mod.targetModernPath}
                   </div>
-                  <p className="text-slate-600 text-[11px]">
+                  <p className="text-muted text-[11px]">
                     {mod.refactoringAction}
                   </p>
                 </div>
@@ -1072,12 +1082,12 @@ export function AdvancedEngineeringLabsView({
           data-testid="suite-4-panel"
         >
           {/* Left: Step-by-Step Wave Replay & Forking (#47) */}
-          <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
-            <div className="border-b border-slate-200 pb-4">
+          <div className="surface p-6 space-y-5">
+            <div className="border-b border-line pb-4">
               <div className="text-xs font-mono text-blue-700 font-semibold">
                 Agent #47 · Time-Travel Replay &amp; Forensics Agent (deepseek-v4.1-flash)
               </div>
-              <h2 className="text-base font-bold text-slate-900 mt-0.5">
+              <h2 className="text-base font-bold text-text mt-0.5">
                 Step-by-Step DAG Wave Scrubber &amp; Branch Forking Engine
               </h2>
             </div>
@@ -1092,8 +1102,8 @@ export function AdvancedEngineeringLabsView({
                   onClick={() => setSelectedWaveNumber(snap.waveNumber)}
                   className={`p-2.5 rounded-lg border text-center transition-colors ${
                     selectedWaveNumber === snap.waveNumber
-                      ? 'bg-slate-900 text-white border-slate-900'
-                      : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                      ? 'bg-ink text-white border-slate-900'
+                      : 'bg-surface-2 text-text border-line hover:bg-surface-2'
                   }`}
                 >
                   <div className="text-xs font-bold font-mono">
@@ -1108,12 +1118,12 @@ export function AdvancedEngineeringLabsView({
 
             {selectedWaveSnapshot && (
               <div className="space-y-3 text-xs">
-                <div className="bg-slate-900 text-slate-100 rounded-lg p-4 space-y-2">
+                <div className="bg-ink text-white rounded-lg p-4 space-y-2">
                   <div className="flex items-center justify-between">
                     <span className="font-bold text-emerald-400">
                       {selectedWaveSnapshot.waveTitle}
                     </span>
-                    <span className="font-mono text-[11px] text-slate-400">
+                    <span className="font-mono text-[11px] text-subtle">
                       Cumulative: {selectedWaveSnapshot.cumulativeDurationMs}ms ·{' '}
                       {selectedWaveSnapshot.gatesPassedAtWave}/11 Gates
                     </span>
@@ -1128,7 +1138,7 @@ export function AdvancedEngineeringLabsView({
 
                 {/* Fork Branch at Selected Wave */}
                 <div className="bg-blue-50/60 border border-blue-200 rounded-lg p-4 space-y-2.5">
-                  <div className="font-bold text-slate-900">
+                  <div className="font-bold text-text">
                     Fork Build Branch from Wave {selectedWaveSnapshot.waveNumber}
                   </div>
                   <input
@@ -1136,7 +1146,7 @@ export function AdvancedEngineeringLabsView({
                     value={forkDirective}
                     onChange={(e) => setForkDirective(e.target.value)}
                     aria-label="Time-Travel Fork Directive"
-                    className="w-full text-xs font-mono border border-slate-300 rounded-lg px-3 py-2 bg-white text-slate-900"
+                    className="w-full text-xs font-mono border border-line-strong rounded-lg px-3 py-2 bg-surface text-text"
                   />
                   <button
                     type="button"
@@ -1166,13 +1176,13 @@ export function AdvancedEngineeringLabsView({
           </div>
 
           {/* Right: Visual Side-by-Side Checkpoint Diffing (#48) */}
-          <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
-            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-slate-200 pb-4">
+          <div className="surface p-6 space-y-5">
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-line pb-4">
               <div>
                 <div className="text-xs font-mono text-emerald-700 font-semibold">
                   Agent #48 · Side-by-Side Checkpoint Diff Auditor (glm-5.3-flash)
                 </div>
-                <h2 className="text-base font-bold text-slate-900 mt-0.5">
+                <h2 className="text-base font-bold text-text mt-0.5">
                   Checkpoint v{checkpointComparison.leftCheckpointVersion} vs Checkpoint v
                   {checkpointComparison.rightCheckpointVersion} Side-by-Side Matrix
                 </h2>
@@ -1184,30 +1194,30 @@ export function AdvancedEngineeringLabsView({
             </div>
 
             <div className="grid grid-cols-3 gap-3 text-xs">
-              <div className="border border-slate-200 rounded-lg p-3">
-                <div className="text-slate-500">Files Compared</div>
-                <div className="text-lg font-bold font-mono text-slate-900 mt-0.5">
+              <div className="border border-line rounded-lg p-3">
+                <div className="text-muted">Files Compared</div>
+                <div className="text-lg font-bold font-mono text-text mt-0.5">
                   {checkpointComparison.totalFilesCompared} files
                 </div>
               </div>
-              <div className="border border-slate-200 rounded-lg p-3">
-                <div className="text-slate-500">Verification Gates</div>
+              <div className="border border-line rounded-lg p-3">
+                <div className="text-muted">Verification Gates</div>
                 <div className="text-lg font-bold font-mono text-emerald-700 mt-0.5">
                   {checkpointComparison.leftGatesPassed}/11 →{' '}
                   {checkpointComparison.rightGatesPassed}/11
                 </div>
               </div>
-              <div className="border border-slate-200 rounded-lg p-3">
-                <div className="text-slate-500">Rollback Safety</div>
+              <div className="border border-line rounded-lg p-3">
+                <div className="text-muted">Rollback Safety</div>
                 <div className="text-lg font-bold font-mono text-blue-700 mt-0.5">
                   100% Verified
                 </div>
               </div>
             </div>
 
-            <div className="max-h-80 overflow-y-auto border border-slate-200 rounded-lg">
+            <div className="max-h-80 overflow-y-auto border border-line rounded-lg">
               <table className="w-full text-left border-collapse text-xs">
-                <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 sticky top-0">
+                <thead className="bg-surface-2 border-b border-line text-muted sticky top-0">
                   <tr>
                     <th className="py-2 px-3">Artifact Path</th>
                     <th className="py-2 px-3">Owner Lock</th>
@@ -1221,11 +1231,11 @@ export function AdvancedEngineeringLabsView({
                 <tbody className="divide-y divide-slate-100 font-mono">
                   {checkpointComparison.fileDiffRows.map((row) => (
                     <tr key={row.path}>
-                      <td className="py-2 px-3 text-slate-900">{row.path}</td>
-                      <td className="py-2 px-3 text-slate-500">
+                      <td className="py-2 px-3 text-text">{row.path}</td>
+                      <td className="py-2 px-3 text-muted">
                         {row.ownerAgentId}
                       </td>
-                      <td className="py-2 px-3 text-right text-slate-600">
+                      <td className="py-2 px-3 text-right text-muted">
                         {row.leftVersionLines}L → {row.rightVersionLines}L
                       </td>
                       <td className="py-2 px-3 text-right">
@@ -1255,13 +1265,13 @@ export function AdvancedEngineeringLabsView({
           data-testid="suite-5-panel"
         >
           {/* Left: Server4Agent MCP Live Telemetry & Self-Healing Loop (#49) */}
-          <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
-            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-slate-200 pb-4">
+          <div className="surface p-6 space-y-5">
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-line pb-4">
               <div>
                 <div className="text-xs font-mono text-emerald-700 font-semibold">
                   Agent #49 · Server4Agent MCP Self-Healing Agent (kimi-k2.7-code)
                 </div>
-                <h2 className="text-base font-bold text-slate-900 mt-0.5">
+                <h2 className="text-base font-bold text-text mt-0.5">
                   Post-Deploy Runtime Exception Interceptor &amp; Canary Hotfix Loop
                 </h2>
               </div>
@@ -1287,7 +1297,7 @@ export function AdvancedEngineeringLabsView({
             </div>
 
             <div className="space-y-2">
-              <div className="text-xs font-semibold text-slate-700">
+              <div className="text-xs font-semibold text-text">
                 Select Server4Agent MCP Production Telemetry Anomaly:
               </div>
               {(
@@ -1315,8 +1325,8 @@ export function AdvancedEngineeringLabsView({
                   onClick={() => setSelectedIncident(inc.id)}
                   className={`w-full text-left p-2.5 rounded-lg border text-xs font-medium transition-colors ${
                     selectedIncident === inc.id
-                      ? 'bg-slate-900 text-white border-slate-900'
-                      : 'bg-slate-50 text-slate-800 border-slate-200 hover:bg-slate-100'
+                      ? 'bg-ink text-white border-slate-900'
+                      : 'bg-surface-2 text-text border-line hover:bg-surface-2'
                   }`}
                 >
                   {inc.label}
@@ -1327,7 +1337,7 @@ export function AdvancedEngineeringLabsView({
             {selfHealReport ? (
               <div
                 data-testid="self-heal-report-card"
-                className="bg-slate-900 text-slate-100 rounded-lg p-4 space-y-3 text-xs"
+                className="bg-ink text-white rounded-lg p-4 space-y-3 text-xs"
               >
                 <div className="flex items-center justify-between border-b border-slate-800 pb-2">
                   <span className="font-mono text-emerald-400 font-bold">
@@ -1341,14 +1351,14 @@ export function AdvancedEngineeringLabsView({
                 <div className="font-mono text-[11px] text-red-300">
                   Trace: {selfHealReport.httpErrorTrace}
                 </div>
-                <pre className="bg-slate-950 text-emerald-300 font-mono text-[11px] p-2.5 rounded overflow-x-auto">
+                <pre className="bg-ink text-emerald-300 font-mono text-[11px] p-2.5 rounded overflow-x-auto">
                   {selfHealReport.generatedPatchCode}
                 </pre>
                 <div className="grid grid-cols-3 gap-2 pt-1">
                   {selfHealReport.canaryStages.map((st) => (
                     <div
                       key={st.stageLabel}
-                      className="bg-slate-800 border border-slate-700 rounded p-2 text-[11px]"
+                      className="bg-ink-2 border border-slate-700 rounded p-2 text-[11px]"
                     >
                       <div className="font-semibold text-white">
                         {st.trafficPercent}% Traffic
@@ -1361,7 +1371,7 @@ export function AdvancedEngineeringLabsView({
                 </div>
               </div>
             ) : (
-              <div className="bg-slate-50 border border-slate-200 rounded-lg p-4 text-xs text-slate-600">
+              <div className="bg-surface-2 border border-line rounded-lg p-4 text-xs text-muted">
                 Click <strong>Simulate Incident &amp; Auto-Heal</strong> above to stream a
                 synthetic runtime exception from <code>https://mcp.server4agent.com</code>,
                 generate a verified hotfix patch, and execute a 3-stage canary rollout.
@@ -1370,13 +1380,13 @@ export function AdvancedEngineeringLabsView({
           </div>
 
           {/* Right: Autonomous A/B Experiment & Conversion Optimizer (#50) */}
-          <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
-            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-slate-200 pb-4">
+          <div className="surface p-6 space-y-5">
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-line pb-4">
               <div>
                 <div className="text-xs font-mono text-blue-700 font-semibold">
                   Agent #50 · Autonomous A/B Conversion Optimizer (gemma4:31b)
                 </div>
-                <h2 className="text-base font-bold text-slate-900 mt-0.5">
+                <h2 className="text-base font-bold text-text mt-0.5">
                   Cohort Conversion Simulator &amp; 1-Click Variant Auto-Promotion
                 </h2>
               </div>
@@ -1409,11 +1419,11 @@ export function AdvancedEngineeringLabsView({
                     className={`border rounded-lg p-4 space-y-2 ${
                       isWinner
                         ? 'border-emerald-500 bg-emerald-50/40'
-                        : 'border-slate-200 bg-slate-50/60'
+                        : 'border-line bg-surface-2/60'
                     }`}
                   >
                     <div className="flex items-center justify-between">
-                      <span className="font-bold text-slate-900">
+                      <span className="font-bold text-text">
                         Variant {v.variantId}
                       </span>
                       {isWinner && (
@@ -1422,23 +1432,23 @@ export function AdvancedEngineeringLabsView({
                         </span>
                       )}
                     </div>
-                    <div className="text-[11px] text-slate-600">
+                    <div className="text-[11px] text-muted">
                       {v.layoutArchitecture}
                     </div>
-                    <div className="pt-2 border-t border-slate-200/80 grid grid-cols-2 gap-2 font-mono">
+                    <div className="pt-2 border-t border-line/80 grid grid-cols-2 gap-2 font-mono">
                       <div>
-                        <div className="text-[10px] text-slate-500">
+                        <div className="text-[10px] text-muted">
                           Conversion Rate
                         </div>
-                        <div className="text-base font-bold text-slate-900">
+                        <div className="text-base font-bold text-text">
                           {v.conversionRatePercent}%
                         </div>
                       </div>
                       <div>
-                        <div className="text-[10px] text-slate-500">
+                        <div className="text-[10px] text-muted">
                           Bounce / P95
                         </div>
-                        <div className="text-sm font-semibold text-slate-700">
+                        <div className="text-sm font-semibold text-text">
                           {v.bounceRatePercent}% · {v.p95InteractionLatencyMs}ms
                         </div>
                       </div>
@@ -1448,15 +1458,15 @@ export function AdvancedEngineeringLabsView({
               })}
             </div>
 
-            <div className="bg-slate-900 text-slate-100 rounded-lg p-4 text-xs space-y-2">
+            <div className="bg-ink text-white rounded-lg p-4 text-xs space-y-2">
               <div className="flex items-center justify-between font-mono">
                 <span className="text-emerald-400 font-bold">
                   Statistical Confidence: {abExperiment.statisticalConfidencePercent}% (p ={' '}
                   {abExperiment.pValue})
                 </span>
-                <span className="text-slate-400">10,000 Simulated Cohort Visitors</span>
+                <span className="text-subtle">10,000 Simulated Cohort Visitors</span>
               </div>
-              <pre className="bg-slate-950 text-blue-300 font-mono text-[11px] p-2.5 rounded overflow-x-auto">
+              <pre className="bg-ink text-blue-300 font-mono text-[11px] p-2.5 rounded overflow-x-auto">
                 {abExperiment.promotionPatchSnippet}
               </pre>
             </div>

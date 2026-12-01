@@ -1,13 +1,28 @@
 import { NextResponse } from 'next/server';
-import { readPlatformState, writePlatformState } from '@/lib/forgepilot/store';
+import { readPlatformState, recordAudit, writePlatformState } from '@/lib/forgepilot/store';
 import { validatePlatformState } from '@/lib/forgepilot/state-validation';
+import { canWrite, readSessionCookie, resolveSession, type SessionUser } from '@/lib/forgepilot/auth';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
 
-export async function GET() {
+function currentUser(request: Request): SessionUser | null {
+  return resolveSession(readSessionCookie(request.headers.get('cookie')));
+}
+
+function unauthenticated() {
+  return NextResponse.json(
+    { error: 'Sign in to use this workspace.', code: 'unauthenticated' },
+    { status: 401 }
+  );
+}
+
+export async function GET(request: Request) {
+  const user = currentUser(request);
+  if (!user) return unauthenticated();
+
   try {
-    const state = readPlatformState();
+    const state = readPlatformState(user.workspaceId);
     return NextResponse.json(state, {
       headers: { 'Cache-Control': 'no-store' },
     });
@@ -21,6 +36,15 @@ export async function GET() {
 }
 
 export async function POST(request: Request) {
+  const user = currentUser(request);
+  if (!user) return unauthenticated();
+  if (!canWrite(user.role)) {
+    return NextResponse.json(
+      { error: 'This account has read-only access to the workspace.', code: 'forbidden' },
+      { status: 403 }
+    );
+  }
+
   let payload: unknown;
   try {
     payload = await request.json();
@@ -37,7 +61,13 @@ export async function POST(request: Request) {
   }
 
   try {
-    const saved = writePlatformState(result.state);
+    const saved = writePlatformState(user.workspaceId, result.state);
+    recordAudit(
+      user.workspaceId,
+      user.id,
+      'state.saved',
+      `${result.state.projects.length} builds, ${result.state.agents.length} agents`
+    );
     return NextResponse.json({ ok: true, updatedAt: saved.updatedAt });
   } catch (error) {
     console.error('Failed to save platform state', error);

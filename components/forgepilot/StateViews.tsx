@@ -67,12 +67,21 @@ export function LoadErrorState({
           className="btn-primary mx-auto mt-6"
         >
           <RotateCw className={`h-4 w-4 ${retrying ? 'animate-spin' : ''}`} />
-          {retrying ? 'Retrying…' : 'Try again'}
+          {retrying ? 'Retrying…' : 'Retry'}
         </button>
         <p className="mt-4 text-xs text-subtle">
           Nothing was lost. Your last saved state is still in the database.
         </p>
       </div>
+    </div>
+  );
+}
+
+export function InlineEmptyState({ title, hint }: { title: string; hint?: string }) {
+  return (
+    <div className="rounded-card border border-dashed border-line-strong bg-surface-2/60 px-4 py-6 text-center">
+      <p className="text-sm font-medium text-text">{title}</p>
+      {hint ? <p className="mx-auto mt-1 max-w-sm text-xs leading-relaxed text-muted">{hint}</p> : null}
     </div>
   );
 }

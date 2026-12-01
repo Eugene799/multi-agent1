@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { BUILD_PROFILES, PROJECT_TYPE_CATALOG } from '@/lib/forgepilot/config';
 import {
   auditAllProjectsBatch,
@@ -177,6 +177,16 @@ export function DashboardView({
   const [e2eError, setE2eError] = useState<string | null>(null);
   const quickTasksRef = useRef<HTMLDivElement>(null);
 
+  useEffect(() => {
+    if (!isQuickTasksOpen) return;
+    const handlePointerDown = (event: PointerEvent) => {
+      if (quickTasksRef.current?.contains(event.target as Node)) return;
+      setIsQuickTasksOpen(false);
+    };
+    document.addEventListener('pointerdown', handlePointerDown);
+    return () => document.removeEventListener('pointerdown', handlePointerDown);
+  }, [isQuickTasksOpen]);
+
   const commandCenterSummary = calculateCommandCenterSummary(projects);
   const performanceMetrics = calculateProjectPerformanceMetrics(projects);
   const lastTenExecutionTrends = buildLastTenExecutionTrends(projects, benchmarkRuns);
@@ -258,7 +268,7 @@ export function DashboardView({
   return (
     <div className="space-y-6">
       {/* Page header */}
-      <header className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+      <header className="relative z-40 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
         <div className="min-w-0">
           <p className="eyebrow">Operations · Live fleet</p>
           <h1 className="mt-2 text-[28px] leading-tight font-semibold sm:text-[32px]">
@@ -289,14 +299,9 @@ export function DashboardView({
             {isQuickTasksOpen && (
               <>
                 <div
-                  className="fixed inset-0 z-20"
-                  onClick={() => setIsQuickTasksOpen(false)}
-                  aria-hidden
-                />
-                <div
                   role="menu"
                   aria-label="Quick actions"
-                  className="surface absolute right-0 z-30 mt-2 w-[min(92vw,360px)] overflow-hidden p-1.5 shadow-pop fade-rise"
+                  className="surface absolute right-0 z-30 mt-2 flex w-[min(92vw,360px)] flex-col gap-1 overflow-hidden p-1.5 shadow-pop"
                 >
                   <button
                     type="button"

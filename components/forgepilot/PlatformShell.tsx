@@ -256,11 +256,13 @@ function Sidebar({
   onNavigate,
   activeProject,
   agentCount,
+  account,
 }: {
   activeTab: NavigationTabId;
   onNavigate: (tab: NavigationTabId) => void;
   activeProject: BuildProject | undefined;
   agentCount: number;
+  account?: { email: string; workspaceName: string; onSignOut: () => void };
 }) {
   return (
     <>
@@ -271,6 +273,19 @@ function Sidebar({
       <div className="border-t border-white/10 p-3">
         <ActiveBuildCard project={activeProject} agentCount={agentCount} onNavigate={onNavigate} />
       </div>
+      {account && (
+        <div className="border-t border-white/10 px-3 py-3">
+          <p className="truncate text-[11px] font-medium text-white">{account.email}</p>
+          <p className="truncate text-[11px] text-[#b9bdc4]">{account.workspaceName}</p>
+          <button
+            type="button"
+            onClick={account.onSignOut}
+            className="mt-2 inline-flex min-h-8 w-full items-center justify-center rounded-control border border-white/15 px-2.5 text-xs text-[#eceef0] transition-colors hover:border-white/30 hover:text-white"
+          >
+            Sign out
+          </button>
+        </div>
+      )}
     </>
   );
 }
@@ -282,6 +297,7 @@ export function PlatformShell({
   agentCount,
   saveStatus,
   onRetrySave,
+  account,
   children,
 }: {
   activeTab: NavigationTabId;
@@ -290,6 +306,7 @@ export function PlatformShell({
   agentCount: number;
   saveStatus: SaveStatus;
   onRetrySave: () => void;
+  account?: { email: string; workspaceName: string; onSignOut: () => void };
   children: React.ReactNode;
 }) {
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -322,16 +339,6 @@ export function PlatformShell({
         Skip to content
       </a>
 
-      {/* Desktop rail */}
-      <div className="hidden lg:fixed lg:inset-y-0 lg:left-0 lg:z-40 lg:flex lg:w-64 lg:flex-col lg:bg-ink">
-        <Sidebar
-          activeTab={activeTab}
-          onNavigate={navigate}
-          activeProject={activeProject}
-          agentCount={agentCount}
-        />
-      </div>
-
       {/* Mobile header */}
       <header className="sticky top-0 z-40 flex h-14 items-center justify-between bg-ink px-4 lg:hidden">
         <button
@@ -343,11 +350,26 @@ export function PlatformShell({
         >
           <Menu className="h-5 w-5" />
         </button>
-        <BrandMark />
+        <div className="flex min-w-0 flex-1 items-center justify-center px-3">
+          <span className="truncate text-sm font-semibold text-white">
+            {meta.label}
+          </span>
+        </div>
         <div className="w-10 text-right">
           <span className="inline-flex h-2 w-2 rounded-full bg-success" aria-hidden />
         </div>
       </header>
+
+      {/* Desktop rail */}
+      <div className="hidden lg:fixed lg:inset-y-0 lg:left-0 lg:z-40 lg:flex lg:w-64 lg:flex-col lg:bg-ink">
+        <Sidebar
+          activeTab={activeTab}
+          onNavigate={navigate}
+          activeProject={activeProject}
+          agentCount={agentCount}
+          account={account}
+        />
+      </div>
 
       {/* Mobile drawer */}
       {drawerOpen && (
@@ -382,12 +404,25 @@ export function PlatformShell({
                 onNavigate={navigate}
               />
             </div>
+            {account && (
+              <div className="border-t border-white/10 px-3 py-3">
+                <p className="truncate text-[11px] font-medium text-white">{account.email}</p>
+                <p className="truncate text-[11px] text-[#b9bdc4]">{account.workspaceName}</p>
+                <button
+                  type="button"
+                  onClick={account.onSignOut}
+                  className="mt-2 inline-flex min-h-8 w-full items-center justify-center rounded-control border border-white/15 px-2.5 text-xs text-[#eceef0] transition-colors hover:border-white/30 hover:text-white"
+                >
+                  Sign out
+                </button>
+              </div>
+            )}
           </div>
         </div>
       )}
 
       <div className="lg:pl-64">
-        <div className="sticky top-0 z-30 hidden h-14 items-center justify-between border-b border-line bg-canvas/90 px-8 backdrop-blur lg:flex">
+        <div className="sticky top-0 z-30 hidden h-14 items-center justify-between border-b border-line bg-canvas px-8 lg:flex">
           <div className="flex min-w-0 items-center gap-2 text-[13px]">
             <span className="text-subtle">ForgePilot</span>
             <ChevronRight className="h-3.5 w-3.5 text-subtle" />
