@@ -5,7 +5,7 @@ export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
 
 export async function GET(request: Request) {
-  const user = resolveSession(readSessionCookie(request.headers.get('cookie')));
+  const user = await resolveSession(readSessionCookie(request.headers.get('cookie')));
   if (!user) {
     return NextResponse.json(
       { error: 'Not signed in.', code: 'unauthenticated' },

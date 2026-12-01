@@ -1,0 +1,452 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { Pool, type PoolClient } from 'pg';
+import { INITIAL_AGENTS, PLATFORM_CONFIG } from './config';
+import { createInitialProjects } from './engine';
+
+export const LEGACY_WORKSPACE_ID = 'ws-default';
+const DEFAULT_RETENTION_DAYS = 90;
+const SCHEMA_VERSION = 2;
+
+export interface Db {
+  all<T = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<T[]>;
+  run(sql: string, params?: unknown[]): Promise<void>;
+}
+
+const globalForDb = globalThis as unknown as {
+  __forgepilotSqlite?: DatabaseSync | null;
+  __forgepilotSqlitePath?: string;
+  __forgepilotPool?: Pool | null;
+  __forgepilotReady?: Promise<void> | null;
+  __forgepilotInitializing?: boolean;
+};
+
+export function isPostgres(): boolean {
+  return Boolean(process.env.DATABASE_URL);
+}
+
+export function databaseKind(): 'postgres' | 'sqlite' {
+  return isPostgres() ? 'postgres' : 'sqlite';
+}
+
+const SQLITE_MIGRATIONS: Array<{ version: number; sql: string }> = [
+  {
+    version: 1,
+    sql: `
+      CREATE TABLE IF NOT EXISTS projects (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        status TEXT NOT NULL,
+        profile TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        data TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS projects_status_idx ON projects (status);
+      CREATE TABLE IF NOT EXISTS agents (
+        id TEXT PRIMARY KEY,
+        data TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS settings (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS meta (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      );
+    `,
+  },
+  {
+    version: 2,
+    sql: `
+      CREATE TABLE IF NOT EXISTS users (
+        id TEXT PRIMARY KEY,
+        email TEXT NOT NULL UNIQUE,
+        name TEXT,
+        password_hash TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS sessions (
+        token_hash TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        expires_at INTEGER NOT NULL,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS sessions_user_idx ON sessions (user_id);
+      CREATE TABLE IF NOT EXISTS workspaces (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS memberships (
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        role TEXT NOT NULL CHECK (role IN ('owner', 'admin', 'member', 'viewer')),
+        PRIMARY KEY (workspace_id, user_id)
+      );
+      CREATE TABLE IF NOT EXISTS audit_log (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        workspace_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        action TEXT NOT NULL,
+        detail TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS audit_workspace_idx ON audit_log (workspace_id, id);
+
+      INSERT OR IGNORE INTO workspaces (id, name, created_at)
+        VALUES ('${LEGACY_WORKSPACE_ID}', 'Default workspace', datetime('now'));
+
+      ALTER TABLE projects ADD COLUMN workspace_id TEXT;
+      UPDATE projects SET workspace_id = '${LEGACY_WORKSPACE_ID}' WHERE workspace_id IS NULL;
+
+      CREATE TABLE IF NOT EXISTS agents_scoped (
+        workspace_id TEXT NOT NULL,
+        id TEXT NOT NULL,
+        data TEXT NOT NULL,
+        PRIMARY KEY (workspace_id, id)
+      );
+      INSERT OR IGNORE INTO agents_scoped (workspace_id, id, data)
+        SELECT '${LEGACY_WORKSPACE_ID}', id, data FROM agents;
+      DROP TABLE agents;
+      ALTER TABLE agents_scoped RENAME TO agents;
+
+      CREATE TABLE IF NOT EXISTS settings_scoped (
+        workspace_id TEXT NOT NULL,
+        key TEXT NOT NULL,
+        value TEXT NOT NULL,
+        PRIMARY KEY (workspace_id, key)
+      );
+      INSERT OR IGNORE INTO settings_scoped (workspace_id, key, value)
+        SELECT '${LEGACY_WORKSPACE_ID}', key, value FROM settings;
+      DROP TABLE settings;
+      ALTER TABLE settings_scoped RENAME TO settings;
+    `,
+  },
+];
+
+const POSTGRES_SCHEMA = `
+  CREATE TABLE IF NOT EXISTS meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS projects (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    status TEXT NOT NULL,
+    profile TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    workspace_id TEXT NOT NULL,
+    data TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS projects_status_idx ON projects (status);
+  CREATE INDEX IF NOT EXISTS projects_workspace_idx ON projects (workspace_id);
+  CREATE TABLE IF NOT EXISTS agents (
+    workspace_id TEXT NOT NULL,
+    id TEXT NOT NULL,
+    data TEXT NOT NULL,
+    PRIMARY KEY (workspace_id, id)
+  );
+  CREATE TABLE IF NOT EXISTS settings (
+    workspace_id TEXT NOT NULL,
+    key TEXT NOT NULL,
+    value TEXT NOT NULL,
+    PRIMARY KEY (workspace_id, key)
+  );
+  CREATE TABLE IF NOT EXISTS users (
+    id TEXT PRIMARY KEY,
+    email TEXT NOT NULL UNIQUE,
+    name TEXT,
+    password_hash TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS sessions (
+    token_hash TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    expires_at BIGINT NOT NULL,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS sessions_user_idx ON sessions (user_id);
+  CREATE TABLE IF NOT EXISTS workspaces (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS memberships (
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    role TEXT NOT NULL CHECK (role IN ('owner', 'admin', 'member', 'viewer')),
+    PRIMARY KEY (workspace_id, user_id)
+  );
+  CREATE TABLE IF NOT EXISTS audit_log (
+    id BIGSERIAL PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    action TEXT NOT NULL,
+    detail TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS audit_workspace_idx ON audit_log (workspace_id, id);
+`;
+
+function resolveDatabasePath(): string {
+  const configured = process.env.FORGEPILOT_DB_PATH;
+  if (configured) return configured;
+
+  const preferredDir = path.join(process.cwd(), 'data');
+  try {
+    fs.mkdirSync(preferredDir, { recursive: true });
+    return path.join(preferredDir, 'forgepilot.db');
+  } catch {
+    const fallbackDir = path.join(os.tmpdir(), 'forgepilot');
+    fs.mkdirSync(fallbackDir, { recursive: true });
+    return path.join(fallbackDir, 'forgepilot.db');
+  }
+}
+
+function toPostgresSql(sql: string, params: unknown[]): string {
+  let index = 0;
+  void params;
+  return sql.replace(/\?/g, () => `$${++index}`);
+}
+
+function sqliteAll<T>(db: DatabaseSync, sql: string, params: unknown[]): T[] {
+  return db.prepare(sql).all(...(params as never[])) as T[];
+}
+
+function sqliteRun(db: DatabaseSync, sql: string, params: unknown[]) {
+  db.prepare(sql).run(...(params as never[]));
+}
+
+function migrateSqlite(db: DatabaseSync) {
+  db.exec('PRAGMA journal_mode = WAL;');
+  db.exec('PRAGMA foreign_keys = ON;');
+
+  const row = db.prepare('PRAGMA user_version;').get() as { user_version?: number } | undefined;
+  const current = Number(row?.user_version ?? 0);
+
+  for (const migration of SQLITE_MIGRATIONS) {
+    if (migration.version <= current) continue;
+    db.exec('BEGIN;');
+    try {
+      db.exec(migration.sql);
+      db.exec(`PRAGMA user_version = ${migration.version};`);
+      db.exec('COMMIT;');
+    } catch (error) {
+      db.exec('ROLLBACK;');
+      throw error;
+    }
+  }
+}
+
+async function seedIfEmpty(tx: Db) {
+  const seeded = await tx.all<{ value: string }>("SELECT value FROM meta WHERE key = 'seeded'");
+  if (seeded.length > 0) return;
+
+  const now = new Date().toISOString();
+  const projects = createInitialProjects(INITIAL_AGENTS);
+
+  await tx.run(
+    `INSERT INTO workspaces (id, name, created_at) VALUES (?, ?, ?)
+     ON CONFLICT (id) DO NOTHING`,
+    [LEGACY_WORKSPACE_ID, 'Default workspace', now]
+  );
+
+  for (const agent of INITIAL_AGENTS) {
+    await tx.run(
+      `INSERT INTO agents (workspace_id, id, data) VALUES (?, ?, ?)
+       ON CONFLICT (workspace_id, id) DO UPDATE SET data = excluded.data`,
+      [LEGACY_WORKSPACE_ID, agent.id, JSON.stringify(agent)]
+    );
+  }
+
+  for (const project of projects) {
+    await tx.run(
+      `INSERT INTO projects (id, name, status, profile, updated_at, data, workspace_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT (id) DO UPDATE SET
+         name = excluded.name, status = excluded.status, profile = excluded.profile,
+         updated_at = excluded.updated_at, data = excluded.data, workspace_id = excluded.workspace_id`,
+      [
+        project.id,
+        project.name,
+        project.status,
+        project.profile,
+        now,
+        JSON.stringify(project),
+        LEGACY_WORKSPACE_ID,
+      ]
+    );
+  }
+
+  for (const [key, value] of [
+    ['concurrencyLimit', String(PLATFORM_CONFIG.defaultConcurrency)],
+    ['retentionDays', String(DEFAULT_RETENTION_DAYS)],
+    ['updatedAt', now],
+  ]) {
+    await tx.run(
+      `INSERT INTO settings (workspace_id, key, value) VALUES (?, ?, ?)
+       ON CONFLICT (workspace_id, key) DO UPDATE SET value = excluded.value`,
+      [LEGACY_WORKSPACE_ID, key, value]
+    );
+  }
+
+  await tx.run(
+    `INSERT INTO meta (key, value) VALUES ('updatedAt', ?)
+     ON CONFLICT (key) DO UPDATE SET value = excluded.value`,
+    [now]
+  );
+  await tx.run(
+    `INSERT INTO meta (key, value) VALUES ('seeded', ?)
+     ON CONFLICT (key) DO UPDATE SET value = excluded.value`,
+    [now]
+  );
+}
+
+async function initSqlite(): Promise<void> {
+  const dbPath = resolveDatabasePath();
+  if (globalForDb.__forgepilotSqlite && globalForDb.__forgepilotSqlitePath === dbPath) return;
+
+  globalForDb.__forgepilotSqlite?.close();
+  const db = new DatabaseSync(dbPath);
+  migrateSqlite(db);
+  globalForDb.__forgepilotSqlite = db;
+  globalForDb.__forgepilotSqlitePath = dbPath;
+
+  globalForDb.__forgepilotInitializing = true;
+  try {
+    await transaction(seedIfEmpty);
+  } finally {
+    globalForDb.__forgepilotInitializing = false;
+  }
+}
+
+async function initPostgres(): Promise<void> {
+  if (globalForDb.__forgepilotPool) return;
+
+  const pool = new Pool({
+    connectionString: process.env.DATABASE_URL,
+    max: 5,
+  });
+  globalForDb.__forgepilotPool = pool;
+
+  const client = await pool.connect();
+  try {
+    await client.query(POSTGRES_SCHEMA);
+    await client.query(
+      `INSERT INTO meta (key, value) VALUES ('schema_version', $1)
+       ON CONFLICT (key) DO UPDATE SET value = excluded.value`,
+      [String(SCHEMA_VERSION)]
+    );
+  } finally {
+    client.release();
+  }
+
+  globalForDb.__forgepilotInitializing = true;
+  try {
+    await transaction(seedIfEmpty);
+  } finally {
+    globalForDb.__forgepilotInitializing = false;
+  }
+}
+
+async function ready(): Promise<void> {
+  if (!isPostgres()) {
+    if (!globalForDb.__forgepilotSqlite) await initSqlite();
+    return;
+  }
+  if (!globalForDb.__forgepilotPool) await initPostgres();
+}
+
+async function ensureReady() {
+  if (!globalForDb.__forgepilotReady) {
+    globalForDb.__forgepilotReady = ready().catch((error) => {
+      globalForDb.__forgepilotReady = null;
+      throw error;
+    });
+  }
+  await globalForDb.__forgepilotReady;
+}
+
+export async function all<T = Record<string, unknown>>(
+  sql: string,
+  params: unknown[] = []
+): Promise<T[]> {
+  await ensureReady();
+  if (isPostgres()) {
+    const result = await globalForDb.__forgepilotPool!.query(toPostgresSql(sql, params), params);
+    return result.rows as T[];
+  }
+  return sqliteAll<T>(globalForDb.__forgepilotSqlite!, sql, params);
+}
+
+export async function run(sql: string, params: unknown[] = []): Promise<void> {
+  await ensureReady();
+  if (isPostgres()) {
+    await globalForDb.__forgepilotPool!.query(toPostgresSql(sql, params), params);
+    return;
+  }
+  sqliteRun(globalForDb.__forgepilotSqlite!, sql, params);
+}
+
+export async function transaction<T>(fn: (tx: Db) => Promise<T>): Promise<T> {
+  if (!globalForDb.__forgepilotInitializing) await ensureReady();
+
+  if (isPostgres()) {
+    const client: PoolClient = await globalForDb.__forgepilotPool!.connect();
+    const tx: Db = {
+      all: async <R>(sql: string, params: unknown[] = []) =>
+        (await client.query(toPostgresSql(sql, params), params)).rows as R[],
+      run: async (sql, params = []) => {
+        await client.query(toPostgresSql(sql, params), params);
+      },
+    };
+    try {
+      await client.query('BEGIN');
+      const result = await fn(tx);
+      await client.query('COMMIT');
+      return result;
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  const db = globalForDb.__forgepilotSqlite!;
+  const tx: Db = {
+    all: async <R>(sql: string, params: unknown[] = []) => sqliteAll<R>(db, sql, params),
+    run: async (sql, params = []) => {
+      sqliteRun(db, sql, params);
+    },
+  };
+  db.exec('BEGIN IMMEDIATE;');
+  try {
+    const result = await fn(tx);
+    db.exec('COMMIT;');
+    return result;
+  } catch (error) {
+    db.exec('ROLLBACK;');
+    throw error;
+  }
+}
+
+export async function pingDatabase(): Promise<void> {
+  await all('SELECT 1');
+}
+
+export async function resetStoreForTests(): Promise<void> {
+  globalForDb.__forgepilotSqlite?.close();
+  globalForDb.__forgepilotSqlite = null;
+  globalForDb.__forgepilotSqlitePath = undefined;
+  globalForDb.__forgepilotReady = null;
+  if (globalForDb.__forgepilotPool) {
+    await globalForDb.__forgepilotPool.end().catch(() => undefined);
+    globalForDb.__forgepilotPool = null;
+  }
+}
+
+export { ensureReady as ensureStoreReady };

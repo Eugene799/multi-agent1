@@ -119,6 +119,17 @@ entry visible; zero clipped text, overlaps, low-contrast text or horizontal over
 ## Phase 4: Hosted database and deployment
 
 Goal: state survives deploys and scales beyond one instance.
-- [ ] Postgres adapter behind the same store interface, migrations, backups and env setup.
+- [x] Postgres adapter behind the same store interface, migrations, backups and env setup.
 - [ ] Health endpoint, structured logging, error monitoring; deploy preview verified.
 - Acceptance: data written in production preview persists across a redeploy.
+
+Completed 2026-12-01: `lib/forgepilot/db.ts` selects Postgres when `DATABASE_URL` is set and SQLite
+otherwise, with the same async `all`/`run`/`transaction` interface behind `lib/forgepilot/store.ts`
+and `lib/forgepilot/auth.ts`. SQLite migrations are versioned through `PRAGMA user_version`;
+Postgres gets an idempotent schema on first connect and records `schema_version` in `meta`. The
+seed runs once, guarded by a `seeded` meta row. `npm run backup` writes `pg_dump | gzip` when
+`DATABASE_URL` is set and a SQLite `.backup` otherwise (both verified). `.env.example` documents
+`DATABASE_URL`. Verified against local Postgres 18: seed (4 builds, 50 agents), a rename written
+through `POST /api/projects`, an audit row, then a full `next start` restart with the same cookie
+returned the renamed build and `GET /api/health` reported `{"status":"ok","database":"postgres"}`.
+SQLite tests: 29 pass.

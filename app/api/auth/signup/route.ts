@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { AuthError, createAccount, createSession, sessionCookieName, sessionCookieOptions } from '@/lib/forgepilot/auth';
+import { logError } from '@/lib/forgepilot/logger';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -13,12 +14,12 @@ export async function POST(request: Request) {
   }
 
   try {
-    const user = createAccount({
+    const user = await createAccount({
       email: String(body.email ?? ''),
       password: String(body.password ?? ''),
       name: body.name ? String(body.name) : undefined,
     });
-    const token = createSession(user.id);
+    const token = await createSession(user.id);
 
     const response = NextResponse.json({ user }, { status: 201 });
     response.cookies.set(sessionCookieName(), token, sessionCookieOptions(request));
@@ -27,7 +28,7 @@ export async function POST(request: Request) {
     if (error instanceof AuthError) {
       return NextResponse.json({ error: error.message, code: error.code }, { status: error.status });
     }
-    console.error('Failed to create account', error);
+    logError('auth.signup_failed', error);
     return NextResponse.json({ error: 'Could not create the account. Please retry.' }, { status: 503 });
   }
 }

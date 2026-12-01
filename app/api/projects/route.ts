@@ -2,11 +2,12 @@ import { NextResponse } from 'next/server';
 import { readPlatformState, recordAudit, writePlatformState } from '@/lib/forgepilot/store';
 import { validatePlatformState } from '@/lib/forgepilot/state-validation';
 import { canWrite, readSessionCookie, resolveSession, type SessionUser } from '@/lib/forgepilot/auth';
+import { logError } from '@/lib/forgepilot/logger';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
 
-function currentUser(request: Request): SessionUser | null {
+async function currentUser(request: Request): Promise<SessionUser | null> {
   return resolveSession(readSessionCookie(request.headers.get('cookie')));
 }
 
@@ -18,16 +19,16 @@ function unauthenticated() {
 }
 
 export async function GET(request: Request) {
-  const user = currentUser(request);
+  const user = await currentUser(request);
   if (!user) return unauthenticated();
 
   try {
-    const state = readPlatformState(user.workspaceId);
+    const state = await readPlatformState(user.workspaceId);
     return NextResponse.json(state, {
       headers: { 'Cache-Control': 'no-store' },
     });
   } catch (error) {
-    console.error('Failed to read platform state', error);
+    logError('state.read_failed', error, { workspaceId: user.workspaceId });
     return NextResponse.json(
       { error: 'Could not load the workspace state. Please retry.' },
       { status: 503 }
@@ -36,7 +37,7 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
-  const user = currentUser(request);
+  const user = await currentUser(request);
   if (!user) return unauthenticated();
   if (!canWrite(user.role)) {
     return NextResponse.json(
@@ -61,8 +62,8 @@ export async function POST(request: Request) {
   }
 
   try {
-    const saved = writePlatformState(user.workspaceId, result.state);
-    recordAudit(
+    const saved = await writePlatformState(user.workspaceId, result.state);
+    await recordAudit(
       user.workspaceId,
       user.id,
       'state.saved',
@@ -70,7 +71,10 @@ export async function POST(request: Request) {
     );
     return NextResponse.json({ ok: true, updatedAt: saved.updatedAt });
   } catch (error) {
-    console.error('Failed to save platform state', error);
+    logError('state.write_failed', error, {
+      workspaceId: user.workspaceId,
+      userId: user.id,
+    });
     return NextResponse.json(
       { error: 'Could not save the workspace state. Please retry.' },
       { status: 503 }

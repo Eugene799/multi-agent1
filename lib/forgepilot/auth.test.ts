@@ -12,25 +12,28 @@ const { resetStoreForTests, readPlatformState, writePlatformState, listAudit, re
 const { authenticate, canWrite, createAccount, createSession, destroySession, resolveSession } =
   await import('./auth');
 
-before(() => {
-  resetStoreForTests();
+before(async () => {
+  await resetStoreForTests();
 });
 
-after(() => {
-  resetStoreForTests();
+after(async () => {
+  await resetStoreForTests();
   fs.rmSync(dbDir, { recursive: true, force: true });
 });
 
 describe('workspace isolation', () => {
-  test('a second account cannot read the first account state', () => {
-    resetStoreForTests();
+  test('a second account cannot read the first account state', async () => {
+    await resetStoreForTests();
 
-    const alice = createAccount({ email: 'alice@team.dev', password: 'correct horse battery' });
-    const bob = createAccount({ email: 'bob@team.dev', password: 'correct horse battery' });
+    const alice = await createAccount({
+      email: 'alice@team.dev',
+      password: 'correct horse battery',
+    });
+    const bob = await createAccount({ email: 'bob@team.dev', password: 'correct horse battery' });
 
     assert.notEqual(alice.workspaceId, bob.workspaceId);
 
-    const aliceState = readPlatformState(alice.workspaceId);
+    const aliceState = await readPlatformState(alice.workspaceId);
     assert.ok(aliceState.projects.length > 0);
 
     const renamed = {
@@ -39,19 +42,19 @@ describe('workspace isolation', () => {
         index === 0 ? { ...project, name: 'Alice Private Build' } : project
       ),
     };
-    writePlatformState(alice.workspaceId, renamed);
-    recordAudit(alice.workspaceId, alice.id, 'state.saved', 'isolation test');
+    await writePlatformState(alice.workspaceId, renamed);
+    await recordAudit(alice.workspaceId, alice.id, 'state.saved', 'isolation test');
 
-    const bobState = readPlatformState(bob.workspaceId);
+    const bobState = await readPlatformState(bob.workspaceId);
     assert.equal(
       bobState.projects.some((project) => project.name === 'Alice Private Build'),
       false
     );
 
-    const rereadAlice = readPlatformState(alice.workspaceId);
+    const rereadAlice = await readPlatformState(alice.workspaceId);
     assert.equal(rereadAlice.projects[0].name, 'Alice Private Build');
 
-    const bobAudit = listAudit(bob.workspaceId);
+    const bobAudit = await listAudit(bob.workspaceId);
     assert.equal(
       bobAudit.some((entry) => entry.action === 'state.saved'),
       false
@@ -61,13 +64,15 @@ describe('workspace isolation', () => {
       ['account.created']
     );
 
-    const aliceAudit = listAudit(alice.workspaceId);
+    const aliceAudit = await listAudit(alice.workspaceId);
     assert.equal(aliceAudit.filter((entry) => entry.action === 'state.saved').length, 1);
   });
 
-  test('the same email cannot be registered twice', () => {
-    createAccount({ email: 'dup@team.dev', password: 'correct horse battery' });
-    assert.throws(() => createAccount({ email: 'dup@team.dev', password: 'correct horse battery' }));
+  test('the same email cannot be registered twice', async () => {
+    await createAccount({ email: 'dup@team.dev', password: 'correct horse battery' });
+    await assert.rejects(
+      createAccount({ email: 'dup@team.dev', password: 'correct horse battery' })
+    );
   });
 
   test('roles decide who may write', () => {
@@ -79,18 +84,21 @@ describe('workspace isolation', () => {
 });
 
 describe('sessions', () => {
-  test('password, session and sign-out behave', () => {
-    const user = createAccount({ email: 'session@team.dev', password: 'correct horse battery' });
+  test('password, session and sign-out behave', async () => {
+    const user = await createAccount({
+      email: 'session@team.dev',
+      password: 'correct horse battery',
+    });
 
-    assert.equal(authenticate('session@team.dev', 'wrong password'), null);
-    const signedIn = authenticate('session@team.dev', 'correct horse battery');
+    assert.equal(await authenticate('session@team.dev', 'wrong password'), null);
+    const signedIn = await authenticate('session@team.dev', 'correct horse battery');
     assert.equal(signedIn?.id, user.id);
 
-    const token = createSession(user.id);
-    const resolved = resolveSession(token);
+    const token = await createSession(user.id);
+    const resolved = await resolveSession(token);
     assert.equal(resolved?.workspaceId, user.workspaceId);
 
-    destroySession(token);
-    assert.equal(resolveSession(token), null);
+    await destroySession(token);
+    assert.equal(await resolveSession(token), null);
   });
 });
