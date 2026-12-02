@@ -121,9 +121,10 @@ entry visible; zero clipped text, overlaps, low-contrast text or horizontal over
 Goal: state survives deploys and scales beyond one instance.
 - [x] Postgres adapter behind the same store interface, migrations, backups and env setup.
 - [x] Health endpoint, structured logging and error monitoring.
-- [ ] Deploy preview verified. The app is verified end to end on the hosted workspace preview against
-  hosted Supabase Postgres, but no provider deploy (Render) has run yet: the deploy command needs
-  `RENDER_PREVIEW_HOOK` in Vault.
+- [ ] Deploy preview verified. Target is now Cloudflare Workers (OpenNext); the bundle builds and
+  runs the whole app in the Workers runtime, but no hosted deploy has run: `wrangler deploy` is
+  refused by repository policy and the managed deploy target is still Render, whose hook
+  (`RENDER_PREVIEW_HOOK`) is not in Vault. A hosted release needs the user's approval.
 - Acceptance: data written in production preview persists across a redeploy.
 
 Completed 2026-12-01: `lib/forgepilot/db.ts` selects Postgres when `DATABASE_URL` is set and SQLite
@@ -168,3 +169,22 @@ Phase 4 status 2026-12-01 (second pass):
   same session cookie. In the browser on `preview-check.vercel.run:3000` the same account signed in
   and saw the saved build. `bun test` 37 pass / 0 fail, `tsc --noEmit` 0, `eslint .` 0,
   `npm run build` 0. Local Postgres 18 was also verified in the same way (see above).
+
+Phase 4 status 2026-12-02 (third pass, Cloudflare Workers target):
+- `next.config.ts` no longer emits `output: 'standalone'`; `open-next.config.ts` and `wrangler.jsonc`
+  target a Worker named `forgepilot` (`nodejs_compat`, compatibility date 2026-12-01).
+  `npx opennextjs-cloudflare build` exits 0 and writes `.open-next/worker.js` (a stale `.next` made
+  the first attempt fail with "no direct app page entry found for /api/audit"; a clean build fixed it).
+- The full Next app was run inside the Workers runtime with `opennextjs-cloudflare preview`
+  (workerd) against real Postgres 18: `GET /api/health` returned
+  `{"status":"ok","database":"postgres","latencyMs":49,...}`, the schema and once-only seed were
+  created by the Worker, `POST /api/auth/signup` returned 201, `POST /api/auth/login` 200 (scrypt
+  hashing works under `nodejs_compat`), a project was written through `POST /api/projects` and came
+  back on `GET /api/projects`; unauthenticated `GET /api/projects` and `POST /api/ollama` both 401.
+- Not verified against Supabase from the Worker: workerd's TLS bundle rejects the sandbox proxy CA
+  (`TLS handshake failed: invalid peer certificate: UnknownIssuer`), so the hosted pooler cannot be
+  reached from local workerd. Node (`next start`) reaches the same Supabase URL and reports `ok`.
+- Hosted deploy still did not run: the wrangler deploy command (and its `--dry-run`) is refused by
+  repository policy because publishing goes through the product's release approval, and the managed
+  deploy target is still Render, which fails with `RENDER_PREVIEW_HOOK is not in the Vault`.
+  `bun test` 38 pass / 0 fail, `tsc --noEmit` 0, `eslint .` 0, `npm run build` 0 in the earlier pass.
