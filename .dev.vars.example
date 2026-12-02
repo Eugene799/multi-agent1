@@ -13,3 +13,8 @@ APP_URL="http://localhost:8787"
 
 # Optional: external error webhook (JSON POST on warn/error).
 ERROR_REPORT_URL=""
+
+# Production deployment gate: Cloudflare Workers only.
+# The token is verified against the Cloudflare token-verify endpoint by /api/deploy.
+CLOUDFLARE_API_TOKEN=""
+CLOUDFLARE_ACCOUNT_ID=""

@@ -214,12 +214,7 @@ export interface RepairAttemptRecord {
 export interface DeploymentRecord {
   id: string;
   environment: 'preview' | 'production';
-  provider:
-    | 'ForgePilot Preview Sandbox'
-    | 'Server4Agent MCP'
-    | 'Cloud Run'
-    | 'Vercel'
-    | 'Docker Self-Hosted';
+  provider: 'ForgePilot Preview Sandbox' | 'Cloudflare Workers';
   status: 'ready-for-preview' | 'awaiting-authorization' | 'blocked-missing-credentials' | 'deployed' | 'failed';
   url?: string;
   timestamp: string;

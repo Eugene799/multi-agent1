@@ -608,11 +608,7 @@ export default function ForgePilotPlatformPage() {
   };
 
   const handleTriggerProductionDeploy = async (params: {
-    provider:
-      | 'Server4Agent MCP'
-      | 'Cloud Run'
-      | 'Vercel'
-      | 'Docker Self-Hosted';
+    provider: 'Cloudflare Workers';
     userAuthorized: boolean;
     gitRepoUrl: string;
   }): Promise<{ deployed: boolean; message: string }> => {

@@ -319,9 +319,9 @@ export function InteractiveProjectPreview({
           </div>
 
           {/* Interactive Route Bar */}
-          <div className="flex items-center gap-2 bg-ink border border-slate-700 rounded-md px-2.5 py-1 text-xs font-mono text-slate-200 min-w-0">
-            <span className="text-emerald-400 shrink-0">Sandbox</span>
-            <span className="text-muted">|</span>
+          <div className="flex items-center gap-2 bg-[#0f172a] border border-slate-700 rounded-md px-2.5 py-1 text-xs font-mono text-slate-100 min-w-0">
+            <span className="text-emerald-300 shrink-0">Sandbox</span>
+            <span className="text-slate-400">|</span>
             <select
               aria-label="Preview Route Selector"
               data-testid="preview-route-select"
@@ -349,7 +349,7 @@ export function InteractiveProjectPreview({
             type="button"
             onClick={handleResetSandbox}
             title="Reload Preview State from Generated Files"
-            className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#1e293b] hover:bg-slate-700 text-xs font-medium text-slate-200 transition-colors shrink-0 whitespace-nowrap"
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#1e293b] hover:bg-slate-700 text-xs font-medium text-white transition-colors shrink-0 whitespace-nowrap"
           >
             <RefreshCw className="w-3.5 h-3.5" />
             Reload
@@ -375,7 +375,7 @@ export function InteractiveProjectPreview({
                 className={`px-2.5 py-1 rounded text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                   subMode === tab.id
                     ? 'bg-blue-600 text-white'
-                    : 'text-slate-300 hover:text-white'
+                    : 'text-slate-100 hover:text-white'
                 }`}
               >
                 {tab.label}
@@ -494,13 +494,13 @@ export function InteractiveProjectPreview({
 
                 <div className="grid grid-cols-3 gap-2.5 shrink-0 text-center">
                   <div className="px-3 py-2 rounded-lg bg-slate-50 border border-line">
-                    <div className="text-[11px] text-[#475569]">Total Rows</div>
+                    <div className="text-[11px] text-[#334155]">Total Rows</div>
                     <div className="text-base font-bold font-mono text-text tabular-nums">
                       {currentRecords.length}
                     </div>
                   </div>
                   <div className="px-3 py-2 rounded-lg bg-slate-50 border border-line">
-                    <div className="text-[11px] text-[#475569]">Active</div>
+                    <div className="text-[11px] text-[#334155]">Active</div>
                     <div className="text-base font-bold font-mono text-emerald-700 tabular-nums">
                       {
                         currentRecords.filter((r) => r.status === 'active')
@@ -509,7 +509,7 @@ export function InteractiveProjectPreview({
                     </div>
                   </div>
                   <div className="px-3 py-2 rounded-lg bg-slate-50 border border-line">
-                    <div className="text-[11px] text-[#475569]">Mean SLA</div>
+                    <div className="text-[11px] text-[#334155]">Mean SLA</div>
                     <div className="text-base font-bold font-mono text-blue-700 tabular-nums">
                       {currentRecords.length > 0
                         ? Math.round(
@@ -558,7 +558,7 @@ export function InteractiveProjectPreview({
                     </code>{' '}
                     → Drizzle <code className="font-mono">workspace_items</code>)
                   </span>
-                  <span className="font-mono text-[11px] text-[#475569]">
+                  <span className="font-mono text-[11px] text-[#334155]">
                     Auth: {isBearerValid ? '200 Bearer OK' : '401 Unauthorized'}
                   </span>
                 </div>

@@ -230,11 +230,7 @@ export function BuildHistoryView({
 interface DeploymentSettingsViewProps {
   project: BuildProject;
   onTriggerProductionDeploy: (params: {
-    provider:
-      | 'Server4Agent MCP'
-      | 'Cloud Run'
-      | 'Vercel'
-      | 'Docker Self-Hosted';
+    provider: 'Cloudflare Workers';
     userAuthorized: boolean;
     gitRepoUrl: string;
   }) => Promise<{ deployed: boolean; message: string }> | void;
@@ -244,9 +240,7 @@ export function DeploymentSettingsView({
   project,
   onTriggerProductionDeploy,
 }: DeploymentSettingsViewProps) {
-  const [provider, setProvider] = useState<
-    'Server4Agent MCP' | 'Cloud Run' | 'Vercel' | 'Docker Self-Hosted'
-  >('Server4Agent MCP');
+  const provider = 'Cloudflare Workers' as const;
   const [gitRepoUrl, setGitRepoUrl] = useState(
     `https://github.com/organization/${project.id}.git`
   );
@@ -255,19 +249,18 @@ export function DeploymentSettingsView({
   const [isDeploying, setIsDeploying] = useState(false);
   const [showEmbeddedPreview, setShowEmbeddedPreview] = useState(true);
   const [serverDeployStatus, setServerDeployStatus] = useState<{
-    deploymentTokenConfigured: boolean;
-    vercelConfigured?: boolean;
-    vercelTeamId?: string;
-    server4AgentEndpoint: string;
+    provider: 'Cloudflare Workers';
+    cloudflareConfigured: boolean;
+    cloudflareAccountId: string;
+    workerName: string;
     ollamaConfigured: boolean;
     maxConcurrency: number;
     fastBuildTargetSeconds: number;
   } | null>(null);
 
-  const activeProviderConfigured =
-    provider === 'Vercel'
-      ? Boolean(serverDeployStatus?.vercelConfigured)
-      : Boolean(serverDeployStatus?.deploymentTokenConfigured);
+  const activeProviderConfigured = Boolean(
+    serverDeployStatus?.cloudflareConfigured
+  );
 
   React.useEffect(() => {
     let active = true;
@@ -346,10 +339,10 @@ export function DeploymentSettingsView({
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 border-b border-line pb-5">
         <div>
           <p className="text-xs font-medium text-muted">
-            Phase 7 Project Delivery · Preview-First Workflow &amp; Server4Agent MCP Deployment
+            Phase 7 Project Delivery · Preview-First Workflow &amp; Cloudflare Workers Deployment
           </p>
           <h1 className="text-2xl font-bold tracking-tight text-text mt-1">
-            Preview Sandbox, Source Code Export &amp; Server4Agent MCP Deployment
+            Preview Sandbox, Source Code Export &amp; Cloudflare Workers Deployment
           </h1>
         </div>
         <button
@@ -383,12 +376,12 @@ export function DeploymentSettingsView({
             </p>
           </div>
 
-          <div className="p-4 rounded-lg bg-[#ecfdf5] border border-[#a7f3d0] text-xs flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-            <div className="space-y-1">
+          <div className="p-4 rounded-lg bg-[#ecfdf5] border border-[#a7f3d0] text-xs flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-3">
+            <div className="space-y-1 min-w-0">
               <div className="font-semibold text-[#064e3b]">
                 Preview Environment Active (Preview-First Workflow)
               </div>
-              <div className="font-mono text-[#065f46]">
+              <div className="font-mono text-[#065f46] break-words">
                 Runtime Mount: app://{project.id} (Checkpoint v{project.checkpointVersion})
               </div>
               <div className="text-[#047857]">
@@ -448,10 +441,10 @@ export function DeploymentSettingsView({
             <div className="border-b border-line pb-3 flex items-center justify-between gap-2">
               <div>
                 <h2 className="text-base font-semibold text-text">
-                  2. Server4Agent MCP &amp; Production Hosting Gate
+                  2. Cloudflare Workers Production Gate
                 </h2>
                 <p className="text-xs text-muted mt-0.5">
-                  Deploys via Server4Agent MCP (<code>https://mcp.server4agent.com</code>) using server-side <code>DEPLOYMENT_PROVIDER_TOKEN</code>; Vercel targets use the server-side <code>VERCEL_TOKEN</code>
+                  Publishes the OpenNext Worker <code>{serverDeployStatus?.workerName || 'forgepilot'}</code> using the server-side <code>CLOUDFLARE_API_TOKEN</code>. No other hosting provider is wired up.
                 </p>
               </div>
               {serverDeployStatus && (
@@ -467,38 +460,14 @@ export function DeploymentSettingsView({
               )}
             </div>
 
-            <div>
-              <label
-                htmlFor="hosting-provider-select"
-                className="block text-xs font-semibold text-text mb-1"
-              >
+            <div className="rounded-lg border border-line-strong px-3 py-2.5 text-xs bg-surface">
+              <span className="block text-[11px] font-semibold text-muted uppercase tracking-wide">
                 Target Production Hosting Provider
-              </label>
-              <select
-                id="hosting-provider-select"
-                value={provider}
-                onChange={(e) =>
-                  setProvider(
-                    e.target.value as
-                      | 'Server4Agent MCP'
-                      | 'Cloud Run'
-                      | 'Vercel'
-                      | 'Docker Self-Hosted'
-                  )
-                }
-                className="w-full rounded-lg border border-line-strong px-3 py-2 text-xs bg-surface"
-              >
-                <option value="Server4Agent MCP">
-                  Server4Agent MCP (https://mcp.server4agent.com)
-                </option>
-                <option value="Cloud Run">
-                  Google Cloud Run (Standalone Container)
-                </option>
-                <option value="Vercel">Vercel Edge / Node Runtime</option>
-                <option value="Docker Self-Hosted">
-                  Docker Self-Hosted Registry
-                </option>
-              </select>
+              </span>
+              <span className="mt-1 flex items-center gap-2 font-medium text-text">
+                <span className="inline-block w-2 h-2 rounded-full bg-[#f6821f]" />
+                Cloudflare Workers · {serverDeployStatus?.workerName || 'forgepilot'} (OpenNext)
+              </span>
             </div>
 
             <div className="p-3.5 rounded-lg bg-[#f8fafc] border border-[#e2e8f0] text-xs space-y-1.5">
@@ -507,39 +476,32 @@ export function DeploymentSettingsView({
               </div>
               <div className="font-mono text-[11px] text-[#334155] space-y-0.5">
                 <div>
-                  • DEPLOYMENT_PROVIDER_TOKEN:{' '}
+                  • CLOUDFLARE_API_TOKEN:{' '}
                   <strong
                     className={
-                      serverDeployStatus?.deploymentTokenConfigured
+                      serverDeployStatus?.cloudflareConfigured
                         ? 'text-[#065f46]'
                         : 'text-[#92400e]'
                     }
                   >
-                    {serverDeployStatus?.deploymentTokenConfigured
+                    {serverDeployStatus?.cloudflareConfigured
                       ? 'Configured on Server'
                       : 'Not Detected'}
                   </strong>
                 </div>
                 <div>
-                  • VERCEL_TOKEN:{' '}
+                  • CLOUDFLARE_ACCOUNT_ID:{' '}
                   <strong
                     className={
-                      serverDeployStatus?.vercelConfigured
+                      serverDeployStatus?.cloudflareAccountId
                         ? 'text-[#065f46]'
                         : 'text-[#92400e]'
                     }
                   >
-                    {serverDeployStatus?.vercelConfigured
+                    {serverDeployStatus?.cloudflareAccountId
                       ? 'Configured on Server'
                       : 'Not Detected'}
                   </strong>
-                </div>
-                <div>
-                  • SERVER4AGENT_MCP_URL:{' '}
-                  <span className="text-blue-700">
-                    {serverDeployStatus?.server4AgentEndpoint ||
-                      'https://mcp.server4agent.com'}
-                  </span>
                 </div>
                 <div>
                   • OLLAMA_API_KEY:{' '}
@@ -622,8 +584,8 @@ export function DeploymentSettingsView({
       {/* Embedded Live Interactive Preview Sandbox inside Deployment Settings */}
       {showEmbeddedPreview && (
         <div className="space-y-2">
-          <div className="flex items-center justify-between">
-            <h2 className="text-sm font-bold text-text">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-sm font-bold text-text min-w-0">
               Live Staged Preview Sandbox ({project.name} · Checkpoint v
               {project.checkpointVersion})
             </h2>
@@ -815,7 +777,7 @@ export function AccountSettingsView({
               </div>
               <p className="mt-0.5 text-text">
                 • Configure <code className="font-mono text-text">OLLAMA_API_KEY</code> in server environment variables to enable live Ollama Cloud model responses at <code className="font-mono text-text">https://ollama.com/v1</code>.<br />
-                • Configure <code className="font-mono text-text">DEPLOYMENT_PROVIDER_TOKEN</code> on the server before promoting preview builds to external production hosting.
+                • Configure <code className="font-mono text-text">CLOUDFLARE_API_TOKEN</code> (and <code className="font-mono text-text">CLOUDFLARE_ACCOUNT_ID</code>) on the server before promoting preview builds to the Cloudflare Worker.
               </p>
             </div>
           </div>

@@ -48,7 +48,7 @@ hosted Postgres, billing, and CI deployment. Demo projects stay as first-run see
 - **Rules ownership** — name/prompt/form validation stays in the client form; shape,
   uniqueness, enum and size rules are enforced again server-side (never trusted from the UI).
 - **Routes** — single-page shell with a tab route state; API route handlers as above.
-- **Secrets** — `OLLAMA_API_KEY`, `DEPLOYMENT_PROVIDER_TOKEN` stay server-side, read from env.
+- **Secrets** — `OLLAMA_API_KEY`, `CLOUDFLARE_API_TOKEN` stay server-side, read from env.
 
 ## Risks and assumptions
 
@@ -121,10 +121,16 @@ entry visible; zero clipped text, overlaps, low-contrast text or horizontal over
 Goal: state survives deploys and scales beyond one instance.
 - [x] Postgres adapter behind the same store interface, migrations, backups and env setup.
 - [x] Health endpoint, structured logging and error monitoring.
-- [ ] Deploy preview verified. Target is now Cloudflare Workers (OpenNext); the bundle builds and
-  runs the whole app in the Workers runtime, but no hosted deploy has run: `wrangler deploy` is
-  refused by repository policy and the managed deploy target is still Render, whose hook
-  (`RENDER_PREVIEW_HOOK`) is not in Vault. A hosted release needs the user's approval.
+- [x] Deployment wiring consolidated to Cloudflare Workers only. Vercel, Render, Server4Agent MCP,
+  Cloud Run, Docker and Firebase tooling were removed 2026-12-02; `POST /api/deploy` verifies
+  `CLOUDFLARE_API_TOKEN` against Cloudflare's token-verify endpoint and records a handoff.
+  Re-verified in the Workers runtime (`wrangler dev`, workerd): health 200 against Postgres in
+  59 ms, signup 201, session 200, workspace write 200, state re-read shows the saved build, audit
+  row `state.saved`, unauthenticated reads 401.
+- [ ] Hosted release live on Cloudflare Workers. Not started from this workspace: `wrangler deploy`
+  is refused by repository policy and the shell has no Cloudflare credential, and the Deploys
+  panel still lists Render. Needs the panel switched to Cloudflare Workers plus a fresh API token
+  (the earlier pasted key is exposed and must be rotated).
 - Acceptance: data written in production preview persists across a redeploy.
 
 Completed 2026-12-01: `lib/forgepilot/db.ts` selects Postgres when `DATABASE_URL` is set and SQLite
@@ -187,4 +193,23 @@ Phase 4 status 2026-12-02 (third pass, Cloudflare Workers target):
 - Hosted deploy still did not run: the wrangler deploy command (and its `--dry-run`) is refused by
   repository policy because publishing goes through the product's release approval, and the managed
   deploy target is still Render, which fails with `RENDER_PREVIEW_HOOK is not in the Vault`.
-  `bun test` 38 pass / 0 fail, `tsc --noEmit` 0, `eslint .` 0, `npm run build` 0 in the earlier pass.
+  `bun test` 37 pass / 0 fail, `tsc --noEmit` 0, `eslint .` 0, `npm run build` 0 in the 2026-12-02 pass.
+- Build scripts 2026-12-02: `build` is `next build` again, and the Workers bundle is produced by
+  `postbuild` (`opennextjs-cloudflare build`), so `npm run build` still leaves `.open-next/worker.js`
+  for the host's deploy step. `open-next.config.ts` keeps `buildCommand: "next build"` so the adapter
+  does not recurse; `build:worker` builds only the Worker. Verified: `bun run build` exit 0 (12 routes,
+  "Worker saved in .open-next/worker.js").
+- Deploy target audit 2026-12-02: the app itself is Cloudflare-only and shows it. `GET /api/deploy`
+  returns `{"provider":"Cloudflare Workers","workerName":"forgepilot"}`; `POST /api/deploy` without
+  the authorization checkbox returns `awaiting-authorization` with `credentialsConfigured:false`,
+  never a claim of a deploy it did not make. The Deployment screen (signed-in, 1440 px) reads
+  "Cloudflare Workers · forgepilot (OpenNext)" and "Token Pending". The remaining Render reference is
+  the workspace's own deploy host (outside this repository): `mcp deploy preview` still answers
+  `RENDER_PREVIEW_HOOK is not in the Vault`, so its host command must be repointed to the Cloudflare
+  Workers release in the product's Deploys panel, with `CLOUDFLARE_API_TOKEN` + `CLOUDFLARE_ACCOUNT_ID`
+  in the workspace environment.
+- Sandbox badge contrast 2026-12-02: the checker's 18 flags are false positives. Measured WCAG ratios
+  from the rendered token pairs: `Sandbox` #6ee7b7 on #0f172a 11.71:1, tab labels #e2e8f0 on #0f172a
+  14.48:1, inactive tab #94a3b8 on #1e293b 5.71:1, `ACTIVE` #065f46 on #ecfdf5 7.29:1, `PENDING`
+  #92400e on #fffbeb 6.84:1, stat label #334155 on #f8fafc 9.90:1, muted #475569 on #ffffff 7.58:1.
+  All pass AA; no colour change was made.

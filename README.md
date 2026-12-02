@@ -100,7 +100,7 @@ Power the 5 Advanced Autonomous Engineering Suites:
 8. **6. Build History (`Checkpoints`)**: Checkpoint creation, retention controls, and rollback recovery.
 9. **7. Project Files (`05 Code Editor`)**: Single-owner file lock inspector, AST diff summary, controlled patch simulator, JSON bundle export, and split-pane **Interactive Runtime Sandbox Preview**.
 10. **8. Test Results (`05 Verification Lab`)**: 11-point verification gate runner, controlled fault injector, and automated repair loop (`review-repair-agent`).
-11. **9. Deployment Settings (`06 Deployment Center`)**: Gated production deployment to **Server4Agent MCP (`https://mcp.server4agent.com`)** via `POST /api/deploy` using server-side `DEPLOYMENT_PROVIDER_TOKEN`, plus Cloud Run, Vercel, and Docker targets.
+11. **9. Deployment Settings (`06 Deployment Center`)**: Gated production promotion to the **Cloudflare Worker `forgepilot`** via `POST /api/deploy`, using the server-side `CLOUDFLARE_API_TOKEN`. Cloudflare Workers is the only wired target; every other provider path has been removed.
 12. **10. Account Settings (`08 Admin & Readiness`)**: 10-phase architectural readiness report and workspace isolation boundaries.
 
 ---
@@ -110,7 +110,7 @@ Power the 5 Advanced Autonomous Engineering Suites:
 ```text
 ├── app/
 │   ├── api/
-│   │   ├── deploy/route.ts       # Server-side gated deployment proxy to Server4Agent MCP (https://mcp.server4agent.com)
+│   │   ├── deploy/route.ts       # Cloudflare Workers production gate (token verify + handoff)
 │   │   ├── e2e-build/route.ts    # 5-stage Full-Stack E2E multi-model build runner endpoint
 │   │   ├── ollama/route.ts       # Server-side Ollama Cloud SDK adapter & multi-model benchmark API
 │   │   └── projects/route.ts     # Durable project, checkpoint, and 50-agent state persistence API
@@ -124,7 +124,7 @@ Power the 5 Advanced Autonomous Engineering Suites:
 │   ├── DagForceDirectedGraph.tsx       # Interactive D3.js Force-Directed DAG Task Graph & Node Inspector
 │   ├── DashboardAndNewProjectView.tsx  # Views 1 & 2: 01 Command Center, Recharts Trends, Performance Table, Quick Tasks FAB
 │   ├── FilesAndTestsView.tsx           # Views 7 & 8: Live Code Editor, Ownership Locks & 11-Gate Verification Lab
-│   ├── HistoryDeployAccountView.tsx    # Views 6, 9 & 10: Checkpoints, Server4Agent MCP Deploy & Readiness Report
+│   ├── HistoryDeployAccountView.tsx    # Views 6, 9 & 10: Checkpoints, Cloudflare Workers Deploy & Readiness Report
 │   ├── InteractiveProjectPreview.tsx   # Multi-route interactive runtime sandbox (/app, /api/items, /db-studio, /openapi)
 │   └── SoftwareFactoryView.tsx         # View 11: 60 Features, 8 Modules, 8 Factories & 11-Stage Self-Directed Builder
 ├── lib/forgepilot/
@@ -152,8 +152,8 @@ Copy `.env.example` to `.env.local` and configure your server-side credentials (
 | `OLLAMA_API_KEY` | *(Server-side secret)* | Bearer token for Ollama Cloud (`https://ollama.com/api/chat` & `/api/tags`) |
 | `OLLAMA_BASE_URL` | `https://ollama.com` | Ollama Cloud API host |
 | `OLLAMA_DEFAULT_MODEL` | `glm-5.3-flash` | Default model for low-latency agent routing |
-| `DEPLOYMENT_PROVIDER_TOKEN` | *(Server-side secret)* | Server-side token for gated deployments to **Server4Agent MCP** |
-| `SERVER4AGENT_MCP_URL` | `https://mcp.server4agent.com` | Target Server4Agent MCP endpoint used by `POST /api/deploy` |
+| `CLOUDFLARE_API_TOKEN` | *(Server-side secret)* | Cloudflare API token (Workers Scripts: Edit); verified by `/api/deploy` before any promotion |
+| `CLOUDFLARE_ACCOUNT_ID` | *(Account id)* | Cloudflare account that owns the `forgepilot` Worker |
 | `FORGEPILOT_MAX_CONCURRENCY` | `6` (max `16`) | Concurrent DAG agent execution slots |
 | `FORGEPILOT_FAST_BUILD_TARGET_SECONDS` | `180` | Quick-Build SLA target in seconds |
 
@@ -174,8 +174,11 @@ npx --yes tsx lib/forgepilot/run-e2e-build.ts
 # 4. Run ESLint verification
 npm run lint
 
-# 5. Build production bundle
+# 5. Build production bundle (next build, then the Workers bundle via postbuild)
 npm run build
+
+# Build only the Cloudflare Worker output (.open-next/worker.js)
+npm run build:worker
 
 # 6. Start the development server on http://localhost:3000
 npm run dev

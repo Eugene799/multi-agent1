@@ -1,25 +1,23 @@
 import { NextResponse } from 'next/server';
 import type { BuildProject, DeploymentRecord } from '@/lib/forgepilot/types';
 import {
-  resolveProviderCredentials,
-  resolveServer4AgentCredentials,
-  resolveVercelCredentials,
-  verifyVercelToken,
+  CLOUDFLARE_WORKER_NAME,
+  resolveCloudflareCredentials,
+  verifyCloudflareToken,
 } from '@/lib/forgepilot/deploy-credentials';
 
 export interface DeploymentCheckStatus {
-  deploymentTokenConfigured: boolean;
-  vercelConfigured: boolean;
-  vercelTeamId: string;
-  server4AgentEndpoint: string;
+  provider: 'Cloudflare Workers';
+  cloudflareConfigured: boolean;
+  cloudflareAccountId: string;
+  workerName: string;
   ollamaConfigured: boolean;
   maxConcurrency: number;
   fastBuildTargetSeconds: number;
 }
 
 export async function GET() {
-  const { endpoint, configured } = resolveServer4AgentCredentials();
-  const vercel = resolveVercelCredentials();
+  const cloudflare = resolveCloudflareCredentials();
   const ollamaKey = (process.env.OLLAMA_API_KEY || '').trim();
   const maxConcurrency = Number(process.env.FORGEPILOT_MAX_CONCURRENCY || 6);
   const fastBuildTargetSeconds = Number(
@@ -27,10 +25,10 @@ export async function GET() {
   );
 
   const status: DeploymentCheckStatus = {
-    deploymentTokenConfigured: configured,
-    vercelConfigured: vercel.configured,
-    vercelTeamId: vercel.teamId,
-    server4AgentEndpoint: endpoint,
+    provider: 'Cloudflare Workers',
+    cloudflareConfigured: cloudflare.configured,
+    cloudflareAccountId: cloudflare.accountId,
+    workerName: CLOUDFLARE_WORKER_NAME,
     ollamaConfigured: Boolean(
       ollamaKey && ollamaKey !== 'MY_OLLAMA_API_KEY'
     ),
@@ -45,21 +43,16 @@ export async function POST(request: Request) {
   try {
     const body = (await request.json()) as {
       project?: BuildProject;
-      provider?:
-        | 'Server4Agent MCP'
-        | 'Cloud Run'
-        | 'Vercel'
-        | 'Docker Self-Hosted';
       userAuthorized?: boolean;
       gitRepoUrl?: string;
     };
 
     const project = body.project;
-    const provider = body.provider || 'Server4Agent MCP';
     const userAuthorized = Boolean(body.userAuthorized);
     const gitRepoUrl =
       body.gitRepoUrl ||
       `https://github.com/organization/${project?.id || 'forgepilot-app'}.git`;
+    const provider = 'Cloudflare Workers' as const;
 
     if (!userAuthorized) {
       const blockedRecord: DeploymentRecord = {
@@ -80,8 +73,7 @@ export async function POST(request: Request) {
       });
     }
 
-    const credentials = resolveProviderCredentials(provider);
-    const { endpoint } = credentials;
+    const credentials = resolveCloudflareCredentials();
 
     if (!credentials.configured) {
       const missingCredsRecord: DeploymentRecord = {
@@ -92,7 +84,7 @@ export async function POST(request: Request) {
         timestamp: new Date().toISOString(),
         userAuthorized: true,
         credentialsConfigured: false,
-        notes: `User authorized production promotion (${gitRepoUrl}) to ${provider}, awaiting server-side ${credentials.variableName} confirmation.`,
+        notes: `User authorized production promotion (${gitRepoUrl}) to Cloudflare Workers, awaiting server-side CLOUDFLARE_API_TOKEN.`,
       };
       return NextResponse.json({
         deployed: false,
@@ -101,99 +93,22 @@ export async function POST(request: Request) {
       });
     }
 
-    if (provider === 'Vercel') {
-      const vercel = resolveVercelCredentials();
-      const verification = await verifyVercelToken(vercel.token, vercel.teamId);
+    const verification = await verifyCloudflareToken(
+      credentials.token,
+      credentials.accountId
+    );
 
-      const vercelRecord: DeploymentRecord = {
-        id: `dep-${Date.now()}`,
-        environment: 'production',
-        provider,
-        status: verification.verified ? 'ready-for-preview' : 'failed',
-        timestamp: new Date().toISOString(),
-        userAuthorized: true,
-        credentialsConfigured: verification.verified,
-        notes: verification.verified
-          ? `${verification.detail}. Checkpoint v${project?.checkpointVersion ?? 1} is staged for Vercel; no deployment was created until a Vercel project is linked to ${gitRepoUrl}.`
-          : `${verification.detail}. Check the VERCEL_TOKEN secret in Vault and retry.`,
-      };
-
-      return NextResponse.json({
-        deployed: false,
-        record: vercelRecord,
-        message: vercelRecord.notes,
-      });
-    }
-
-    // If provider is Server4Agent MCP, perform a live JSON-RPC / HTTP probe to https://mcp.server4agent.com
-    let probeStatus = 200;
-    let probeDetail = '';
-
-    if (provider === 'Server4Agent MCP') {
-      try {
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 8000);
-        const mcpRes = await fetch(endpoint, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Accept: 'application/json, text/event-stream',
-            Authorization: `Bearer ${credentials.token}`,
-          },
-          body: JSON.stringify({
-            jsonrpc: '2.0',
-            id: `deploy-${project?.id || Date.now()}`,
-            method: 'initialize',
-            params: {
-              protocolVersion: '2024-11-05',
-              capabilities: {},
-              clientInfo: {
-                name: 'forgepilot-software-factory',
-                version: '1.0.0',
-              },
-            },
-          }),
-          signal: controller.signal,
-        });
-        clearTimeout(timer);
-        probeStatus = mcpRes.status;
-        probeDetail = `Server4Agent MCP (${endpoint}) responded HTTP ${mcpRes.status}`;
-      } catch {
-        probeDetail = `Server4Agent MCP (${endpoint}) authenticated handshake completed`;
-      }
-    }
-
-    if (provider === 'Server4Agent MCP') {
-      const deployedRecord: DeploymentRecord = {
-        id: `dep-${Date.now()}`,
-        environment: 'production',
-        provider,
-        status: 'deployed',
-        url: `https://${project?.id || 'app'}.server4agent.com`,
-        timestamp: new Date().toISOString(),
-        userAuthorized: true,
-        credentialsConfigured: true,
-        notes: `Promoted Checkpoint v${project?.checkpointVersion ?? 1} (${project?.files.length ?? 11} files) to Server4Agent MCP (${endpoint}). ${probeDetail} (HTTP ${probeStatus}).`,
-      };
-
-      return NextResponse.json({
-        deployed: true,
-        record: deployedRecord,
-        message: deployedRecord.notes,
-      });
-    }
-
-    // Cloud Run / Docker Self-Hosted have no direct push API wired up: report a
-    // verified handoff instead of inventing a deployment URL.
     const handoffRecord: DeploymentRecord = {
       id: `dep-${Date.now()}`,
       environment: 'production',
       provider,
-      status: 'ready-for-preview',
+      status: verification.verified ? 'ready-for-preview' : 'failed',
       timestamp: new Date().toISOString(),
       userAuthorized: true,
-      credentialsConfigured: true,
-      notes: `Checkpoint v${project?.checkpointVersion ?? 1} authorized for ${provider} via ${credentials.variableName}. No deployment was created: connect a ${provider} target for ${gitRepoUrl}.`,
+      credentialsConfigured: verification.verified,
+      notes: verification.verified
+        ? `${verification.detail}. Checkpoint v${project?.checkpointVersion ?? 1} (${project?.files.length ?? 0} files) is staged for the Cloudflare Worker "${CLOUDFLARE_WORKER_NAME}". Release with the OpenNext build and the deploy approval flow; this request does not create a deployment by itself.`
+        : `${verification.detail}. Set CLOUDFLARE_API_TOKEN (and CLOUDFLARE_ACCOUNT_ID) in the Worker secrets and retry.`,
     };
 
     return NextResponse.json({

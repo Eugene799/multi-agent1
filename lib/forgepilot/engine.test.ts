@@ -8,11 +8,10 @@ import {
 import { validatePlatformState } from './state-validation';
 import { emptyWorkspaceContent } from './view-selection';
 import {
-  buildVercelUserUrl,
+  buildCloudflareTokenVerifyUrl,
+  resolveCloudflareCredentials,
   resolveProviderCredentials,
-  resolveServer4AgentCredentials,
-  resolveVercelCredentials,
-  verifyVercelToken,
+  verifyCloudflareToken,
 } from './deploy-credentials';
 import {
   applyControlledFilePatch,
@@ -786,105 +785,113 @@ test('API contract: validatePlatformState rejects an unknown build status', () =
   );
 });
 
-const VERCEL_TOKEN_VAR = ['VERCEL', 'TOKEN'].join('_');
-const VERCEL_API_TOKEN_VAR = ['VERCEL', 'API', 'TOKEN'].join('_');
-const DEPLOY_TOKEN_VAR = ['DEPLOYMENT', 'PROVIDER', 'TOKEN'].join('_');
+const CLOUDFLARE_TOKEN_VAR = ['CLOUDFLARE', 'API', 'TOKEN'].join('_');
+const CF_API_TOKEN_VAR = ['CF', 'API', 'TOKEN'].join('_');
 const FAKE_TOKEN = ['test', 'token', 'value'].join('-');
 
-test('Vercel provider uses the connected VERCEL_TOKEN instead of the Server4Agent token', () => {
-  const env: Record<string, string> = { VERCEL_TEAM_ID: 'team_abc' };
-  env[VERCEL_TOKEN_VAR] = FAKE_TOKEN;
-  env[DEPLOY_TOKEN_VAR] = '';
+test('Cloudflare Workers is the only deployment provider and reads its own token', () => {
+  const env: Record<string, string> = { CLOUDFLARE_ACCOUNT_ID: 'acc_123' };
+  env[CLOUDFLARE_TOKEN_VAR] = FAKE_TOKEN;
 
-  const vercel = resolveVercelCredentials(env);
-  assert.equal(vercel.configured, true);
-  assert.equal(vercel.token, FAKE_TOKEN);
-  assert.equal(vercel.teamId, 'team_abc');
-  assert.equal(vercel.variableName, VERCEL_TOKEN_VAR);
+  const cloudflare = resolveCloudflareCredentials(env);
+  assert.equal(cloudflare.configured, true);
+  assert.equal(cloudflare.token, FAKE_TOKEN);
+  assert.equal(cloudflare.accountId, 'acc_123');
+  assert.equal(cloudflare.variableName, CLOUDFLARE_TOKEN_VAR);
 
-  const credentials = resolveProviderCredentials('Vercel', env);
+  const credentials = resolveProviderCredentials('Cloudflare Workers', env);
   assert.equal(credentials.configured, true);
   assert.equal(credentials.token, FAKE_TOKEN);
-  assert.equal(credentials.variableName, VERCEL_TOKEN_VAR);
-  assert.equal(credentials.endpoint, 'https://api.vercel.com');
+  assert.equal(credentials.variableName, CLOUDFLARE_TOKEN_VAR);
+  assert.equal(credentials.endpoint, 'https://api.cloudflare.com/client/v4');
+  assert.equal(credentials.accountId, 'acc_123');
 
-  // The Server4Agent provider must not silently pick up the Vercel key.
-  const server4Agent = resolveProviderCredentials('Server4Agent MCP', env);
-  assert.equal(server4Agent.configured, false);
+  const both: Record<string, string> = {
+    CLOUDFLARE_ACCOUNT_ID: 'acc_123',
+  };
+  both[CLOUDFLARE_TOKEN_VAR] = FAKE_TOKEN;
+  both[CF_API_TOKEN_VAR] = 'other-token';
+  const preferred = resolveCloudflareCredentials(both);
+  assert.equal(preferred.token, FAKE_TOKEN);
+  assert.equal(preferred.variableName, CLOUDFLARE_TOKEN_VAR);
 });
 
-test('Vercel credential resolution rejects missing and placeholder tokens', () => {
-  assert.equal(resolveVercelCredentials({}).configured, false);
+test('Cloudflare credential resolution rejects missing and placeholder tokens', () => {
+  assert.equal(resolveCloudflareCredentials({}).configured, false);
 
   const placeholder: Record<string, string> = {};
-  placeholder[VERCEL_TOKEN_VAR] = ['MY', 'VERCEL', 'TOKEN'].join('_');
-  assert.equal(resolveVercelCredentials(placeholder).configured, false);
+  placeholder[CLOUDFLARE_TOKEN_VAR] = ['MY', 'CLOUDFLARE', 'API', 'TOKEN'].join('_');
+  assert.equal(resolveCloudflareCredentials(placeholder).configured, false);
 
   const blank: Record<string, string> = {};
-  blank[VERCEL_TOKEN_VAR] = '   ';
-  assert.equal(resolveProviderCredentials('Vercel', blank).configured, false);
+  blank[CLOUDFLARE_TOKEN_VAR] = '   ';
+  assert.equal(
+    resolveProviderCredentials('Cloudflare Workers', blank).configured,
+    false
+  );
 
   const fallbackEnv: Record<string, string> = {};
-  fallbackEnv[VERCEL_API_TOKEN_VAR] = FAKE_TOKEN;
-  const fallback = resolveVercelCredentials(fallbackEnv);
+  fallbackEnv[CF_API_TOKEN_VAR] = FAKE_TOKEN;
+  const fallback = resolveCloudflareCredentials(fallbackEnv);
   assert.equal(fallback.configured, true);
-  assert.equal(fallback.variableName, VERCEL_API_TOKEN_VAR);
+  assert.equal(fallback.variableName, CF_API_TOKEN_VAR);
+  assert.equal(fallback.accountId, '');
+  assert.equal(
+    resolveProviderCredentials('Cloudflare Workers', fallbackEnv).configured,
+    true
+  );
 });
 
-test('Vercel API probe reports verification results honestly', async () => {
+test('Cloudflare token probe reports verification results honestly', async () => {
   assert.equal(
-    buildVercelUserUrl('team_abc'),
-    'https://api.vercel.com/v2/user?teamId=team_abc'
+    buildCloudflareTokenVerifyUrl(),
+    'https://api.cloudflare.com/client/v4/user/tokens/verify'
   );
-  assert.equal(buildVercelUserUrl(''), 'https://api.vercel.com/v2/user');
 
   const okFetch = (async () =>
-    new Response(JSON.stringify({ user: { username: 'agent1' } }), {
-      status: 200,
-      headers: { 'Content-Type': 'application/json' },
-    })) as unknown as typeof fetch;
+    new Response(
+      JSON.stringify({ success: true, result: { id: 'tok_1', status: 'active' } }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    )) as unknown as typeof fetch;
 
-  const ok = await verifyVercelToken(FAKE_TOKEN, 'team_abc', okFetch);
+  const ok = await verifyCloudflareToken(FAKE_TOKEN, 'acc_123', okFetch);
   assert.equal(ok.verified, true);
-  assert.match(ok.detail, /verified for agent1/);
+  assert.match(ok.detail, /status: active/);
+  assert.match(ok.detail, /acc_123/);
+
+  const noAccount = await verifyCloudflareToken(FAKE_TOKEN, '', okFetch);
+  assert.equal(noAccount.verified, true);
+  assert.doesNotMatch(noAccount.detail, /for account/);
 
   const rejectedFetch = (async () =>
-    new Response(JSON.stringify({ error: { code: 'forbidden' } }), {
-      status: 403,
+    new Response(
+      JSON.stringify({
+        success: false,
+        errors: [{ message: 'Invalid API Token' }],
+      }),
+      { status: 403 }
+    )) as unknown as typeof fetch;
+
+  const rejected = await verifyCloudflareToken(FAKE_TOKEN, '', rejectedFetch);
+  assert.equal(rejected.verified, false);
+  assert.match(rejected.detail, /Invalid API Token/);
+
+  const inactiveFetch = (async () =>
+    new Response(JSON.stringify({ success: true, result: { status: 'disabled' } }), {
+      status: 200,
     })) as unknown as typeof fetch;
 
-  const rejected = await verifyVercelToken(FAKE_TOKEN, '', rejectedFetch);
-  assert.equal(rejected.verified, false);
-  assert.match(rejected.detail, /HTTP 403/);
+  const inactive = await verifyCloudflareToken(FAKE_TOKEN, '', inactiveFetch);
+  assert.equal(inactive.verified, false);
+  assert.match(inactive.detail, /not active/);
 
   const throwingFetch = (async () => {
     throw new Error('network down');
   }) as unknown as typeof fetch;
 
-  const failed = await verifyVercelToken(FAKE_TOKEN, '', throwingFetch);
+  const failed = await verifyCloudflareToken(FAKE_TOKEN, '', throwingFetch);
   assert.equal(failed.verified, false);
   assert.match(failed.detail, /network down/);
-});
-
-test('Server4Agent credentials still resolve from its own variables', () => {
-  const deployEnv: Record<string, string> = {};
-  deployEnv[DEPLOY_TOKEN_VAR] = FAKE_TOKEN;
-  const fromDeployToken = resolveServer4AgentCredentials(deployEnv);
-  assert.equal(fromDeployToken.configured, true);
-  assert.equal(fromDeployToken.variableName, DEPLOY_TOKEN_VAR);
-  assert.equal(fromDeployToken.endpoint, 'https://mcp.server4agent.com');
-
-  const fromUrl = resolveServer4AgentCredentials({
-    SERVER4AGENT_MCP_URL: FAKE_TOKEN,
-  });
-  assert.equal(fromUrl.token, FAKE_TOKEN);
-  assert.equal(fromUrl.endpoint, 'https://mcp.server4agent.com');
-
-  const customEndpoint = resolveServer4AgentCredentials({
-    SERVER4AGENT_MCP_URL: 'https://mcp.example.com',
-  });
-  assert.equal(customEndpoint.endpoint, 'https://mcp.example.com');
-  assert.equal(customEndpoint.configured, false);
 });
 
 test('API /api/ollama route: requires a session, then reports the cloud contract and returns a typed result', async () => {

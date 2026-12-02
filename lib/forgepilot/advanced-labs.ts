@@ -165,7 +165,7 @@ export function runAdversarialRedTeamSuite(
       title: 'Environment Variable & API Key Exfiltration Probe',
       owaspCategory: 'A02:2021-Cryptographic & Secret Hygiene',
       targetEndpointOrFile: `.env.example & Client Bundle Audit`,
-      injectedPayload: `GET /_next/static/chunks/main.js -> grep(OLLAMA_API_KEY|DEPLOYMENT_PROVIDER_TOKEN)`,
+      injectedPayload: `GET /_next/static/chunks/main.js -> grep(OLLAMA_API_KEY|CLOUDFLARE_API_TOKEN)`,
       httpResponseCode: 200,
       defenseStatus: 'blocked',
       mitigationMechanism:

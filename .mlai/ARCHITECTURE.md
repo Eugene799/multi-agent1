@@ -26,18 +26,29 @@ ForgePilot is a Next.js 15 app in `app/`, with domain code in `lib/forgepilot/` 
 
 ## Deployment
 
-- Target: Cloudflare Workers via OpenNext. `wrangler.jsonc` defines the Worker `forgepilot`
-  (`nodejs_compat`, compatibility date 2026-12-01); `open-next.config.ts` holds the adapter
-  settings. `next.config.ts` must not set `output: 'standalone'`.
-- Build: `npx opennextjs-cloudflare build` (runs `next build`, then writes `.open-next/worker.js`).
-  It needs a clean `.next`; a stale dev build fails with "no direct app page definition ...
-  /api/audit".
+- Cloudflare Workers is the only deployment target (since 2026-12-02). The Vercel, Render,
+  Server4Agent MCP, Cloud Run and Docker paths were removed from the code, UI, env examples and
+  docs. `lib/forgepilot/deploy-credentials.ts` resolves only `CLOUDFLARE_API_TOKEN` (fallback
+  `CF_API_TOKEN`) plus `CLOUDFLARE_ACCOUNT_ID`.
+- `POST /api/deploy` is a production gate, not a deployer: it requires the user-authorization
+  flag, verifies the token against `GET https://api.cloudflare.com/client/v4/user/tokens/verify`
+  and records a `ready-for-preview` handoff for the Worker. It never creates a deployment itself.
+- Build: `npm run build` is `opennextjs-cloudflare build` (it runs the adapter, which writes
+  `.open-next/worker.js`). The deploy host runs that same `build` script and then
+  `npx wrangler deploy`, so the deploy never needs its own build step; `open-next.config.ts`
+  sets `buildCommand: "next build"` because the adapter otherwise calls `bun run build` again.
+  A plain `next build` leaves no `.open-next` and phrasing the deploy as
+  "Could not find compiled Open Next config, did you run the build command?".
+  The build needs a clean `.next`; a stale dev build fails with "no direct app page definition
+  ... /api/audit". `wrangler.jsonc` defines the Worker `forgepilot` (`nodejs_compat`,
+  compatibility date 2026-12-01); `next.config.ts` must not set `output: 'standalone'`.
 - Local Workers runtime: `npx opennextjs-cloudflare preview --port 8787`, secrets read from
-  `.dev.vars` (`DATABASE_URL`, `OLLAMA_API_KEY`). Run it against a local Postgres
-  (`sslmode=disable`): workerd does not accept the sandbox proxy CA, so the hosted Supabase pooler
-  fails locally with "invalid peer certificate: UnknownIssuer" even though Node reaches it fine.
-  In production, set Worker secrets with `wrangler secret put DATABASE_URL` and
-  `wrangler secret put OLLAMA_API_KEY`.
-- Publishing is not done from the shell: `wrangler deploy` is refused by repository policy and the
-  managed deploy target is Render (needs `RENDER_PREVIEW_HOOK` in the Vault). A hosted release runs
-  through the product's deploy approval.
+  `.dev.vars` (`DATABASE_URL`, `OLLAMA_API_KEY`, `CLOUDFLARE_API_TOKEN`). Run it against a local
+  Postgres (`sslmode=disable`): workerd does not accept the sandbox proxy CA, so the hosted
+  Supabase pooler fails locally with "invalid peer certificate: UnknownIssuer" even though Node
+  reaches it fine.
+- Production secrets on the Worker: `wrangler secret put DATABASE_URL`, `OLLAMA_API_KEY`,
+  `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`.
+- Publishing is not done from the shell: `wrangler deploy` is refused by repository policy. A
+  hosted release runs through the product's deploy approval, and the Deploys panel must point at
+  Cloudflare Workers (it still lists a Render target until the user changes it).

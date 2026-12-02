@@ -1438,7 +1438,7 @@ export function createBuildProject(params: {
       {
         id: `dep-prod-${params.id}`,
         environment: 'production',
-        provider: 'Cloud Run',
+        provider: 'Cloudflare Workers',
         status: 'awaiting-authorization',
         timestamp: now,
         userAuthorized: false,
