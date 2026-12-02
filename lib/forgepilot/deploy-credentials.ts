@@ -1,7 +1,7 @@
 export type DeploymentProvider = 'Cloudflare Workers';
 
 export const CLOUDFLARE_API_BASE = 'https://api.cloudflare.com/client/v4';
-export const CLOUDFLARE_WORKER_NAME = 'forgepilot';
+export const CLOUDFLARE_WORKER_NAME = 'multi-agent1';
 
 type Env = Record<string, string | undefined>;
 
