@@ -1,8 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
-import { Pool, type PoolClient } from 'pg';
+import { Client } from 'pg';
 import { INITIAL_AGENTS, PLATFORM_CONFIG } from './config';
 import { createInitialProjects } from './engine';
 
@@ -15,16 +14,30 @@ export interface Db {
   run(sql: string, params?: unknown[]): Promise<void>;
 }
 
+export type SqliteDatabase = {
+  close(): void;
+  exec(sql: string): void;
+  prepare(sql: string): {
+    all(...params: unknown[]): unknown[];
+    get(...params: unknown[]): unknown;
+    run(...params: unknown[]): unknown;
+  };
+};
+
 const globalForDb = globalThis as unknown as {
-  __forgepilotSqlite?: DatabaseSync | null;
+  __forgepilotSqlite?: SqliteDatabase | null;
   __forgepilotSqlitePath?: string;
-  __forgepilotPool?: Pool | null;
+  __forgepilotPgReady?: boolean;
   __forgepilotReady?: Promise<void> | null;
   __forgepilotInitializing?: boolean;
 };
 
 export function isPostgres(): boolean {
   return Boolean(process.env.DATABASE_URL);
+}
+
+function isCloudflareWorkers(): boolean {
+  return typeof navigator !== 'undefined' && navigator.userAgent === 'Cloudflare-Workers';
 }
 
 export function databaseKind(): 'postgres' | 'sqlite' {
@@ -212,15 +225,15 @@ function toPostgresSql(sql: string, params: unknown[]): string {
   return sql.replace(/\?/g, () => `$${++index}`);
 }
 
-function sqliteAll<T>(db: DatabaseSync, sql: string, params: unknown[]): T[] {
+function sqliteAll<T>(db: SqliteDatabase, sql: string, params: unknown[]): T[] {
   return db.prepare(sql).all(...(params as never[])) as T[];
 }
 
-function sqliteRun(db: DatabaseSync, sql: string, params: unknown[]) {
+function sqliteRun(db: SqliteDatabase, sql: string, params: unknown[]) {
   db.prepare(sql).run(...(params as never[]));
 }
 
-function migrateSqlite(db: DatabaseSync) {
+function migrateSqlite(db: SqliteDatabase) {
   db.exec('PRAGMA journal_mode = WAL;');
   db.exec('PRAGMA foreign_keys = ON;');
 
@@ -306,11 +319,18 @@ async function seedIfEmpty(tx: Db) {
 }
 
 async function initSqlite(): Promise<void> {
+  if (isCloudflareWorkers()) {
+    throw new Error(
+      'DATABASE_URL is not set. Cloudflare Workers cannot open the file-backed SQLite store; set DATABASE_URL to a Postgres connection string.'
+    );
+  }
+
   const dbPath = resolveDatabasePath();
   if (globalForDb.__forgepilotSqlite && globalForDb.__forgepilotSqlitePath === dbPath) return;
 
   globalForDb.__forgepilotSqlite?.close();
-  const db = new DatabaseSync(dbPath);
+  const { DatabaseSync } = await import('node:sqlite');
+  const db = new DatabaseSync(dbPath) as unknown as SqliteDatabase;
   migrateSqlite(db);
   globalForDb.__forgepilotSqlite = db;
   globalForDb.__forgepilotSqlitePath = dbPath;
@@ -323,26 +343,63 @@ async function initSqlite(): Promise<void> {
   }
 }
 
-async function initPostgres(): Promise<void> {
-  if (globalForDb.__forgepilotPool) return;
-
-  const pool = new Pool({
-    connectionString: process.env.DATABASE_URL,
-    max: 5,
-  });
-  globalForDb.__forgepilotPool = pool;
-
-  const client = await pool.connect();
+export function resolvePostgresSsl(
+  databaseUrl: string | undefined
+): false | { rejectUnauthorized: boolean } | undefined {
+  if (!databaseUrl) return undefined;
+  let mode: string | null = null;
   try {
+    mode = new URL(databaseUrl).searchParams.get('sslmode');
+  } catch {
+    return undefined;
+  }
+  if (!mode) return undefined;
+  if (mode === 'disable') return false;
+  if (mode === 'require' || mode === 'prefer' || mode === 'allow') {
+    return { rejectUnauthorized: false };
+  }
+  return { rejectUnauthorized: true };
+}
+
+export function resolvePostgresConnection(
+  databaseUrl: string | undefined
+): { connectionString: string | undefined; ssl: false | { rejectUnauthorized: boolean } | undefined } {
+  if (!databaseUrl) return { connectionString: databaseUrl, ssl: undefined };
+  let parsed: URL;
+  try {
+    parsed = new URL(databaseUrl);
+  } catch {
+    return { connectionString: databaseUrl, ssl: undefined };
+  }
+  const mode = parsed.searchParams.get('sslmode');
+  const ssl = resolvePostgresSsl(databaseUrl);
+  if (!mode) return { connectionString: databaseUrl, ssl };
+  parsed.searchParams.delete('sslmode');
+  return { connectionString: parsed.toString(), ssl };
+}
+
+async function withPostgresClient<T>(fn: (client: Client) => Promise<T>): Promise<T> {
+  const { connectionString, ssl } = resolvePostgresConnection(process.env.DATABASE_URL);
+  const client = new Client({ connectionString, ssl });
+  await client.connect();
+  try {
+    return await fn(client);
+  } finally {
+    await client.end().catch(() => undefined);
+  }
+}
+
+async function initPostgres(): Promise<void> {
+  if (globalForDb.__forgepilotPgReady) return;
+
+  await withPostgresClient(async (client) => {
     await client.query(POSTGRES_SCHEMA);
     await client.query(
       `INSERT INTO meta (key, value) VALUES ('schema_version', $1)
        ON CONFLICT (key) DO UPDATE SET value = excluded.value`,
       [String(SCHEMA_VERSION)]
     );
-  } finally {
-    client.release();
-  }
+  });
 
   globalForDb.__forgepilotInitializing = true;
   try {
@@ -350,6 +407,8 @@ async function initPostgres(): Promise<void> {
   } finally {
     globalForDb.__forgepilotInitializing = false;
   }
+
+  globalForDb.__forgepilotPgReady = true;
 }
 
 async function ready(): Promise<void> {
@@ -357,7 +416,7 @@ async function ready(): Promise<void> {
     if (!globalForDb.__forgepilotSqlite) await initSqlite();
     return;
   }
-  if (!globalForDb.__forgepilotPool) await initPostgres();
+  if (!globalForDb.__forgepilotPgReady) await initPostgres();
 }
 
 async function ensureReady() {
@@ -376,8 +435,9 @@ export async function all<T = Record<string, unknown>>(
 ): Promise<T[]> {
   await ensureReady();
   if (isPostgres()) {
-    const result = await globalForDb.__forgepilotPool!.query(toPostgresSql(sql, params), params);
-    return result.rows as T[];
+    return withPostgresClient(
+      async (client) => (await client.query(toPostgresSql(sql, params), params)).rows as T[]
+    );
   }
   return sqliteAll<T>(globalForDb.__forgepilotSqlite!, sql, params);
 }
@@ -385,7 +445,9 @@ export async function all<T = Record<string, unknown>>(
 export async function run(sql: string, params: unknown[] = []): Promise<void> {
   await ensureReady();
   if (isPostgres()) {
-    await globalForDb.__forgepilotPool!.query(toPostgresSql(sql, params), params);
+    await withPostgresClient(async (client) => {
+      await client.query(toPostgresSql(sql, params), params);
+    });
     return;
   }
   sqliteRun(globalForDb.__forgepilotSqlite!, sql, params);
@@ -395,25 +457,24 @@ export async function transaction<T>(fn: (tx: Db) => Promise<T>): Promise<T> {
   if (!globalForDb.__forgepilotInitializing) await ensureReady();
 
   if (isPostgres()) {
-    const client: PoolClient = await globalForDb.__forgepilotPool!.connect();
-    const tx: Db = {
-      all: async <R>(sql: string, params: unknown[] = []) =>
-        (await client.query(toPostgresSql(sql, params), params)).rows as R[],
-      run: async (sql, params = []) => {
-        await client.query(toPostgresSql(sql, params), params);
-      },
-    };
-    try {
+    return withPostgresClient(async (client) => {
+      const tx: Db = {
+        all: async <R>(sql: string, params: unknown[] = []) =>
+          (await client.query(toPostgresSql(sql, params), params)).rows as R[],
+        run: async (sql, params = []) => {
+          await client.query(toPostgresSql(sql, params), params);
+        },
+      };
       await client.query('BEGIN');
-      const result = await fn(tx);
-      await client.query('COMMIT');
-      return result;
-    } catch (error) {
-      await client.query('ROLLBACK');
-      throw error;
-    } finally {
-      client.release();
-    }
+      try {
+        const result = await fn(tx);
+        await client.query('COMMIT');
+        return result;
+      } catch (error) {
+        await client.query('ROLLBACK').catch(() => undefined);
+        throw error;
+      }
+    });
   }
 
   const db = globalForDb.__forgepilotSqlite!;
@@ -443,10 +504,7 @@ export async function resetStoreForTests(): Promise<void> {
   globalForDb.__forgepilotSqlite = null;
   globalForDb.__forgepilotSqlitePath = undefined;
   globalForDb.__forgepilotReady = null;
-  if (globalForDb.__forgepilotPool) {
-    await globalForDb.__forgepilotPool.end().catch(() => undefined);
-    globalForDb.__forgepilotPool = null;
-  }
+  globalForDb.__forgepilotPgReady = false;
 }
 
 export { ensureReady as ensureStoreReady };

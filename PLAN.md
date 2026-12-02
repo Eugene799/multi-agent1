@@ -120,7 +120,10 @@ entry visible; zero clipped text, overlaps, low-contrast text or horizontal over
 
 Goal: state survives deploys and scales beyond one instance.
 - [x] Postgres adapter behind the same store interface, migrations, backups and env setup.
-- [ ] Health endpoint, structured logging, error monitoring; deploy preview verified.
+- [x] Health endpoint, structured logging and error monitoring.
+- [ ] Deploy preview verified. The app is verified end to end on the hosted workspace preview against
+  hosted Supabase Postgres, but no provider deploy (Render) has run yet: the deploy command needs
+  `RENDER_PREVIEW_HOOK` in Vault.
 - Acceptance: data written in production preview persists across a redeploy.
 
 Completed 2026-12-01: `lib/forgepilot/db.ts` selects Postgres when `DATABASE_URL` is set and SQLite
@@ -133,3 +136,35 @@ seed runs once, guarded by a `seeded` meta row. `npm run backup` writes `pg_dump
 through `POST /api/projects`, an audit row, then a full `next start` restart with the same cookie
 returned the renamed build and `GET /api/health` reported `{"status":"ok","database":"postgres"}`.
 SQLite tests: 29 pass.
+
+Phase 4 status 2026-12-01 (second pass):
+- `GET /api/health` reports `status`, engine, latency, uptime and an `errors` block (totals, per-event
+  counts, last 20 samples) from `lib/forgepilot/logger.ts`; it returns 503 `degraded` with the same
+  block when the database ping fails.
+- Structured logging stays one JSON line per event (`ts`, `level`, `event`, fields) and now also keeps
+  a bounded in-process error registry. Set `ERROR_REPORT_URL` to have warn/error lines POSTed as JSON
+  to an external monitor; unset means local logs only. Documented in `.env.example`.
+- Verified on the production build (`next start`) against local Postgres 18: health returned
+  `{"status":"ok","database":"postgres",...,"errors":{"total":0,...}}`; a probe account signed up
+  (201), saved a fifth project through `POST /api/projects` (200), the server was killed and started
+  again with the same `DATABASE_URL`, and `GET /api/projects` still returned all five projects with
+  the same session cookie. `bun test` 35 pass / 0 fail (three new error-monitor tests, one of which
+  posts to a real local HTTP listener), `tsc --noEmit` 0, `eslint .` 0, `npm run build` 0.
+- Hosted deploy preview: still not built. On 2026-12-02 the deploy call fails before any build with
+  `RENDER_PREVIEW_HOOK is not in the Vault`; the Render preview command needs that secret in Vault
+  (Settings > Vault), which only the account owner can add.
+- Phase 4 status 2026-12-02: the hosted database is the connected Supabase project `forgepiĺot`
+  (`dhubrafjworbteafpefc`, us-west-2, Postgres 17). A dedicated `forgepilot_app` role was created
+  with schema privileges, and `DATABASE_URL` in `.env.local` points at the Supabase pooler
+  (`aws-0-us-west-2.pooler.supabase.com:6543`, `sslmode=require`). `lib/forgepilot/db.ts` now maps
+  `sslmode` to the matching pg `ssl` option and strips it from the connection string, because
+  `pg-connection-string` treats `require` as `verify-full` and overrides an explicit `ssl` option;
+  the Supabase pooler serves a chain Node does not trust, so `require` means "encrypt, do not verify
+  the CA", as libpq defines it. Two new tests cover the mapping (37 pass in total).
+  Proven against Supabase: `GET /api/health` returned `{"status":"ok","database":"postgres"}`; a new
+  account signed up, saved "Supabase Persistence Proof" through `POST /api/projects`, and the row was
+  confirmed with a direct SQL query as `prj_supabase_proof` in `ws-default`. The production build
+  (`next start`) was then restarted and `GET /api/projects` still returned all five builds with the
+  same session cookie. In the browser on `preview-check.vercel.run:3000` the same account signed in
+  and saw the saved build. `bun test` 37 pass / 0 fail, `tsc --noEmit` 0, `eslint .` 0,
+  `npm run build` 0. Local Postgres 18 was also verified in the same way (see above).

@@ -180,3 +180,32 @@ npm run build
 # 6. Start the development server on http://localhost:3000
 npm run dev
 ```
+
+---
+
+## 6. Deploying to Cloudflare Workers
+
+Cloudflare Pages only serves a static Next.js export, so this app deploys as a Worker via
+`@opennextjs/cloudflare`. `wrangler.jsonc` holds the bindings; `open-next.config.ts` the adapter config.
+
+```bash
+# Build and run the Worker locally on http://localhost:8787
+npm run preview
+
+# Deploy (needs CLOUDFLARE_API_TOKEN in the environment)
+npm run deploy
+```
+
+Workers have no writable filesystem, so the SQLite fallback is unavailable there: `DATABASE_URL`
+must be set, pointing at the hosted Postgres (use the Supabase pooler with `?sslmode=require`).
+Push it and the other secrets once per environment:
+
+```bash
+npx wrangler secret put DATABASE_URL
+npx wrangler secret put OLLAMA_API_KEY
+npx wrangler secret put APP_URL
+```
+
+Locally, `npm run preview` reads `.dev.vars` (gitignored; template in `.dev.vars.example`).
+The database layer opens one Postgres connection per query or transaction because Workers forbid
+reusing I/O across requests; moving to Hyperdrive later only changes the connection string.

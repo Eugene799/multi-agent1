@@ -32,6 +32,8 @@ import {
   runVerificationPipeline,
   selectAgentGroupForBuild,
 } from './engine';
+import { errorSummary, logError, logWarn } from './logger';
+import { resolvePostgresConnection, resolvePostgresSsl } from './db';
 
 test('Phase 3: selectAgentGroupForBuild selects lean agent subset for Quick Build and core 16 for Advanced Build', () => {
   const quickAgents = selectAgentGroupForBuild(
@@ -996,4 +998,96 @@ test('API /api/ollama route: requires a session, then reports the cloud contract
   const defaultedBody = await defaulted.json();
   assert.equal(defaulted.status, 200);
   assert.equal(defaultedBody.modelTested, 'glm-5.3-flash', 'falls back to the default model');
+});
+
+test('Error monitor: logError counts events and keeps bounded recent samples for /api/health', () => {
+  const before = errorSummary();
+  logError('monitor.record_a', new Error('boom'), { workspaceId: 'w1' });
+  logError('monitor.record_a', 'string failure');
+  const after = errorSummary();
+
+  assert.equal(after.total - before.total, 2);
+  assert.equal(
+    (after.byEvent['monitor.record_a'] ?? 0) - (before.byEvent['monitor.record_a'] ?? 0),
+    2
+  );
+  const last = after.recent[after.recent.length - 1];
+  assert.equal(last.event, 'monitor.record_a');
+  assert.equal(last.message, 'string failure', 'non-Error values are normalised to a message');
+  assert.equal(after.recent[after.recent.length - 2].fields.workspaceId, 'w1');
+});
+
+test('Error monitor: recent samples are capped at 20 so the health payload stays small', () => {
+  for (let i = 0; i < 25; i += 1) logError('monitor.cap', new Error(`e${i}`));
+  const summary = errorSummary();
+  assert.equal(summary.recent.length, 20);
+  assert.equal(summary.recent[19].message, 'e24');
+});
+
+test('Error monitor: ERROR_REPORT_URL receives warn and error events as JSON', async () => {
+  const http = await import('node:http');
+  const received: string[] = [];
+  const server = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (chunk) => {
+      body += chunk;
+    });
+    req.on('end', () => {
+      received.push(body);
+      res.writeHead(204).end();
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  process.env.ERROR_REPORT_URL = `http://127.0.0.1:${address.port}/errors`;
+
+  try {
+    logWarn('monitor.forward_warn', { route: '/x' });
+    logError('monitor.forward_error', new Error('forwarded'), { route: '/y' });
+
+    for (let i = 0; i < 50 && received.length < 2; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    assert.equal(received.length, 2);
+    const warned = JSON.parse(received[0]);
+    assert.equal(warned.event, 'monitor.forward_warn');
+    assert.equal(warned.level, 'warn');
+    assert.equal(warned.route, '/x');
+    const errored = JSON.parse(received[1]);
+    assert.equal(errored.event, 'monitor.forward_error');
+    assert.equal(errored.level, 'error');
+  } finally {
+    delete process.env.ERROR_REPORT_URL;
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test('Postgres TLS: sslmode=require encrypts without strict CA verification', () => {
+  assert.deepEqual(
+    resolvePostgresSsl('postgres://u:p@db.example.com:5432/app?sslmode=require'),
+    { rejectUnauthorized: false }
+  );
+  assert.deepEqual(
+    resolvePostgresSsl('postgres://u:p@db.example.com:5432/app?sslmode=verify-full'),
+    { rejectUnauthorized: true }
+  );
+  assert.equal(
+    resolvePostgresSsl('postgres://u:p@db.example.com:5432/app?sslmode=disable'),
+    false
+  );
+  assert.equal(resolvePostgresSsl('postgres://u:p@db.example.com:5432/app'), undefined);
+  assert.equal(resolvePostgresSsl(undefined), undefined);
+});
+
+test('Postgres TLS: sslmode is stripped so the explicit ssl option wins', () => {
+  const resolved = resolvePostgresConnection(
+    'postgres://u:p@db.example.com:5432/app?sslmode=require&pgbouncer=true'
+  );
+  assert.equal(resolved.connectionString, 'postgres://u:p@db.example.com:5432/app?pgbouncer=true');
+  assert.deepEqual(resolved.ssl, { rejectUnauthorized: false });
+
+  const plain = resolvePostgresConnection('postgres://u:p@db.example.com:5432/app');
+  assert.equal(plain.connectionString, 'postgres://u:p@db.example.com:5432/app');
+  assert.equal(plain.ssl, undefined);
 });

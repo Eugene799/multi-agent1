@@ -1,0 +1,15 @@
+# Local values for `wrangler dev` / `bun preview`. Copy to .dev.vars (gitignored).
+# Cloudflare Workers cannot use the file-backed SQLite store, so DATABASE_URL is required.
+# Use the Supabase pooler connection string with sslmode=require.
+DATABASE_URL="postgres://USER:PASSWORD@HOST:6543/postgres?sslmode=require"
+
+# Optional: server-side Ollama Cloud proxy for the Models screen.
+OLLAMA_API_KEY=""
+OLLAMA_CLOUD_BASE_URL="https://ollama.com"
+OLLAMA_DEFAULT_MODEL=""
+
+# Public origin used for cookies and absolute links.
+APP_URL="http://localhost:8787"
+
+# Optional: external error webhook (JSON POST on warn/error).
+ERROR_REPORT_URL=""
