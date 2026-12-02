@@ -6,6 +6,7 @@ import {
   INITIAL_AGENTS,
 } from './config';
 import { validatePlatformState } from './state-validation';
+import { emptyWorkspaceContent } from './view-selection';
 import {
   buildVercelUserUrl,
   resolveProviderCredentials,
@@ -1090,4 +1091,10 @@ test('Postgres TLS: sslmode is stripped so the explicit ssl option wins', () => 
   const plain = resolvePostgresConnection('postgres://u:p@db.example.com:5432/app');
   assert.equal(plain.connectionString, 'postgres://u:p@db.example.com:5432/app');
   assert.equal(plain.ssl, undefined);
+});
+
+test('Empty workspace: the first build stays reachable from the new-build tab', () => {
+  assert.equal(emptyWorkspaceContent('new-project'), 'new-project');
+  assert.equal(emptyWorkspaceContent('dashboard'), 'empty');
+  assert.equal(emptyWorkspaceContent('agents'), 'empty');
 });

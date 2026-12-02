@@ -96,7 +96,8 @@ export function EmptyWorkspaceState({ onCreate }: { onCreate: () => void }) {
         <h1 className="mt-4 text-2xl font-semibold tracking-tight">Start the first build</h1>
         <p className="mx-auto mt-2 max-w-sm text-sm leading-relaxed text-muted">
           This workspace has no builds yet. Describe what you want to ship and the agent roster
-          will plan, generate and verify it.
+          will plan, generate and verify it. Once a build starts, the Workspace tab shows its
+          Task Dependency Graph, live preview and build logs.
         </p>
         <button type="button" onClick={onCreate} className="btn-primary mx-auto mt-6">
           <Plus className="h-4 w-4" />

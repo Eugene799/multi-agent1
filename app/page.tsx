@@ -30,6 +30,7 @@ import {
   NewProjectView,
 } from '@/components/forgepilot/DashboardAndNewProjectView';
 import { BuildWorkspaceView } from '@/components/forgepilot/BuildWorkspaceView';
+import { emptyWorkspaceContent } from '@/lib/forgepilot/view-selection';
 import {
   AgentControlCenterView,
   ModelSettingsView,
@@ -52,6 +53,40 @@ import {
   EmptyWorkspaceState,
   LoadErrorState,
 } from '@/components/forgepilot/StateViews';
+
+const PENDING_SAVE_KEY = 'forgepilot:pending-save';
+
+type PendingSave = { email: string; body: string };
+
+function readPendingSave(): PendingSave | null {
+  try {
+    const raw = window.localStorage.getItem(PENDING_SAVE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<PendingSave>;
+    return typeof parsed.email === 'string' && typeof parsed.body === 'string'
+      ? { email: parsed.email, body: parsed.body }
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function queuePendingSave(pending: PendingSave) {
+  try {
+    window.localStorage.setItem(PENDING_SAVE_KEY, JSON.stringify(pending));
+  } catch {
+    // Storage can be full or disabled; the in-flight request still runs.
+  }
+}
+
+function clearPendingSave(body: string) {
+  try {
+    const pending = readPendingSave();
+    if (pending?.body === body) window.localStorage.removeItem(PENDING_SAVE_KEY);
+  } catch {
+    // Nothing to clear.
+  }
+}
 
 export default function ForgePilotPlatformPage() {
   const [activeTab, setActiveTab] = useState<NavigationTabId>('dashboard');
@@ -111,57 +146,76 @@ export default function ForgePilotPlatformPage() {
     };
   }, []);
 
-  // Load the durable server state once, and again after a failed load retry.
+  // Replay a save that a reload interrupted, then load durable server state.
   useEffect(() => {
     if (!authUser) return;
     let mounted = true;
 
-    fetch('/api/projects', { cache: 'no-store' })
-      .then(async (res) => {
-        if (res.status === 401) {
-          if (mounted) {
-            setAuthUser(null);
-            setAuthChecked(true);
+    const load = async () => {
+      const pending = readPendingSave();
+      if (pending && pending.email === authUser.email) {
+        try {
+          await fetch('/api/projects', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: pending.body,
+          });
+          clearPendingSave(pending.body);
+        } catch {
+          // The unconfirmed save stays queued and is retried on the next load.
+        }
+      }
+      if (!mounted) return;
+
+      fetch('/api/projects', { cache: 'no-store' })
+        .then(async (res) => {
+          if (res.status === 401) {
+            if (mounted) {
+              setAuthUser(null);
+              setAuthChecked(true);
+            }
+            return null;
           }
-          return null;
-        }
-        if (!res.ok) {
-          const info = (await res.json().catch(() => null)) as { error?: string } | null;
-          throw new Error(info?.error || `The server responded with HTTP ${res.status}.`);
-        }
-        return res.json();
-      })
-      .then((data) => {
-        if (!mounted || !data) return;
-        const loadedProjects: BuildProject[] = Array.isArray(data.projects) ? data.projects : [];
-        if (Array.isArray(data.agents) && data.agents.length > 0) {
-          setAgents(data.agents);
-        }
-        if (typeof data.concurrencyLimit === 'number') {
-          setConcurrencyLimit(data.concurrencyLimit);
-        }
-        if (typeof data.retentionDays === 'number') {
-          setRetentionDays(data.retentionDays);
-        }
-        setProjects(loadedProjects);
-        setActiveProjectId((current) =>
-          loadedProjects.some((project) => project.id === current)
-            ? current
-            : (loadedProjects[0]?.id ?? '')
-        );
-        setStateLoaded(true);
-        setSaveStatus('saved');
-      })
-      .catch((error: unknown) => {
-        if (!mounted) return;
-        setLoadError(
-          error instanceof Error
-            ? error.message
-            : 'The workspace could not be loaded from the server.'
-        );
-        setStateLoaded(true);
-        setSaveStatus('error');
-      });
+          if (!res.ok) {
+            const info = (await res.json().catch(() => null)) as { error?: string } | null;
+            throw new Error(info?.error || `The server responded with HTTP ${res.status}.`);
+          }
+          return res.json();
+        })
+        .then((data) => {
+          if (!mounted || !data) return;
+          const loadedProjects: BuildProject[] = Array.isArray(data.projects) ? data.projects : [];
+          if (Array.isArray(data.agents) && data.agents.length > 0) {
+            setAgents(data.agents);
+          }
+          if (typeof data.concurrencyLimit === 'number') {
+            setConcurrencyLimit(data.concurrencyLimit);
+          }
+          if (typeof data.retentionDays === 'number') {
+            setRetentionDays(data.retentionDays);
+          }
+          setProjects(loadedProjects);
+          setActiveProjectId((current) =>
+            loadedProjects.some((project) => project.id === current)
+              ? current
+              : (loadedProjects[0]?.id ?? '')
+          );
+          setStateLoaded(true);
+          setSaveStatus('saved');
+        })
+        .catch((error: unknown) => {
+          if (!mounted) return;
+          setLoadError(
+            error instanceof Error
+              ? error.message
+              : 'The workspace could not be loaded from the server.'
+          );
+          setStateLoaded(true);
+          setSaveStatus('error');
+        });
+    };
+
+    void load();
 
     return () => {
       mounted = false;
@@ -189,16 +243,21 @@ export default function ForgePilotPlatformPage() {
     const seq = ++saveSeqRef.current;
     setSaveStatus('saving');
 
+    if (authUser) queuePendingSave({ email: authUser.email, body });
+
     fetch('/api/projects', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body,
+      keepalive: body.length < 60_000,
     })
       .then(async (res) => {
         if (!res.ok) {
           const info = (await res.json().catch(() => null)) as { error?: string } | null;
+          clearPendingSave(body);
           throw new Error(info?.error || `The server responded with HTTP ${res.status}.`);
         }
+        clearPendingSave(body);
         if (seq === saveSeqRef.current) {
           setSaveStatus('saved');
         }
@@ -716,7 +775,15 @@ export default function ForgePilotPlatformPage() {
         onRetrySave={handleRetrySave}
         account={account}
       >
-        <EmptyWorkspaceState onCreate={() => setActiveTab('new-project')} />
+        {emptyWorkspaceContent(activeTab) === 'new-project' ? (
+          <NewProjectView
+            agents={agents}
+            defaultConcurrency={concurrencyLimit}
+            onCreateProject={handleCreateProject}
+          />
+        ) : (
+          <EmptyWorkspaceState onCreate={() => setActiveTab('new-project')} />
+        )}
       </PlatformShell>
     );
   }

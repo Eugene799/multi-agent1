@@ -18,7 +18,7 @@ export async function POST(request: Request) {
       email: String(body.email ?? ''),
       password: String(body.password ?? ''),
       name: body.name ? String(body.name) : undefined,
-    });
+    }, { resumeIfExists: true });
     const token = await createSession(user.id);
 
     const response = NextResponse.json({ user }, { status: 201 });

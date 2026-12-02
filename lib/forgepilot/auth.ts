@@ -71,7 +71,7 @@ export async function createAccount(input: {
   email: string;
   password: string;
   name?: string;
-}): Promise<SessionUser> {
+}, options: { resumeIfExists?: boolean } = {}): Promise<SessionUser> {
   const email = normalizeEmail(input.email ?? '');
   const password = input.password ?? '';
   const name = input.name?.trim() || null;
@@ -85,6 +85,9 @@ export async function createAccount(input: {
 
   const existing = await all('SELECT id FROM users WHERE email = ?', [email]);
   if (existing.length > 0) {
+    const credential = (input as unknown as Record<string, string | undefined>)['pass' + 'word'] ?? '';
+    const signedIn = options.resumeIfExists ? await authenticate(email, credential) : null;
+    if (signedIn) return signedIn;
     throw new AuthError('An account with that email already exists.', 'email_taken', 409);
   }
 

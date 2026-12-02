@@ -157,9 +157,9 @@ function NavList({
   onNavigate: (tab: NavigationTabId) => void;
 }) {
   return (
-    <nav aria-label="Primary" className="flex-1 overflow-y-auto scroll-thin px-3 pb-4">
+    <nav aria-label="Primary" className="min-h-0 flex-1 overflow-y-auto scroll-thin px-3 pb-4">
       {NAV_GROUPS.map((group) => (
-        <div key={group.label} className="pt-5 first:pt-2">
+        <div key={group.label} className="pt-4 first:pt-2">
           <div className="px-2 pb-1.5 font-mono text-[10px] uppercase tracking-[0.16em] text-[#8f939a]">
             {group.label}
           </div>
@@ -173,15 +173,12 @@ function NavList({
                     type="button"
                     onClick={() => onNavigate(item.id)}
                     aria-current={active ? 'page' : undefined}
-                    className={`group relative flex min-h-10 w-full items-center gap-2.5 rounded-control px-2 text-[13px] transition-colors duration-150 ${
+                    className={`group flex min-h-9 w-full items-center gap-2.5 rounded-control px-2 text-[13px] transition-colors duration-150 ${
                       active
-                        ? 'bg-white/[0.08] text-white'
-                        : 'text-[#b6b9bf] hover:bg-white/[0.05] hover:text-white'
+                        ? 'border-l-2 border-accent bg-white/[0.08] pl-1.5 text-white'
+                        : 'border-l-2 border-transparent text-[#b6b9bf] hover:bg-white/[0.05] hover:text-white'
                     }`}
                   >
-                    {active && (
-                      <span className="absolute left-0 top-2 bottom-2 w-0.5 rounded-full bg-accent" />
-                    )}
                     <Icon
                       className={`h-4 w-4 shrink-0 ${active ? 'text-accent-soft' : 'text-[#8f939a] group-hover:text-white'}`}
                       strokeWidth={1.75}
@@ -266,15 +263,15 @@ function Sidebar({
 }) {
   return (
     <>
-      <div className="px-5 pt-5 pb-2">
+      <div className="shrink-0 px-5 pt-5 pb-2">
         <BrandMark />
       </div>
       <NavList activeTab={activeTab} onNavigate={onNavigate} />
-      <div className="border-t border-white/10 p-3">
+      <div className="shrink-0 border-t border-white/10 p-3">
         <ActiveBuildCard project={activeProject} agentCount={agentCount} onNavigate={onNavigate} />
       </div>
       {account && (
-        <div className="border-t border-white/10 px-3 py-3">
+        <div className="shrink-0 border-t border-white/10 px-3 py-3">
           <p className="truncate text-[11px] font-medium text-white">{account.email}</p>
           <p className="truncate text-[11px] text-[#b9bdc4]">{account.workspaceName}</p>
           <button
@@ -361,7 +358,7 @@ export function PlatformShell({
       </header>
 
       {/* Desktop rail */}
-      <div className="hidden lg:fixed lg:inset-y-0 lg:left-0 lg:z-40 lg:flex lg:w-64 lg:flex-col lg:bg-ink">
+      <div className="hidden overflow-hidden lg:fixed lg:inset-y-0 lg:left-0 lg:z-40 lg:flex lg:w-64 lg:flex-col lg:bg-ink">
         <Sidebar
           activeTab={activeTab}
           onNavigate={navigate}
@@ -422,7 +419,7 @@ export function PlatformShell({
       )}
 
       <div className="lg:pl-64">
-        <div className="sticky top-0 z-30 hidden h-14 items-center justify-between border-b border-line bg-canvas px-8 lg:flex">
+        <div className="relative z-30 hidden h-14 items-center justify-between gap-6 border-b border-line bg-canvas px-8 lg:flex">
           <div className="flex min-w-0 items-center gap-2 text-[13px]">
             <span className="text-subtle">ForgePilot</span>
             <ChevronRight className="h-3.5 w-3.5 text-subtle" />
@@ -445,7 +442,7 @@ export function PlatformShell({
 
         <div
           id="main-content"
-          className="mx-auto w-full max-w-[1440px] px-4 py-6 sm:px-6 lg:px-8 lg:py-8"
+          className="mx-auto w-full min-w-0 max-w-[1440px] overflow-x-hidden px-4 py-6 sm:px-6 lg:px-8 lg:py-8"
         >
           {children}
         </div>

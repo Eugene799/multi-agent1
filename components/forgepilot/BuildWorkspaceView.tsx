@@ -254,11 +254,11 @@ export function BuildWorkspaceView({
       {/* Workspace Mode Switcher: Task Dependency DAG | Live Application Preview | Build Logs */}
       <div className="surface p-6">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pb-4 border-b border-line">
-          <div className="flex items-center gap-1 p-1 bg-surface-2 rounded-lg">
+          <div className="flex w-full flex-wrap items-center gap-1 p-1 bg-surface-2 rounded-lg sm:w-auto">
             <button
               type="button"
               onClick={() => setActiveBottomPane('dag')}
-              className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+              className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
                 activeBottomPane === 'dag'
                   ? 'bg-surface text-text shadow-xs'
                   : 'text-muted hover:text-text'
@@ -269,7 +269,7 @@ export function BuildWorkspaceView({
             <button
               type="button"
               onClick={() => setActiveBottomPane('preview')}
-              className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+              className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
                 activeBottomPane === 'preview'
                   ? 'bg-surface text-text shadow-xs'
                   : 'text-muted hover:text-text'
@@ -280,7 +280,7 @@ export function BuildWorkspaceView({
             <button
               type="button"
               onClick={() => setActiveBottomPane('logs')}
-              className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+              className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
                 activeBottomPane === 'logs'
                   ? 'bg-surface text-text shadow-xs'
                   : 'text-muted hover:text-text'
@@ -290,7 +290,7 @@ export function BuildWorkspaceView({
             </button>
           </div>
 
-          <div className="flex items-center gap-3 text-xs">
+          <div className="flex flex-wrap items-center gap-3 text-xs">
             <button
               type="button"
               onClick={() => onNavigate('files')}
