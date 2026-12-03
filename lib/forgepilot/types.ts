@@ -89,6 +89,7 @@ export type NavigationTabId =
   | 'files'
   | 'tests'
   | 'deployment'
+  | 'operations'
   | 'account';
 
 export interface AgentDefinition {

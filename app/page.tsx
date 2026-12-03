@@ -47,6 +47,7 @@ import {
 import { SoftwareFactoryView } from '@/components/forgepilot/SoftwareFactoryView';
 import { AdvancedEngineeringLabsView } from '@/components/forgepilot/AdvancedEngineeringLabsView';
 import { PlatformShell, type SaveStatus } from '@/components/forgepilot/PlatformShell';
+import { OperationsView } from '@/components/forgepilot/OperationsView';
 import { AuthScreen, type AuthUser } from '@/components/forgepilot/AuthScreen';
 import {
   DashboardSkeleton,
@@ -1001,6 +1002,25 @@ export default function ForgePilotPlatformPage() {
             <DeploymentSettingsView
               project={activeProject}
               onTriggerProductionDeploy={handleTriggerProductionDeploy}
+            />
+          )}
+
+          {activeTab === 'operations' && (
+            <OperationsView
+              projects={projects}
+              agents={agents}
+              activeProject={activeProject}
+              onCreateTemplate={(template) => handleCreateProject({
+                ...template,
+                profile: 'standard',
+                concurrencyLimit,
+              })}
+              onRestoreBackup={(restoredProjects) => {
+                if (restoredProjects.length === 0) return;
+                setProjects(restoredProjects);
+                setActiveProjectId(restoredProjects[0].id);
+                persistPlatformState({ projects: restoredProjects });
+              }}
             />
           )}
 
