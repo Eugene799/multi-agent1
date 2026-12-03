@@ -444,7 +444,7 @@ export function DeploymentSettingsView({
                   2. Cloudflare Workers Production Gate
                 </h2>
                 <p className="text-xs text-muted mt-0.5">
-                  Publishes the OpenNext Worker <code>{serverDeployStatus?.workerName || 'forgepilot'}</code> using the server-side <code>CLOUDFLARE_API_TOKEN</code>. No other hosting provider is wired up.
+                  Publishes the OpenNext Worker <code>{serverDeployStatus?.workerName || PLATFORM_CONFIG.deployWorkerName}</code> using the server-side <code>CLOUDFLARE_API_TOKEN</code>. No other hosting provider is wired up.
                 </p>
               </div>
               {serverDeployStatus && (
@@ -466,7 +466,7 @@ export function DeploymentSettingsView({
               </span>
               <span className="mt-1 flex items-center gap-2 font-medium text-text">
                 <span className="inline-block w-2 h-2 rounded-full bg-[#f6821f]" />
-                Cloudflare Workers · {serverDeployStatus?.workerName || 'forgepilot'} (OpenNext)
+                Cloudflare Workers · {serverDeployStatus?.workerName || PLATFORM_CONFIG.deployWorkerName} (OpenNext)
               </span>
             </div>
 

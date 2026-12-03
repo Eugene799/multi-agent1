@@ -1,7 +1,9 @@
+import { PLATFORM_CONFIG } from './config';
+
 export type DeploymentProvider = 'Cloudflare Workers';
 
 export const CLOUDFLARE_API_BASE = 'https://api.cloudflare.com/client/v4';
-export const CLOUDFLARE_WORKER_NAME = 'multi-agent1';
+export const CLOUDFLARE_WORKER_NAME = PLATFORM_CONFIG.deployWorkerName;
 
 type Env = Record<string, string | undefined>;
 

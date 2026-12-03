@@ -15,6 +15,7 @@ export const PLATFORM_CONFIG = {
   maxConcurrency: 16,
   fastBuildTargetSeconds: 180,
   maxRepairAttempts: 3,
+  deployWorkerName: 'multi-agent1',
 };
 
 export const AUTO_ROUTER_CONFIG: AutoRouterConfig = {

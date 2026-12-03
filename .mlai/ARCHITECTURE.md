@@ -33,15 +33,20 @@ ForgePilot is a Next.js 15 app in `app/`, with domain code in `lib/forgepilot/` 
 - `POST /api/deploy` is a production gate, not a deployer: it requires the user-authorization
   flag, verifies the token against `GET https://api.cloudflare.com/client/v4/user/tokens/verify`
   and records a `ready-for-preview` handoff for the Worker. It never creates a deployment itself.
-- Build: `npm run build` is `opennextjs-cloudflare build` (it runs the adapter, which writes
-  `.open-next/worker.js`). The deploy host runs that same `build` script and then
+- Build: `npm run build` is `next build` followed by `postbuild` (`opennextjs-cloudflare build`),
+  which writes `.open-next/worker.js`. The deploy host runs that same `build` script and then
   `npx wrangler deploy`, so the deploy never needs its own build step; `open-next.config.ts`
   sets `buildCommand: "next build"` because the adapter otherwise calls `bun run build` again.
   A plain `next build` leaves no `.open-next` and phrasing the deploy as
   "Could not find compiled Open Next config, did you run the build command?".
   The build needs a clean `.next`; a stale dev build fails with "no direct app page definition
-  ... /api/audit". `wrangler.jsonc` defines the Worker `forgepilot` (`nodejs_compat`,
-  compatibility date 2026-12-01); `next.config.ts` must not set `output: 'standalone'`.
+  ... /api/audit".
+- `wrangler.jsonc` defines the Worker `multi-agent1` (the self-referencing `WORKER_SELF_REFERENCE`
+  service binding points at the same name, so rename `name` and `services[0].service` together
+  and update `CLOUDFLARE_WORKER_NAME` in `lib/forgepilot/deploy-credentials.ts`), with
+  `nodejs_compat`, OpenNext `assets` at `.open-next/assets` and observability on; the
+  compatibility date is 2026-12-01 and `next.config.ts` must not set `output: 'standalone'`.
+  Worker name is per-resource: secrets and Worker Builds tokens are not shared across names.
 - Local Workers runtime: `npx opennextjs-cloudflare preview --port 8787`, secrets read from
   `.dev.vars` (`DATABASE_URL`, `OLLAMA_API_KEY`, `CLOUDFLARE_API_TOKEN`). Run it against a local
   Postgres (`sslmode=disable`): workerd does not accept the sandbox proxy CA, so the hosted

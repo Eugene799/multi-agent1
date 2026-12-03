@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   AUTO_ROUTER_CONFIG,
+  PLATFORM_CONFIG,
   DEDUPLICATED_EXISTING_ROSTER_MAP,
   INITIAL_AGENTS,
 } from './config';
@@ -9,6 +10,7 @@ import { validatePlatformState } from './state-validation';
 import { emptyWorkspaceContent } from './view-selection';
 import {
   buildCloudflareTokenVerifyUrl,
+  CLOUDFLARE_WORKER_NAME,
   resolveCloudflareCredentials,
   resolveProviderCredentials,
   verifyCloudflareToken,
@@ -1104,4 +1106,22 @@ test('Empty workspace: the first build stays reachable from the new-build tab', 
   assert.equal(emptyWorkspaceContent('new-project'), 'new-project');
   assert.equal(emptyWorkspaceContent('dashboard'), 'empty');
   assert.equal(emptyWorkspaceContent('agents'), 'empty');
+});
+
+test('Deploy target: the Worker name in wrangler.jsonc is the one the app reports and the panel shows', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const configPath = path.join(process.cwd(), 'wrangler.jsonc');
+  const raw = fs.readFileSync(configPath, 'utf8');
+  const wrangler = JSON.parse(raw) as {
+    name: string;
+    services?: Array<{ binding: string; service: string }>;
+  };
+
+  assert.equal(wrangler.name, PLATFORM_CONFIG.deployWorkerName);
+  assert.equal(wrangler.name, CLOUDFLARE_WORKER_NAME);
+  assert.deepEqual(
+    wrangler.services?.map((entry) => entry.service),
+    [PLATFORM_CONFIG.deployWorkerName],
+  );
 });
