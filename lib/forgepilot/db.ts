@@ -36,7 +36,7 @@ export function isPostgres(): boolean {
   return Boolean(process.env.DATABASE_URL);
 }
 
-function isCloudflareWorkers(): boolean {
+export function isCloudflareWorkers(): boolean {
   return typeof navigator !== 'undefined' && navigator.userAgent === 'Cloudflare-Workers';
 }
 
