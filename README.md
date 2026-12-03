@@ -200,14 +200,10 @@ npm run deploy
 ```
 
 Workers have no writable filesystem, so the SQLite fallback is unavailable there: `DATABASE_URL`
-must be set, pointing at the hosted Postgres (use the Supabase pooler with `?sslmode=require`).
-Push it and the other secrets once per environment:
+must be set, pointing at hosted Postgres (use the Supabase pooler with `?sslmode=require`).
+Set it as a **Worker runtime secret** for the `multi-agent1` production Worker, not only as a Cloudflare build/deployment variable. For CLI deployments, set the secret on the same account and Worker with `npx wrangler secret put DATABASE_URL` before deploying. Keep database credentials out of plaintext `vars` and build logs.
 
-```bash
-npx wrangler secret put DATABASE_URL
-npx wrangler secret put OLLAMA_API_KEY
-npx wrangler secret put APP_URL
-```
+After deploying a code change, check `https://<worker-host>/api/health`. `databaseUrlConfigured: false` means the runtime binding is missing; `databaseUrlConfigured: true` and `database: "postgres"` means the binding is visible and a degraded status indicates a database connection issue. The current health diagnostic is only present in deployments containing the latest database-binding fix.
 
 Locally, `npm run preview` reads `.dev.vars` (gitignored; template in `.dev.vars.example`).
 The database layer opens one Postgres connection per query or transaction because Workers forbid
