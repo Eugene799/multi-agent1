@@ -5,6 +5,7 @@
 	"compatibility_date": "2026-12-01",
 	"compatibility_flags": ["nodejs_compat"],
 	"assets": { "directory": ".open-next/assets", "binding": "ASSETS" },
+	// Set DATABASE_URL with `npx wrangler secret put DATABASE_URL`; never store credentials in vars.
 	"services": [
 		{ "binding": "WORKER_SELF_REFERENCE", "service": "multi-agent1" }
 	],
