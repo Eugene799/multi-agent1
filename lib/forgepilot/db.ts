@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Client } from 'pg';
+import { getCloudflareContext } from '@opennextjs/cloudflare';
 import { INITIAL_AGENTS, PLATFORM_CONFIG } from './config';
 import { createInitialProjects } from './engine';
 
@@ -32,12 +33,27 @@ const globalForDb = globalThis as unknown as {
   __forgepilotInitializing?: boolean;
 };
 
-export function isPostgres(): boolean {
-  return Boolean(process.env.DATABASE_URL);
+declare global {
+  interface CloudflareEnv {
+    DATABASE_URL?: string;
+  }
 }
 
 export function isCloudflareWorkers(): boolean {
   return typeof navigator !== 'undefined' && navigator.userAgent === 'Cloudflare-Workers';
+}
+
+export function getDatabaseUrl(): string | undefined {
+  if (process.env.DATABASE_URL) return process.env.DATABASE_URL;
+  try {
+    return getCloudflareContext().env.DATABASE_URL;
+  } catch {
+    return undefined;
+  }
+}
+
+export function isPostgres(): boolean {
+  return Boolean(getDatabaseUrl());
 }
 
 export function databaseKind(): 'postgres' | 'sqlite' {
@@ -379,7 +395,7 @@ export function resolvePostgresConnection(
 }
 
 async function withPostgresClient<T>(fn: (client: Client) => Promise<T>): Promise<T> {
-  const { connectionString, ssl } = resolvePostgresConnection(process.env.DATABASE_URL);
+  const { connectionString, ssl } = resolvePostgresConnection(getDatabaseUrl());
   const client = new Client({ connectionString, ssl });
   await client.connect();
   try {
