@@ -19,3 +19,6 @@ backups/
 .wrangler
 .dev.vars*
 !.dev.vars.example
+
+# MGB internal state
+.mobileide/
