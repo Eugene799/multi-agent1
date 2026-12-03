@@ -47,6 +47,14 @@ ForgePilot is a Next.js 15 app in `app/`, with domain code in `lib/forgepilot/` 
   `nodejs_compat`, OpenNext `assets` at `.open-next/assets` and observability on; the
   compatibility date is 2026-12-01 and `next.config.ts` must not set `output: 'standalone'`.
   Worker name is per-resource: secrets and Worker Builds tokens are not shared across names.
+- Hosted Worker Builds deploys `main` and is live: `https://multi-agent1.eugenemcmillian26.workers.dev`
+  (first successful build 2026-12-03, commit `d37f31a`, version `7b111de3-e71b-40ef-aa15-c935fec03e18`).
+  Until its secrets are set the site serves the shell but is degraded: `GET /api/health` is 503
+  with `DATABASE_URL is not set` and signup/login return 503. Verify a release with
+  `curl -s .../api/health` (expect `"status":"ok"`), not just `GET /` 200.
+- `workers_dev` and preview URLs are on by default (wrangler warns each deploy); preview URLs are
+  public and bypass any route or Cloudflare Access rule, so set `"preview_urls": false` when Access
+  or a custom domain is the intended front door.
 - Local Workers runtime: `npx opennextjs-cloudflare preview --port 8787`, secrets read from
   `.dev.vars` (`DATABASE_URL`, `OLLAMA_API_KEY`, `CLOUDFLARE_API_TOKEN`). Run it against a local
   Postgres (`sslmode=disable`): workerd does not accept the sandbox proxy CA, so the hosted
@@ -55,5 +63,4 @@ ForgePilot is a Next.js 15 app in `app/`, with domain code in `lib/forgepilot/` 
 - Production secrets on the Worker: `wrangler secret put DATABASE_URL`, `OLLAMA_API_KEY`,
   `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`.
 - Publishing is not done from the shell: `wrangler deploy` is refused by repository policy. A
-  hosted release runs through the product's deploy approval, and the Deploys panel must point at
-  Cloudflare Workers (it still lists a Render target until the user changes it).
+  hosted release runs through the product's deploy approval or Cloudflare Worker Builds.
