@@ -14,7 +14,7 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: 'Request body must be valid JSON.' }, { status: 400 });
   }
 
-  if (isCloudflareWorkers() && !isPostgres()) {
+  if (isCloudflareWorkers() && !(await isPostgres())) {
     return NextResponse.json(
       { error: 'Account services are not configured: add DATABASE_URL as a Cloudflare Worker secret, then retry.', code: 'database_not_configured' },
       { status: 503 }

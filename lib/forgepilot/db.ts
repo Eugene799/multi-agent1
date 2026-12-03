@@ -43,21 +43,22 @@ export function isCloudflareWorkers(): boolean {
   return typeof navigator !== 'undefined' && navigator.userAgent === 'Cloudflare-Workers';
 }
 
-export function getDatabaseUrl(): string | undefined {
+export async function getDatabaseUrl(): Promise<string | undefined> {
   if (process.env.DATABASE_URL) return process.env.DATABASE_URL;
   try {
-    return getCloudflareContext().env.DATABASE_URL;
+    const context = await getCloudflareContext({ async: true });
+    return context.env.DATABASE_URL;
   } catch {
     return undefined;
   }
 }
 
-export function isPostgres(): boolean {
-  return Boolean(getDatabaseUrl());
+export async function isPostgres(): Promise<boolean> {
+  return Boolean(await getDatabaseUrl());
 }
 
-export function databaseKind(): 'postgres' | 'sqlite' {
-  return isPostgres() ? 'postgres' : 'sqlite';
+export async function databaseKind(): Promise<'postgres' | 'sqlite'> {
+  return (await isPostgres()) ? 'postgres' : 'sqlite';
 }
 
 const SQLITE_MIGRATIONS: Array<{ version: number; sql: string }> = [
@@ -395,7 +396,7 @@ export function resolvePostgresConnection(
 }
 
 async function withPostgresClient<T>(fn: (client: Client) => Promise<T>): Promise<T> {
-  const { connectionString, ssl } = resolvePostgresConnection(getDatabaseUrl());
+  const { connectionString, ssl } = resolvePostgresConnection(await getDatabaseUrl());
   const client = new Client({ connectionString, ssl });
   await client.connect();
   try {
@@ -428,7 +429,7 @@ async function initPostgres(): Promise<void> {
 }
 
 async function ready(): Promise<void> {
-  if (!isPostgres()) {
+  if (!(await isPostgres())) {
     if (!globalForDb.__forgepilotSqlite) await initSqlite();
     return;
   }
@@ -450,7 +451,7 @@ export async function all<T = Record<string, unknown>>(
   params: unknown[] = []
 ): Promise<T[]> {
   await ensureReady();
-  if (isPostgres()) {
+  if (await isPostgres()) {
     return withPostgresClient(
       async (client) => (await client.query(toPostgresSql(sql, params), params)).rows as T[]
     );
@@ -460,7 +461,7 @@ export async function all<T = Record<string, unknown>>(
 
 export async function run(sql: string, params: unknown[] = []): Promise<void> {
   await ensureReady();
-  if (isPostgres()) {
+  if (await isPostgres()) {
     await withPostgresClient(async (client) => {
       await client.query(toPostgresSql(sql, params), params);
     });
@@ -472,7 +473,7 @@ export async function run(sql: string, params: unknown[] = []): Promise<void> {
 export async function transaction<T>(fn: (tx: Db) => Promise<T>): Promise<T> {
   if (!globalForDb.__forgepilotInitializing) await ensureReady();
 
-  if (isPostgres()) {
+  if (await isPostgres()) {
     return withPostgresClient(async (client) => {
       const tx: Db = {
         all: async <R>(sql: string, params: unknown[] = []) =>
