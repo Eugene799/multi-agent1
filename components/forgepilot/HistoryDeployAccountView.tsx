@@ -409,7 +409,7 @@ export function DeploymentSettingsView({
               htmlFor="git-export-url"
               className="block text-xs font-semibold text-text mb-1"
             >
-              Standalone Git Repository Remote Target
+              Repository Reference (Git Push Not Configured)
             </label>
             <div className="flex gap-2">
               <input

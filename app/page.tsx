@@ -621,7 +621,7 @@ export default function ForgePilotPlatformPage() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          project: activeProject,
+          projectId: activeProject.id,
           provider: params.provider,
           userAuthorized: params.userAuthorized,
           gitRepoUrl: params.gitRepoUrl,
