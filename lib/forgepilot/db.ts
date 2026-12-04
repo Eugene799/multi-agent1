@@ -171,8 +171,8 @@ const POSTGRES_SCHEMA = `
     workspace_id TEXT NOT NULL,
     data TEXT NOT NULL
   );
-  CREATE INDEX IF NOT EXISTS projects_status_idx ON projects (status);
-  CREATE INDEX IF NOT EXISTS projects_workspace_idx ON projects (workspace_id);
+  CREATE INDEX IF NOT EXISTS forgepilot_projects_status_idx ON projects (status);
+  CREATE INDEX IF NOT EXISTS forgepilot_projects_workspace_idx ON projects (workspace_id);
   CREATE TABLE IF NOT EXISTS agents (
     workspace_id TEXT NOT NULL,
     id TEXT NOT NULL,
@@ -236,10 +236,26 @@ function resolveDatabasePath(): string {
   }
 }
 
+const POSTGRES_TABLES = [
+  'projects',
+  'agents',
+  'settings',
+  'meta',
+  'users',
+  'sessions',
+  'workspaces',
+  'memberships',
+  'audit_log',
+] as const;
+
 function toPostgresSql(sql: string, params: unknown[]): string {
   let index = 0;
   void params;
-  return sql.replace(/\?/g, () => `$${++index}`);
+  const isolatedSql = POSTGRES_TABLES.reduce(
+    (query, table) => query.replace(new RegExp(`\\b${table}\\b`, 'g'), `forgepilot_${table}`),
+    sql
+  );
+  return isolatedSql.replace(/\?/g, () => `$${++index}`);
 }
 
 function sqliteAll<T>(db: SqliteDatabase, sql: string, params: unknown[]): T[] {
@@ -410,7 +426,7 @@ async function initPostgres(): Promise<void> {
   if (globalForDb.__forgepilotPgReady) return;
 
   await withPostgresClient(async (client) => {
-    await client.query(POSTGRES_SCHEMA);
+    await client.query(toPostgresSql(POSTGRES_SCHEMA, []));
     await client.query(
       `INSERT INTO meta (key, value) VALUES ('schema_version', $1)
        ON CONFLICT (key) DO UPDATE SET value = excluded.value`,
