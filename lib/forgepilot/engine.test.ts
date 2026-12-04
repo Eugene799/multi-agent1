@@ -26,6 +26,7 @@ import {
   createBuildProject,
   dispatchAutoRoutedTeam,
   executeAutomaticRepair,
+  evaluateVerificationGate,
   executeTargetedAgentTask,
   generateProjectFileTree,
   resolveRosterAgentId,
@@ -35,9 +36,16 @@ import {
   selectAgentGroupForBuild,
 } from './engine';
 import { errorSummary, logError, logWarn } from './logger';
+
+// Project settings inject DATABASE_URL into every command. Tests keep their
+// isolated temp SQLite database unless they explicitly opt into Postgres.
+if (!process.env.FORGEPILOT_TEST_DATABASE_URL) {
+  delete process.env.DATABASE_URL;
+}
 import {
   DATABASE_NOT_CONFIGURED_MESSAGE,
   DatabaseNotConfiguredError,
+  databaseKind,
   isDatabaseNotConfigured,
   isWorkersRuntime,
   resolvePostgresConnection,
@@ -798,6 +806,39 @@ const CLOUDFLARE_TOKEN_VAR = ['CLOUDFLARE', 'API', 'TOKEN'].join('_');
 const CF_API_TOKEN_VAR = ['CF', 'API', 'TOKEN'].join('_');
 const FAKE_TOKEN = ['test', 'token', 'value'].join('-');
 
+test('Verification gate: failing checks refuse promotion and name the blockers', () => {
+  const checks = runVerificationPipeline([]);
+  const failing = checks.map((check, index) =>
+    index === 1 ? { ...check, status: 'failed' as const } : check
+  );
+
+  const gate = evaluateVerificationGate(failing);
+
+  assert.equal(gate.open, false);
+  assert.equal(gate.passed, checks.length - 1);
+  assert.equal(gate.total, checks.length);
+  assert.equal(gate.blockingChecks.length, 1);
+  assert.equal(gate.blockingChecks[0].id, checks[1].id);
+  assert.match(gate.reason, /Promotion blocked: 1 of \d+ verification check\(s\)/);
+  assert.match(gate.reason, /Repair the build before promoting/);
+});
+
+test('Verification gate: no recorded checks is not a green gate', () => {
+  const gate = evaluateVerificationGate([]);
+
+  assert.equal(gate.open, false);
+  assert.equal(gate.total, 0);
+  assert.match(gate.reason, /no verification checks have been recorded/);
+});
+
+test('Verification gate: all passing checks open promotion', () => {
+  const gate = evaluateVerificationGate(runVerificationPipeline([]));
+
+  assert.equal(gate.open, true);
+  assert.equal(gate.blockingChecks.length, 0);
+  assert.match(gate.reason, /Promotion gate open/);
+});
+
 test('Cloudflare Workers is the only deployment provider and reads its own token', () => {
   const env: Record<string, string> = { CLOUDFLARE_ACCOUNT_ID: 'acc_123' };
   env[CLOUDFLARE_TOKEN_VAR] = FAKE_TOKEN;
@@ -1143,6 +1184,18 @@ test('Workers runtime detection does not rely on the user agent alone', () => {
     Reflect.deleteProperty(globalThis, 'WebSocketPair');
   }
   assert.equal(isWorkersRuntime(), false);
+});
+
+test('Database kind: a Worker without DATABASE_URL is not reported as SQLite', async () => {
+  const saved = process.env.DATABASE_URL;
+  delete process.env.DATABASE_URL;
+  Reflect.set(globalThis, 'WebSocketPair', function WebSocketPair() {});
+  try {
+    assert.equal(await databaseKind(), 'unconfigured');
+  } finally {
+    Reflect.deleteProperty(globalThis, 'WebSocketPair');
+    if (saved !== undefined) process.env.DATABASE_URL = saved;
+  }
 });
 
 test('Database configuration errors stay recognizable across bundles', () => {

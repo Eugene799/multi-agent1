@@ -984,6 +984,70 @@ export function applyControlledFilePatch(
   return { updatedFiles, conflictDetected, resolutionStrategy };
 }
 
+export interface VerificationGateState {
+  open: boolean;
+  reason: string;
+  passed: number;
+  total: number;
+  blockingChecks: Array<{
+    id: VerificationCheckResult['id'];
+    name: string;
+    status: VerificationCheckResult['status'];
+  }>;
+}
+
+/**
+ * Promotion may only proceed when every verification check is passing or was
+ * repaired. The deployment panel and the deploy route share this decision
+ * instead of each inventing its own readiness claim.
+ */
+export function evaluateVerificationGate(
+  checks: VerificationCheckResult[]
+): VerificationGateState {
+  const passed = checks.filter(
+    (check) => check.status === 'passed' || check.status === 'repaired'
+  ).length;
+  const total = checks.length;
+  const blockingChecks = checks
+    .filter((check) => check.status !== 'passed' && check.status !== 'repaired')
+    .map((check) => ({
+      id: check.id,
+      name: check.name,
+      status: check.status,
+    }));
+
+  if (total === 0) {
+    return {
+      open: false,
+      reason:
+        'Promotion blocked: no verification checks have been recorded for this build. Run the checks first.',
+      passed,
+      total,
+      blockingChecks,
+    };
+  }
+
+  if (blockingChecks.length === 0) {
+    return {
+      open: true,
+      reason: `Promotion gate open: ${passed}/${total} verification checks passed.`,
+      passed,
+      total,
+      blockingChecks,
+    };
+  }
+
+  return {
+    open: false,
+    reason: `Promotion blocked: ${blockingChecks.length} of ${total} verification check(s) are not passing (${blockingChecks
+      .map((check) => check.name)
+      .join('; ')}). Repair the build before promoting.`,
+    passed,
+    total,
+    blockingChecks,
+  };
+}
+
 export function runVerificationPipeline(
   files: GeneratedProjectFile[],
   hasControlledSyntaxFault = false

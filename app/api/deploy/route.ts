@@ -5,6 +5,7 @@ import {
   resolveCloudflareCredentials,
   verifyCloudflareToken,
 } from '@/lib/forgepilot/deploy-credentials';
+import { evaluateVerificationGate } from '@/lib/forgepilot/engine';
 
 export interface DeploymentCheckStatus {
   provider: 'Cloudflare Workers';
@@ -71,6 +72,21 @@ export async function POST(request: Request) {
         record: blockedRecord,
         message: blockedRecord.notes,
       });
+    }
+
+    if (project) {
+      const gate = evaluateVerificationGate(project.checks);
+      if (!gate.open) {
+        return NextResponse.json(
+          {
+            deployed: false,
+            error: gate.reason,
+            code: 'verification_checks_failed',
+            blockingChecks: gate.blockingChecks,
+          },
+          { status: 409 }
+        );
+      }
     }
 
     const credentials = resolveCloudflareCredentials();

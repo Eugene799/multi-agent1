@@ -10,6 +10,7 @@ import type {
   BuildProject,
   NavigationTabId,
 } from '@/lib/forgepilot/types';
+import { evaluateVerificationGate } from '@/lib/forgepilot/engine';
 import { InteractiveProjectPreview } from './InteractiveProjectPreview';
 import {
   CheckCircle2,
@@ -270,6 +271,18 @@ export function DeploymentSettingsView({
     .filter((deployment) => deployment.environment === 'production')
     .sort((a, b) => b.timestamp.localeCompare(a.timestamp))[0];
 
+  const passedChecks = project.checks.filter(
+    (check) => check.status === 'passed' || check.status === 'repaired'
+  ).length;
+  const totalChecks = project.checks.length;
+  const allChecksPass = totalChecks > 0 && passedChecks === totalChecks;
+  const verificationGate = evaluateVerificationGate(project.checks);
+  const verificationSummary = allChecksPass
+    ? `${passedChecks}/${totalChecks} verification checks passed · Isolated in-app sandbox ready`
+    : totalChecks === 0
+      ? 'No verification checks recorded · Preview is staged, not verified'
+      : `${passedChecks}/${totalChecks} verification checks passed · ${totalChecks - passedChecks} check(s) need repair before promotion`;
+
   const tokenBadge = !activeProviderConfigured
     ? {
         label: 'Token Pending',
@@ -344,6 +357,10 @@ export function DeploymentSettingsView({
 
   const handleProductionDeployRequest = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!verificationGate.open) {
+      setDeployMessage(verificationGate.reason);
+      return;
+    }
     setIsDeploying(true);
     try {
       const outcome = await onTriggerProductionDeploy({
@@ -411,16 +428,29 @@ export function DeploymentSettingsView({
             </p>
           </div>
 
-          <div className="p-4 rounded-lg bg-[#ecfdf5] border border-[#a7f3d0] text-xs flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-3">
+          <div
+            className={`p-4 rounded-lg border text-xs flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-3 ${
+              allChecksPass
+                ? 'bg-[#ecfdf5] border-[#a7f3d0]'
+                : 'bg-[#fffbeb] border-[#fde68a]'
+            }`}
+          >
             <div className="space-y-1 min-w-0">
-              <div className="font-semibold text-[#064e3b]">
+              <div
+                className={`font-semibold ${allChecksPass ? 'text-[#064e3b]' : 'text-[#92400e]'}`}
+              >
                 Preview Environment Active (Preview-First Workflow)
               </div>
-              <div className="font-mono text-[#065f46] break-words">
+              <div
+                className={`font-mono break-words ${allChecksPass ? 'text-[#065f46]' : 'text-[#92400e]'}`}
+              >
                 Runtime Mount: app://{project.id} (Checkpoint v{project.checkpointVersion})
               </div>
-              <div className="text-[#047857]">
-                11/11 verification checks passed · Isolated in-app sandbox ready
+              <div
+                data-testid="preview-verification-summary"
+                className={allChecksPass ? 'text-[#047857]' : 'text-[#92400e]'}
+              >
+                {verificationSummary}
               </div>
             </div>
             <button
@@ -561,6 +591,32 @@ export function DeploymentSettingsView({
               </p>
             </div>
 
+            <div
+              data-testid="deploy-gate-notice"
+              className={`p-3 rounded-lg border text-xs ${
+                verificationGate.open
+                  ? 'bg-[#ecfdf5] border-[#a7f3d0] text-[#065f46]'
+                  : 'bg-[#fef2f2] border-[#fecaca] text-[#991b1b]'
+              }`}
+            >
+              <div className="font-semibold">
+                {verificationGate.open
+                  ? 'Promotion Gate Open'
+                  : 'Promotion Gate Blocked'}
+              </div>
+              <div className="mt-0.5">{verificationGate.reason}</div>
+              {!verificationGate.open &&
+                verificationGate.blockingChecks.length > 0 && (
+                  <ul className="mt-1 list-disc pl-4 space-y-0.5">
+                    {verificationGate.blockingChecks.map((check) => (
+                      <li key={check.id}>
+                        {check.name} ({check.status})
+                      </li>
+                    ))}
+                  </ul>
+                )}
+            </div>
+
             <label className="flex items-start gap-2.5 text-xs text-text cursor-pointer">
               <input
                 type="checkbox"
@@ -578,7 +634,7 @@ export function DeploymentSettingsView({
 
             <button
               type="submit"
-              disabled={isDeploying}
+              disabled={isDeploying || !verificationGate.open}
               className="w-full py-2.5 px-4 rounded-lg bg-ink text-white text-xs font-semibold hover:bg-ink-2 disabled:opacity-50 transition-colors"
             >
               {isDeploying
@@ -630,8 +686,12 @@ export function DeploymentSettingsView({
               Live Staged Preview Sandbox ({project.name} · Checkpoint v
               {project.checkpointVersion})
             </h2>
-            <span className="text-xs font-mono text-emerald-700">
-              Ready for Stakeholder Sign-Off &amp; Promotion
+            <span
+              className={`text-xs font-mono ${allChecksPass ? 'text-emerald-700' : 'text-amber-700'}`}
+            >
+              {allChecksPass
+                ? 'Ready for Stakeholder Sign-Off & Promotion'
+                : 'Verification Gate Needs Attention Before Promotion'}
             </span>
           </div>
           <InteractiveProjectPreview project={project} />
@@ -689,7 +749,35 @@ export function AccountSettingsView({
     };
   }, []);
 
-  const readinessChecklist = [
+  // The gated-deployment row reports the newest real production attempt across
+  // the workspace instead of asserting that the gate passed.
+  const latestProductionDeployment = projects
+    .flatMap((project) =>
+      project.deployments.filter(
+        (deployment) => deployment.environment === 'production'
+      )
+    )
+    .sort((a, b) => b.timestamp.localeCompare(a.timestamp))[0];
+
+  const gateStatus: { status: string; tone: 'ok' | 'pending' | 'bad' } =
+    latestProductionDeployment?.status === 'deployed'
+      ? { status: 'Deployed to Cloudflare Workers', tone: 'ok' }
+      : latestProductionDeployment?.status === 'ready-for-preview'
+        ? { status: 'Token verified · release staged', tone: 'ok' }
+        : latestProductionDeployment?.status === 'failed'
+          ? { status: 'Gate rejected the token', tone: 'bad' }
+          : latestProductionDeployment?.status === 'blocked-missing-credentials'
+            ? { status: 'Blocked: token not configured', tone: 'bad' }
+            : latestProductionDeployment?.status === 'awaiting-authorization'
+              ? { status: 'Awaiting production authorization', tone: 'pending' }
+              : { status: 'No production attempt yet', tone: 'pending' };
+
+  type ReadinessTone = 'ok' | 'pending' | 'bad';
+  const readinessChecklist: Array<{
+    item: string;
+    status: string;
+    tone?: ReadinessTone;
+  }> = [
     { item: 'All 10 core platform views work with real state', status: 'Verified (10/10)' },
     { item: 'Project isolation enforced (Zero connection to NEXUS FORGE)', status: 'Verified' },
     { item: 'Server-side Ollama Cloud integration (https://ollama.com/v1)', status: 'Verified' },
@@ -698,7 +786,11 @@ export function AccountSettingsView({
     { item: 'Structured file generation & single-owner conflict merge', status: 'Verified' },
     { item: '11-point build, test, secret scan & auto-repair pipeline', status: 'Verified' },
     { item: 'Under-180s fast-build pipeline measured across 10 runs', status: 'Verified' },
-    { item: 'Preview sandbox, source bundle export & gated deployment', status: 'Verified' },
+    {
+      item: 'Preview sandbox, source bundle export & gated deployment',
+      status: gateStatus.status,
+      tone: gateStatus.tone,
+    },
     { item: 'Billing architecture prepared & deferred until approval', status: 'Deferred (Safe)' },
   ];
 
@@ -771,7 +863,16 @@ export function AccountSettingsView({
                 className="py-2.5 flex items-center justify-between gap-4"
               >
                 <span className="text-text">{row.item}</span>
-                <span className="font-mono text-emerald-700 font-semibold shrink-0">
+                <span
+                  data-testid={`readiness-status-${idx}`}
+                  className={`font-mono font-semibold shrink-0 ${
+                    row.tone === 'bad'
+                      ? 'text-red-700'
+                      : row.tone === 'pending'
+                        ? 'text-amber-700'
+                        : 'text-emerald-700'
+                  }`}
+                >
                   {row.status}
                 </span>
               </li>

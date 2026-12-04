@@ -90,8 +90,13 @@ export async function isPostgres(): Promise<boolean> {
   return Boolean(await getDatabaseUrl());
 }
 
-export async function databaseKind(): Promise<'postgres' | 'sqlite'> {
-  return (await isPostgres()) ? 'postgres' : 'sqlite';
+export async function databaseKind(): Promise<
+  'postgres' | 'sqlite' | 'unconfigured'
+> {
+  if (await isPostgres()) return 'postgres';
+  // A Worker has no file-backed SQLite store; saying "sqlite" would imply a
+  // working local database that it cannot open.
+  return isWorkersRuntime() ? 'unconfigured' : 'sqlite';
 }
 
 const SQLITE_MIGRATIONS: Array<{ version: number; sql: string }> = [

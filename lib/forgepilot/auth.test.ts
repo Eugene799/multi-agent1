@@ -6,6 +6,11 @@ import path from 'node:path';
 
 const dbDir = fs.mkdtempSync(path.join(os.tmpdir(), 'forgepilot-auth-'));
 process.env.FORGEPILOT_DB_PATH = path.join(dbDir, 'test.db');
+// Project settings inject DATABASE_URL into every command. Tests keep their
+// isolated temp SQLite database unless they explicitly opt into Postgres.
+if (!process.env.FORGEPILOT_TEST_DATABASE_URL) {
+  delete process.env.DATABASE_URL;
+}
 
 const { resetStoreForTests, readPlatformState, writePlatformState, listAudit, recordAudit } =
   await import('./store');
