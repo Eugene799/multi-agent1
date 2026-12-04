@@ -274,6 +274,19 @@ function resolveDatabasePath(): string {
   }
 }
 
+/**
+ * True when the file-backed store resolves under the OS temp directory, which is
+ * what the E2E script treats as a scratch database. A path inside the project
+ * (for example data/forgepilot.db) is a dev store, and the cloud Postgres store
+ * is never scratch.
+ */
+export function sqliteStoreIsScratch(): boolean {
+  const resolved = path.resolve(resolveDatabasePath());
+  const tempRoot = path.resolve(os.tmpdir());
+  const relative = path.relative(tempRoot, resolved);
+  return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
+}
+
 function toPostgresSql(sql: string, params: unknown[]): string {
   let index = 0;
   void params;

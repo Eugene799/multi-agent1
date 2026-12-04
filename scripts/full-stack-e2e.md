@@ -7,7 +7,8 @@ Ollama contract and the five-stage `/api/e2e-build` pipeline.
 ## Run it
 
 Build once, then start the app on a scratch SQLite database (never production
-Postgres — leave `DATABASE_URL` empty and do not pass Cloudflare tokens):
+Postgres — leave `DATABASE_URL` empty and keep `FORGEPILOT_DB_PATH` under the OS
+temp directory, which is what `/api/health` reports as `sqliteScratch: true`):
 
 ```bash
 npx next build
@@ -21,6 +22,12 @@ E2E_BASE=http://127.0.0.1:3311 npx --yes bun@1.4.4 run scripts/full-stack-e2e.ts
 Stop the server afterwards (kill the process group if it was started with
 `setsid`). The script creates its own project through the engine and saves it
 into the signed-up workspace, so it does not depend on seeded project data.
+
+The script refuses to continue before the signup write unless `/api/health`
+reports `database: "sqlite"`, `databaseUrlConfigured: false` and
+`sqliteScratch: true`. A `data/forgepilot.db` path (inside the project), a
+`DATABASE_URL` Postgres store, or any other database exits 1 with
+"No writes were made."
 
 ## Gate coverage
 
