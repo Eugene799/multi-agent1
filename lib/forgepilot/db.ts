@@ -170,6 +170,13 @@ const SQLITE_MIGRATIONS: Array<{ version: number; sql: string }> = [
         ON checkpoint_snapshots (workspace_id, project_id, checkpoint_version DESC);
     `,
   },
+  {
+    version: 4,
+    sql: `
+      CREATE INDEX IF NOT EXISTS checkpoint_snapshots_saved_at_idx
+        ON checkpoint_snapshots (workspace_id, saved_at DESC);
+    `,
+  },
 ];
 
 const POSTGRES_SCHEMA = `
@@ -234,6 +241,16 @@ const POSTGRES_SCHEMA = `
     created_at TEXT NOT NULL
   );
   CREATE INDEX IF NOT EXISTS audit_workspace_idx ON audit_log (workspace_id, id);
+  CREATE TABLE IF NOT EXISTS checkpoint_snapshots (
+    workspace_id TEXT NOT NULL,
+    project_id TEXT NOT NULL,
+    checkpoint_version INTEGER NOT NULL,
+    saved_at TEXT NOT NULL,
+    data TEXT NOT NULL,
+    PRIMARY KEY (workspace_id, project_id, checkpoint_version)
+  );
+  CREATE INDEX IF NOT EXISTS forgepilot_checkpoint_snapshots_project_idx
+    ON checkpoint_snapshots (workspace_id, project_id, checkpoint_version DESC);
 `;
 
 function resolveDatabasePath(): string {
