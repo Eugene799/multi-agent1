@@ -262,6 +262,41 @@ export function DeploymentSettingsView({
     serverDeployStatus?.cloudflareConfigured
   );
 
+  // The persisted deployment ledger owns the verification result, so remounting
+  // the view cannot contradict it. Only a real token-verify outcome counts:
+  // `ready-for-preview` / `deployed` succeeded and `failed` was rejected;
+  // blocked or unauthorized gates prove nothing about the token.
+  const latestProductionDeployment = [...project.deployments]
+    .filter((deployment) => deployment.environment === 'production')
+    .sort((a, b) => b.timestamp.localeCompare(a.timestamp))[0];
+
+  const tokenBadge = !activeProviderConfigured
+    ? {
+        label: 'Token Pending',
+        tone: 'pending' as const,
+        detail:
+          'CLOUDFLARE_API_TOKEN is not configured on the server, so no verification has run.',
+      }
+    : latestProductionDeployment?.status === 'ready-for-preview' ||
+        latestProductionDeployment?.status === 'deployed'
+      ? {
+          label: 'Token Verified',
+          tone: 'verified' as const,
+          detail: latestProductionDeployment.notes,
+        }
+      : latestProductionDeployment?.status === 'failed'
+        ? {
+            label: 'Token Rejected',
+            tone: 'rejected' as const,
+            detail: latestProductionDeployment.notes,
+          }
+        : {
+            label: 'Token Unverified',
+            tone: 'pending' as const,
+            detail:
+              'CLOUDFLARE_API_TOKEN is configured on the server but has not been verified against Cloudflare yet. Run a gated deploy once to verify it.',
+          };
+
   React.useEffect(() => {
     let active = true;
     fetch('/api/deploy')
@@ -449,13 +484,16 @@ export function DeploymentSettingsView({
               </div>
               {serverDeployStatus && (
                 <span
-                  className={`px-2.5 py-1 rounded font-mono text-[11px] font-semibold shrink-0 ${
-                    activeProviderConfigured
-                      ? 'bg-[#ecfdf5] text-[#065f46] border border-[#a7f3d0]'
-                      : 'bg-[#fffbeb] text-[#92400e] border border-[#fde68a]'
+                  data-testid="cloudflare-token-badge"
+                  className={`px-2.5 py-1 rounded font-mono text-[11px] font-semibold shrink-0 border ${
+                    tokenBadge.tone === 'verified'
+                      ? 'bg-[#ecfdf5] text-[#065f46] border-[#a7f3d0]'
+                      : tokenBadge.tone === 'rejected'
+                        ? 'bg-[#fef2f2] text-[#991b1b] border-[#fecaca]'
+                        : 'bg-[#fffbeb] text-[#92400e] border-[#fde68a]'
                   }`}
                 >
-                  {activeProviderConfigured ? 'Token Verified' : 'Token Pending'}
+                  {tokenBadge.label}
                 </span>
               )}
             </div>
@@ -485,7 +523,7 @@ export function DeploymentSettingsView({
                     }
                   >
                     {serverDeployStatus?.cloudflareConfigured
-                      ? 'Configured on Server'
+                      ? 'Configured on Server (not proof of validity)'
                       : 'Not Detected'}
                   </strong>
                 </div>
@@ -518,6 +556,9 @@ export function DeploymentSettingsView({
                   </strong>
                 </div>
               </div>
+              <p data-testid="cloudflare-token-detail" className="text-[11px] text-[#475569]">
+                {tokenBadge.detail}
+              </p>
             </div>
 
             <label className="flex items-start gap-2.5 text-xs text-text cursor-pointer">

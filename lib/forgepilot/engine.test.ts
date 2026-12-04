@@ -35,7 +35,14 @@ import {
   selectAgentGroupForBuild,
 } from './engine';
 import { errorSummary, logError, logWarn } from './logger';
-import { resolvePostgresConnection, resolvePostgresSsl } from './db';
+import {
+  DATABASE_NOT_CONFIGURED_MESSAGE,
+  DatabaseNotConfiguredError,
+  isDatabaseNotConfigured,
+  isWorkersRuntime,
+  resolvePostgresConnection,
+  resolvePostgresSsl,
+} from './db';
 
 test('Phase 3: selectAgentGroupForBuild selects lean agent subset for Quick Build and core 16 for Advanced Build', () => {
   const quickAgents = selectAgentGroupForBuild(
@@ -1113,7 +1120,8 @@ test('Deploy target: the Worker name in wrangler.jsonc is the one the app report
   const path = await import('node:path');
   const configPath = path.join(process.cwd(), 'wrangler.jsonc');
   const raw = fs.readFileSync(configPath, 'utf8');
-  const wrangler = JSON.parse(raw) as {
+  // wrangler.jsonc allows // comments; strip them before parsing.
+  const wrangler = JSON.parse(raw.replace(/^\s*\/\/.*$/gm, '')) as {
     name: string;
     services?: Array<{ binding: string; service: string }>;
   };
@@ -1124,4 +1132,23 @@ test('Deploy target: the Worker name in wrangler.jsonc is the one the app report
     wrangler.services?.map((entry) => entry.service),
     [PLATFORM_CONFIG.deployWorkerName],
   );
+});
+
+test('Workers runtime detection does not rely on the user agent alone', () => {
+  assert.equal(isWorkersRuntime(), false);
+  Reflect.set(globalThis, 'WebSocketPair', function WebSocketPair() {});
+  try {
+    assert.equal(isWorkersRuntime(), true);
+  } finally {
+    Reflect.deleteProperty(globalThis, 'WebSocketPair');
+  }
+  assert.equal(isWorkersRuntime(), false);
+});
+
+test('Database configuration errors stay recognizable across bundles', () => {
+  assert.equal(isDatabaseNotConfigured(new DatabaseNotConfiguredError('missing')), true);
+  assert.equal(isDatabaseNotConfigured({ code: 'database_not_configured' }), true);
+  assert.equal(isDatabaseNotConfigured(new Error('other failure')), false);
+  assert.equal(isDatabaseNotConfigured(null), false);
+  assert.match(DATABASE_NOT_CONFIGURED_MESSAGE, /DATABASE_URL/);
 });

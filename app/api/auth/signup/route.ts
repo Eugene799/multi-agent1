@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { AuthError, createAccount, createSession, sessionCookieName, sessionCookieOptions } from '@/lib/forgepilot/auth';
 import { logError } from '@/lib/forgepilot/logger';
-import { isCloudflareWorkers, isPostgres } from '@/lib/forgepilot/db';
+import { DATABASE_NOT_CONFIGURED_MESSAGE, isDatabaseNotConfigured } from '@/lib/forgepilot/db';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -12,13 +12,6 @@ export async function POST(request: Request) {
     body = await request.json();
   } catch {
     return NextResponse.json({ error: 'Request body must be valid JSON.' }, { status: 400 });
-  }
-
-  if (isCloudflareWorkers() && !(await isPostgres())) {
-    return NextResponse.json(
-      { error: 'Account services are not configured: add DATABASE_URL as a Cloudflare Worker secret, then retry.', code: 'database_not_configured' },
-      { status: 503 }
-    );
   }
 
   try {
@@ -35,6 +28,12 @@ export async function POST(request: Request) {
   } catch (error) {
     if (error instanceof AuthError) {
       return NextResponse.json({ error: error.message, code: error.code }, { status: error.status });
+    }
+    if (isDatabaseNotConfigured(error)) {
+      return NextResponse.json(
+        { error: DATABASE_NOT_CONFIGURED_MESSAGE, code: 'database_not_configured' },
+        { status: 503 }
+      );
     }
     logError('auth.signup_failed', error);
     return NextResponse.json({ error: 'Could not create the account. Please retry.' }, { status: 503 });

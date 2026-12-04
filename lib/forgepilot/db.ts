@@ -39,9 +39,42 @@ declare global {
   }
 }
 
+export class DatabaseNotConfiguredError extends Error {
+  readonly code = 'database_not_configured';
+
+  constructor(message: string) {
+    super(message);
+    this.name = 'DatabaseNotConfiguredError';
+  }
+}
+
+export function isDatabaseNotConfigured(error: unknown): boolean {
+  return (
+    error instanceof DatabaseNotConfiguredError ||
+    (typeof error === 'object' &&
+      error !== null &&
+      (error as { code?: unknown }).code === 'database_not_configured')
+  );
+}
+
 export function isCloudflareWorkers(): boolean {
   return typeof navigator !== 'undefined' && navigator.userAgent === 'Cloudflare-Workers';
 }
+
+/**
+ * workerd does not always report the Cloudflare-Workers user agent in every
+ * isolate, so also look for its WebSocketPair global. Node and Bun define
+ * neither, which keeps the file-backed SQLite fallback working locally.
+ */
+export function isWorkersRuntime(): boolean {
+  return (
+    isCloudflareWorkers() ||
+    typeof (globalThis as { WebSocketPair?: unknown }).WebSocketPair !== 'undefined'
+  );
+}
+
+export const DATABASE_NOT_CONFIGURED_MESSAGE =
+  'Account services are not configured: add DATABASE_URL as a Cloudflare Worker secret, then retry.';
 
 export async function getDatabaseUrl(): Promise<string | undefined> {
   if (process.env.DATABASE_URL) return process.env.DATABASE_URL;
@@ -336,8 +369,8 @@ async function seedIfEmpty(tx: Db) {
 }
 
 async function initSqlite(): Promise<void> {
-  if (isCloudflareWorkers()) {
-    throw new Error(
+  if (isWorkersRuntime()) {
+    throw new DatabaseNotConfiguredError(
       'DATABASE_URL is not set. Cloudflare Workers cannot open the file-backed SQLite store; set DATABASE_URL to a Postgres connection string.'
     );
   }

@@ -114,10 +114,12 @@ export async function verifyCloudflareToken(
       };
     }
 
-    const scope = accountId ? ` for account ${accountId}` : '';
+    const scope = accountId
+      ? ` Account scope ${accountId} is configured but was not exercised by this check.`
+      : ' No account id is configured.';
     return {
       verified: true,
-      detail: `Cloudflare API token verified (status: active)${scope}`,
+      detail: `Cloudflare API token verified (status: active).${scope}`,
     };
   } catch (error) {
     const reason = error instanceof Error ? error.message : 'unknown error';
