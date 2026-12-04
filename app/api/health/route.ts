@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { databaseKind, getDatabaseUrl, pingDatabase } from '@/lib/forgepilot/db';
+import { databaseKind, pingDatabase } from '@/lib/forgepilot/db';
 import { errorSummary, logError } from '@/lib/forgepilot/logger';
 
 export const dynamic = 'force-dynamic';
@@ -8,8 +8,8 @@ export const runtime = 'nodejs';
 export async function GET() {
   const started = Date.now();
   const headers = { 'Cache-Control': 'no-store' };
-  const databaseUrlConfigured = Boolean(await getDatabaseUrl());
   const database = await databaseKind();
+  const databaseUrlConfigured = database === 'postgres';
 
   try {
     await pingDatabase();

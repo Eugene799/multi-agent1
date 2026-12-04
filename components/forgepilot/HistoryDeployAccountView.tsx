@@ -26,6 +26,48 @@ import {
   Trash2,
 } from 'lucide-react';
 
+type ReadinessTone = 'ok' | 'pending' | 'bad';
+
+const toneFor = (
+  completed: number,
+  total: number,
+  failures: number
+): ReadinessTone =>
+  total === 0
+    ? 'pending'
+    : failures > 0
+      ? 'bad'
+      : completed === total
+        ? 'ok'
+        : 'pending';
+
+interface ServerDeployStatus {
+  provider: 'Cloudflare Workers';
+  cloudflareConfigured: boolean;
+  cloudflareAccountId: string;
+  workerName: string;
+  ollamaConfigured: boolean;
+  maxConcurrency: number;
+  fastBuildTargetSeconds: number;
+}
+
+function useServerDeployStatus(): ServerDeployStatus | null {
+  const [status, setStatus] = useState<ServerDeployStatus | null>(null);
+  useEffect(() => {
+    let active = true;
+    fetch('/api/deploy', { cache: 'no-store' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (active && data) setStatus(data);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+  return status;
+}
+
 interface BuildHistoryViewProps {
   projects: BuildProject[];
   activeProject: BuildProject;
@@ -249,15 +291,7 @@ export function DeploymentSettingsView({
   const [deployMessage, setDeployMessage] = useState('');
   const [isDeploying, setIsDeploying] = useState(false);
   const [showEmbeddedPreview, setShowEmbeddedPreview] = useState(true);
-  const [serverDeployStatus, setServerDeployStatus] = useState<{
-    provider: 'Cloudflare Workers';
-    cloudflareConfigured: boolean;
-    cloudflareAccountId: string;
-    workerName: string;
-    ollamaConfigured: boolean;
-    maxConcurrency: number;
-    fastBuildTargetSeconds: number;
-  } | null>(null);
+  const serverDeployStatus = useServerDeployStatus();
 
   const activeProviderConfigured = Boolean(
     serverDeployStatus?.cloudflareConfigured
@@ -309,21 +343,6 @@ export function DeploymentSettingsView({
             detail:
               'CLOUDFLARE_API_TOKEN is configured on the server but has not been verified against Cloudflare yet. Run a gated deploy once to verify it.',
           };
-
-  React.useEffect(() => {
-    let active = true;
-    fetch('/api/deploy')
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data) => {
-        if (active && data) {
-          setServerDeployStatus(data);
-        }
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
-    };
-  }, []);
 
   const handleDownloadSourceBundle = () => {
     const bundle = {
@@ -730,6 +749,7 @@ export function AccountSettingsView({
   const [auditState, setAuditState] = useState<'loading' | 'ready' | 'error'>(
     'loading'
   );
+  const serverDeployStatus = useServerDeployStatus();
 
   useEffect(() => {
     let cancelled = false;
@@ -759,40 +779,184 @@ export function AccountSettingsView({
     )
     .sort((a, b) => b.timestamp.localeCompare(a.timestamp))[0];
 
-  const gateStatus: { status: string; tone: 'ok' | 'pending' | 'bad' } =
-    latestProductionDeployment?.status === 'deployed'
-      ? { status: 'Deployed to Cloudflare Workers', tone: 'ok' }
-      : latestProductionDeployment?.status === 'ready-for-preview'
-        ? { status: 'Token verified · release staged', tone: 'ok' }
-        : latestProductionDeployment?.status === 'failed'
-          ? { status: 'Gate rejected the token', tone: 'bad' }
-          : latestProductionDeployment?.status === 'blocked-missing-credentials'
-            ? { status: 'Blocked: token not configured', tone: 'bad' }
-            : latestProductionDeployment?.status === 'awaiting-authorization'
-              ? { status: 'Awaiting production authorization', tone: 'pending' }
-              : { status: 'No production attempt yet', tone: 'pending' };
+  const gateStatus: { status: string; tone: ReadinessTone } =
+    !serverDeployStatus
+      ? { status: 'Server deploy status unavailable', tone: 'pending' }
+      : !serverDeployStatus.cloudflareConfigured
+        ? {
+            status: 'Blocked: CLOUDFLARE_API_TOKEN not configured',
+            tone: 'bad',
+          }
+        : latestProductionDeployment?.status === 'deployed'
+          ? { status: 'Deployed to Cloudflare Workers', tone: 'ok' }
+          : latestProductionDeployment?.status === 'ready-for-preview'
+            ? { status: 'Token verified · release staged', tone: 'ok' }
+            : latestProductionDeployment?.status === 'failed'
+              ? { status: 'Gate rejected the token', tone: 'bad' }
+              : latestProductionDeployment?.status ===
+                  'blocked-missing-credentials'
+                ? { status: 'Blocked: token not configured', tone: 'bad' }
+                : latestProductionDeployment?.status ===
+                    'awaiting-authorization'
+                  ? {
+                      status: 'Awaiting production authorization',
+                      tone: 'pending',
+                    }
+                  : { status: 'No production attempt yet', tone: 'pending' };
 
-  type ReadinessTone = 'ok' | 'pending' | 'bad';
+  // Every checklist row below is derived from stored build, agent and server
+  // state; claims this component cannot check are not shown.
+  const allChecks = projects.flatMap((project) => project.checks);
+  const passedCheckCount = allChecks.filter(
+    (check) => check.status === 'passed' || check.status === 'repaired'
+  ).length;
+  const failedCheckCount = allChecks.filter(
+    (check) => check.status === 'failed'
+  ).length;
+
+  const allFiles = projects.flatMap((project) => project.files);
+  const cleanFileCount = allFiles.filter((file) => file.secretScanClean).length;
+
+  const allRepairs = projects.flatMap((project) => project.repairs);
+  const resolvedRepairCount = allRepairs.filter(
+    (repair) => repair.resolved
+  ).length;
+
+  const distinctModelCount = new Set(agents.map((agent) => agent.assignedModel))
+    .size;
+  const maxWave = projects
+    .flatMap((project) => project.tasks.map((task) => task.wave))
+    .reduce((highest, wave) => Math.max(highest, wave), 0);
+  const concurrencyCeiling =
+    serverDeployStatus?.maxConcurrency ??
+    Math.max(0, ...projects.map((project) => project.concurrencyLimit));
+  const fastBuildTargetSeconds =
+    serverDeployStatus?.fastBuildTargetSeconds ??
+    PLATFORM_CONFIG.fastBuildTargetSeconds;
+
+  const finishedProjects = projects.filter(
+    (project) => project.status !== 'running'
+  );
+  const withinFastBuildTargetCount = finishedProjects.filter(
+    (project) => project.metFastBuildTarget
+  ).length;
+
+  // Quick-build timings come from recorded projects, not a benchmark suite this
+  // view never ran.
+  const quickProjects = projects.filter(
+    (project) => project.profile === 'quick'
+  );
+  const quickDurations = quickProjects.map(
+    (project) => project.elapsedSeconds
+  );
+  const quickWithinTargetCount = quickProjects.filter(
+    (project) => project.metFastBuildTarget
+  ).length;
+  const quickDurationRange =
+    quickDurations.length > 0
+      ? `${Math.min(...quickDurations)}s–${Math.max(...quickDurations)}s`
+      : 'no runs recorded';
+  const advancedBuildCount = projects.filter(
+    (project) => project.profile === 'advanced'
+  ).length;
+
   const readinessChecklist: Array<{
     item: string;
     status: string;
-    tone?: ReadinessTone;
+    tone: ReadinessTone;
   }> = [
-    { item: 'All 10 core platform views work with real state', status: 'Verified (10/10)' },
-    { item: 'Project isolation enforced (Zero connection to NEXUS FORGE)', status: 'Verified' },
-    { item: 'Server-side Ollama Cloud integration (https://ollama.com/v1)', status: 'Verified' },
-    { item: 'Independent model selection per agent (16 agents)', status: 'Verified' },
-    { item: '5-Wave DAG multi-agent orchestration & concurrency control', status: 'Verified' },
-    { item: 'Structured file generation & single-owner conflict merge', status: 'Verified' },
-    { item: '11-point build, test, secret scan & auto-repair pipeline', status: 'Verified' },
-    { item: 'Under-180s fast-build pipeline measured across 10 runs', status: 'Verified' },
+    {
+      item: 'Verification checks',
+      status:
+        allChecks.length === 0
+          ? 'No checks recorded'
+          : `${passedCheckCount}/${allChecks.length} passed${
+              failedCheckCount > 0 ? ` · ${failedCheckCount} failed` : ''
+            }`,
+      tone: toneFor(passedCheckCount, allChecks.length, failedCheckCount),
+    },
+    {
+      item: 'Secret scan of generated files',
+      status:
+        allFiles.length === 0
+          ? 'No generated files yet'
+          : `${cleanFileCount}/${allFiles.length} clean`,
+      tone: toneFor(
+        cleanFileCount,
+        allFiles.length,
+        allFiles.length - cleanFileCount
+      ),
+    },
+    {
+      item: 'Auto-repair ledger',
+      status:
+        allRepairs.length === 0
+          ? 'No repairs recorded'
+          : `${resolvedRepairCount}/${allRepairs.length} resolved`,
+      tone: toneFor(
+        resolvedRepairCount,
+        allRepairs.length,
+        allRepairs.length - resolvedRepairCount
+      ),
+    },
+    {
+      item: 'Per-agent model assignment',
+      status:
+        agents.length === 0
+          ? 'No agents configured'
+          : `${agents.length} agent(s) · ${distinctModelCount} distinct model(s)`,
+      tone: agents.length > 0 && distinctModelCount > 0 ? 'ok' : 'pending',
+    },
+    {
+      item: 'DAG waves & concurrency control',
+      status:
+        maxWave === 0
+          ? 'No orchestration runs recorded'
+          : `${maxWave}-wave DAG · ${concurrencyCeiling} concurrent slot(s)`,
+      tone: maxWave > 0 ? 'ok' : 'pending',
+    },
+    {
+      item: `Fast-build target (${fastBuildTargetSeconds}s)`,
+      status:
+        finishedProjects.length === 0
+          ? 'No finished builds yet'
+          : `${withinFastBuildTargetCount}/${finishedProjects.length} finished build(s) within target`,
+      tone: toneFor(
+        withinFastBuildTargetCount,
+        finishedProjects.length,
+        finishedProjects.length - withinFastBuildTargetCount
+      ),
+    },
+    {
+      item: 'Server-side Ollama Cloud (ollama.com/v1)',
+      status: !serverDeployStatus
+        ? 'Server status unavailable'
+        : serverDeployStatus.ollamaConfigured
+          ? 'Configured on server'
+          : 'Not configured on server',
+      tone: !serverDeployStatus
+        ? 'pending'
+        : serverDeployStatus.ollamaConfigured
+          ? 'ok'
+          : 'bad',
+    },
     {
       item: 'Preview sandbox, source bundle export & gated deployment',
       status: gateStatus.status,
       tone: gateStatus.tone,
     },
-    { item: 'Billing architecture prepared & deferred until approval', status: 'Deferred (Safe)' },
   ];
+
+  const okRowCount = readinessChecklist.filter(
+    (row) => row.tone === 'ok'
+  ).length;
+  const headerToneClass = readinessChecklist.some(
+    (row) => row.tone === 'bad'
+  )
+    ? 'text-red-700'
+    : okRowCount === readinessChecklist.length
+      ? 'text-emerald-700'
+      : 'text-amber-700';
 
   const pricingTiers = [
     {
@@ -851,8 +1015,11 @@ export function AccountSettingsView({
             <h2 className="text-base font-semibold text-text">
               Pre-Launch Verification Checklist
             </h2>
-            <span className="font-mono text-xs font-semibold text-emerald-700">
-              Core Product Verified
+            <span
+              data-testid="readiness-header-state"
+              className={`font-mono text-xs font-semibold ${headerToneClass}`}
+            >
+              {okRowCount}/{readinessChecklist.length} verified
             </span>
           </div>
 
@@ -900,7 +1067,7 @@ export function AccountSettingsView({
                 <code className="font-mono text-text">
                   {PLATFORM_CONFIG.repositoryBoundary}
                 </code>
-                . Completely independent from NEXUS FORGE across repository, config, credentials, and state.
+                . Recorded as the boundary marker for this build; the app does not verify isolation from any other project.
               </p>
             </div>
 
@@ -909,7 +1076,7 @@ export function AccountSettingsView({
                 2. Performance & Security Findings
               </div>
               <p className="text-muted mt-0.5">
-                9/9 bounded Quick Builds finish under 180s (64s–142s). Complex 16-agent Advanced Builds report actual duration (212s–214s) honestly. Secret scanner verified 0 exposed credentials across all {projects.length} projects and {agents.length} agent configurations.
+                {quickWithinTargetCount}/{quickProjects.length} recorded Quick Build(s) met the {fastBuildTargetSeconds}s target ({quickDurationRange}). {advancedBuildCount} Advanced Build(s) recorded. Secret scan: {cleanFileCount}/{allFiles.length} generated file(s) clean across {projects.length} project(s) and {agents.length} agent configuration(s).
               </p>
             </div>
 
