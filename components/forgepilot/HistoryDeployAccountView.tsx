@@ -329,6 +329,13 @@ export function DeploymentSettingsView({
     maxConcurrency: number;
     fastBuildTargetSeconds: number;
   } | null>(null);
+  const [deploymentHistory, setDeploymentHistory] = useState<Array<{
+    id: number;
+    status: string;
+    notes: string;
+    timestamp: string;
+  }>>([]);
+  const [historyError, setHistoryError] = useState('');
 
   const activeProviderConfigured = Boolean(
     serverDeployStatus?.cloudflareConfigured
@@ -353,6 +360,26 @@ export function DeploymentSettingsView({
       active = false;
     };
   }, []);
+
+  React.useEffect(() => {
+    let active = true;
+    setHistoryError('');
+    fetch(`/api/deploy/history?projectId=${encodeURIComponent(project.id)}`, { cache: 'no-store' })
+      .then(async (response) => {
+        const result = await response.json() as {
+          entries?: Array<{ id: number; status: string; notes: string; timestamp: string }>;
+          error?: string;
+        };
+        if (!response.ok) throw new Error(result.error ?? 'Could not load deployment history.');
+        if (active) setDeploymentHistory(result.entries ?? []);
+      })
+      .catch((error) => {
+        if (active) setHistoryError(error instanceof Error ? error.message : 'Could not load deployment history.');
+      });
+    return () => {
+      active = false;
+    };
+  }, [project.id]);
 
   const handleDownloadSourceBundle = () => {
     const bundle = {
@@ -406,6 +433,13 @@ export function DeploymentSettingsView({
       }
     } finally {
       setIsDeploying(false);
+      try {
+        const response = await fetch(`/api/deploy/history?projectId=${encodeURIComponent(project.id)}`, { cache: 'no-store' });
+        const result = await response.json() as { entries?: Array<{ id: number; status: string; notes: string; timestamp: string }> };
+        if (response.ok) setDeploymentHistory(result.entries ?? []);
+      } catch {
+        setHistoryError('Could not refresh deployment history.');
+      }
     }
   };
 
@@ -628,6 +662,20 @@ export function DeploymentSettingsView({
             <h3 className="text-xs font-semibold text-text mb-2">
               Deployment Status Records
             </h3>
+            {historyError && <p role="alert" className="mb-2 text-xs text-amber-800">{historyError}</p>}
+            {deploymentHistory.length > 0 && (
+              <div className="space-y-2 mb-3">
+                {deploymentHistory.map((entry) => (
+                  <div key={entry.id} className="p-2.5 rounded border border-line text-xs flex items-start justify-between gap-3">
+                    <div>
+                      <div className="font-medium text-text">{new Date(entry.timestamp).toLocaleString()}</div>
+                      <div className="text-muted mt-0.5">{entry.notes}</div>
+                    </div>
+                    <span className="font-mono font-semibold shrink-0 text-[#92400e]">{entry.status}</span>
+                  </div>
+                ))}
+              </div>
+            )}
             <div className="space-y-2">
               {project.deployments.map((dep) => (
                 <div

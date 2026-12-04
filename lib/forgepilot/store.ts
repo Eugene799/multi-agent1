@@ -1,6 +1,6 @@
 import { INITIAL_AGENTS, PLATFORM_CONFIG } from './config';
 import { all, run, transaction, LEGACY_WORKSPACE_ID, resetStoreForTests } from './db';
-import type { AgentDefinition, BuildProject } from './types';
+import type { AgentDefinition, BuildProject, DeploymentRecord } from './types';
 
 export interface PlatformState {
   agents: AgentDefinition[];
@@ -25,6 +25,13 @@ export interface CheckpointSnapshot {
   projectId: string;
   checkpointVersion: number;
   savedAt: string;
+}
+
+export interface DeploymentHistoryEntry extends AuditEntry {
+  projectId: string;
+  status: string;
+  notes: string;
+  timestamp: string;
 }
 
 const DEFAULT_RETENTION_DAYS = 90;
@@ -221,6 +228,47 @@ export async function recordAudit(
     'INSERT INTO audit_log (workspace_id, user_id, action, detail, created_at) VALUES (?, ?, ?, ?, ?)',
     [workspaceId, userId, action, detail, new Date().toISOString()]
   );
+}
+
+export async function recordDeployment(
+  workspaceId: string,
+  userId: string,
+  projectId: string,
+  record: DeploymentRecord
+): Promise<void> {
+  await recordAudit(
+    workspaceId,
+    userId,
+    'deployment.status',
+    JSON.stringify({ projectId, record })
+  );
+}
+
+export async function listDeploymentHistory(
+  workspaceId: string,
+  projectId: string,
+  limit = 30
+): Promise<DeploymentHistoryEntry[]> {
+  const entries = await listAudit(workspaceId, Math.max(limit * 4, 50));
+  return entries.flatMap((entry) => {
+    if (entry.action !== 'deployment.status') return [];
+    try {
+      const payload = JSON.parse(entry.detail) as {
+        projectId?: string;
+        record?: DeploymentRecord;
+      };
+      if (payload.projectId !== projectId || !payload.record) return [];
+      return [{
+        ...entry,
+        projectId,
+        status: payload.record.status,
+        notes: payload.record.notes,
+        timestamp: payload.record.timestamp,
+      }];
+    } catch {
+      return [];
+    }
+  }).slice(0, limit);
 }
 
 export async function listAudit(workspaceId: string, limit = 50): Promise<AuditEntry[]> {

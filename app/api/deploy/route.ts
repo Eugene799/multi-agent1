@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import type { DeploymentRecord } from '@/lib/forgepilot/types';
 import { canWrite, readSessionCookie, resolveSession } from '@/lib/forgepilot/auth';
-import { readPlatformState } from '@/lib/forgepilot/store';
+import { readPlatformState, recordDeployment } from '@/lib/forgepilot/store';
 import {
   CLOUDFLARE_WORKER_NAME,
   resolveCloudflareCredentials,
@@ -66,15 +66,26 @@ export async function POST(request: Request) {
       body.gitRepoUrl ||
       `https://github.com/organization/${project.id}.git`;
     const provider = 'Cloudflare Workers' as const;
+    const respondWithRecord = async (record: DeploymentRecord, status = 200) => {
+      await recordDeployment(user.workspaceId, user.id, project.id, record);
+      return NextResponse.json({ deployed: false, record, message: record.notes }, { status });
+    };
 
     const passedChecks = project.checks.filter(
       (check) => check.status === 'passed' || check.status === 'repaired'
     ).length;
     if (project.checks.length === 0 || passedChecks !== project.checks.length) {
-      return NextResponse.json({
-        deployed: false,
-        message: `Production staging blocked: ${passedChecks}/${project.checks.length} saved verification checks passed. Resolve all checks and save the project before retrying.`,
-      }, { status: 409 });
+      const blockedRecord: DeploymentRecord = {
+        id: `dep-${Date.now()}`,
+        environment: 'production',
+        provider,
+        status: 'failed',
+        timestamp: new Date().toISOString(),
+        userAuthorized,
+        credentialsConfigured: false,
+        notes: `Production staging blocked: ${passedChecks}/${project.checks.length} saved verification checks passed. Resolve all checks and save the project before retrying.`,
+      };
+      return respondWithRecord(blockedRecord, 409);
     }
 
     if (!userAuthorized) {
@@ -89,11 +100,7 @@ export async function POST(request: Request) {
         notes:
           'Production deployment blocked: Explicit user authorization checkbox was not confirmed.',
       };
-      return NextResponse.json({
-        deployed: false,
-        record: blockedRecord,
-        message: blockedRecord.notes,
-      });
+      return respondWithRecord(blockedRecord);
     }
 
     const credentials = resolveCloudflareCredentials();
@@ -109,11 +116,7 @@ export async function POST(request: Request) {
         credentialsConfigured: false,
         notes: `User authorized production promotion (${gitRepoUrl}) to Cloudflare Workers, awaiting server-side CLOUDFLARE_API_TOKEN.`,
       };
-      return NextResponse.json({
-        deployed: false,
-        record: missingCredsRecord,
-        message: missingCredsRecord.notes,
-      });
+      return respondWithRecord(missingCredsRecord);
     }
 
     const verification = await verifyCloudflareToken(
@@ -134,11 +137,7 @@ export async function POST(request: Request) {
         : `${verification.detail}. Set CLOUDFLARE_API_TOKEN (and CLOUDFLARE_ACCOUNT_ID) in the Worker secrets and retry.`,
     };
 
-    return NextResponse.json({
-      deployed: false,
-      record: handoffRecord,
-      message: handoffRecord.notes,
-    });
+    return respondWithRecord(handoffRecord);
   } catch {
     return NextResponse.json(
       {
