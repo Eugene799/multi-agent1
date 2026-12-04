@@ -6,6 +6,8 @@ import {
   verifyCloudflareToken,
 } from '@/lib/forgepilot/deploy-credentials';
 import { evaluateVerificationGate } from '@/lib/forgepilot/engine';
+import { getProjectById } from '@/lib/forgepilot/store';
+import { logError } from '@/lib/forgepilot/logger';
 
 export interface DeploymentCheckStatus {
   provider: 'Cloudflare Workers';
@@ -43,16 +45,18 @@ export async function GET() {
 export async function POST(request: Request) {
   try {
     const body = (await request.json()) as {
-      project?: BuildProject;
+      // Only the id is read from the request; posted checks are never trusted.
+      project?: { id?: string };
       userAuthorized?: boolean;
       gitRepoUrl?: string;
     };
 
-    const project = body.project;
+    const projectId =
+      typeof body.project?.id === 'string' ? body.project.id.trim() : '';
     const userAuthorized = Boolean(body.userAuthorized);
     const gitRepoUrl =
       body.gitRepoUrl ||
-      `https://github.com/organization/${project?.id || 'forgepilot-app'}.git`;
+      `https://github.com/organization/${projectId || 'forgepilot-app'}.git`;
     const provider = 'Cloudflare Workers' as const;
 
     if (!userAuthorized) {
@@ -74,19 +78,53 @@ export async function POST(request: Request) {
       });
     }
 
-    if (project) {
-      const gate = evaluateVerificationGate(project.checks);
-      if (!gate.open) {
-        return NextResponse.json(
-          {
-            deployed: false,
-            error: gate.reason,
-            code: 'verification_checks_failed',
-            blockingChecks: gate.blockingChecks,
-          },
-          { status: 409 }
-        );
-      }
+    if (!projectId) {
+      return NextResponse.json(
+        {
+          deployed: false,
+          error:
+            'A saved project id is required; posted verification checks are not accepted.',
+        },
+        { status: 400 }
+      );
+    }
+
+    let project: BuildProject | null;
+    try {
+      project = await getProjectById(projectId);
+    } catch (error) {
+      logError('deploy.project_lookup_failed', error);
+      return NextResponse.json(
+        {
+          deployed: false,
+          error:
+            'Could not read the saved project. Confirm DATABASE_URL on the server, then retry.',
+        },
+        { status: 503 }
+      );
+    }
+
+    if (!project) {
+      return NextResponse.json(
+        {
+          deployed: false,
+          error: `No saved project matches id "${projectId}". Save the project before deploying.`,
+        },
+        { status: 404 }
+      );
+    }
+
+    const gate = evaluateVerificationGate(project.checks);
+    if (!gate.open) {
+      return NextResponse.json(
+        {
+          deployed: false,
+          error: gate.reason,
+          code: 'verification_checks_failed',
+          blockingChecks: gate.blockingChecks,
+        },
+        { status: 409 }
+      );
     }
 
     const credentials = resolveCloudflareCredentials();
@@ -123,7 +161,7 @@ export async function POST(request: Request) {
       userAuthorized: true,
       credentialsConfigured: verification.verified,
       notes: verification.verified
-        ? `${verification.detail}. Checkpoint v${project?.checkpointVersion ?? 1} (${project?.files.length ?? 0} files) is staged for the Cloudflare Worker "${CLOUDFLARE_WORKER_NAME}". Release with the OpenNext build and the deploy approval flow; this request does not create a deployment by itself.`
+        ? `${verification.detail}. Checkpoint v${project.checkpointVersion} (${project.files.length} files) is staged for the Cloudflare Worker "${CLOUDFLARE_WORKER_NAME}". Release with the OpenNext build and the deploy approval flow; this request does not create a deployment by itself.`
         : `${verification.detail}. Set CLOUDFLARE_API_TOKEN (and CLOUDFLARE_ACCOUNT_ID) in the Worker secrets and retry.`,
     };
 

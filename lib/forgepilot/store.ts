@@ -73,6 +73,17 @@ export async function readPlatformState(workspaceId: string): Promise<PlatformSt
   };
 }
 
+export async function getProjectById(
+  projectId: string
+): Promise<BuildProject | null> {
+  const rows = await all<{ data: string }>(
+    'SELECT data FROM projects WHERE id = ?',
+    [projectId]
+  );
+  if (rows.length === 0) return null;
+  return JSON.parse(String(rows[0].data)) as BuildProject;
+}
+
 export async function writePlatformState(
   workspaceId: string,
   input: Omit<PlatformState, 'updatedAt'>
