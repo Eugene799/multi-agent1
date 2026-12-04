@@ -83,12 +83,22 @@ async function main() {
     `checks ${project.checks.length}`
   );
 
-  // 1. Health
+  // 1. Health, then refuse to touch a non-scratch store before any writes.
   {
     const { status, json } = await call('/api/health');
-    const body = json as { status?: string; database?: string } | null;
+    const body = json as {
+      status?: string;
+      database?: string;
+      databaseUrlConfigured?: boolean;
+    } | null;
     check('health returns 200 ok', status === 200 && body?.status === 'ok', `status ${status} body ${JSON.stringify(body)}`);
     check('health reports isolated sqlite', body?.database === 'sqlite', `database ${body?.database}`);
+    if (status !== 200 || body?.database !== 'sqlite' || body?.databaseUrlConfigured !== false) {
+      console.log(
+        `FAIL refusing to run against ${BASE}: expected the scratch sqlite store (DATABASE_URL unset), got database=${body?.database ?? 'unknown'} databaseUrlConfigured=${body?.databaseUrlConfigured ?? 'unknown'}. No writes were made.`
+      );
+      process.exit(1);
+    }
   }
 
   // 2. Unauthenticated guards
