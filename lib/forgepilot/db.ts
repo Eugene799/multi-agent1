@@ -155,6 +155,21 @@ const SQLITE_MIGRATIONS: Array<{ version: number; sql: string }> = [
       ALTER TABLE settings_scoped RENAME TO settings;
     `,
   },
+  {
+    version: 3,
+    sql: `
+      CREATE TABLE IF NOT EXISTS checkpoint_snapshots (
+        workspace_id TEXT NOT NULL,
+        project_id TEXT NOT NULL,
+        checkpoint_version INTEGER NOT NULL,
+        saved_at TEXT NOT NULL,
+        data TEXT NOT NULL,
+        PRIMARY KEY (workspace_id, project_id, checkpoint_version)
+      );
+      CREATE INDEX IF NOT EXISTS checkpoint_snapshots_project_idx
+        ON checkpoint_snapshots (workspace_id, project_id, checkpoint_version DESC);
+    `,
+  },
 ];
 
 const POSTGRES_SCHEMA = `
