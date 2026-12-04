@@ -37,6 +37,12 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: error.message, code: error.code }, { status: error.status });
     }
     logError('auth.signup_failed', error);
+    if (error instanceof Error && error.message.includes('DATABASE_URL is not set')) {
+      return NextResponse.json(
+        { error: 'Account creation is unavailable until DATABASE_URL is configured for this Cloudflare Worker.', code: 'database_not_configured' },
+        { status: 503 }
+      );
+    }
     return NextResponse.json({ error: 'Could not create the account. Please retry.' }, { status: 503 });
   }
 }
