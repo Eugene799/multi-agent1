@@ -261,6 +261,11 @@ export function DeploymentSettingsView({
   const activeProviderConfigured = Boolean(
     serverDeployStatus?.cloudflareConfigured
   );
+  const passedCheckCount = project.checks.filter(
+    (check) => check.status === 'passed' || check.status === 'repaired'
+  ).length;
+  const verificationReady =
+    project.checks.length > 0 && passedCheckCount === project.checks.length;
 
   React.useEffect(() => {
     let active = true;
@@ -384,8 +389,8 @@ export function DeploymentSettingsView({
               <div className="font-mono text-[#065f46] break-words">
                 Runtime Mount: app://{project.id} (Checkpoint v{project.checkpointVersion})
               </div>
-              <div className="text-[#047857]">
-                11/11 verification checks passed · Isolated in-app sandbox ready
+              <div className={project.checks.length > 0 && project.checks.every((check) => check.status === 'passed' || check.status === 'repaired') ? 'text-[#047857]' : 'text-amber-700'}>
+                {project.checks.filter((check) => check.status === 'passed' || check.status === 'repaired').length}/{project.checks.length} verification checks passed · {project.checks.length > 0 && project.checks.every((check) => check.status === 'passed' || check.status === 'repaired') ? 'Ready for review' : 'Resolve checks before production'}
               </div>
             </div>
             <button

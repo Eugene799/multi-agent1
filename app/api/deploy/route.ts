@@ -1,5 +1,7 @@
 import { NextResponse } from 'next/server';
-import type { BuildProject, DeploymentRecord } from '@/lib/forgepilot/types';
+import type { DeploymentRecord } from '@/lib/forgepilot/types';
+import { canWrite, readSessionCookie, resolveSession } from '@/lib/forgepilot/auth';
+import { readPlatformState } from '@/lib/forgepilot/store';
 import {
   CLOUDFLARE_WORKER_NAME,
   resolveCloudflareCredentials,
@@ -42,17 +44,38 @@ export async function GET() {
 export async function POST(request: Request) {
   try {
     const body = (await request.json()) as {
-      project?: BuildProject;
+      projectId?: string;
       userAuthorized?: boolean;
       gitRepoUrl?: string;
     };
-
-    const project = body.project;
+    const user = await resolveSession(readSessionCookie(request.headers.get('cookie')));
+    if (!user) {
+      return NextResponse.json({ deployed: false, message: 'Sign in before staging a production release.' }, { status: 401 });
+    }
+    if (!canWrite(user.role)) {
+      return NextResponse.json({ deployed: false, message: 'Read-only workspace members cannot stage production releases.' }, { status: 403 });
+    }
+    const project = (await readPlatformState(user.workspaceId)).projects.find(
+      (candidate) => candidate.id === body.projectId
+    );
+    if (!project) {
+      return NextResponse.json({ deployed: false, message: 'The selected saved project was not found in this workspace.' }, { status: 404 });
+    }
     const userAuthorized = Boolean(body.userAuthorized);
     const gitRepoUrl =
       body.gitRepoUrl ||
-      `https://github.com/organization/${project?.id || 'forgepilot-app'}.git`;
+      `https://github.com/organization/${project.id}.git`;
     const provider = 'Cloudflare Workers' as const;
+
+    const passedChecks = project.checks.filter(
+      (check) => check.status === 'passed' || check.status === 'repaired'
+    ).length;
+    if (project.checks.length === 0 || passedChecks !== project.checks.length) {
+      return NextResponse.json({
+        deployed: false,
+        message: `Production staging blocked: ${passedChecks}/${project.checks.length} saved verification checks passed. Resolve all checks and save the project before retrying.`,
+      }, { status: 409 });
+    }
 
     if (!userAuthorized) {
       const blockedRecord: DeploymentRecord = {
