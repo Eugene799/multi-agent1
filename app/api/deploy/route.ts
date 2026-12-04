@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import type { DeploymentRecord } from '@/lib/forgepilot/types';
+import { evaluateDeploymentGate } from '@/lib/forgepilot/deployment-policy';
 import { canWrite, readSessionCookie, resolveSession } from '@/lib/forgepilot/auth';
 import { readPlatformState, recordDeployment } from '@/lib/forgepilot/store';
 import {
@@ -71,36 +72,19 @@ export async function POST(request: Request) {
       return NextResponse.json({ deployed: false, record, message: record.notes }, { status });
     };
 
-    const passedChecks = project.checks.filter(
-      (check) => check.status === 'passed' || check.status === 'repaired'
-    ).length;
-    if (project.checks.length === 0 || passedChecks !== project.checks.length) {
+    const gate = evaluateDeploymentGate(project.checks, userAuthorized);
+    if (gate) {
       const blockedRecord: DeploymentRecord = {
         id: `dep-${Date.now()}`,
         environment: 'production',
         provider,
-        status: 'failed',
+        status: gate.status,
         timestamp: new Date().toISOString(),
         userAuthorized,
         credentialsConfigured: false,
-        notes: `Production staging blocked: ${passedChecks}/${project.checks.length} saved verification checks passed. Resolve all checks and save the project before retrying.`,
+        notes: gate.notes,
       };
-      return respondWithRecord(blockedRecord, 409);
-    }
-
-    if (!userAuthorized) {
-      const blockedRecord: DeploymentRecord = {
-        id: `dep-${Date.now()}`,
-        environment: 'production',
-        provider,
-        status: 'awaiting-authorization',
-        timestamp: new Date().toISOString(),
-        userAuthorized: false,
-        credentialsConfigured: false,
-        notes:
-          'Production deployment blocked: Explicit user authorization checkbox was not confirmed.',
-      };
-      return respondWithRecord(blockedRecord);
+      return respondWithRecord(blockedRecord, gate.httpStatus);
     }
 
     const credentials = resolveCloudflareCredentials();

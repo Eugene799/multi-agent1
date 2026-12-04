@@ -1113,7 +1113,7 @@ test('Deploy target: the Worker name in wrangler.jsonc is the one the app report
   const path = await import('node:path');
   const configPath = path.join(process.cwd(), 'wrangler.jsonc');
   const raw = fs.readFileSync(configPath, 'utf8');
-  const wrangler = JSON.parse(raw) as {
+  const wrangler = JSON.parse(raw.replace(/^\s*\/\/.*$/gm, '')) as {
     name: string;
     services?: Array<{ binding: string; service: string }>;
   };

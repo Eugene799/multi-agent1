@@ -7,8 +7,19 @@ import path from 'node:path';
 const dbDir = fs.mkdtempSync(path.join(os.tmpdir(), 'forgepilot-auth-'));
 process.env.FORGEPILOT_DB_PATH = path.join(dbDir, 'test.db');
 
-const { resetStoreForTests, readPlatformState, writePlatformState, listAudit, recordAudit } =
-  await import('./store');
+const {
+  resetStoreForTests,
+  readPlatformState,
+  writePlatformState,
+  listAudit,
+  recordAudit,
+  recordDeployment,
+  listDeploymentHistory,
+  listProjectCheckpoints,
+  restoreProjectCheckpoint,
+} = await import('./store');
+const { INITIAL_AGENTS } = await import('./config');
+const { createBuildProject } = await import('./engine');
 const {
   authenticate,
   canWrite,
@@ -73,6 +84,62 @@ describe('workspace isolation', () => {
 
     const aliceAudit = await listAudit(alice.workspaceId);
     assert.equal(aliceAudit.filter((entry) => entry.action === 'state.saved').length, 1);
+  });
+
+  test('deployment history is scoped to its workspace and project', async () => {
+    await resetStoreForTests();
+    const alice = await createAccount({ email: 'deploy-alice@team.dev', password: 'correct horse battery' });
+    const bob = await createAccount({ email: 'deploy-bob@team.dev', password: 'correct horse battery' });
+    const record = {
+      id: 'deployment-test-1',
+      environment: 'production' as const,
+      provider: 'Cloudflare Workers' as const,
+      status: 'failed' as const,
+      timestamp: new Date().toISOString(),
+      userAuthorized: false,
+      credentialsConfigured: false,
+      notes: 'Verification checks blocked deployment.',
+    };
+
+    await recordDeployment(alice.workspaceId, alice.id, 'alice-project', record);
+
+    assert.equal((await listDeploymentHistory(alice.workspaceId, 'alice-project')).length, 1);
+    assert.equal((await listDeploymentHistory(alice.workspaceId, 'other-project')).length, 0);
+    assert.equal((await listDeploymentHistory(bob.workspaceId, 'alice-project')).length, 0);
+  });
+
+  test('checkpoint restore creates a new version while retaining saved history', async () => {
+    await resetStoreForTests();
+    const user = await createAccount({ email: 'restore@team.dev', password: 'correct horse battery' });
+    const state = await readPlatformState(user.workspaceId);
+    const project = createBuildProject({
+      id: 'restore-project',
+      name: 'Checkpoint version one',
+      prompt: 'A project used to verify checkpoint restore.',
+      projectType: 'fullstack-web-app',
+      profile: 'quick',
+      concurrencyLimit: state.concurrencyLimit,
+      agentsCatalog: state.agents.length ? state.agents : INITIAL_AGENTS,
+    });
+    await writePlatformState(user.workspaceId, { ...state, projects: [project] });
+
+    await writePlatformState(user.workspaceId, {
+      ...state,
+      projects: [{ ...project, name: 'Checkpoint version two', checkpointVersion: project.checkpointVersion + 1 }],
+    });
+    const savedVersion = project.checkpointVersion + 1;
+    await writePlatformState(user.workspaceId, {
+      ...state,
+      projects: [{ ...project, name: 'Current project', checkpointVersion: savedVersion }],
+    });
+
+    const restored = await restoreProjectCheckpoint(user.workspaceId, project.id, savedVersion);
+    assert.equal(restored?.name, 'Checkpoint version two');
+    assert.equal(restored?.checkpointVersion, savedVersion + 1);
+    assert.deepEqual(
+      (await listProjectCheckpoints(user.workspaceId, project.id)).map((item) => item.checkpointVersion),
+      [savedVersion + 1, savedVersion, project.checkpointVersion]
+    );
   });
 
   test('the same email cannot be registered twice', async () => {
