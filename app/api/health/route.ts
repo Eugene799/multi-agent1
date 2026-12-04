@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { databaseKind, getDatabaseUrl, pingDatabase } from '@/lib/forgepilot/db';
-import { errorSummary, logError } from '@/lib/forgepilot/logger';
+import { logError } from '@/lib/forgepilot/logger';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -20,14 +20,21 @@ export async function GET() {
         databaseUrlConfigured,
         latencyMs: Date.now() - started,
         uptimeSeconds: Math.round(process.uptime()),
-        errors: errorSummary(),
       },
       { headers }
     );
   } catch (error) {
     logError('health.database_failed', error);
     return NextResponse.json(
-      { status: 'degraded', database, databaseUrlConfigured, errors: errorSummary() },
+      {
+        status: 'degraded',
+        database,
+        databaseUrlConfigured,
+        diagnostic: databaseUrlConfigured ? 'database_connection_failed' : 'database_url_missing',
+        guidance: databaseUrlConfigured
+          ? 'Check the Supabase database connection settings and network access.'
+          : 'Configure DATABASE_URL for this deployment.',
+      },
       { status: 503, headers }
     );
   }
