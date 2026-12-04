@@ -21,6 +21,12 @@ export interface AuditEntry {
   createdAt: string;
 }
 
+export interface CheckpointSnapshot {
+  projectId: string;
+  checkpointVersion: number;
+  savedAt: string;
+}
+
 const DEFAULT_RETENTION_DAYS = 90;
 
 export { LEGACY_WORKSPACE_ID, resetStoreForTests };
@@ -80,6 +86,14 @@ export async function writePlatformState(
   const updatedAt = new Date().toISOString();
 
   await transaction(async (tx) => {
+    const existingProjects = await tx.all<{ id: string; data: string }>(
+      'SELECT id, data FROM projects WHERE workspace_id = ?',
+      [workspaceId]
+    );
+    const previousVersions = new Map(
+      existingProjects.map((row) => [String(row.id), Number((JSON.parse(row.data) as BuildProject).checkpointVersion)])
+    );
+
     await tx.run('DELETE FROM agents WHERE workspace_id = ?', [workspaceId]);
     for (const agent of input.agents) {
       await tx.run(
@@ -111,6 +125,16 @@ export async function writePlatformState(
           workspaceId,
         ]
       );
+
+      const previousVersion = previousVersions.get(project.id);
+      if (previousVersion !== project.checkpointVersion) {
+        await tx.run(
+          `INSERT INTO checkpoint_snapshots (workspace_id, project_id, checkpoint_version, saved_at, data)
+           VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT (workspace_id, project_id, checkpoint_version) DO NOTHING`,
+          [workspaceId, project.id, project.checkpointVersion, updatedAt, JSON.stringify(project)]
+        );
+      }
     }
 
     for (const [key, value] of [
@@ -133,6 +157,58 @@ export async function writePlatformState(
   });
 
   return { ...input, updatedAt };
+}
+
+export async function listProjectCheckpoints(
+  workspaceId: string,
+  projectId: string
+): Promise<CheckpointSnapshot[]> {
+  const rows = await all<{
+    project_id: string;
+    checkpoint_version: number;
+    saved_at: string;
+  }>(
+    `SELECT project_id, checkpoint_version, saved_at
+     FROM checkpoint_snapshots
+     WHERE workspace_id = ? AND project_id = ?
+     ORDER BY checkpoint_version DESC`,
+    [workspaceId, projectId]
+  );
+  return rows.map((row) => ({
+    projectId: String(row.project_id),
+    checkpointVersion: Number(row.checkpoint_version),
+    savedAt: String(row.saved_at),
+  }));
+}
+
+export async function restoreProjectCheckpoint(
+  workspaceId: string,
+  projectId: string,
+  checkpointVersion: number
+): Promise<BuildProject | null> {
+  const rows = await all<{ data: string }>(
+    `SELECT data FROM checkpoint_snapshots
+     WHERE workspace_id = ? AND project_id = ? AND checkpoint_version = ?`,
+    [workspaceId, projectId, checkpointVersion]
+  );
+  if (!rows[0]) return null;
+
+  const restored = JSON.parse(rows[0].data) as BuildProject;
+  const state = await readPlatformState(workspaceId);
+  const projects = state.projects.map((project) =>
+    project.id === projectId
+      ? { ...restored, checkpointVersion: Math.max(project.checkpointVersion, checkpointVersion) + 1 }
+      : project
+  );
+  if (!state.projects.some((project) => project.id === projectId)) return null;
+
+  await writePlatformState(workspaceId, {
+    agents: state.agents,
+    projects,
+    concurrencyLimit: state.concurrencyLimit,
+    retentionDays: state.retentionDays,
+  });
+  return projects.find((project) => project.id === projectId) ?? null;
 }
 
 export async function recordAudit(

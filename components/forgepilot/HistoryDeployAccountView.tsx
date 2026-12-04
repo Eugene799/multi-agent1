@@ -33,6 +33,7 @@ interface BuildHistoryViewProps {
   onUpdateRetention: (days: number) => void;
   onDeleteProject: (projectId: string) => void;
   onCreateCheckpoint: (projectId: string) => void;
+  onRestoreCheckpoint: (project: BuildProject) => void;
 }
 
 export function BuildHistoryView({
@@ -43,8 +44,47 @@ export function BuildHistoryView({
   onUpdateRetention,
   onDeleteProject,
   onCreateCheckpoint,
+  onRestoreCheckpoint,
 }: BuildHistoryViewProps) {
   const [searchQuery, setSearchQuery] = useState('');
+  const [checkpointsByProject, setCheckpointsByProject] = useState<Record<string, Array<{ projectId: string; checkpointVersion: number; savedAt: string }>>>({});
+  const [loadingProjectId, setLoadingProjectId] = useState<string | null>(null);
+  const [checkpointError, setCheckpointError] = useState<string | null>(null);
+
+  const loadCheckpoints = async (projectId: string) => {
+    setLoadingProjectId(projectId);
+    setCheckpointError(null);
+    try {
+      const response = await fetch(`/api/projects/${encodeURIComponent(projectId)}/checkpoints`, { cache: 'no-store' });
+      const result = await response.json() as { checkpoints?: Array<{ projectId: string; checkpointVersion: number; savedAt: string }>; error?: string };
+      if (!response.ok) throw new Error(result.error ?? 'Could not load checkpoint history.');
+      setCheckpointsByProject((current) => ({ ...current, [projectId]: result.checkpoints ?? [] }));
+    } catch (error) {
+      setCheckpointError(error instanceof Error ? error.message : 'Could not load checkpoint history.');
+    } finally {
+      setLoadingProjectId(null);
+    }
+  };
+
+  const restoreCheckpoint = async (projectId: string, checkpointVersion: number) => {
+    setLoadingProjectId(projectId);
+    setCheckpointError(null);
+    try {
+      const response = await fetch(`/api/projects/${encodeURIComponent(projectId)}/checkpoints`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ checkpointVersion }),
+      });
+      const result = await response.json() as { project?: BuildProject; error?: string };
+      if (!response.ok || !result.project) throw new Error(result.error ?? 'Could not restore checkpoint.');
+      onRestoreCheckpoint(result.project);
+      await loadCheckpoints(projectId);
+    } catch (error) {
+      setCheckpointError(error instanceof Error ? error.message : 'Could not restore checkpoint.');
+    } finally {
+      setLoadingProjectId(null);
+    }
+  };
 
   const filtered = projects.filter(
     (p) =>
@@ -167,6 +207,14 @@ export function BuildHistoryView({
                   </button>
                   <button
                     type="button"
+                    onClick={() => void loadCheckpoints(proj.id)}
+                    className="px-3 py-1.5 rounded-lg border border-line-strong text-text text-xs font-medium hover:bg-surface-2 whitespace-nowrap shrink-0"
+                    disabled={loadingProjectId === proj.id}
+                  >
+                    {loadingProjectId === proj.id ? 'Loading…' : 'View Saved Versions'}
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => handleExportProjectJson(proj)}
                     className="px-3 py-1.5 rounded-lg border border-line-strong text-text text-xs font-medium hover:bg-surface-2 whitespace-nowrap shrink-0"
                   >
@@ -184,6 +232,30 @@ export function BuildHistoryView({
                   )}
                 </div>
               </div>
+
+              {checkpointError && <p role="alert" className="mt-3 text-xs text-red-700">{checkpointError}</p>}
+              {checkpointsByProject[proj.id] && (
+                <div className="mt-3 rounded-lg border border-line p-3">
+                  <p className="text-xs font-semibold text-text mb-2">Saved checkpoint versions</p>
+                  {checkpointsByProject[proj.id].length === 0 ? (
+                    <p className="text-xs text-muted">No saved snapshots yet. Save a new checkpoint to create one.</p>
+                  ) : (
+                    <div className="flex flex-wrap gap-2">
+                      {checkpointsByProject[proj.id].map((checkpoint) => (
+                        <button
+                          key={`${checkpoint.projectId}-${checkpoint.checkpointVersion}`}
+                          type="button"
+                          disabled={loadingProjectId === proj.id}
+                          onClick={() => void restoreCheckpoint(proj.id, checkpoint.checkpointVersion)}
+                          className="rounded border border-line-strong px-2.5 py-1.5 text-xs hover:bg-surface-2 disabled:opacity-50"
+                        >
+                          Restore v{checkpoint.checkpointVersion} · {new Date(checkpoint.savedAt).toLocaleString()}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
 
               <div className="grid grid-cols-2 sm:grid-cols-5 gap-4 pt-3 text-xs font-mono tabular-nums text-muted">
                 <div>

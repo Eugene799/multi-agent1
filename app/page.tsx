@@ -978,6 +978,13 @@ export default function ForgePilotPlatformPage() {
                 setProjects(nextProjects);
                 persistPlatformState({ projects: nextProjects });
               }}
+              onRestoreCheckpoint={(restoredProject) => {
+                const nextProjects = projects.map((project) =>
+                  project.id === restoredProject.id ? restoredProject : project
+                );
+                setProjects(nextProjects);
+                persistPlatformState({ projects: nextProjects });
+              }}
             />
           )}
 
