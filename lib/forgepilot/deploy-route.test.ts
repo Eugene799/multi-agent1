@@ -101,3 +101,49 @@ test('POST /api/deploy refuses saved failing checks even when the body claims th
     'the posted passing checks must not overwrite the saved state'
   );
 });
+
+test('POST /api/deploy uses saved passing checks even when the body claims failures', async () => {
+  const [seed] = createInitialProjects(INITIAL_AGENTS);
+  assert.ok(seed, 'seed project should exist');
+  assert.ok(seed.checks.length > 0, 'seed project should carry verification checks');
+
+  const savedPassing = withCheckStatus(seed, 'passed');
+  const claimedFailing = withCheckStatus(savedPassing, 'failed');
+
+  await writePlatformState(LEGACY_WORKSPACE_ID, {
+    agents: INITIAL_AGENTS,
+    projects: [savedPassing],
+    concurrencyLimit: PLATFORM_CONFIG.defaultConcurrency,
+    retentionDays: 90,
+  });
+
+  const response = await POST(
+    new Request('http://localhost/api/deploy', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        project: claimedFailing,
+        userAuthorized: true,
+      }),
+    })
+  );
+
+  assert.equal(response.status, 200, 'saved passing checks must open the gate');
+  const body = (await response.json()) as {
+    deployed?: boolean;
+    record?: { status?: string };
+  };
+  assert.equal(body.deployed, false);
+  assert.equal(
+    body.record?.status,
+    'blocked-missing-credentials',
+    'the request proceeds past the gate instead of trusting the posted failures'
+  );
+
+  const stored = await getProjectById(savedPassing.id);
+  assert.ok(stored, 'saved project should still exist');
+  assert.ok(
+    stored.checks.every((check) => check.status === 'passed'),
+    'the posted failing checks must not overwrite the saved state'
+  );
+});
