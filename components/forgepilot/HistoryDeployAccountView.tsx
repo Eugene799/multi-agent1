@@ -13,6 +13,7 @@ import type {
 import { evaluateVerificationGate } from '@/lib/forgepilot/engine';
 import {
   latestTokenDeployment,
+  resolveGateStatus,
   resolveTokenBadge,
 } from '@/lib/forgepilot/deploy-badge';
 import { InteractiveProjectPreview } from './InteractiveProjectPreview';
@@ -750,42 +751,12 @@ export function AccountSettingsView({
     };
   }, []);
 
-  // The gated-deployment row reports the newest real token attempt across the
-  // workspace instead of asserting that the gate passed. It reads the same
-  // evidence as the Deployment badge, so a preview publish counts too.
-  const latestTokenAttempt = latestTokenDeployment(
-    projects.flatMap((project) => project.deployments)
+  // The gated-deployment row shares the badge's helper, so the two views read
+  // the same token evidence and cannot drift apart.
+  const gateStatus = resolveGateStatus(
+    projects.flatMap((project) => project.deployments),
+    serverDeployStatus ? serverDeployStatus.cloudflareConfigured : null
   );
-
-  const gateStatus: { status: string; tone: ReadinessTone } =
-    latestTokenAttempt?.status === 'deployed'
-      ? {
-          status:
-            latestTokenAttempt.environment === 'production'
-              ? 'Deployed to Cloudflare Workers'
-              : 'Token verified · preview published',
-          tone: 'ok',
-        }
-      : latestTokenAttempt?.status === 'ready-for-preview'
-        ? { status: 'Token verified · release staged', tone: 'ok' }
-        : latestTokenAttempt?.status === 'failed'
-          ? { status: 'Gate rejected the token', tone: 'bad' }
-          : !serverDeployStatus
-            ? { status: 'Server deploy status unavailable', tone: 'pending' }
-            : !serverDeployStatus.cloudflareConfigured
-              ? {
-                  status: 'Blocked: CLOUDFLARE_API_TOKEN not configured',
-                  tone: 'bad',
-                }
-              : latestTokenAttempt?.status ===
-                  'blocked-missing-credentials'
-                ? { status: 'Blocked: token not configured', tone: 'bad' }
-                : latestTokenAttempt?.status === 'awaiting-authorization'
-                  ? {
-                      status: 'Awaiting production authorization',
-                      tone: 'pending',
-                    }
-                  : { status: 'No token attempt yet', tone: 'pending' };
 
   // Every checklist row below is derived from stored build, agent and server
   // state; claims this component cannot check are not shown.

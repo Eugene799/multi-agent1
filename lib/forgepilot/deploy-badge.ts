@@ -13,18 +13,25 @@ export interface TokenBadgeState {
  * gates prove nothing, and the in-app preview sandbox never reached
  * Cloudflare.
  */
-export function latestTokenDeployment(
+function latestCloudflareDeployment(
   deployments: DeploymentRecord[]
 ): DeploymentRecord | undefined {
   return [...deployments]
-    .filter(
-      (deployment) =>
-        deployment.provider === 'Cloudflare Workers' &&
-        (deployment.status === 'deployed' ||
-          deployment.status === 'ready-for-preview' ||
-          deployment.status === 'failed')
-    )
+    .filter((deployment) => deployment.provider === 'Cloudflare Workers')
     .sort((a, b) => b.timestamp.localeCompare(a.timestamp))[0];
+}
+
+export function latestTokenDeployment(
+  deployments: DeploymentRecord[]
+): DeploymentRecord | undefined {
+  return latestCloudflareDeployment(
+    deployments.filter(
+      (deployment) =>
+        deployment.status === 'deployed' ||
+        deployment.status === 'ready-for-preview' ||
+        deployment.status === 'failed'
+    )
+  );
 }
 
 /**
@@ -58,4 +65,58 @@ export function resolveTokenBadge(
     detail:
       'CLOUDFLARE_API_TOKEN is configured in the project settings but has not been verified against Cloudflare yet. Run a gated deploy once to verify it.',
   };
+}
+
+export type GateTone = 'ok' | 'pending' | 'bad';
+
+export interface GateStatusState {
+  status: string;
+  tone: GateTone;
+}
+
+/**
+ * The Settings screen's gated-deployment row. Its wording lives here beside the
+ * badge so the two views cannot drift: both read the same token evidence, and
+ * `cloudflareConfigured` is null when the server status could not be read.
+ */
+export function resolveGateStatus(
+  deployments: DeploymentRecord[],
+  cloudflareConfigured: boolean | null
+): GateStatusState {
+  const latest = latestTokenDeployment(deployments);
+  // Blocked and unauthorized gates never exercise the token, so they are read
+  // separately once the evidence above and the configuration probe are out.
+  const latestAttempt = latestCloudflareDeployment(deployments);
+
+  if (latest?.status === 'deployed') {
+    return {
+      status:
+        latest.environment === 'production'
+          ? 'Deployed to Cloudflare Workers'
+          : 'Token verified · preview published',
+      tone: 'ok',
+    };
+  }
+  if (latest?.status === 'ready-for-preview') {
+    return { status: 'Token verified · release staged', tone: 'ok' };
+  }
+  if (latest?.status === 'failed') {
+    return { status: 'Gate rejected the token', tone: 'bad' };
+  }
+  if (cloudflareConfigured === null) {
+    return { status: 'Server deploy status unavailable', tone: 'pending' };
+  }
+  if (!cloudflareConfigured) {
+    return {
+      status: 'Blocked: CLOUDFLARE_API_TOKEN not configured',
+      tone: 'bad',
+    };
+  }
+  if (latestAttempt?.status === 'blocked-missing-credentials') {
+    return { status: 'Blocked: token not configured', tone: 'bad' };
+  }
+  if (latestAttempt?.status === 'awaiting-authorization') {
+    return { status: 'Awaiting production authorization', tone: 'pending' };
+  }
+  return { status: 'No token attempt yet', tone: 'pending' };
 }

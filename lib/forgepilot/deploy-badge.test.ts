@@ -1,7 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { DeploymentRecord } from './types';
-import { latestTokenDeployment, resolveTokenBadge } from './deploy-badge';
+import {
+  latestTokenDeployment,
+  resolveGateStatus,
+  resolveTokenBadge,
+} from './deploy-badge';
 
 function record(overrides: Partial<DeploymentRecord>): DeploymentRecord {
   return {
@@ -116,4 +120,64 @@ test('a production promotion still counts as a token attempt', () => {
   const badge = resolveTokenBadge(deployments, true);
   assert.equal(badge.label, 'Token Verified');
   assert.equal(badge.tone, 'verified');
+});
+
+test('the settings gate row reads a successful preview publish', () => {
+  // The row used to filter production records, so it said "No production
+  // attempt yet" after a preview publish.
+  const deployments = [record({ environment: 'preview', status: 'deployed' })];
+
+  const gate = resolveGateStatus(deployments, true);
+  assert.equal(gate.status, 'Token verified · preview published');
+  assert.equal(gate.tone, 'ok');
+});
+
+test('the settings gate row keeps production wording for a production publish', () => {
+  const deployments = [
+    record({ environment: 'production', status: 'deployed' }),
+  ];
+
+  const gate = resolveGateStatus(deployments, true);
+  assert.equal(gate.status, 'Deployed to Cloudflare Workers');
+  assert.equal(gate.tone, 'ok');
+});
+
+test('the settings gate row reports a rejected preview publish', () => {
+  const deployments = [record({ environment: 'preview', status: 'failed' })];
+
+  const gate = resolveGateStatus(deployments, true);
+  assert.equal(gate.status, 'Gate rejected the token');
+  assert.equal(gate.tone, 'bad');
+});
+
+test('the settings gate row reports the blocked gate only without token evidence', () => {
+  const blocked = [
+    record({ environment: 'production', status: 'awaiting-authorization' }),
+  ];
+
+  assert.equal(
+    resolveGateStatus(blocked, false).status,
+    'Blocked: CLOUDFLARE_API_TOKEN not configured'
+  );
+  assert.equal(
+    resolveGateStatus(blocked, true).status,
+    'Awaiting production authorization'
+  );
+  assert.equal(
+    resolveGateStatus(blocked, null).status,
+    'Server deploy status unavailable'
+  );
+  assert.equal(resolveGateStatus([], true).status, 'No token attempt yet');
+});
+
+test('the settings gate row ignores the in-app preview sandbox', () => {
+  const deployments = [
+    record({
+      environment: 'preview',
+      provider: 'ForgePilot Preview Sandbox',
+      status: 'ready-for-preview',
+    }),
+  ];
+
+  assert.equal(resolveGateStatus(deployments, true).status, 'No token attempt yet');
 });
