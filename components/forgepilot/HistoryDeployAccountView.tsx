@@ -11,6 +11,10 @@ import type {
   NavigationTabId,
 } from '@/lib/forgepilot/types';
 import { evaluateVerificationGate } from '@/lib/forgepilot/engine';
+import {
+  latestTokenDeployment,
+  resolveTokenBadge,
+} from '@/lib/forgepilot/deploy-badge';
 import { InteractiveProjectPreview } from './InteractiveProjectPreview';
 import {
   CheckCircle2,
@@ -298,12 +302,9 @@ export function DeploymentSettingsView({
   );
 
   // The persisted deployment ledger owns the verification result, so remounting
-  // the view cannot contradict it. Only a real token-verify outcome counts:
-  // `ready-for-preview` / `deployed` succeeded and `failed` was rejected;
-  // blocked or unauthorized gates prove nothing about the token.
-  const latestProductionDeployment = [...project.deployments]
-    .filter((deployment) => deployment.environment === 'production')
-    .sort((a, b) => b.timestamp.localeCompare(a.timestamp))[0];
+  // the view cannot contradict it. Only a real token-verify outcome counts,
+  // including a preview publish, which runs the same verification.
+  const tokenDeployment = latestTokenDeployment(project.deployments);
 
   const passedChecks = project.checks.filter(
     (check) => check.status === 'passed' || check.status === 'repaired'
@@ -317,32 +318,12 @@ export function DeploymentSettingsView({
       ? 'No verification checks recorded · Preview is staged, not verified'
       : `${passedChecks}/${totalChecks} verification checks passed · ${totalChecks - passedChecks} check(s) need repair before promotion`;
 
-  const tokenBadge = !activeProviderConfigured
-    ? {
-        label: 'Token Pending',
-        tone: 'pending' as const,
-        detail:
-          'CLOUDFLARE_API_TOKEN is not configured on the server, so no verification has run.',
-      }
-    : latestProductionDeployment?.status === 'ready-for-preview' ||
-        latestProductionDeployment?.status === 'deployed'
-      ? {
-          label: 'Token Verified',
-          tone: 'verified' as const,
-          detail: latestProductionDeployment.notes,
-        }
-      : latestProductionDeployment?.status === 'failed'
-        ? {
-            label: 'Token Rejected',
-            tone: 'rejected' as const,
-            detail: latestProductionDeployment.notes,
-          }
-        : {
-            label: 'Token Unverified',
-            tone: 'pending' as const,
-            detail:
-              'CLOUDFLARE_API_TOKEN is configured on the server but has not been verified against Cloudflare yet. Run a gated deploy once to verify it.',
-          };
+  // A recorded publish that reached Cloudflare outweighs the configuration
+  // probe: the ledger proves the token when the server-side env is unreadable.
+  const tokenBadge = resolveTokenBadge(
+    project.deployments,
+    activeProviderConfigured
+  );
 
   const handleDownloadSourceBundle = () => {
     const bundle = {
@@ -531,7 +512,7 @@ export function DeploymentSettingsView({
                   Publishes the OpenNext Worker <code>{serverDeployStatus?.workerName || PLATFORM_CONFIG.deployWorkerName}</code> using the server-side <code>CLOUDFLARE_API_TOKEN</code>. No other hosting provider is wired up.
                 </p>
               </div>
-              {serverDeployStatus && (
+              {(serverDeployStatus || tokenDeployment) && (
                 <span
                   data-testid="cloudflare-token-badge"
                   className={`px-2.5 py-1 rounded font-mono text-[11px] font-semibold shrink-0 border ${

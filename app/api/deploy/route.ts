@@ -162,8 +162,8 @@ export async function POST(request: Request) {
         userAuthorized: true,
         credentialsConfigured: credentials.configured,
         notes: credentials.configured
-          ? `User authorized publishing the verified build (${gitRepoUrl}) to Cloudflare Workers, awaiting server-side CLOUDFLARE_ACCOUNT_ID.`
-          : `User authorized publishing the verified build (${gitRepoUrl}) to Cloudflare Workers, awaiting server-side CLOUDFLARE_API_TOKEN.`,
+          ? `User authorized publishing the verified build (${gitRepoUrl}) to Cloudflare Workers, awaiting CLOUDFLARE_ACCOUNT_ID in the project settings.`
+          : `User authorized publishing the verified build (${gitRepoUrl}) to Cloudflare Workers, awaiting CLOUDFLARE_API_TOKEN in the project settings.`,
       };
       return NextResponse.json({
         deployed: false,
@@ -186,7 +186,7 @@ export async function POST(request: Request) {
         timestamp: new Date().toISOString(),
         userAuthorized: true,
         credentialsConfigured: true,
-        notes: `${verification.detail}. Set a valid CLOUDFLARE_API_TOKEN in the Worker secrets and retry; nothing was published.`,
+        notes: `${verification.detail}. Set a valid CLOUDFLARE_API_TOKEN in the project settings and retry; nothing was published.`,
       };
       return NextResponse.json({
         deployed: false,
