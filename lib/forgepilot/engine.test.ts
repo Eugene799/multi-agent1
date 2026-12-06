@@ -35,6 +35,7 @@ import {
   runVerificationPipeline,
   selectAgentGroupForBuild,
 } from './engine';
+import { createBuildProjectWithModel } from './model-build';
 import { errorSummary, logError, logWarn } from './logger';
 
 // Project settings inject DATABASE_URL into every command. Tests keep their
@@ -1204,4 +1205,198 @@ test('Database configuration errors stay recognizable across bundles', () => {
   assert.equal(isDatabaseNotConfigured(new Error('other failure')), false);
   assert.equal(isDatabaseNotConfigured(null), false);
   assert.match(DATABASE_NOT_CONFIGURED_MESSAGE, /DATABASE_URL/);
+});
+
+const MODEL_GENERATED_REPLY = JSON.stringify({
+  files: [
+    {
+      path: 'package.json',
+      content: JSON.stringify(
+        { name: 'model-generated-portal', private: true, scripts: { dev: 'next dev' } },
+        null,
+        2
+      ),
+      summary: 'Model-proposed package manifest',
+      ownerAgentId: 'software-architect',
+    },
+    {
+      path: '.env.example',
+      content: 'DATABASE_URL=""\nOLLAMA_API_KEY=""\n',
+      summary: 'Documented server-side variables only',
+      ownerAgentId: 'devops-agent',
+    },
+    {
+      path: 'src/app/page.tsx',
+      content:
+        'export default function ModelGeneratedPage() {\n  return <main>Model generated page</main>;\n}\n',
+      summary: 'Model-proposed primary page',
+    },
+    {
+      path: 'src/app/api/items/route.ts',
+      content: 'export async function GET() {\n  return Response.json({ items: [] });\n}\n',
+      summary: 'Model-proposed API handler',
+    },
+    {
+      path: 'src/db/schema.ts',
+      content: 'export const items = { table: "items" };\n',
+      summary: 'Model-proposed schema',
+    },
+    {
+      path: 'README.md',
+      content: '# Model Generated Portal\n\nGenerated from the model file plan.\n',
+      summary: 'Model-proposed README',
+    },
+  ],
+});
+
+function modelBuildParams(id: string) {
+  return {
+    id,
+    name: 'Model Generated Portal',
+    prompt: 'Build a billing portal with an items API and PostgreSQL schema',
+    projectType: 'fullstack-web-app' as const,
+    profile: 'quick' as const,
+    concurrencyLimit: 6,
+    agentsCatalog: INITIAL_AGENTS,
+  };
+}
+
+test('Model generation: the parser accepts fenced JSON and rejects unsafe paths and files', async () => {
+  const { parseModelFilePlan } = await import('./model-generation');
+
+  const accepted = parseModelFilePlan(
+    `Here is the plan:\n\`\`\`json\n${MODEL_GENERATED_REPLY}\n\`\`\``
+  );
+  assert.equal(accepted.ok, true);
+  if (!accepted.ok) return;
+  assert.equal(accepted.files.length, 6);
+  assert.equal(accepted.files[1].language, 'env');
+  assert.equal(accepted.files[2].ownerAgentId, 'frontend-engineer');
+  assert.equal(accepted.files[3].ownerAgentId, 'backend-engineer');
+
+  for (const unsafePath of [
+    '../secrets.ts',
+    '/etc/passwd.ts',
+    'node_modules/pkg/index.ts',
+    'src/app/page.jsx',
+    '.env.local',
+  ]) {
+    const rejected = parseModelFilePlan(
+      JSON.stringify({
+        files: [
+          { path: 'package.json', content: '{}' },
+          { path: unsafePath, content: 'x' },
+          { path: 'README.md', content: '# hi' },
+        ],
+      })
+    );
+    assert.equal(rejected.ok, false, `expected "${unsafePath}" to be rejected`);
+  }
+
+  const notJson = parseModelFilePlan('Sure, here is the code you asked for.');
+  assert.equal(notJson.ok, false);
+});
+
+test('Model generation: createBuildProjectWithModel ships the model file plan through the 11-point gate', async () => {
+  const chat = async () => ({
+    ok: true,
+    text: MODEL_GENERATED_REPLY,
+    model: 'test-model',
+    latencyMs: 12,
+  });
+
+  const project = await createBuildProjectWithModel(
+    modelBuildParams('proj-model-generated'),
+    { chat }
+  );
+
+  assert.equal(project.generationSource, 'model');
+  assert.equal(project.generationModel, 'test-model');
+  assert.equal(project.files.length, 6);
+  assert.ok(
+    project.files.some(
+      (file) =>
+        file.path === 'src/app/page.tsx' &&
+        file.content.includes('ModelGeneratedPage')
+    )
+  );
+  assert.ok(project.files.some((file) => file.path === 'src/app/api/items/route.ts'));
+  assert.equal(project.files.every((file) => file.patches[0].operation === 'create'), true);
+  assert.equal(project.checks.length, 11);
+  assert.equal(evaluateVerificationGate(project.checks).open, true);
+  assert.match(project.logs[0].message, /test-model/);
+});
+
+test('Model generation: a model-proposed secret closes the gate instead of shipping', async () => {
+  const chat = async () => ({
+    ok: true,
+    model: 'test-model',
+    latencyMs: 9,
+    text: JSON.stringify({
+      files: [
+        { path: 'package.json', content: '{}' },
+        {
+          path: 'src/app/page.tsx',
+          content:
+            "const leaked = 'sk-live-abcdefghijklmnop';\nexport default function Page() {\n  return null;\n}\n",
+        },
+        { path: 'README.md', content: '# hi\n' },
+      ],
+    }),
+  });
+
+  const project = await createBuildProjectWithModel(
+    modelBuildParams('proj-model-secret'),
+    { chat }
+  );
+
+  assert.equal(project.generationSource, 'model');
+  const secretCheck = project.checks.find((check) => check.id === 'secret-scanning');
+  assert.equal(secretCheck?.status, 'failed');
+  assert.match(secretCheck?.diagnostics ?? '', /src\/app\/page\.tsx/);
+  assert.equal(evaluateVerificationGate(project.checks).open, false);
+});
+
+test('Model generation: failures fall back to the template tree, and a missing key never calls the network', async () => {
+  const params = modelBuildParams('proj-model-fallback');
+  const expectedTemplateCount = generateProjectFileTree(
+    params.name,
+    params.prompt,
+    params.projectType
+  ).length;
+
+  const failingChat = async () => ({
+    ok: false,
+    text: '',
+    model: 'test-model',
+    latencyMs: 5,
+    failureReason: 'HTTP 429 Too Many Requests',
+  });
+  const failed = await createBuildProjectWithModel(params, { chat: failingChat });
+  assert.equal(failed.generationSource, 'deterministic-fallback');
+  assert.equal(failed.files.length, expectedTemplateCount);
+  assert.match(failed.generationNote ?? '', /429/);
+  assert.equal(evaluateVerificationGate(failed.checks).open, true);
+
+  const invalidChat = async () => ({
+    ok: true,
+    text: 'Here you go: a complete app.',
+    model: 'test-model',
+    latencyMs: 6,
+  });
+  const invalid = await createBuildProjectWithModel(params, { chat: invalidChat });
+  assert.equal(invalid.generationSource, 'deterministic-fallback');
+  assert.match(invalid.generationNote ?? '', /JSON/);
+
+  const savedKey = process.env.OLLAMA_API_KEY;
+  delete process.env.OLLAMA_API_KEY;
+  try {
+    const unconfigured = await createBuildProjectWithModel(params);
+    assert.equal(unconfigured.generationSource, 'deterministic-fallback');
+    assert.match(unconfigured.generationNote ?? '', /OLLAMA_API_KEY is not configured/);
+    assert.equal(unconfigured.files.length, expectedTemplateCount);
+  } finally {
+    if (savedKey === undefined) delete process.env.OLLAMA_API_KEY;
+    else process.env.OLLAMA_API_KEY = savedKey;
+  }
 });

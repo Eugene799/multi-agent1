@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import type { AsyncLocalStorage } from 'node:async_hooks';
 import { Client } from 'pg';
 import { getCloudflareContext } from '@opennextjs/cloudflare';
 import { INITIAL_AGENTS, PLATFORM_CONFIG } from './config';
@@ -8,7 +9,7 @@ import { createInitialProjects } from './engine';
 
 export const LEGACY_WORKSPACE_ID = 'ws-default';
 const DEFAULT_RETENTION_DAYS = 90;
-const SCHEMA_VERSION = 2;
+const SCHEMA_VERSION = 3;
 
 export interface Db {
   all<T = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<T[]>;
@@ -193,6 +194,12 @@ const SQLITE_MIGRATIONS: Array<{ version: number; sql: string }> = [
       ALTER TABLE settings_scoped RENAME TO settings;
     `,
   },
+  {
+    version: 3,
+    sql: `
+      ALTER TABLE projects ADD COLUMN deleted_at TEXT;
+    `,
+  },
 ];
 
 const POSTGRES_SCHEMA = `
@@ -211,6 +218,9 @@ const POSTGRES_SCHEMA = `
   );
   CREATE INDEX IF NOT EXISTS projects_status_idx ON projects (status);
   CREATE INDEX IF NOT EXISTS projects_workspace_idx ON projects (workspace_id);
+  -- Deleted builds keep their row as a deletion stamp, so a stale save of the
+  -- same id cannot bring them back.
+  ALTER TABLE projects ADD COLUMN IF NOT EXISTS deleted_at TEXT;
   CREATE TABLE IF NOT EXISTS agents (
     workspace_id TEXT NOT NULL,
     id TEXT NOT NULL,
@@ -521,6 +531,64 @@ export async function run(sql: string, params: unknown[] = []): Promise<void> {
   sqliteRun(globalForDb.__forgepilotSqlite!, sql, params);
 }
 
+/**
+ * File-backed SQLite runs on one shared connection with a single write lock,
+ * so overlapping transactions collide (or silently join each other's
+ * transaction). Queue them so each runs start to finish on its own. Postgres
+ * does not need this: every call gets its own client and transaction.
+ */
+let sqliteTransactionQueue: Promise<unknown> = Promise.resolve();
+let sqliteTransactionContext: Promise<AsyncLocalStorage<Db>> | null = null;
+
+/**
+ * A `transaction()` call made from inside a transaction callback already owns
+ * the connection's write lock, so queuing it would make it wait for the very
+ * transaction that is waiting for it. Async context tells that reentrant call
+ * apart from an independent concurrent request, which has no context of its own
+ * and must still wait its turn instead of joining someone else's transaction.
+ */
+function getSqliteTransactionContext(): Promise<AsyncLocalStorage<Db>> {
+  if (!sqliteTransactionContext) {
+    sqliteTransactionContext = import('node:async_hooks').then(
+      ({ AsyncLocalStorage }) => new AsyncLocalStorage<Db>()
+    );
+  }
+  return sqliteTransactionContext;
+}
+
+async function runSqliteTransaction<T>(fn: (tx: Db) => Promise<T>): Promise<T> {
+  const context = await getSqliteTransactionContext();
+
+  const active = context.getStore();
+  if (active) return fn(active);
+
+  const db = globalForDb.__forgepilotSqlite!;
+  const execute = async (): Promise<T> => {
+    const tx: Db = {
+      all: async <R>(sql: string, params: unknown[] = []) => sqliteAll<R>(db, sql, params),
+      run: async (sql, params = []) => {
+        sqliteRun(db, sql, params);
+      },
+    };
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      const result = await context.run(tx, () => fn(tx));
+      db.exec('COMMIT;');
+      return result;
+    } catch (error) {
+      db.exec('ROLLBACK;');
+      throw error;
+    }
+  };
+
+  const result = sqliteTransactionQueue.then(execute, execute);
+  sqliteTransactionQueue = result.then(
+    () => undefined,
+    () => undefined
+  );
+  return result;
+}
+
 export async function transaction<T>(fn: (tx: Db) => Promise<T>): Promise<T> {
   if (!globalForDb.__forgepilotInitializing) await ensureReady();
 
@@ -545,22 +613,7 @@ export async function transaction<T>(fn: (tx: Db) => Promise<T>): Promise<T> {
     });
   }
 
-  const db = globalForDb.__forgepilotSqlite!;
-  const tx: Db = {
-    all: async <R>(sql: string, params: unknown[] = []) => sqliteAll<R>(db, sql, params),
-    run: async (sql, params = []) => {
-      sqliteRun(db, sql, params);
-    },
-  };
-  db.exec('BEGIN IMMEDIATE;');
-  try {
-    const result = await fn(tx);
-    db.exec('COMMIT;');
-    return result;
-  } catch (error) {
-    db.exec('ROLLBACK;');
-    throw error;
-  }
+  return runSqliteTransaction(fn);
 }
 
 export async function pingDatabase(): Promise<void> {
@@ -573,6 +626,7 @@ export async function resetStoreForTests(): Promise<void> {
   globalForDb.__forgepilotSqlitePath = undefined;
   globalForDb.__forgepilotReady = null;
   globalForDb.__forgepilotPgReady = false;
+  sqliteTransactionQueue = Promise.resolve();
 }
 
 export { ensureReady as ensureStoreReady };

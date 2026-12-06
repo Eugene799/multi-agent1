@@ -255,6 +255,9 @@ export interface BuildProject {
   logs: BuildLogEntry[];
   deployments: DeploymentRecord[];
   checkpointVersion: number;
+  generationSource?: 'model' | 'deterministic-fallback';
+  generationModel?: string;
+  generationNote?: string;
 }
 
 export interface OllamaConnectionTestResult {

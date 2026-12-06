@@ -1,5 +1,12 @@
 import { INITIAL_AGENTS, PLATFORM_CONFIG } from './config';
-import { all, run, transaction, LEGACY_WORKSPACE_ID, resetStoreForTests } from './db';
+import {
+  all,
+  isPostgres,
+  run,
+  transaction,
+  LEGACY_WORKSPACE_ID,
+  resetStoreForTests,
+} from './db';
 import type { AgentDefinition, BuildProject } from './types';
 
 export interface PlatformState {
@@ -22,6 +29,14 @@ export interface AuditEntry {
 }
 
 const DEFAULT_RETENTION_DAYS = 90;
+export const BUILD_QUOTA_KEY = 'buildQuota.startedAt';
+
+export interface BuildQuotaReservation {
+  allowed: boolean;
+  used: number;
+  limit: number;
+  retryAfterSeconds: number;
+}
 
 export { LEGACY_WORKSPACE_ID, resetStoreForTests };
 
@@ -42,7 +57,7 @@ export async function readPlatformState(workspaceId: string): Promise<PlatformSt
   const agents = agentRows.map((row) => JSON.parse(String(row.data)) as AgentDefinition);
 
   const projectRows = await all<{ data: string }>(
-    'SELECT data FROM projects WHERE workspace_id = ? ORDER BY id ASC',
+    'SELECT data FROM projects WHERE workspace_id = ? AND deleted_at IS NULL ORDER BY id ASC',
     [workspaceId]
   );
   const projects = projectRows.map((row) => JSON.parse(String(row.data)) as BuildProject);
@@ -52,7 +67,7 @@ export async function readPlatformState(workspaceId: string): Promise<PlatformSt
     [workspaceId]
   );
   const newestProject = await all<{ value: string | null }>(
-    'SELECT MAX(updated_at) AS value FROM projects WHERE workspace_id = ?',
+    'SELECT MAX(updated_at) AS value FROM projects WHERE workspace_id = ? AND deleted_at IS NULL',
     [workspaceId]
   );
 
@@ -77,16 +92,23 @@ export async function getProjectById(
   projectId: string
 ): Promise<BuildProject | null> {
   const rows = await all<{ data: string }>(
-    'SELECT data FROM projects WHERE id = ?',
+    'SELECT data FROM projects WHERE id = ? AND deleted_at IS NULL',
     [projectId]
   );
   if (rows.length === 0) return null;
   return JSON.parse(String(rows[0].data)) as BuildProject;
 }
 
+export type PlatformStateInput = Omit<PlatformState, 'updatedAt'> & {
+  /** Projects this save deletes on purpose; saves otherwise only merge. */
+  removedProjectIds?: string[];
+  /** Deleted projects this save restores on purpose. */
+  restoredProjectIds?: string[];
+};
+
 export async function writePlatformState(
   workspaceId: string,
-  input: Omit<PlatformState, 'updatedAt'>
+  input: PlatformStateInput
 ): Promise<PlatformState> {
   const updatedAt = new Date().toISOString();
 
@@ -100,7 +122,17 @@ export async function writePlatformState(
       );
     }
 
-    await tx.run('DELETE FROM projects WHERE workspace_id = ?', [workspaceId]);
+    // Projects merge by id instead of replacing the workspace's list. A save
+    // carries only the builds its client knows about, so clearing the stored
+    // rows first would drop a build another client saved at the same moment.
+    // Deletions and restores are explicit, by id.
+    for (const projectId of input.restoredProjectIds ?? []) {
+      await tx.run(
+        'UPDATE projects SET deleted_at = NULL WHERE workspace_id = ? AND id = ?',
+        [workspaceId, projectId]
+      );
+    }
+
     for (const project of input.projects) {
       await tx.run(
         `INSERT INTO projects (id, name, status, profile, updated_at, data, workspace_id)
@@ -111,7 +143,8 @@ export async function writePlatformState(
            profile = excluded.profile,
            updated_at = excluded.updated_at,
            data = excluded.data,
-           workspace_id = excluded.workspace_id`,
+           workspace_id = excluded.workspace_id
+         WHERE projects.deleted_at IS NULL`,
         [
           project.id,
           project.name,
@@ -121,6 +154,15 @@ export async function writePlatformState(
           JSON.stringify(project),
           workspaceId,
         ]
+      );
+    }
+
+    // The row stays as the deletion stamp, so a save from a tab that still
+    // holds the build conflicts with it and cannot write it back.
+    for (const projectId of input.removedProjectIds ?? []) {
+      await tx.run(
+        'UPDATE projects SET deleted_at = ?, data = ? WHERE workspace_id = ? AND id = ?',
+        [updatedAt, '', workspaceId, projectId]
       );
     }
 
@@ -144,6 +186,79 @@ export async function writePlatformState(
   });
 
   return { ...input, updatedAt };
+}
+
+/**
+ * Reserves one model-backed build for a workspace inside a rolling window.
+ * The recent start times are a settings row, so the count is stored in the
+ * same database as every other workspace write instead of a separate ledger.
+ *
+ * Parallel requests must not overshoot the cap, so the read-modify-write is
+ * serialized: Postgres locks the row with `FOR UPDATE` until the transaction
+ * commits, and file-backed SQLite queues its transactions on one connection
+ * (`BEGIN IMMEDIATE`), where `FOR UPDATE` does not exist.
+ */
+export async function reserveBuildQuota(
+  workspaceId: string,
+  limit: number,
+  windowMs: number
+): Promise<BuildQuotaReservation> {
+  const now = Date.now();
+  const since = now - windowMs;
+  const lockClause = (await isPostgres()) ? ' FOR UPDATE' : '';
+
+  return transaction(async (tx) => {
+    // Create the row before locking it, so two requests that both find no row
+    // cannot both read an empty, unlocked slot and both append.
+    await tx.run(
+      `INSERT INTO settings (workspace_id, key, value) VALUES (?, ?, ?)
+       ON CONFLICT (workspace_id, key) DO NOTHING`,
+      [workspaceId, BUILD_QUOTA_KEY, '[]']
+    );
+
+    // A parallel reservation blocks here until the transaction ahead of it
+    // commits, then re-reads the row that build just wrote.
+    const rows = await tx.all<{ value: string }>(
+      `SELECT value FROM settings WHERE workspace_id = ? AND key = ?${lockClause}`,
+      [workspaceId, BUILD_QUOTA_KEY]
+    );
+
+    let starts: number[] = [];
+    if (rows[0]?.value) {
+      try {
+        const parsed: unknown = JSON.parse(String(rows[0].value));
+        if (Array.isArray(parsed)) {
+          starts = parsed.filter(
+            (value): value is number => typeof value === 'number' && Number.isFinite(value)
+          );
+        }
+      } catch {
+        starts = [];
+      }
+    }
+
+    const inWindow = starts.filter((startedAt) => startedAt > since);
+    if (inWindow.length >= limit) {
+      return {
+        allowed: false,
+        used: inWindow.length,
+        limit,
+        retryAfterSeconds: Math.max(
+          1,
+          Math.ceil((inWindow[0] + windowMs - now) / 1000)
+        ),
+      };
+    }
+
+    inWindow.push(now);
+    await tx.run(
+      `INSERT INTO settings (workspace_id, key, value) VALUES (?, ?, ?)
+       ON CONFLICT (workspace_id, key) DO UPDATE SET value = excluded.value`,
+      [workspaceId, BUILD_QUOTA_KEY, JSON.stringify(inWindow)]
+    );
+
+    return { allowed: true, used: inWindow.length, limit, retryAfterSeconds: 0 };
+  });
 }
 
 export async function recordAudit(

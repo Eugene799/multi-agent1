@@ -117,6 +117,17 @@ export default function ForgePilotPlatformPage() {
   const [isRunningBuild, setIsRunningBuild] = useState(false);
   const [liveElapsedSeconds, setLiveElapsedSeconds] = useState(0);
   const timerRef = useRef<NodeJS.Timeout | null>(null);
+  const [isCreatingProject, setIsCreatingProject] = useState(false);
+  // Bumped on cancel or a newer run so a slow response cannot overwrite them.
+  const buildRunTokenRef = useRef(0);
+  // The latest project list, so an update that finishes late applies to the
+  // current projects instead of the list captured when it started.
+  const projectsRef = useRef<BuildProject[]>([]);
+  const isCreatingProjectRef = useRef(false);
+
+  useEffect(() => {
+    projectsRef.current = projects;
+  }, [projects]);
 
   const activeProject =
     projects.find((p) => p.id === activeProjectId) || projects[0];
@@ -270,20 +281,44 @@ export default function ForgePilotPlatformPage() {
       });
   };
 
+  // Saves merge projects by id on the server, which keeps a deleted build
+  // deleted: deletions and restores are named explicitly, never inferred.
   const persistPlatformState = (next: {
     agents?: AgentDefinition[];
     projects?: BuildProject[];
     concurrencyLimit?: number;
     retentionDays?: number;
+    removedProjectIds?: string[];
+    restoredProjectIds?: string[];
   }) => {
     const body = JSON.stringify({
       agents: next.agents ?? agents,
       projects: next.projects ?? projects,
       concurrencyLimit: next.concurrencyLimit ?? concurrencyLimit,
       retentionDays: next.retentionDays ?? retentionDays,
+      removedProjectIds: next.removedProjectIds ?? [],
+      restoredProjectIds: next.restoredProjectIds ?? [],
     });
     lastSavePayloadRef.current = body;
     sendPlatformState(body);
+  };
+
+  // Applies an update to the latest project list, then persists the result.
+  // Reading projectsRef instead of the render closure keeps a build that
+  // finishes while a project is being created from restoring its stale list.
+  const commitProjects = (
+    update: (current: BuildProject[]) => BuildProject[],
+    extra: {
+      concurrencyLimit?: number;
+      retentionDays?: number;
+      agents?: AgentDefinition[];
+    } = {}
+  ) => {
+    const next = update(projectsRef.current);
+    projectsRef.current = next;
+    setProjects(next);
+    persistPlatformState({ projects: next, ...extra });
+    return next;
   };
 
   const handleRetryLoad = () => {
@@ -310,6 +345,87 @@ export default function ForgePilotPlatformPage() {
     }
   };
 
+  // Asks the server to generate the project with a model, then falls back to the
+  // local deterministic builder if that route is unavailable.
+  const buildProjectOnServer = async (params: {
+    id: string;
+    name: string;
+    prompt: string;
+    projectType: ProjectType;
+    profile: BuildProfileId;
+    concurrencyLimit: number;
+  }): Promise<BuildProject> => {
+    const buildLocally = () =>
+      createBuildProject({ ...params, agentsCatalog: agents });
+
+    try {
+      const response = await fetch('/api/build', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...params,
+          agentModels: Object.fromEntries(
+            agents.map((agent) => [agent.id, agent.assignedModel])
+          ),
+        }),
+      });
+      const payload = (await response.json().catch(() => null)) as
+        | { project?: BuildProject }
+        | null;
+      const project = payload?.project;
+      if (
+        !response.ok ||
+        !project ||
+        !Array.isArray(project.files) ||
+        !Array.isArray(project.tasks) ||
+        !Array.isArray(project.checks)
+      ) {
+        return buildLocally();
+      }
+      return project;
+    } catch {
+      return buildLocally();
+    }
+  };
+
+  const startNewBuild = async (
+    params: {
+      name: string;
+      prompt: string;
+      projectType: ProjectType;
+      profile: BuildProfileId;
+      concurrencyLimit: number;
+    },
+    options?: { openWorkspace?: boolean }
+  ) => {
+    if (isCreatingProjectRef.current) return;
+    isCreatingProjectRef.current = true;
+    setIsCreatingProject(true);
+
+    let built: BuildProject;
+    try {
+      built = await buildProjectOnServer({
+        id: `proj-${Date.now().toString(36)}`,
+        ...params,
+      });
+    } finally {
+      isCreatingProjectRef.current = false;
+      setIsCreatingProject(false);
+    }
+
+    // Another build or a cancel can finish while this project is generated,
+    // so prepend onto the latest list rather than the captured one.
+    commitProjects(
+      (current) => [built, ...current.filter((p) => p.id !== built.id)],
+      { concurrencyLimit: params.concurrencyLimit }
+    );
+    setActiveProjectId(built.id);
+    setConcurrencyLimit(params.concurrencyLimit);
+    if (options?.openWorkspace) {
+      setActiveTab('workspace');
+    }
+  };
+
   const handleCreateProject = (params: {
     name: string;
     prompt: string;
@@ -317,92 +433,84 @@ export default function ForgePilotPlatformPage() {
     profile: BuildProfileId;
     concurrencyLimit: number;
   }) => {
-    const newId = `proj-${Date.now().toString(36)}`;
-    const built = createBuildProject({
-      id: newId,
-      name: params.name,
-      prompt: params.prompt,
-      projectType: params.projectType,
-      profile: params.profile,
-      concurrencyLimit: params.concurrencyLimit,
-      agentsCatalog: agents,
-    });
-    const nextProjects = [built, ...projects];
-    setProjects(nextProjects);
-    setActiveProjectId(built.id);
-    setConcurrencyLimit(params.concurrencyLimit);
-    persistPlatformState({
-      projects: nextProjects,
-      concurrencyLimit: params.concurrencyLimit,
-    });
-    setActiveTab('workspace');
+    void startNewBuild(params, { openWorkspace: true });
   };
 
-  const handleRunBuildFromWorkspace = (params: {
+  const handleRunBuildFromWorkspace = async (params: {
     prompt: string;
     projectType: ProjectType;
     profile: BuildProfileId;
   }) => {
     if (!activeProject) return;
     if (timerRef.current) clearInterval(timerRef.current);
+    const runToken = buildRunTokenRef.current + 1;
+    buildRunTokenRef.current = runToken;
     setIsRunningBuild(true);
     setLiveElapsedSeconds(1);
 
     let tick = 1;
     timerRef.current = setInterval(() => {
-      tick += 18;
+      tick += 1;
       setLiveElapsedSeconds(tick);
-      if (tick >= 72) {
-        if (timerRef.current) clearInterval(timerRef.current);
-        setIsRunningBuild(false);
-      }
-    }, 180);
+    }, 1000);
 
-    const rebuilt = createBuildProject({
-      id: activeProject.id,
+    const projectId = activeProject.id;
+    const rebuilt = await buildProjectOnServer({
+      id: projectId,
       name: activeProject.name,
       prompt: params.prompt,
       projectType: params.projectType,
       profile: params.profile,
       concurrencyLimit,
-      agentsCatalog: agents,
     });
-    rebuilt.checkpointVersion = activeProject.checkpointVersion + 1;
 
-    const nextProjects = projects.map((p) =>
-      p.id === activeProject.id ? rebuilt : p
+    if (timerRef.current) clearInterval(timerRef.current);
+    if (buildRunTokenRef.current !== runToken) return;
+    setIsRunningBuild(false);
+
+    // A project may have been created while this build ran; update only the
+    // built project so that new one is not dropped.
+    commitProjects((current) =>
+      current.map((p) =>
+        p.id === projectId
+          ? { ...rebuilt, checkpointVersion: p.checkpointVersion + 1 }
+          : p
+      )
     );
-    setProjects(nextProjects);
-    persistPlatformState({ projects: nextProjects });
   };
 
   const handleCancelBuild = () => {
     if (!activeProject) return;
+    // A newer token makes any in-flight server build drop its result.
+    buildRunTokenRef.current += 1;
     if (timerRef.current) clearInterval(timerRef.current);
     setIsRunningBuild(false);
-    const updated: BuildProject = {
-      ...activeProject,
-      status: 'cancelled',
-      logs: [
-        ...activeProject.logs,
-        {
-          id: `log-cancel-${Date.now()}`,
-          timestamp: new Date().toISOString(),
-          level: 'warn',
-          message: 'Build cancelled by operator; previous verified checkpoint preserved.',
-        },
-      ],
-    };
-    const nextProjects = projects.map((p) =>
-      p.id === activeProject.id ? updated : p
+    const projectId = activeProject.id;
+    commitProjects((current) =>
+      current.map((p) =>
+        p.id === projectId
+          ? {
+              ...p,
+              status: 'cancelled',
+              logs: [
+                ...p.logs,
+                {
+                  id: `log-cancel-${Date.now()}`,
+                  timestamp: new Date().toISOString(),
+                  level: 'warn',
+                  message:
+                    'Build cancelled by operator; previous verified checkpoint preserved.',
+                },
+              ],
+            }
+          : p
+      )
     );
-    setProjects(nextProjects);
-    persistPlatformState({ projects: nextProjects });
   };
 
   const handleRetryBuild = () => {
     if (!activeProject) return;
-    handleRunBuildFromWorkspace({
+    void handleRunBuildFromWorkspace({
       prompt: activeProject.prompt,
       projectType: activeProject.projectType,
       profile: activeProject.profile,
@@ -822,25 +930,11 @@ export default function ForgePilotPlatformPage() {
               activeProject={activeProject}
               agents={agents}
               concurrencyLimit={concurrencyLimit}
-              onCreateProjectFromFactory={(params) => {
-                const newId = `proj-${Date.now().toString(36)}`;
-                const built = createBuildProject({
-                  id: newId,
-                  name: params.name,
-                  prompt: params.prompt,
-                  projectType: params.projectType,
-                  profile: params.profile,
-                  concurrencyLimit: params.concurrencyLimit,
-                  agentsCatalog: agents,
-                });
-                const nextProjects = [built, ...projects];
-                setProjects(nextProjects);
-                setActiveProjectId(built.id);
-                persistPlatformState({ projects: nextProjects });
-                if (params.navigateToWorkspace) {
-                  setActiveTab('workspace');
-                }
-              }}
+              onCreateProjectFromFactory={(params) =>
+                startNewBuild(params, {
+                  openWorkspace: params.navigateToWorkspace,
+                })
+              }
               onAdoptSelfDirectedProject={(builtProject, navigateToWorkspace) => {
                 const nextProjects = [
                   builtProject,
@@ -898,6 +992,7 @@ export default function ForgePilotPlatformPage() {
             <NewProjectView
               agents={agents}
               defaultConcurrency={concurrencyLimit}
+              isCreatingProject={isCreatingProject}
               onCreateProject={handleCreateProject}
             />
           )}
@@ -967,7 +1062,7 @@ export default function ForgePilotPlatformPage() {
                 if (activeProjectId === id) {
                   setActiveProjectId(remaining[0].id);
                 }
-                persistPlatformState({ projects: remaining });
+                persistPlatformState({ projects: remaining, removedProjectIds: [id] });
               }}
               onCreateCheckpoint={(id) => {
                 const nextProjects = projects.map((p) =>
@@ -1010,16 +1105,26 @@ export default function ForgePilotPlatformPage() {
               projects={projects}
               agents={agents}
               activeProject={activeProject}
-              onCreateTemplate={(template) => handleCreateProject({
-                ...template,
-                profile: 'standard',
-                concurrencyLimit,
-              })}
+              onCreateTemplate={(template) => {
+                void startNewBuild({
+                  ...template,
+                  profile: 'standard',
+                  concurrencyLimit,
+                });
+              }}
               onRestoreBackup={(restoredProjects) => {
                 if (restoredProjects.length === 0) return;
                 setProjects(restoredProjects);
                 setActiveProjectId(restoredProjects[0].id);
-                persistPlatformState({ projects: restoredProjects });
+                const restoredIds = new Set(restoredProjects.map((project) => project.id));
+                persistPlatformState({
+                  projects: restoredProjects,
+                  removedProjectIds: projects
+                    .filter((project) => !restoredIds.has(project.id))
+                    .map((project) => project.id),
+                  // A restore explicitly brings back builds deleted since the backup.
+                  restoredProjectIds: [...restoredIds],
+                });
               }}
             />
           )}

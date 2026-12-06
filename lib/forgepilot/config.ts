@@ -18,6 +18,14 @@ export const PLATFORM_CONFIG = {
   deployWorkerName: 'multi-agent1',
 };
 
+// Rolling cap on model-backed builds per workspace. The count lives in the same
+// settings row as the rest of the workspace state, so it is enforced wherever
+// the app's database is (hosted Postgres/Supabase in production).
+export const BUILD_QUOTA = {
+  windowMs: 60 * 60 * 1000,
+  maxBuildsPerWorkspace: 20,
+} as const;
+
 export const AUTO_ROUTER_CONFIG: AutoRouterConfig = {
   id: 'auto',
   name: 'Auto',

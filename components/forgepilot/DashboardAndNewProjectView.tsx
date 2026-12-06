@@ -1019,6 +1019,7 @@ export function DashboardView({
 interface NewProjectViewProps {
   agents: AgentDefinition[];
   defaultConcurrency: number;
+  isCreatingProject?: boolean;
   onCreateProject: (params: {
     name: string;
     prompt: string;
@@ -1028,7 +1029,12 @@ interface NewProjectViewProps {
   }) => void;
 }
 
-export function NewProjectView({ agents, defaultConcurrency, onCreateProject }: NewProjectViewProps) {
+export function NewProjectView({
+  agents,
+  defaultConcurrency,
+  isCreatingProject = false,
+  onCreateProject,
+}: NewProjectViewProps) {
   const [name, setName] = useState('PulseOps Incident & SLA Console');
   const [projectType, setProjectType] = useState<ProjectType>('fullstack-web-app');
   const [profile, setProfile] = useState<BuildProfileId>('quick');
@@ -1252,11 +1258,18 @@ export function NewProjectView({ agents, defaultConcurrency, onCreateProject }: 
 
           <div className="flex items-center justify-between gap-3 border-t border-line px-5 py-4">
             <p className="text-[11px] text-muted">
-              The build starts immediately and runs through verification gates.
+              {isCreatingProject
+                ? 'Generating the file plan and contents with the model, then running the verification gate…'
+                : 'The build starts immediately and runs through verification gates.'}
             </p>
-            <button type="submit" className="btn-primary shrink-0">
+            <button
+              type="submit"
+              disabled={isCreatingProject}
+              aria-busy={isCreatingProject}
+              className="btn-primary shrink-0 disabled:cursor-wait disabled:opacity-60"
+            >
               <Play className="h-4 w-4" />
-              Start build
+              {isCreatingProject ? 'Generating build…' : 'Start build'}
             </button>
           </div>
         </section>

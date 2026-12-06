@@ -1,0 +1,235 @@
+import { NextResponse } from 'next/server';
+
+import {
+  BUILD_PROFILES,
+  BUILD_QUOTA,
+  INITIAL_AGENTS,
+  PLATFORM_CONFIG,
+  PROJECT_TYPE_CATALOG,
+} from '@/lib/forgepilot/config';
+import { canWrite, readSessionCookie, resolveSession } from '@/lib/forgepilot/auth';
+import { logError, logWarn } from '@/lib/forgepilot/logger';
+import { createBuildProjectWithModel } from '@/lib/forgepilot/model-build';
+import { reserveBuildQuota } from '@/lib/forgepilot/store';
+import type { AgentDefinition, BuildProfileId, ProjectType } from '@/lib/forgepilot/types';
+
+export const dynamic = 'force-dynamic';
+export const runtime = 'nodejs';
+
+const ACCEPTED_FIELDS = [
+  'id',
+  'name',
+  'prompt',
+  'projectType',
+  'profile',
+  'concurrencyLimit',
+  'agentModels',
+];
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function hasOwn(record: object, key: string): boolean {
+  return Object.prototype.hasOwnProperty.call(record, key);
+}
+
+function invalid(code: string, message: string, details?: unknown) {
+  return NextResponse.json(
+    { error: { code, message, ...(details === undefined ? {} : { details }) } },
+    { status: 400 }
+  );
+}
+
+/**
+ * Applies the client's per-agent model choices onto the server's trusted agent
+ * definitions. Only the model name is taken from the request; prompts, timeouts,
+ * ownership paths and every other field stay server-side.
+ */
+function resolveAgentCatalog(raw: unknown): AgentDefinition[] | null {
+  if (raw === undefined) return INITIAL_AGENTS;
+  if (!isRecord(raw)) return null;
+
+  const entries = Object.entries(raw);
+  if (entries.length > INITIAL_AGENTS.length) return null;
+
+  const modelByAgent = new Map<string, string>();
+  for (const [agentId, model] of entries) {
+    if (!INITIAL_AGENTS.some((agent) => agent.id === agentId)) return null;
+    if (typeof model !== 'string') return null;
+    const trimmed = model.trim();
+    if (trimmed.length === 0 || trimmed.length > 200) return null;
+    modelByAgent.set(agentId, trimmed);
+  }
+
+  return INITIAL_AGENTS.map((agent) => {
+    const model = modelByAgent.get(agent.id);
+    return model ? { ...agent, assignedModel: model } : agent;
+  });
+}
+
+export async function POST(request: Request) {
+  const user = await resolveSession(readSessionCookie(request.headers.get('cookie')));
+  if (!user) {
+    return NextResponse.json(
+      { error: { code: 'unauthenticated', message: 'Sign in to start a build.' } },
+      { status: 401 }
+    );
+  }
+  if (!canWrite(user.role)) {
+    return NextResponse.json(
+      { error: { code: 'forbidden', message: 'This account has read-only access to the workspace.' } },
+      { status: 403 }
+    );
+  }
+
+  let rawBody: unknown;
+  try {
+    rawBody = await request.json();
+  } catch {
+    return invalid('invalid_json', 'Request body must be valid JSON.');
+  }
+
+  if (!isRecord(rawBody)) {
+    return invalid('invalid_body', 'Request body must be a JSON object.');
+  }
+
+  const unknownFields = Object.keys(rawBody).filter((key) => !ACCEPTED_FIELDS.includes(key));
+  if (unknownFields.length > 0) {
+    return invalid('unknown_field', 'Request body contains fields this endpoint does not accept.', {
+      unknownFields,
+      acceptedFields: ACCEPTED_FIELDS,
+    });
+  }
+
+  const name = typeof rawBody.name === 'string' ? rawBody.name.trim() : '';
+  if (name.length < 3 || name.length > 120) {
+    return invalid('invalid_name', '"name" must be 3-120 characters.');
+  }
+
+  const prompt = typeof rawBody.prompt === 'string' ? rawBody.prompt.trim() : '';
+  if (prompt.length < 12 || prompt.length > 4000) {
+    return invalid('invalid_prompt', '"prompt" must be 12-4000 characters.');
+  }
+
+  const projectType = rawBody.projectType;
+  if (typeof projectType !== 'string' || !hasOwn(PROJECT_TYPE_CATALOG, projectType)) {
+    return invalid('invalid_project_type', '"projectType" must be a known project type.');
+  }
+
+  const profile = rawBody.profile;
+  if (typeof profile !== 'string' || !hasOwn(BUILD_PROFILES, profile)) {
+    return invalid('invalid_profile', '"profile" must be quick, standard or advanced.');
+  }
+
+  const concurrencyLimit = rawBody.concurrencyLimit;
+  if (
+    typeof concurrencyLimit !== 'number' ||
+    !Number.isInteger(concurrencyLimit) ||
+    concurrencyLimit < 1 ||
+    concurrencyLimit > PLATFORM_CONFIG.maxConcurrency
+  ) {
+    return invalid(
+      'invalid_concurrency',
+      `"concurrencyLimit" must be an integer between 1 and ${PLATFORM_CONFIG.maxConcurrency}.`
+    );
+  }
+
+  const requestedId = typeof rawBody.id === 'string' ? rawBody.id.trim() : '';
+  const id =
+    requestedId.length > 0 && requestedId.length <= 100
+      ? requestedId
+      : `proj-${Date.now().toString(36)}`;
+
+  const agentsCatalog = resolveAgentCatalog(rawBody.agentModels);
+  if (!agentsCatalog) {
+    return invalid(
+      'invalid_agent_models',
+      '"agentModels" must map known agent ids to model names of at most 200 characters.'
+    );
+  }
+
+  // Cap the model calls one workspace can spend in a rolling window, before
+  // any request reaches the model provider.
+  let quota: Awaited<ReturnType<typeof reserveBuildQuota>>;
+  try {
+    quota = await reserveBuildQuota(
+      user.workspaceId,
+      BUILD_QUOTA.maxBuildsPerWorkspace,
+      BUILD_QUOTA.windowMs
+    );
+  } catch (error) {
+    logError('build.quota_failed', error, {
+      workspaceId: user.workspaceId,
+      userId: user.id,
+    });
+    return NextResponse.json(
+      {
+        error: {
+          code: 'build_unavailable',
+          message: 'Could not check this workspace build quota. Please retry.',
+        },
+      },
+      { status: 503 }
+    );
+  }
+
+  if (!quota.allowed) {
+    const windowMinutes = Math.round(BUILD_QUOTA.windowMs / 60_000);
+    logWarn('build.quota_exceeded', {
+      workspaceId: user.workspaceId,
+      userId: user.id,
+      used: quota.used,
+      limit: quota.limit,
+    });
+    return NextResponse.json(
+      {
+        error: {
+          code: 'build_quota_exceeded',
+          message: `This workspace has started ${quota.used} model-backed builds in the last ${windowMinutes} minutes (limit ${quota.limit}). Try again in ${quota.retryAfterSeconds}s.`,
+          details: {
+            limit: quota.limit,
+            used: quota.used,
+            windowMinutes,
+            retryAfterSeconds: quota.retryAfterSeconds,
+          },
+        },
+      },
+      {
+        status: 429,
+        headers: {
+          'Cache-Control': 'no-store',
+          'Retry-After': String(quota.retryAfterSeconds),
+        },
+      }
+    );
+  }
+
+  try {
+    const project = await createBuildProjectWithModel({
+      id,
+      name,
+      prompt,
+      projectType: projectType as ProjectType,
+      profile: profile as BuildProfileId,
+      concurrencyLimit,
+      agentsCatalog,
+    });
+
+    return NextResponse.json(
+      {
+        project,
+        generationSource: project.generationSource ?? 'deterministic-fallback',
+        generationModel: project.generationModel ?? null,
+        generationNote: project.generationNote ?? null,
+      },
+      { status: 201, headers: { 'Cache-Control': 'no-store' } }
+    );
+  } catch (error) {
+    logError('build.failed', error, { workspaceId: user.workspaceId, userId: user.id });
+    return NextResponse.json(
+      { error: { code: 'build_failed', message: 'Could not build the project. Please retry.' } },
+      { status: 503 }
+    );
+  }
+}
