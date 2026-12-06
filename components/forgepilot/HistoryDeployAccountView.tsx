@@ -750,40 +750,42 @@ export function AccountSettingsView({
     };
   }, []);
 
-  // The gated-deployment row reports the newest real production attempt across
-  // the workspace instead of asserting that the gate passed.
-  const latestProductionDeployment = projects
-    .flatMap((project) =>
-      project.deployments.filter(
-        (deployment) => deployment.environment === 'production'
-      )
-    )
-    .sort((a, b) => b.timestamp.localeCompare(a.timestamp))[0];
+  // The gated-deployment row reports the newest real token attempt across the
+  // workspace instead of asserting that the gate passed. It reads the same
+  // evidence as the Deployment badge, so a preview publish counts too.
+  const latestTokenAttempt = latestTokenDeployment(
+    projects.flatMap((project) => project.deployments)
+  );
 
   const gateStatus: { status: string; tone: ReadinessTone } =
-    !serverDeployStatus
-      ? { status: 'Server deploy status unavailable', tone: 'pending' }
-      : !serverDeployStatus.cloudflareConfigured
-        ? {
-            status: 'Blocked: CLOUDFLARE_API_TOKEN not configured',
-            tone: 'bad',
-          }
-        : latestProductionDeployment?.status === 'deployed'
-          ? { status: 'Deployed to Cloudflare Workers', tone: 'ok' }
-          : latestProductionDeployment?.status === 'ready-for-preview'
-            ? { status: 'Token verified · release staged', tone: 'ok' }
-            : latestProductionDeployment?.status === 'failed'
-              ? { status: 'Gate rejected the token', tone: 'bad' }
-              : latestProductionDeployment?.status ===
+    latestTokenAttempt?.status === 'deployed'
+      ? {
+          status:
+            latestTokenAttempt.environment === 'production'
+              ? 'Deployed to Cloudflare Workers'
+              : 'Token verified · preview published',
+          tone: 'ok',
+        }
+      : latestTokenAttempt?.status === 'ready-for-preview'
+        ? { status: 'Token verified · release staged', tone: 'ok' }
+        : latestTokenAttempt?.status === 'failed'
+          ? { status: 'Gate rejected the token', tone: 'bad' }
+          : !serverDeployStatus
+            ? { status: 'Server deploy status unavailable', tone: 'pending' }
+            : !serverDeployStatus.cloudflareConfigured
+              ? {
+                  status: 'Blocked: CLOUDFLARE_API_TOKEN not configured',
+                  tone: 'bad',
+                }
+              : latestTokenAttempt?.status ===
                   'blocked-missing-credentials'
                 ? { status: 'Blocked: token not configured', tone: 'bad' }
-                : latestProductionDeployment?.status ===
-                    'awaiting-authorization'
+                : latestTokenAttempt?.status === 'awaiting-authorization'
                   ? {
                       status: 'Awaiting production authorization',
                       tone: 'pending',
                     }
-                  : { status: 'No production attempt yet', tone: 'pending' };
+                  : { status: 'No token attempt yet', tone: 'pending' };
 
   // Every checklist row below is derived from stored build, agent and server
   // state; claims this component cannot check are not shown.
