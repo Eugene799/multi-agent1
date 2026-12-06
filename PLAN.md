@@ -126,10 +126,13 @@ Goal: state survives deploys and scales beyond one instance.
   Re-verified in the Workers runtime (`wrangler dev`, workerd): health 200 against Postgres in
   59 ms, signup 201, session 200, workspace write 200, state re-read shows the saved build, audit
   row `state.saved`, unauthenticated reads 401.
-- [ ] Hosted release live on Cloudflare Workers. The repository does not run `wrangler deploy`;
-  publishing requires the product's approved release flow. Configure the workspace's Cloudflare
-  release target and a rotated `CLOUDFLARE_API_TOKEN` before publishing.
-- Acceptance: data written in production preview persists across a redeploy.
+- [x] Hosted release live on Cloudflare Workers. The live Worker `multi-agent1` returned
+  `GET /api/health` status 200 with `{"status":"ok","database":"postgres"}` on 2026-12-06.
+- [ ] Verify production data persists across an approved Worker redeploy. The live health endpoint
+  confirms Postgres connectivity, but this session did not perform a write-and-redeploy check.
+- [ ] Configure and verify the app's Cloudflare deployment API credentials; live `GET /api/deploy`
+  reports `cloudflareConfigured:false` and no account ID. Publishing still goes through the
+  product's approved release flow, not a shell `wrangler deploy`.
 
 Completed 2026-12-01: `lib/forgepilot/db.ts` selects Postgres when `DATABASE_URL` is set and SQLite
 otherwise, with the same async `all`/`run`/`transaction` interface behind `lib/forgepilot/store.ts`
