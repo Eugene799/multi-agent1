@@ -7,6 +7,7 @@ import {
 } from '@/lib/forgepilot/deploy-credentials';
 import { publishBuildPreview } from '@/lib/forgepilot/deploy-publish';
 import { evaluateVerificationGate } from '@/lib/forgepilot/engine';
+import { readSessionCookie, resolveSession } from '@/lib/forgepilot/auth';
 import { getProjectById } from '@/lib/forgepilot/store';
 import { logError } from '@/lib/forgepilot/logger';
 
@@ -44,6 +45,18 @@ export async function GET() {
 }
 
 export async function POST(request: Request) {
+  // Publishing reaches Cloudflare with the server's token, so only a member of
+  // the project's workspace may ask for it.
+  const user = await resolveSession(
+    readSessionCookie(request.headers.get('cookie'))
+  );
+  if (!user) {
+    return NextResponse.json(
+      { error: 'Sign in to deploy a build.', code: 'unauthenticated' },
+      { status: 401 }
+    );
+  }
+
   try {
     const body = (await request.json()) as {
       // Only the id is read from the request; posted checks are never trusted.
@@ -92,7 +105,7 @@ export async function POST(request: Request) {
 
     let project: BuildProject | null;
     try {
-      project = await getProjectById(projectId);
+      project = await getProjectById(projectId, user.workspaceId);
     } catch (error) {
       logError('deploy.project_lookup_failed', error);
       return NextResponse.json(
@@ -109,7 +122,7 @@ export async function POST(request: Request) {
       return NextResponse.json(
         {
           deployed: false,
-          error: `No saved project matches id "${projectId}". Save the project before deploying.`,
+          error: `No saved project matches id "${projectId}" in this workspace. Save the project before deploying.`,
         },
         { status: 404 }
       );

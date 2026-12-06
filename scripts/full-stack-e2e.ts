@@ -202,6 +202,7 @@ async function main() {
 
     const crafted = await call('/api/deploy', {
       method: 'POST',
+      cookie,
       body: {
         project: {
           id: project.id,
@@ -233,6 +234,7 @@ async function main() {
 
     const postedFailing = await call('/api/deploy', {
       method: 'POST',
+      cookie,
       body: { project: { id: project.id, checks: withStatus('failed').checks }, userAuthorized: true },
     });
     const postedBody = postedFailing.json as {
@@ -249,15 +251,17 @@ async function main() {
 
     const unknown = await call('/api/deploy', {
       method: 'POST',
+      cookie,
       body: { project: { id: 'proj-does-not-exist' }, userAuthorized: true },
     });
     check('deploy refuses an unknown saved project id', unknown.status === 404, `status ${unknown.status}`);
 
-    const noId = await call('/api/deploy', { method: 'POST', body: { userAuthorized: true } });
+    const noId = await call('/api/deploy', { method: 'POST', cookie, body: { userAuthorized: true } });
     check('deploy refuses a missing project id', noId.status === 400, `status ${noId.status}`);
 
     const unauthorized = await call('/api/deploy', {
       method: 'POST',
+      cookie,
       body: { project: { id: project.id }, userAuthorized: false },
     });
     const unauthorizedBody = unauthorized.json as { record?: { status?: string } } | null;

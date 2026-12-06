@@ -3,9 +3,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import type { BuildProject, VerificationCheckResult } from './types';
 
 let dbDir = '';
+let cookie = '';
 // Project settings inject DATABASE_URL into every command. Tests keep their
 // isolated temp SQLite database unless they explicitly opt into Postgres.
 if (!process.env.FORGEPILOT_TEST_DATABASE_URL) {
@@ -27,6 +29,7 @@ const { INITIAL_AGENTS, PLATFORM_CONFIG } = await import('./config');
 const { createInitialProjects } = await import('./engine');
 const { cleanUpTestRun, dropTestSchema } = await import('./test-run');
 const { previewWorkerName } = await import('./deploy-publish');
+const { createAccount, createSession, sessionCookieName } = await import('./auth');
 
 const ACCOUNT_ID = 'acct-preview-test';
 
@@ -40,7 +43,7 @@ function jsonResponse(data: unknown, status = 200): Response {
 function deployRequest(project: BuildProject): Request {
   return new Request('http://localhost/api/deploy', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', cookie },
     body: JSON.stringify({ project, userAuthorized: true }),
   });
 }
@@ -108,6 +111,17 @@ before(async () => {
   dbDir = fs.mkdtempSync(path.join(os.tmpdir(), 'forgepilot-deploy-route-'));
   process.env.FORGEPILOT_DB_PATH = path.join(dbDir, 'test.db');
   await cleanUpTestRun();
+  const user = await createAccount({
+    email: 'deploy-route@example.com',
+    password: 'correct-horse-battery-staple',
+    name: 'Deploy Route',
+  });
+  assert.equal(
+    user.workspaceId,
+    LEGACY_WORKSPACE_ID,
+    'the first account adopts the seeded workspace these tests write into'
+  );
+  cookie = `${sessionCookieName()}=${await createSession(user.id)}`;
 });
 
 after(async () => {
@@ -130,16 +144,7 @@ test('POST /api/deploy refuses saved failing checks even when the body claims th
     retentionDays: 90,
   });
 
-  const response = await POST(
-    new Request('http://localhost/api/deploy', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        project: claimedPassing,
-        userAuthorized: true,
-      }),
-    })
-  );
+  const response = await POST(deployRequest(claimedPassing));
 
   assert.equal(response.status, 409, 'saved failing checks must close the gate');
   const body = (await response.json()) as {
@@ -185,16 +190,7 @@ test('POST /api/deploy uses saved passing checks even when the body claims failu
     retentionDays: 90,
   });
 
-  const response = await POST(
-    new Request('http://localhost/api/deploy', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        project: claimedFailing,
-        userAuthorized: true,
-      }),
-    })
-  );
+  const response = await POST(deployRequest(claimedFailing));
 
   assert.equal(response.status, 200, 'saved passing checks must open the gate');
   const body = (await response.json()) as {
@@ -272,6 +268,106 @@ test('POST /api/deploy publishes a verified build to its own Worker and returns 
       `the published Worker must embed ${file.path}`
     );
   }
+
+  // Running the module proves it is valid JavaScript before Cloudflare sees
+  // it, and that it serves the checkpoint the build published.
+  const modulePath = path.join(dbDir, `preview-${Date.now()}.mjs`);
+  fs.writeFileSync(modulePath, source);
+  const worker = (await import(pathToFileURL(modulePath).href)) as {
+    default: { fetch: (request: Request) => Promise<Response> };
+  };
+
+  const root = await worker.default.fetch(
+    new Request('https://preview.workers.dev/')
+  );
+  assert.equal(root.status, 200, 'the Worker serves its index page');
+  const html = await root.text();
+  assert.match(html, /<title>/);
+  const [firstFile] = savedPassing.files;
+  assert.ok(firstFile, 'the build should carry files');
+  assert.ok(html.includes(firstFile.path), 'the index lists the build files');
+
+  const served = await worker.default.fetch(
+    new Request(`https://preview.workers.dev/${encodeURI(firstFile.path)}`)
+  );
+  assert.equal(served.status, 200, 'the Worker serves an embedded file');
+  assert.equal(await served.text(), firstFile.content);
+  assert.doesNotMatch(
+    served.headers.get('content-type') ?? '',
+    /javascript|html/,
+    'a build file is served as data, not executed'
+  );
+
+  const missing = await worker.default.fetch(
+    new Request('https://preview.workers.dev/not-a-file')
+  );
+  assert.equal(missing.status, 404, 'an unknown path is not found');
+});
+
+test('POST /api/deploy requires a signed-in session before publishing', async () => {
+  const savedPassing = await savePassingProject();
+
+  const { response, calls } = await withCloudflareStub(
+    () => jsonResponse({ success: true, result: {} }),
+    () =>
+      POST(
+        new Request('http://localhost/api/deploy', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ project: savedPassing, userAuthorized: true }),
+        })
+      )
+  );
+
+  assert.equal(response.status, 401, 'an anonymous request cannot deploy');
+  const body = (await response.json()) as {
+    code?: string;
+    deployed?: boolean;
+    record?: unknown;
+  };
+  assert.equal(body.code, 'unauthenticated');
+  assert.equal(body.deployed, undefined);
+  assert.equal(body.record, undefined);
+  assert.equal(calls.length, 0, 'an anonymous request never reaches Cloudflare');
+});
+
+test("POST /api/deploy refuses a project from another workspace", async () => {
+  const savedPassing = await savePassingProject();
+  const stranger = await createAccount({
+    email: 'deploy-stranger@example.com',
+    password: 'correct-horse-battery-staple',
+    name: 'Deploy Stranger',
+  });
+  assert.notEqual(
+    stranger.workspaceId,
+    LEGACY_WORKSPACE_ID,
+    'a later account gets a workspace of its own'
+  );
+  const strangerCookie = `${sessionCookieName()}=${await createSession(
+    stranger.id
+  )}`;
+
+  const { response, calls } = await withCloudflareStub(
+    () => jsonResponse({ success: true, result: {} }),
+    () =>
+      POST(
+        new Request('http://localhost/api/deploy', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            cookie: strangerCookie,
+          },
+          body: JSON.stringify({ project: savedPassing, userAuthorized: true }),
+        })
+      )
+  );
+
+  assert.equal(
+    response.status,
+    404,
+    "another workspace's project reads as no project at all"
+  );
+  assert.equal(calls.length, 0, 'nothing is published for another workspace');
 });
 
 test('POST /api/deploy reports a failed preview when Cloudflare rejects the upload', async () => {

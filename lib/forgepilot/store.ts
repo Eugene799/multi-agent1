@@ -98,12 +98,20 @@ export async function readPlatformState(workspaceId: string): Promise<PlatformSt
 }
 
 export async function getProjectById(
-  projectId: string
+  projectId: string,
+  workspaceId?: string
 ): Promise<BuildProject | null> {
-  const rows = await all<{ data: string }>(
-    'SELECT data FROM projects WHERE id = ? AND deleted_at IS NULL',
-    [projectId]
-  );
+  // A caller that already knows the workspace scopes the lookup to it, so a
+  // project id from another workspace reads as no project at all.
+  const rows = workspaceId
+    ? await all<{ data: string }>(
+        'SELECT data FROM projects WHERE id = ? AND workspace_id = ? AND deleted_at IS NULL',
+        [projectId, workspaceId]
+      )
+    : await all<{ data: string }>(
+        'SELECT data FROM projects WHERE id = ? AND deleted_at IS NULL',
+        [projectId]
+      );
   if (rows.length === 0) return null;
   return JSON.parse(String(rows[0].data)) as BuildProject;
 }
