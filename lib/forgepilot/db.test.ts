@@ -25,10 +25,6 @@ after(async () => {
   fs.rmSync(dbDir, { recursive: true, force: true });
 });
 
-// The store's file only matters where SQLite backs it; Postgres ignores it.
-const skip =
-  (await databaseKind()) === 'postgres' ? 'SQLite opens the file the path names' : false;
-
 const UPSERT_META = `INSERT INTO meta (key, value) VALUES (?, ?)
   ON CONFLICT (key) DO UPDATE SET value = excluded.value`;
 
@@ -88,11 +84,12 @@ test(
   }
 );
 
-test('the store opens the database the path points at', { skip }, async () => {
+test('the store opens the database its configuration names', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'forgepilot-paths-'));
   const first = path.join(dir, 'first.db');
   const second = path.join(dir, 'second.db');
   const file = process.env.FORGEPILOT_DB_PATH;
+  const postgres = (await databaseKind()) === 'postgres';
 
   try {
     process.env.FORGEPILOT_DB_PATH = first;
@@ -102,7 +99,13 @@ test('the store opens the database the path points at', { skip }, async () => {
     process.env.FORGEPILOT_DB_PATH = second;
     await resetStoreForTests();
     await all(UPSERT_META, ['path-second', 'b']);
-    assert.deepEqual(await readMeta(['path-first']), [], 'another file is another database');
+    // Postgres names its database in DATABASE_URL, so the file path means
+    // nothing there and the same store still holds the first row.
+    assert.deepEqual(
+      await readMeta(['path-first']),
+      postgres ? [{ key: 'path-first', value: 'a' }] : [],
+      postgres ? 'Postgres follows the URL' : 'another file is another database'
+    );
 
     process.env.FORGEPILOT_DB_PATH = first;
     await resetStoreForTests();
