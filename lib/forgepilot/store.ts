@@ -122,6 +122,13 @@ export async function writePlatformState(
   const updatedAt = new Date().toISOString();
 
   await transaction(async (tx) => {
+    // A save rewrites the workspace's agents and then merges its projects, so
+    // two saves from different tabs can reach the same rows in opposite
+    // orders and Postgres fails one with a deadlock. The workspace lock makes
+    // them queue instead; SQLite already runs one transaction at a time.
+    if (await isPostgres()) {
+      await tx.run('SELECT pg_advisory_xact_lock(hashtextextended(?, 0))', [workspaceId]);
+    }
     await tx.run('DELETE FROM agents WHERE workspace_id = ?', [workspaceId]);
     for (const agent of input.agents) {
       await tx.run(
