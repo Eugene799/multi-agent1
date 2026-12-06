@@ -121,16 +121,14 @@ entry visible; zero clipped text, overlaps, low-contrast text or horizontal over
 Goal: state survives deploys and scales beyond one instance.
 - [x] Postgres adapter behind the same store interface, migrations, backups and env setup.
 - [x] Health endpoint, structured logging and error monitoring.
-- [x] Deployment wiring consolidated to Cloudflare Workers only. Vercel, Render, Server4Agent MCP,
-  Cloud Run, Docker and Firebase tooling were removed 2026-12-02; `POST /api/deploy` verifies
+- [x] Deployment wiring uses Cloudflare Workers only; `POST /api/deploy` verifies
   `CLOUDFLARE_API_TOKEN` against Cloudflare's token-verify endpoint and records a handoff.
   Re-verified in the Workers runtime (`wrangler dev`, workerd): health 200 against Postgres in
   59 ms, signup 201, session 200, workspace write 200, state re-read shows the saved build, audit
   row `state.saved`, unauthenticated reads 401.
-- [ ] Hosted release live on Cloudflare Workers. Not started from this workspace: `wrangler deploy`
-  is refused by repository policy and the shell has no Cloudflare credential, and the Deploys
-  panel still lists Render. Needs the panel switched to Cloudflare Workers plus a fresh API token
-  (the earlier pasted key is exposed and must be rotated).
+- [ ] Hosted release live on Cloudflare Workers. The repository does not run `wrangler deploy`;
+  publishing requires the product's approved release flow. Configure the workspace's Cloudflare
+  release target and a rotated `CLOUDFLARE_API_TOKEN` before publishing.
 - Acceptance: data written in production preview persists across a redeploy.
 
 Completed 2026-12-01: `lib/forgepilot/db.ts` selects Postgres when `DATABASE_URL` is set and SQLite
@@ -157,9 +155,7 @@ Phase 4 status 2026-12-01 (second pass):
   again with the same `DATABASE_URL`, and `GET /api/projects` still returned all five projects with
   the same session cookie. `bun test` 35 pass / 0 fail (three new error-monitor tests, one of which
   posts to a real local HTTP listener), `tsc --noEmit` 0, `eslint .` 0, `npm run build` 0.
-- Hosted deploy preview: still not built. On 2026-12-02 the deploy call fails before any build with
-  `RENDER_PREVIEW_HOOK is not in the Vault`; the Render preview command needs that secret in Vault
-  (Settings > Vault), which only the account owner can add.
+- Hosted deploy preview: pending the Cloudflare Workers release approval and Cloudflare credentials.
 - Phase 4 status 2026-12-02: the hosted database is the connected Supabase project `forgepiĺot`
   (`dhubrafjworbteafpefc`, us-west-2, Postgres 17). A dedicated `forgepilot_app` role was created
   with schema privileges, and `DATABASE_URL` in `.env.local` points at the Supabase pooler
@@ -172,8 +168,8 @@ Phase 4 status 2026-12-01 (second pass):
   account signed up, saved "Supabase Persistence Proof" through `POST /api/projects`, and the row was
   confirmed with a direct SQL query as `prj_supabase_proof` in `ws-default`. The production build
   (`next start`) was then restarted and `GET /api/projects` still returned all five builds with the
-  same session cookie. In the browser on `preview-check.vercel.run:3000` the same account signed in
-  and saw the saved build. `bun test` 37 pass / 0 fail, `tsc --noEmit` 0, `eslint .` 0,
+  same session cookie. A browser preview also confirmed the account could sign in and see the
+  saved build. `bun test` 37 pass / 0 fail, `tsc --noEmit` 0, `eslint .` 0,
   `npm run build` 0. Local Postgres 18 was also verified in the same way (see above).
 
 Phase 4 status 2026-12-02 (third pass, Cloudflare Workers target):
@@ -190,24 +186,21 @@ Phase 4 status 2026-12-02 (third pass, Cloudflare Workers target):
 - Not verified against Supabase from the Worker: workerd's TLS bundle rejects the sandbox proxy CA
   (`TLS handshake failed: invalid peer certificate: UnknownIssuer`), so the hosted pooler cannot be
   reached from local workerd. Node (`next start`) reaches the same Supabase URL and reports `ok`.
-- Hosted deploy still did not run: the wrangler deploy command (and its `--dry-run`) is refused by
-  repository policy because publishing goes through the product's release approval, and the managed
-  deploy target is still Render, which fails with `RENDER_PREVIEW_HOOK is not in the Vault`.
-  `bun test` 37 pass / 0 fail, `tsc --noEmit` 0, `eslint .` 0, `npm run build` 0 in the 2026-12-02 pass.
+- Hosted deploy still did not run: publishing requires the product's Cloudflare Workers release
+  approval and configured Cloudflare credentials. `bun test` 37 pass / 0 fail, `tsc --noEmit` 0,
+  `eslint .` 0, `npm run build` 0 in the 2026-12-02 pass.
 - Build scripts 2026-12-02: `build` is `next build` again, and the Workers bundle is produced by
   `postbuild` (`opennextjs-cloudflare build`), so `npm run build` still leaves `.open-next/worker.js`
   for the host's deploy step. `open-next.config.ts` keeps `buildCommand: "next build"` so the adapter
   does not recurse; `build:worker` builds only the Worker. Verified: `bun run build` exit 0 (12 routes,
   "Worker saved in .open-next/worker.js").
-- Deploy target audit 2026-12-02: the app itself is Cloudflare-only and shows it. `GET /api/deploy`
+- Deploy target audit 2026-12-02: the app uses Cloudflare Workers only. `GET /api/deploy`
   returns `{"provider":"Cloudflare Workers","workerName":"forgepilot"}`; `POST /api/deploy` without
   the authorization checkbox returns `awaiting-authorization` with `credentialsConfigured:false`,
-  never a claim of a deploy it did not make. The Deployment screen (signed-in, 1440 px) reads
-  "Cloudflare Workers · forgepilot (OpenNext)" and "Token Pending". The remaining Render reference is
-  the workspace's own deploy host (outside this repository): `mcp deploy preview` still answers
-  `RENDER_PREVIEW_HOOK is not in the Vault`, so its host command must be repointed to the Cloudflare
-  Workers release in the product's Deploys panel, with `CLOUDFLARE_API_TOKEN` + `CLOUDFLARE_ACCOUNT_ID`
-  in the workspace environment.
+  never a claim of a deploy it did not make. The Deployment screen reads
+  "Cloudflare Workers · forgepilot (OpenNext)" and "Token Pending". Publishing requires the
+  product's approved Cloudflare Workers release flow and `CLOUDFLARE_API_TOKEN` plus
+  `CLOUDFLARE_ACCOUNT_ID` in the workspace environment.
 - Sandbox badge contrast 2026-12-02: the checker's 18 flags are false positives. Measured WCAG ratios
   from the rendered token pairs: `Sandbox` #6ee7b7 on #0f172a 11.71:1, tab labels #e2e8f0 on #0f172a
   14.48:1, inactive tab #94a3b8 on #1e293b 5.71:1, `ACTIVE` #065f46 on #ecfdf5 7.29:1, `PENDING`

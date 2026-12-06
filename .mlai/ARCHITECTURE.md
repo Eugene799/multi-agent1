@@ -26,9 +26,8 @@ ForgePilot is a Next.js 15 app in `app/`, with domain code in `lib/forgepilot/` 
 
 ## Deployment
 
-- Cloudflare Workers is the only deployment target (since 2026-12-02). The Vercel, Render,
-  Server4Agent MCP, Cloud Run and Docker paths were removed from the code, UI, env examples and
-  docs. `lib/forgepilot/deploy-credentials.ts` resolves only `CLOUDFLARE_API_TOKEN` (fallback
+- Cloudflare Workers is the only deployment target. `lib/forgepilot/deploy-credentials.ts`
+  resolves only `CLOUDFLARE_API_TOKEN` (fallback
   `CF_API_TOKEN`) plus `CLOUDFLARE_ACCOUNT_ID`.
 - `POST /api/deploy` is a production gate, not a deployer: it requires the user-authorization
   flag, verifies the token against `GET https://api.cloudflare.com/client/v4/user/tokens/verify`

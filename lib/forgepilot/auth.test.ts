@@ -179,10 +179,10 @@ describe('sessions', () => {
 
 describe('session cookie', () => {
   test('is not Secure when the browser is on http behind an https proxy', () => {
-    const request = new Request('http://preview-check.vercel.run:3000/api/auth/login', {
+    const request = new Request('http://localhost:3000/api/auth/login', {
       method: 'POST',
       headers: {
-        origin: 'http://preview-check.vercel.run:3000',
+        origin: 'http://localhost:3000',
         'x-forwarded-proto': 'https',
       },
     });
