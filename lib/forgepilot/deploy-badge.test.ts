@@ -122,6 +122,42 @@ test('a production promotion still counts as a token attempt', () => {
   assert.equal(badge.tone, 'verified');
 });
 
+test('a rejected token probe marks the badge rejected without a publish attempt', () => {
+  const badge = resolveTokenBadge([], true, {
+    verified: false,
+    detail: 'Cloudflare API rejected the token: Invalid API Token',
+  });
+
+  assert.equal(badge.label, 'Token Rejected');
+  assert.equal(badge.tone, 'rejected');
+  assert.match(badge.detail, /Invalid API Token/);
+});
+
+test('a verified token probe marks the badge verified without a publish attempt', () => {
+  const badge = resolveTokenBadge([], true, {
+    verified: true,
+    detail: 'Cloudflare API token verified (status: active).',
+  });
+
+  assert.equal(badge.label, 'Token Verified');
+  assert.equal(badge.tone, 'verified');
+});
+
+test('a recorded publish still beats a stale token probe', () => {
+  const badge = resolveTokenBadge(
+    [record({ environment: 'preview', status: 'deployed' })],
+    true,
+    { verified: false, detail: 'Cloudflare API rejected the token: revoked' }
+  );
+
+  assert.equal(badge.label, 'Token Verified');
+});
+
+test('no token probe keeps the configuration wording', () => {
+  assert.equal(resolveTokenBadge([], true, null).label, 'Token Unverified');
+  assert.equal(resolveTokenBadge([], false, null).label, 'Token Pending');
+});
+
 test('the settings gate row reads a successful preview publish', () => {
   // The row used to filter production records, so it said "No production
   // attempt yet" after a preview publish.
@@ -168,6 +204,37 @@ test('the settings gate row reports the blocked gate only without token evidence
     'Server deploy status unavailable'
   );
   assert.equal(resolveGateStatus([], true).status, 'No token attempt yet');
+});
+
+test('the settings gate row reports a rejected token probe', () => {
+  const gate = resolveGateStatus([], true, {
+    verified: false,
+    detail: 'Cloudflare API rejected the token: Invalid API Token',
+  });
+
+  assert.equal(gate.status, 'Gate rejected the token');
+  assert.equal(gate.tone, 'bad');
+});
+
+test('the settings gate row reports a verified token probe', () => {
+  const gate = resolveGateStatus([], true, {
+    verified: true,
+    detail: 'Cloudflare API token verified (status: active).',
+  });
+
+  assert.equal(gate.status, 'Token verified · no publish attempt yet');
+  assert.equal(gate.tone, 'ok');
+});
+
+test('a recorded publish still beats a stale gate probe', () => {
+  const gate = resolveGateStatus(
+    [record({ environment: 'preview', status: 'deployed' })],
+    true,
+    { verified: false, detail: 'Cloudflare API rejected the token: revoked' }
+  );
+
+  assert.equal(gate.status, 'Token verified · preview published');
+  assert.equal(gate.tone, 'ok');
 });
 
 test('the settings gate row ignores the in-app preview sandbox', () => {

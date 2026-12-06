@@ -39,9 +39,16 @@ export function latestTokenDeployment(
  * probe, so the ledger proves the token even when the server-side environment
  * is unreadable; configuration only decides the wording before any attempt.
  */
+export interface TokenProbe {
+  /** Result of Cloudflare's read-only token-verify call. */
+  verified: boolean;
+  detail: string;
+}
+
 export function resolveTokenBadge(
   deployments: DeploymentRecord[],
-  cloudflareConfigured: boolean
+  cloudflareConfigured: boolean,
+  tokenProbe?: TokenProbe | null
 ): TokenBadgeState {
   const latest = latestTokenDeployment(deployments);
 
@@ -50,6 +57,14 @@ export function resolveTokenBadge(
   }
   if (latest?.status === 'failed') {
     return { label: 'Token Rejected', tone: 'rejected', detail: latest.notes };
+  }
+  // A read-only check on the status path can settle the token before any
+  // publish attempt exists, so the badge never has to claim it is unverified.
+  if (tokenProbe?.verified) {
+    return { label: 'Token Verified', tone: 'verified', detail: tokenProbe.detail };
+  }
+  if (tokenProbe) {
+    return { label: 'Token Rejected', tone: 'rejected', detail: tokenProbe.detail };
   }
   if (!cloudflareConfigured) {
     return {
@@ -81,7 +96,8 @@ export interface GateStatusState {
  */
 export function resolveGateStatus(
   deployments: DeploymentRecord[],
-  cloudflareConfigured: boolean | null
+  cloudflareConfigured: boolean | null,
+  tokenProbe?: TokenProbe | null
 ): GateStatusState {
   const latest = latestTokenDeployment(deployments);
   // Blocked and unauthorized gates never exercise the token, so they are read
@@ -101,6 +117,12 @@ export function resolveGateStatus(
     return { status: 'Token verified · release staged', tone: 'ok' };
   }
   if (latest?.status === 'failed') {
+    return { status: 'Gate rejected the token', tone: 'bad' };
+  }
+  if (tokenProbe?.verified) {
+    return { status: 'Token verified · no publish attempt yet', tone: 'ok' };
+  }
+  if (tokenProbe) {
     return { status: 'Gate rejected the token', tone: 'bad' };
   }
   if (cloudflareConfigured === null) {

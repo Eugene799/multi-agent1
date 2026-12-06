@@ -54,6 +54,8 @@ interface ServerDeployStatus {
   ollamaConfigured: boolean;
   maxConcurrency: number;
   fastBuildTargetSeconds: number;
+  cloudflareTokenVerified?: boolean | null;
+  cloudflareTokenDetail?: string;
 }
 
 function useServerDeployStatus(): ServerDeployStatus | null {
@@ -321,9 +323,19 @@ export function DeploymentSettingsView({
 
   // A recorded publish that reached Cloudflare outweighs the configuration
   // probe: the ledger proves the token when the server-side env is unreadable.
+  // The status path also proves the token read-only, so a rejection shows up
+  // before any publish attempt exists.
+  const tokenProbe =
+    typeof serverDeployStatus?.cloudflareTokenVerified === 'boolean'
+      ? {
+          verified: serverDeployStatus.cloudflareTokenVerified,
+          detail: serverDeployStatus.cloudflareTokenDetail ?? '',
+        }
+      : null;
   const tokenBadge = resolveTokenBadge(
     project.deployments,
-    activeProviderConfigured
+    activeProviderConfigured,
+    tokenProbe
   );
 
   const handleDownloadSourceBundle = () => {
@@ -753,9 +765,17 @@ export function AccountSettingsView({
 
   // The gated-deployment row shares the badge's helper, so the two views read
   // the same token evidence and cannot drift apart.
+  const tokenProbe =
+    typeof serverDeployStatus?.cloudflareTokenVerified === 'boolean'
+      ? {
+          verified: serverDeployStatus.cloudflareTokenVerified,
+          detail: serverDeployStatus.cloudflareTokenDetail ?? '',
+        }
+      : null;
   const gateStatus = resolveGateStatus(
     projects.flatMap((project) => project.deployments),
-    serverDeployStatus ? serverDeployStatus.cloudflareConfigured : null
+    serverDeployStatus ? serverDeployStatus.cloudflareConfigured : null,
+    tokenProbe
   );
 
   // Every checklist row below is derived from stored build, agent and server

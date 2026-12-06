@@ -18,8 +18,11 @@ if (!process.env.FORGEPILOT_TEST_DATABASE_URL) {
 // network when the gate unexpectedly opens.
 delete process.env.CLOUDFLARE_API_TOKEN;
 delete process.env.CF_API_TOKEN;
+// A project setting can carry the real account id; the stubs set their own so a
+// test can prove which calls were made.
+delete process.env.CLOUDFLARE_ACCOUNT_ID;
 
-const { POST } = await import('@/app/api/deploy/route');
+const { GET, POST } = await import('@/app/api/deploy/route');
 const {
   LEGACY_WORKSPACE_ID,
   getProjectById,
@@ -30,6 +33,9 @@ const { createInitialProjects } = await import('./engine');
 const { cleanUpTestRun, dropTestSchema } = await import('./test-run');
 const { run } = await import('./db');
 const { previewWorkerName } = await import('./deploy-publish');
+const { resetCloudflareTokenVerifyCacheForTests } = await import(
+  './deploy-credentials'
+);
 const { createAccount, createSession, sessionCookieName } = await import('./auth');
 
 const ACCOUNT_ID = 'acct-preview-test';
@@ -49,6 +55,12 @@ function deployRequest(project: BuildProject): Request {
   });
 }
 
+function statusRequest(sessionCookie: string | null = cookie): Request {
+  return new Request('http://localhost/api/deploy', {
+    headers: sessionCookie ? { cookie: sessionCookie } : {},
+  });
+}
+
 type CloudflareCall = { url: string; method: string };
 
 // Standing in for Cloudflare keeps the publish path off the network and
@@ -63,6 +75,7 @@ async function withCloudflareStub(
 ): Promise<{ response: Response; calls: CloudflareCall[] }> {
   const original = globalThis.fetch;
   const calls: CloudflareCall[] = [];
+  resetCloudflareTokenVerifyCacheForTests();
   globalThis.fetch = (async (
     input: string | URL | Request,
     init?: RequestInit
@@ -71,6 +84,8 @@ async function withCloudflareStub(
     calls.push({ url, method: init?.method ?? 'GET' });
     return handler(url, init);
   }) as typeof fetch;
+  delete process.env.CLOUDFLARE_API_TOKEN;
+  delete process.env.CLOUDFLARE_ACCOUNT_ID;
   if (env.token) process.env.CLOUDFLARE_API_TOKEN = env.token;
   if (env.accountId) process.env.CLOUDFLARE_ACCOUNT_ID = env.accountId;
   try {
@@ -460,6 +475,110 @@ test('POST /api/deploy reports a failed preview when Cloudflare rejects the uplo
     0,
     'a failed upload must not enable workers.dev'
   );
+});
+
+test('GET /api/deploy reports a rejected stored token without publishing', async () => {
+  const { response, calls } = await withCloudflareStub(
+    (url) => {
+      assert.ok(
+        url.endsWith('/user/tokens/verify'),
+        `the status path must only verify the token, got ${url}`
+      );
+      return jsonResponse(
+        { success: false, errors: [{ message: 'Invalid API Token' }] },
+        401
+      );
+    },
+    () => GET(statusRequest())
+  );
+
+  assert.equal(response.status, 200);
+  const body = (await response.json()) as {
+    cloudflareConfigured?: boolean;
+    cloudflareTokenVerified?: boolean | null;
+    cloudflareTokenDetail?: string;
+  };
+  assert.equal(body.cloudflareConfigured, true);
+  assert.equal(body.cloudflareTokenVerified, false);
+  assert.match(body.cloudflareTokenDetail ?? '', /Invalid API Token/);
+  assert.deepEqual(
+    calls.map((call) => call.method),
+    ['GET'],
+    'a status check must not upload anything'
+  );
+});
+
+test('GET /api/deploy reports a verified stored token', async () => {
+  const { response } = await withCloudflareStub(
+    () => jsonResponse({ success: true, result: { status: 'active' } }),
+    () => GET(statusRequest())
+  );
+
+  const body = (await response.json()) as {
+    cloudflareTokenVerified?: boolean | null;
+    cloudflareTokenDetail?: string;
+  };
+  assert.equal(body.cloudflareTokenVerified, true);
+  assert.match(body.cloudflareTokenDetail ?? '', /status: active/);
+});
+
+test('GET /api/deploy leaves the token unverified without an account id', async () => {
+  const { response, calls } = await withCloudflareStub(
+    () => {
+      throw new Error('no Cloudflare call is expected without an account id');
+    },
+    () => GET(statusRequest()),
+    { token: 'test-token' }
+  );
+
+  assert.equal(calls.length, 0);
+  const body = (await response.json()) as {
+    cloudflareTokenVerified?: boolean | null;
+    cloudflareTokenDetail?: string;
+  };
+  assert.equal(body.cloudflareTokenVerified, null);
+  assert.match(body.cloudflareTokenDetail ?? '', /CLOUDFLARE_ACCOUNT_ID/);
+});
+
+test('GET /api/deploy does not verify the token without a session', async () => {
+  const { response, calls } = await withCloudflareStub(
+    () => {
+      throw new Error('an anonymous status request must not call Cloudflare');
+    },
+    () => GET(statusRequest(null))
+  );
+
+  assert.equal(calls.length, 0);
+  const body = (await response.json()) as {
+    cloudflareConfigured?: boolean;
+    cloudflareTokenVerified?: boolean | null;
+    cloudflareTokenDetail?: string;
+  };
+  assert.equal(body.cloudflareConfigured, true);
+  assert.equal(body.cloudflareTokenVerified, null);
+  assert.match(body.cloudflareTokenDetail ?? '', /Sign in/);
+});
+
+test('GET /api/deploy reuses one cached token verification', async () => {
+  const { response, calls } = await withCloudflareStub(
+    () => jsonResponse({ success: true, result: { status: 'active' } }),
+    async () => {
+      const first = await GET(statusRequest());
+      const second = await GET(statusRequest());
+      return jsonResponse({
+        first: await first.json(),
+        second: await second.json(),
+      });
+    }
+  );
+
+  assert.equal(calls.length, 1, 'a second mount must make no Cloudflare call');
+  const body = (await response.json()) as {
+    first: { cloudflareTokenVerified?: boolean | null };
+    second: { cloudflareTokenVerified?: boolean | null };
+  };
+  assert.equal(body.first.cloudflareTokenVerified, true);
+  assert.equal(body.second.cloudflareTokenVerified, true);
 });
 
 test('POST /api/deploy stops at a missing account id without calling Cloudflare', async () => {

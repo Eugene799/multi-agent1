@@ -4,6 +4,7 @@ import {
   CLOUDFLARE_WORKER_NAME,
   resolveCloudflareCredentials,
   verifyCloudflareToken,
+  verifyCloudflareTokenCached,
 } from '@/lib/forgepilot/deploy-credentials';
 import { publishBuildPreview } from '@/lib/forgepilot/deploy-publish';
 import { evaluateVerificationGate } from '@/lib/forgepilot/engine';
@@ -19,15 +20,33 @@ export interface DeploymentCheckStatus {
   ollamaConfigured: boolean;
   maxConcurrency: number;
   fastBuildTargetSeconds: number;
+  /** Read-only token-verify result; null while credentials are incomplete. */
+  cloudflareTokenVerified: boolean | null;
+  cloudflareTokenDetail: string;
 }
 
-export async function GET() {
+export async function GET(request: Request) {
+  const user = await resolveSession(
+    readSessionCookie(request.headers.get('cookie'))
+  );
   const cloudflare = resolveCloudflareCredentials();
   const ollamaKey = (process.env.OLLAMA_API_KEY || '').trim();
   const maxConcurrency = Number(process.env.FORGEPILOT_MAX_CONCURRENCY || 6);
   const fastBuildTargetSeconds = Number(
     process.env.FORGEPILOT_FAST_BUILD_TARGET_SECONDS || 180
   );
+
+  // Proving the stored token with Cloudflare's read-only token-verify endpoint
+  // lets the Deployment screen report a rejection before any publish attempt.
+  // Nothing is uploaded here, it only runs for a signed-in member, and a short
+  // cache keeps repeated mounts from each issuing a live call.
+  const verification =
+    user && cloudflare.configured && cloudflare.accountId
+      ? await verifyCloudflareTokenCached(
+          cloudflare.token,
+          cloudflare.accountId
+        )
+      : null;
 
   const status: DeploymentCheckStatus = {
     provider: 'Cloudflare Workers',
@@ -39,6 +58,14 @@ export async function GET() {
     ),
     maxConcurrency,
     fastBuildTargetSeconds,
+    cloudflareTokenVerified: verification ? verification.verified : null,
+    cloudflareTokenDetail: verification
+      ? verification.detail
+      : !user
+        ? 'Sign in to check the stored Cloudflare token.'
+        : cloudflare.configured
+          ? 'CLOUDFLARE_ACCOUNT_ID is not configured in the project settings, so the stored token cannot be verified.'
+          : 'CLOUDFLARE_API_TOKEN is not configured in the project settings, so no verification has run.',
   };
 
   return NextResponse.json(status);

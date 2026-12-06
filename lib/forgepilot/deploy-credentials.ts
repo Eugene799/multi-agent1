@@ -131,3 +131,44 @@ export async function verifyCloudflareToken(
     clearTimeout(timer);
   }
 }
+
+const TOKEN_VERIFY_CACHE_TTL_MS = 60_000;
+
+let tokenVerifyCache: {
+  accountId: string;
+  token: string;
+  expiresAt: number;
+  verification: CloudflareVerification;
+} | null = null;
+
+/**
+ * Reuses a token verification for a short window, so a signed-in visitor
+ * mounting the Deployment and Settings views costs at most one Cloudflare call
+ * instead of one live call (and up to an 8 s network wait) per mount.
+ */
+export async function verifyCloudflareTokenCached(
+  token: string,
+  accountId: string,
+  now: number = Date.now()
+): Promise<CloudflareVerification> {
+  if (
+    tokenVerifyCache &&
+    tokenVerifyCache.accountId === accountId &&
+    tokenVerifyCache.token === token &&
+    tokenVerifyCache.expiresAt > now
+  ) {
+    return tokenVerifyCache.verification;
+  }
+  const verification = await verifyCloudflareToken(token, accountId);
+  tokenVerifyCache = {
+    accountId,
+    token,
+    expiresAt: now + TOKEN_VERIFY_CACHE_TTL_MS,
+    verification,
+  };
+  return verification;
+}
+
+export function resetCloudflareTokenVerifyCacheForTests(): void {
+  tokenVerifyCache = null;
+}
