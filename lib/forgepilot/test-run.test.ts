@@ -99,3 +99,22 @@ test('a cleanup leaves the tables outside the run schema alone', { skip }, async
   );
   assert.equal(Number(scoped[0]?.n), 0, 'the run schema went with its rows');
 });
+
+test('a start-of-file cleanup drops the schema an abandoned run left', { skip }, async () => {
+  const abandoned = `forgepilot_test_${Date.now() - 2 * 60 * 60 * 1000}_1`;
+  const recent = `forgepilot_test_${Date.now()}_999999`;
+  await withDatabaseClient(async (client) => {
+    await client.query(`CREATE SCHEMA ${abandoned}`);
+    await client.query(`CREATE SCHEMA ${recent}`);
+  });
+
+  await cleanUpTestRun();
+
+  await withDatabaseClient(async (client) => {
+    const { rows } = await client.query<{ nspname: string }>('SELECT nspname FROM pg_namespace');
+    const names = rows.map((row) => row.nspname);
+    await client.query(`DROP SCHEMA IF EXISTS ${recent} CASCADE`);
+    assert.equal(names.includes(abandoned), false, 'the abandoned schema is gone');
+    assert.equal(names.includes(recent), true, 'a recent schema stays for its run');
+  });
+});

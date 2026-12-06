@@ -10,12 +10,16 @@ import {
 // needs its own rows instead of colliding with the accounts and builds a
 // previous run left behind. The token is fixed per process, which keeps an
 // email or id that a test reuses the same within one run.
-const runToken = `${Date.now().toString(36)}-${process.pid}`;
+const runStartedAt = Date.now();
+const runToken = `${runStartedAt.toString(36)}-${process.pid}`;
 
 // A run's tables live in its own schema, so two runs on one database never
 // meet and a finished run leaves nothing behind. Postgres reads the schema
-// from the connection URL, so the name uses only [a-z0-9_].
-export const testSchema = `forgepilot_test_${runToken.replace(/[^a-z0-9]/g, '_')}`;
+// from the connection URL, so the name uses only [a-z0-9_], and the epoch
+// lets the next run tell an abandoned schema from a live one.
+const SCHEMA_PREFIX = 'forgepilot_test_';
+const STALE_SCHEMA_MS = 60 * 60 * 1000;
+export const testSchema = `${SCHEMA_PREFIX}${runStartedAt}_${process.pid}`;
 
 export function testEmail(address: string): string {
   const at = address.indexOf('@');
@@ -62,6 +66,18 @@ async function withClient<T>(url: string, fn: (client: Client) => Promise<T>): P
   }
 }
 
+// A run that dies before its after hook leaves its schema behind, and a
+// younger one may belong to a run that is still going.
+async function dropAbandonedSchemas(client: Client): Promise<void> {
+  const { rows } = await client.query<{ nspname: string }>('SELECT nspname FROM pg_namespace');
+  for (const { nspname } of rows) {
+    const started = /^forgepilot_test_(\d+)_\d+$/.exec(nspname)?.[1];
+    if (started && Number(started) < runStartedAt - STALE_SCHEMA_MS) {
+      await client.query(`DROP SCHEMA IF EXISTS ${nspname} CASCADE`);
+    }
+  }
+}
+
 async function dropSchema(url: string): Promise<void> {
   await withClient(adminUrl(url), async (client) => {
     await client.query(`DROP SCHEMA IF EXISTS ${testSchema} CASCADE`);
@@ -84,6 +100,7 @@ export async function cleanUpTestRun(): Promise<void> {
   const url = await testDatabaseUrl();
   if (url) {
     await withClient(adminUrl(url), async (client) => {
+      await dropAbandonedSchemas(client);
       await client.query(`DROP SCHEMA IF EXISTS ${testSchema} CASCADE`);
       await client.query(`CREATE SCHEMA ${testSchema}`);
     });
