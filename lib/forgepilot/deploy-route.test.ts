@@ -26,7 +26,7 @@ const {
 } = await import('./store');
 const { INITIAL_AGENTS, PLATFORM_CONFIG } = await import('./config');
 const { createInitialProjects } = await import('./engine');
-const { cleanUpTestRun } = await import('./test-run');
+const { cleanUpTestRun, dropTestSchema } = await import('./test-run');
 
 function withCheckStatus(
   project: BuildProject,
@@ -43,7 +43,7 @@ before(async () => {
 });
 
 after(async () => {
-  await cleanUpTestRun();
+  await dropTestSchema();
   fs.rmSync(dbDir, { recursive: true, force: true });
 });
 

@@ -1,34 +1,49 @@
 import assert from 'node:assert/strict';
 import test, { after, before } from 'node:test';
+import { Client } from 'pg';
 
-const { all, databaseKind, getDatabaseUrl, run, LEGACY_WORKSPACE_ID } = await import('./db');
-const { cleanUpTestRun, isLoopbackUrl } = await import('./test-run');
+const { all, databaseKind, getDatabaseUrl, resolvePostgresConnection, run } = await import('./db');
+const { createInitialProjects } = await import('./engine');
+const { cleanUpTestRun, dropTestSchema, isLoopbackUrl } = await import('./test-run');
 
-// A remote Postgres keeps its rows, since the cleanup only runs on a loopback
-// test database.
+// The schema only exists on a loopback Postgres.
 const skip =
   (await databaseKind()) === 'postgres' && isLoopbackUrl(await getDatabaseUrl())
     ? false
-    : 'the cleanup only removes rows from a loopback Postgres';
+    : 'the cleanup only runs on a loopback Postgres';
 
 before(async () => {
   await cleanUpTestRun();
 });
 
 after(async () => {
-  await cleanUpTestRun();
+  await dropTestSchema();
 });
 
-test('a start-of-file cleanup sweeps the rows a crashed run left', { skip }, async () => {
+// The database itself, without the run's search_path, as a developer sees it.
+async function withDatabaseClient<T>(fn: (client: Client) => Promise<T>): Promise<T> {
+  const url = new URL(process.env.DATABASE_URL ?? '');
+  url.searchParams.delete('options');
+  const { connectionString, ssl } = resolvePostgresConnection(url.toString());
+  const client = new Client({ connectionString, ssl });
+  await client.connect();
+  try {
+    return await fn(client);
+  } finally {
+    await client.end().catch(() => undefined);
+  }
+}
+
+test('a start-of-file cleanup replaces the rows a crashed run left', { skip }, async () => {
   const count = async (clause: string, params: unknown[] = []) =>
     Number((await all<{ n: string | number }>(`SELECT COUNT(*) AS n ${clause}`, params))[0]?.n ?? 0);
-  const leftoverEmail = 'leftover+abc123-1@team.dev';
+  const leftover = 'leftover+abc123-1@team.dev';
   const now = new Date().toISOString();
 
   // The rows a run leaves when it dies before its after hook.
   await run('INSERT INTO users (id, email, name, password_hash, created_at) VALUES (?, ?, ?, ?, ?)', [
     'usr_leftover',
-    leftoverEmail,
+    leftover,
     'Leftover',
     'x',
     now,
@@ -42,14 +57,45 @@ test('a start-of-file cleanup sweeps the rows a crashed run left', { skip }, asy
     'INSERT INTO audit_log (workspace_id, user_id, action, detail, created_at) VALUES (?, ?, ?, ?, ?)',
     ['ws_leftover', 'usr_leftover', 'account.created', 'Signed up as leftover', now]
   );
-  assert.equal(await count('FROM users WHERE email = ?', [leftoverEmail]), 1);
+  assert.equal(await count('FROM users WHERE email = ?', [leftover]), 1);
 
   // This is the call the next test file's before hook makes.
   await cleanUpTestRun();
 
-  assert.equal(await count('FROM users WHERE email = ?', [leftoverEmail]), 0);
+  assert.equal(await count('FROM users WHERE email = ?', [leftover]), 0);
   assert.equal(await count('FROM workspaces WHERE id = ?', ['ws_leftover']), 0);
   assert.equal(await count('FROM audit_log WHERE workspace_id = ?', ['ws_leftover']), 0);
-  // The seeded workspace's own projects survive the sweep.
-  assert.equal(await count('FROM projects WHERE workspace_id = ?', [LEGACY_WORKSPACE_ID]), 4);
+  assert.equal(
+    await count('FROM projects'),
+    createInitialProjects().length,
+    'the fresh schema holds just the seed'
+  );
+});
+
+test('a cleanup leaves the tables outside the run schema alone', { skip }, async () => {
+  await withDatabaseClient(async (client) => {
+    await client.query('CREATE TABLE IF NOT EXISTS public.kept (id TEXT PRIMARY KEY)');
+    await client.query("INSERT INTO public.kept (id) VALUES ('kept') ON CONFLICT DO NOTHING");
+  });
+
+  await run('INSERT INTO users (id, email, name, password_hash, created_at) VALUES (?, ?, ?, ?, ?)', [
+    'usr_scoped',
+    'scoped+abc123-1@team.dev',
+    'Scoped',
+    'x',
+    new Date().toISOString(),
+  ]);
+
+  await cleanUpTestRun();
+
+  await withDatabaseClient(async (client) => {
+    const kept = await client.query('SELECT COUNT(*)::int AS n FROM public.kept');
+    assert.equal(kept.rows[0].n, 1, 'the database keeps its own tables');
+    await client.query('DROP TABLE public.kept');
+  });
+  const scoped = await all<{ n: string | number }>(
+    'SELECT COUNT(*) AS n FROM users WHERE email = ?',
+    ['scoped+abc123-1@team.dev']
+  );
+  assert.equal(Number(scoped[0]?.n), 0, 'the run schema went with its rows');
 });

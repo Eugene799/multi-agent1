@@ -52,17 +52,17 @@ import {
   resolvePostgresConnection,
   resolvePostgresSsl,
 } from './db';
-import { cleanUpTestRun, testEmail } from './test-run';
+import { cleanUpTestRun, dropTestSchema, testEmail } from './test-run';
 
 // This file creates an account through the build route, so it runs the same
-// cleanup as the route files: before to sweep a crashed run's rows, and after
-// to remove the rows its own run left behind.
+// cleanup as the route files: before to start in a fresh schema, and after to
+// drop the schema its run used.
 before(async () => {
   await cleanUpTestRun();
 });
 
 after(async () => {
-  await cleanUpTestRun();
+  await dropTestSchema();
 });
 
 test('Phase 3: selectAgentGroupForBuild selects lean agent subset for Quick Build and core 16 for Advanced Build', () => {

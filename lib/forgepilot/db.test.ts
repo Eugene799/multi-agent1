@@ -11,14 +11,14 @@ if (!process.env.FORGEPILOT_TEST_DATABASE_URL) {
 }
 
 const { all, transaction } = await import('./db');
-const { cleanUpTestRun } = await import('./test-run');
+const { cleanUpTestRun, dropTestSchema } = await import('./test-run');
 
 before(async () => {
   await cleanUpTestRun();
 });
 
 after(async () => {
-  await cleanUpTestRun();
+  await dropTestSchema();
   fs.rmSync(dbDir, { recursive: true, force: true });
 });
 

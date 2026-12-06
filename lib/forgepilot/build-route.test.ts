@@ -18,7 +18,8 @@ if (!process.env.FORGEPILOT_TEST_DATABASE_URL) {
 // Without a key the route must fall back to the deterministic tree, so no test
 // in this file can reach the network.
 delete process.env.OLLAMA_API_KEY;
-const { cleanUpTestRun, isLoopbackUrl, testEmail, testId } = await import('./test-run');
+const { cleanUpTestRun, dropTestSchema, isLoopbackUrl, testEmail, testId } =
+  await import('./test-run');
 
 const { POST } = await import('@/app/api/build/route');
 const {
@@ -57,7 +58,7 @@ before(async () => {
 });
 
 after(async () => {
-  await cleanUpTestRun();
+  await dropTestSchema();
   fs.rmSync(dbDir, { recursive: true, force: true });
 });
 
