@@ -2,6 +2,7 @@ import type { BuildProject } from './types';
 import { CLOUDFLARE_API_BASE, CLOUDFLARE_WORKER_NAME } from './deploy-credentials';
 import { describeCloudflareError } from './cloudflare-errors';
 import { compilePreviewApp, type CompiledPreviewApp } from './preview-build';
+import { inspectServedPreview } from './preview-render';
 
 const WORKER_SCRIPT_FILE = 'worker.mjs';
 const WORKER_COMPATIBILITY_DATE = '2026-12-01';
@@ -181,9 +182,11 @@ async function probe(
 }
 
 /**
- * A publish is only a working preview when the URL answers: the shell has to
- * come back as HTML with the mount point and the app asset as JavaScript that
- * boots React. Cloudflare accepting an upload proves neither.
+ * A publish is only a working preview when the URL answers with all three of
+ * its assets: the shell as HTML carrying the mount point, the app asset as
+ * JavaScript that boots React, and a stylesheet that actually describes the
+ * heading the app builds. Cloudflare accepting an upload proves none of them,
+ * and a page whose stylesheet says nothing about it renders unstyled.
  */
 export async function verifyPublishedPreview(
   baseUrl: string,
@@ -237,9 +240,40 @@ export async function verifyPublishedPreview(
     };
   }
 
+  const stylesheet = await probe(fetchImpl, `${baseUrl}/assets/app.css`);
+  if (!stylesheet.response || stylesheet.response.status !== 200) {
+    return {
+      verified: false,
+      detail: `The published URL did not serve its stylesheet (${
+        stylesheet.response ? `HTTP ${stylesheet.response.status}` : 'no response'
+      }) at ${baseUrl}/assets/app.css.`,
+      verifiedAt,
+    };
+  }
+  if (!/text\/css/.test(stylesheet.response.headers.get('content-type') ?? '')) {
+    return {
+      verified: false,
+      detail: `The published URL served its stylesheet as ${
+        stylesheet.response.headers.get('content-type') ?? 'no content type'
+      }, not CSS.`,
+      verifiedAt,
+    };
+  }
+
+  // The shell is only a mount point, so what a visitor sees is the heading the
+  // app script builds and the rules the served stylesheet gives its classes.
+  const inspection = inspectServedPreview(app.body, stylesheet.body);
+  if (!inspection.ok) {
+    return {
+      verified: false,
+      detail: `${inspection.detail} (${baseUrl})`,
+      verifiedAt,
+    };
+  }
+
   return {
     verified: true,
-    detail: `The published URL answered with the app shell and its script at ${verifiedAt}.`,
+    detail: `The published URL answered with the app shell, its script and its stylesheet at ${verifiedAt}. ${inspection.detail}`,
     verifiedAt,
   };
 }

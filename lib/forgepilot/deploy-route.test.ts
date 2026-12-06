@@ -722,10 +722,22 @@ function publishStub(url: string, init?: RequestInit): Response {
   }
   if (url.includes('.workers.dev/')) {
     if (url.endsWith('/assets/app.js')) {
-      return new Response('createRoot(document.getElementById("root"));', {
-        status: 200,
-        headers: { 'content-type': 'application/javascript; charset=utf-8' },
-      });
+      return new Response(
+        'createRoot(document.getElementById("root"));' +
+          'React.createElement(\'h1\', { className: "text-2xl font-bold text-slate-900" }, "SLA Portal");',
+        {
+          status: 200,
+          headers: { 'content-type': 'application/javascript; charset=utf-8' },
+        }
+      );
+    }
+    if (url.endsWith('/assets/app.css')) {
+      return new Response(
+        '.text-2xl { font-size: 1.5rem; line-height: 2rem; }\n' +
+          '.font-bold { font-weight: 700; }\n' +
+          '.text-slate-900 { color: oklch(20.8% 0.042 265.755); }',
+        { status: 200, headers: { 'content-type': 'text/css; charset=utf-8' } }
+      );
     }
     return new Response('<!doctype html><div id="root"></div>', {
       status: 200,
@@ -826,6 +838,68 @@ test('the publish record names the classes the preview cannot style', async () =
     /could not be compiled for the preview/,
     'the ledger keeps the warning, not just the reply'
   );
+});
+
+// The URL answers 200 but its stylesheet has nothing in it, so the page cannot
+// be styled no matter what its heading carries.
+function emptyStylesheetStub(url: string, init?: RequestInit): Response {
+  if (url.endsWith('/assets/app.css')) {
+    return new Response('', {
+      status: 200,
+      headers: { 'content-type': 'text/css; charset=utf-8' },
+    });
+  }
+  return publishStub(url, init);
+}
+
+test('a preview served an empty stylesheet is not recorded as deployed', async () => {
+  const savedPassing = await savePassingProject('preview-empty-css-test');
+
+  const { response } = await withCloudflareStub(emptyStylesheetStub, () =>
+    POST(deployRequest(savedPassing))
+  );
+
+  assert.equal(response.status, 200);
+  const body = (await response.json()) as {
+    deployed?: boolean;
+    record?: { status?: string; verifiedAt?: string; notes?: string };
+  };
+  assert.equal(body.deployed, false, 'an empty stylesheet is a page that cannot be styled');
+  assert.equal(body.record?.status, 'failed');
+  assert.equal(body.record?.verifiedAt, undefined);
+  assert.match(
+    body.record?.notes ?? '',
+    /empty stylesheet/,
+    'the record names the evidence it failed on'
+  );
+});
+
+// A heading styled by a class chosen at runtime leaves nothing the stylesheet
+// can be matched to, which is not evidence of a broken page.
+function runtimeClassStub(url: string, init?: RequestInit): Response {
+  if (url.endsWith('/assets/app.css')) {
+    return new Response('.p-4 { padding: 1rem; }', {
+      status: 200,
+      headers: { 'content-type': 'text/css; charset=utf-8' },
+    });
+  }
+  return publishStub(url, init);
+}
+
+test('a preview whose heading classes are computed still deploys', async () => {
+  const savedPassing = await savePassingProject('preview-runtime-css-test');
+
+  const { response } = await withCloudflareStub(runtimeClassStub, () =>
+    POST(deployRequest(savedPassing))
+  );
+
+  const body = (await response.json()) as {
+    deployed?: boolean;
+    record?: { status?: string; verifiedAt?: string };
+  };
+  assert.equal(body.deployed, true, 'an unmatched heading is not evidence of a broken page');
+  assert.equal(body.record?.status, 'deployed');
+  assert.match(body.record?.verifiedAt ?? '', /^\d{4}-\d{2}-\d{2}T/);
 });
 
 test('an upload whose URL does not answer is not recorded as deployed', async () => {
