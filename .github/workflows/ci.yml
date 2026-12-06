@@ -90,6 +90,18 @@ jobs:
           fi
           exit "$status"
 
+      # The suite must also pass a second time against the same database: the
+      # accounts a run creates are new, so nothing collides with the rows the
+      # previous run left behind.
+      - name: Run the suite again
+        shell: bash
+        run: |
+          bun test 2>&1 | tee test-again.log
+          if grep -q '(skip)' test-again.log; then
+            echo '::error::a test skipped on the second run; the Postgres service was not used'
+            exit 1
+          fi
+
       # The production build: next build, then the OpenNext bundle the
       # deployment ships, so a build break fails the run here.
       - name: Build

@@ -15,6 +15,7 @@ if (!process.env.FORGEPILOT_TEST_DATABASE_URL) {
 const { resetStoreForTests, readPlatformState, writePlatformState, listAudit, recordAudit } =
   await import('./store');
 const { createInitialProjects } = await import('./engine');
+const { testEmail } = await import('./test-run');
 const {
   authenticate,
   canWrite,
@@ -39,10 +40,13 @@ describe('workspace isolation', () => {
     await resetStoreForTests();
 
     const alice = await createAccount({
-      email: 'alice@team.dev',
+      email: testEmail('alice@team.dev'),
       password: 'correct horse battery',
     });
-    const bob = await createAccount({ email: 'bob@team.dev', password: 'correct horse battery' });
+    const bob = await createAccount({
+      email: testEmail('bob@team.dev'),
+      password: 'correct horse battery',
+    });
 
     assert.notEqual(alice.workspaceId, bob.workspaceId);
 
@@ -87,10 +91,9 @@ describe('workspace isolation', () => {
   });
 
   test('the same email cannot be registered twice', async () => {
-    await createAccount({ email: 'dup@team.dev', password: 'correct horse battery' });
-    await assert.rejects(
-      createAccount({ email: 'dup@team.dev', password: 'correct horse battery' })
-    );
+    const email = testEmail('dup@team.dev');
+    await createAccount({ email, password: 'correct horse battery' });
+    await assert.rejects(createAccount({ email, password: 'correct horse battery' }));
   });
 
   test('roles decide who may write', () => {
@@ -103,13 +106,14 @@ describe('workspace isolation', () => {
 
 describe('sessions', () => {
   test('password, session and sign-out behave', async () => {
+    const email = testEmail('session@team.dev');
     const user = await createAccount({
-      email: 'session@team.dev',
+      email,
       password: 'correct horse battery',
     });
 
-    assert.equal(await authenticate('session@team.dev', 'wrong password'), null);
-    const signedIn = await authenticate('session@team.dev', 'correct horse battery');
+    assert.equal(await authenticate(email, 'wrong password'), null);
+    const signedIn = await authenticate(email, 'correct horse battery');
     assert.equal(signedIn?.id, user.id);
 
     const token = await createSession(user.id);
