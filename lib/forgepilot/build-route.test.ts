@@ -26,9 +26,14 @@ const {
   resolveSession,
   sessionCookieName,
 } = await import('./auth');
-const { readPlatformState, reserveBuildQuota, resetStoreForTests, BUILD_QUOTA_KEY } =
-  await import('./store');
-const { all } = await import('./db');
+const {
+  readPlatformState,
+  reserveBuildQuota,
+  resetStoreForTests,
+  BUILD_QUOTA_KEY,
+  PROJECT_TOMBSTONE_LIMIT,
+} = await import('./store');
+const { all, run } = await import('./db');
 const { POST: saveWorkspaceState } = await import('@/app/api/projects/route');
 const { createBuildProject, evaluateVerificationGate } = await import('./engine');
 const { BUILD_QUOTA, INITIAL_AGENTS } = await import('./config');
@@ -380,6 +385,49 @@ test('POST /api/projects deletes only the builds a save names', async () => {
     (await readPlatformState(session.workspaceId)).projects.map((entry) => entry.id).sort(),
     [kept.id, removed.id].sort(),
     'a restore can bring the deleted build back'
+  );
+
+  // Deleting builds for years cannot pile up stamps: only the newest are kept.
+  const seededStamps = Array.from(
+    { length: PROJECT_TOMBSTONE_LIMIT + 1 },
+    (_, index) => `stamp-seed-${index}`
+  );
+  for (const [index, id] of seededStamps.entries()) {
+    await run(
+      `INSERT INTO projects (id, name, status, profile, updated_at, data, workspace_id, deleted_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        id,
+        id,
+        'completed',
+        'quick',
+        new Date().toISOString(),
+        '',
+        session.workspaceId,
+        new Date(Date.UTC(2020, 0, 1, 0, index)).toISOString(),
+      ]
+    );
+  }
+
+  assert.equal(
+    (await saveWorkspaceState(body([kept, removed], ['stamp-unused']))).status,
+    200,
+    'the prune-triggering save is accepted'
+  );
+
+  const stamps = await all<{ id: string }>(
+    'SELECT id FROM projects WHERE workspace_id = ? AND deleted_at IS NOT NULL',
+    [session.workspaceId]
+  );
+  assert.equal(
+    stamps.length,
+    PROJECT_TOMBSTONE_LIMIT,
+    'a workspace keeps at most the newest stamps'
+  );
+  assert.equal(
+    stamps.some((stamp) => stamp.id === 'stamp-seed-0'),
+    false,
+    'the oldest stamp is pruned'
   );
 });
 

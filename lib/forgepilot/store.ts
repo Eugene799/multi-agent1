@@ -29,6 +29,13 @@ export interface AuditEntry {
 }
 
 const DEFAULT_RETENTION_DAYS = 90;
+
+/**
+ * How many deletion stamps a workspace keeps. Older stamps are pruned, so a
+ * workspace cannot accumulate one row per deleted build forever; a save from a
+ * tab older than the newest stamps may still revive its build.
+ */
+export const PROJECT_TOMBSTONE_LIMIT = 100;
 export const BUILD_QUOTA_KEY = 'buildQuota.startedAt';
 
 export interface BuildQuotaReservation {
@@ -163,6 +170,21 @@ export async function writePlatformState(
       await tx.run(
         'UPDATE projects SET deleted_at = ?, data = ? WHERE workspace_id = ? AND id = ?',
         [updatedAt, '', workspaceId, projectId]
+      );
+    }
+
+    if (input.removedProjectIds?.length) {
+      await tx.run(
+        `DELETE FROM projects
+          WHERE workspace_id = ?
+            AND deleted_at IS NOT NULL
+            AND id NOT IN (
+              SELECT id FROM projects
+               WHERE workspace_id = ? AND deleted_at IS NOT NULL
+               ORDER BY deleted_at DESC, id DESC
+               LIMIT ?
+            )`,
+        [workspaceId, workspaceId, PROJECT_TOMBSTONE_LIMIT]
       );
     }
 
