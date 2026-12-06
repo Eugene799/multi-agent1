@@ -55,7 +55,7 @@ import {
   resolvePostgresConnection,
   resolvePostgresSsl,
 } from './db';
-import { cleanUpTestRun, dropTestSchema, testEmail } from './test-run';
+import { cleanUpTestRun, dropTestSchema } from './test-run';
 
 // This file creates an account through the build route, so it runs the same
 // cleanup as the route files: before to start in a fresh schema, and after to
@@ -970,7 +970,7 @@ test('Cloudflare token probe reports verification results honestly', async () =>
 test('API /api/ollama route: requires a session, then reports the cloud contract and returns a typed result', async () => {
   const { createAccount, createSession, sessionCookieName } = await import('./auth');
   const user = await createAccount({
-    email: testEmail(`route-${Date.now()}@team.dev`),
+    email: `route-${Date.now()}@team.dev`,
     password: 'correct horse battery',
   });
   const token = await createSession(user.id);

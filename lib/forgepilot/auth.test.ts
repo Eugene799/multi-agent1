@@ -14,7 +14,7 @@ if (!process.env.FORGEPILOT_TEST_DATABASE_URL) {
 const { resetStoreForTests, readPlatformState, writePlatformState, listAudit, recordAudit } =
   await import('./store');
 const { createInitialProjects } = await import('./engine');
-const { cleanUpTestRun, dropTestSchema, testEmail } = await import('./test-run');
+const { cleanUpTestRun, dropTestSchema } = await import('./test-run');
 const {
   authenticate,
   canWrite,
@@ -43,11 +43,11 @@ describe('workspace isolation', () => {
     await resetStoreForTests();
 
     const alice = await createAccount({
-      email: testEmail('alice@team.dev'),
+      email: 'alice@team.dev',
       password: 'correct horse battery',
     });
     const bob = await createAccount({
-      email: testEmail('bob@team.dev'),
+      email: 'bob@team.dev',
       password: 'correct horse battery',
     });
 
@@ -94,7 +94,7 @@ describe('workspace isolation', () => {
   });
 
   test('the same email cannot be registered twice', async () => {
-    const email = testEmail('dup@team.dev');
+    const email = 'dup@team.dev';
     await createAccount({ email, password: 'correct horse battery' });
     await assert.rejects(createAccount({ email, password: 'correct horse battery' }));
   });
@@ -109,7 +109,7 @@ describe('workspace isolation', () => {
 
 describe('sessions', () => {
   test('password, session and sign-out behave', async () => {
-    const email = testEmail('session@team.dev');
+    const email = 'session@team.dev';
     const user = await createAccount({
       email,
       password: 'correct horse battery',

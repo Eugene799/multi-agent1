@@ -16,16 +16,6 @@ const SCHEMA_PREFIX = 'forgepilot_test_';
 const STALE_SCHEMA_MS = 60 * 60 * 1000;
 export const testSchema = `${SCHEMA_PREFIX}${runStartedAt}_${process.pid}`;
 
-// A run's tables live in a schema of their own, so an address or id needs no
-// run token: no row a previous run left is in reach.
-export function testEmail(address: string): string {
-  return address;
-}
-
-export function testId(id: string): string {
-  return id;
-}
-
 export function isLoopbackUrl(url: string | undefined): boolean {
   if (!url) return false;
   try {

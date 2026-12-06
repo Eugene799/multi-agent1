@@ -17,8 +17,7 @@ if (!process.env.FORGEPILOT_TEST_DATABASE_URL) {
 // Without a key the route must fall back to the deterministic tree, so no test
 // in this file can reach the network.
 delete process.env.OLLAMA_API_KEY;
-const { cleanUpTestRun, dropTestSchema, isLoopbackUrl, testEmail, testId } =
-  await import('./test-run');
+const { cleanUpTestRun, dropTestSchema, isLoopbackUrl } = await import('./test-run');
 
 const { POST } = await import('@/app/api/build/route');
 const {
@@ -49,7 +48,7 @@ before(async () => {
   process.env.FORGEPILOT_DB_PATH = path.join(dbDir, 'test.db');
   await cleanUpTestRun();
   const user = await createAccount({
-    email: testEmail('build-route@example.com'),
+    email: 'build-route@example.com',
     password: 'correct-horse-battery-staple',
     name: 'Build Route',
   });
@@ -186,7 +185,7 @@ test('POST /api/build caps model builds for a workspace in a rolling window', { 
 
 test('POST /api/build keeps the build cap per workspace', async () => {
   const neighbour = await createAccount({
-    email: testEmail('build-quota-neighbour@example.com'),
+    email: 'build-quota-neighbour@example.com',
     password: 'correct-horse-battery-staple',
     name: 'Quota Neighbour',
   });
@@ -204,7 +203,7 @@ test('POST /api/build keeps the build cap per workspace', async () => {
 
 test('POST /api/build enforces the cap when builds start in parallel', async () => {
   const racer = await createAccount({
-    email: testEmail('build-quota-race@example.com'),
+    email: 'build-quota-race@example.com',
     password: 'correct-horse-battery-staple',
     name: 'Quota Race',
   });
@@ -291,7 +290,7 @@ test('POST /api/build enforces the cap when builds start in parallel', async () 
 
 test('POST /api/projects deletes only the builds a save names', async () => {
   const owner = await createAccount({
-    email: testEmail('projects-delete@example.com'),
+    email: 'projects-delete@example.com',
     password: 'correct-horse-battery-staple',
     name: 'Projects Delete',
   });
@@ -302,7 +301,7 @@ test('POST /api/projects deletes only the builds a save names', async () => {
 
   const project = (id: string): BuildProject =>
     createBuildProject({
-      id: testId(id),
+      id,
       name: `Delete ${id}`,
       prompt: 'Build an order management portal with a PostgreSQL schema and items API.',
       projectType: 'fullstack-web-app',
@@ -421,8 +420,8 @@ test('POST /api/projects deletes only the builds a save names', async () => {
 
   // The horizon is a fixed ceiling: a stamp on either side of it, pruned by a
   // save that deletes nothing.
-  await seededStamp(testId('stamp-inside-horizon'), daysAgo(PROJECT_TOMBSTONE_MAX_AGE_DAYS - 1));
-  await seededStamp(testId('stamp-past-horizon'), daysAgo(PROJECT_TOMBSTONE_MAX_AGE_DAYS + 1));
+  await seededStamp('stamp-inside-horizon', daysAgo(PROJECT_TOMBSTONE_MAX_AGE_DAYS - 1));
+  await seededStamp('stamp-past-horizon', daysAgo(PROJECT_TOMBSTONE_MAX_AGE_DAYS + 1));
 
   assert.equal(
     (await saveWorkspaceState(body([kept, removed]))).status,
@@ -432,12 +431,12 @@ test('POST /api/projects deletes only the builds a save names', async () => {
 
   const aged = await stampsFor();
   assert.equal(
-    aged.includes(testId('stamp-past-horizon')),
+    aged.includes('stamp-past-horizon'),
     false,
     'a stamp past the horizon is pruned'
   );
   assert.equal(
-    aged.includes(testId('stamp-inside-horizon')),
+    aged.includes('stamp-inside-horizon'),
     true,
     'a stamp inside the horizon is kept'
   );
@@ -445,7 +444,7 @@ test('POST /api/projects deletes only the builds a save names', async () => {
   // The count cap keeps the newest stamps, however many are deleted.
   const seededStamps = Array.from(
     { length: PROJECT_TOMBSTONE_LIMIT + 1 },
-    (_, index) => testId(`stamp-seed-${index}`)
+    (_, index) => `stamp-seed-${index}`
   );
   for (const [index, id] of seededStamps.entries()) {
     await seededStamp(id, new Date(Date.now() - index * 60_000));
@@ -464,7 +463,7 @@ test('POST /api/projects deletes only the builds a save names', async () => {
     'a workspace keeps at most the newest stamps'
   );
   assert.equal(
-    capped.includes(testId(`stamp-seed-${PROJECT_TOMBSTONE_LIMIT}`)),
+    capped.includes(`stamp-seed-${PROJECT_TOMBSTONE_LIMIT}`),
     false,
     'the oldest stamp is pruned'
   );
@@ -500,7 +499,7 @@ test(
   'the build quota row lock allows one of two simultaneous reservations',
   { timeout: 15_000, skip: postgresLockSkip },
   async () => {
-    const workspaceId = await quotaWorkspace(testEmail('build-quota-lock@example.com'));
+    const workspaceId = await quotaWorkspace('build-quota-lock@example.com');
 
     const [first, second] = await Promise.all([
       reserveBuildQuota(workspaceId, 1, 60_000),
@@ -525,7 +524,7 @@ test(
   'the build quota row lock holds when the quota row already exists',
   { timeout: 15_000, skip: postgresLockSkip },
   async () => {
-    const workspaceId = await quotaWorkspace(testEmail('build-quota-existing@example.com'));
+    const workspaceId = await quotaWorkspace('build-quota-existing@example.com');
 
     // The first build creates the quota row, so the racing batch below takes
     // the lost-update path: without `FOR UPDATE` several of them read one
