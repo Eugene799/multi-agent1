@@ -11,9 +11,8 @@ if (!process.env.FORGEPILOT_TEST_DATABASE_URL) {
   delete process.env.DATABASE_URL;
 }
 
-const { resetStoreForTests, readPlatformState, writePlatformState, listAudit, recordAudit } =
+const { readPlatformState, writePlatformState, listAudit, recordAudit } =
   await import('./store');
-const { createInitialProjects } = await import('./engine');
 const { cleanUpTestRun, dropTestSchema } = await import('./test-run');
 const {
   authenticate,
@@ -40,8 +39,8 @@ after(async () => {
 
 describe('workspace isolation', () => {
   test('a second account cannot read the first account state', async () => {
-    await resetStoreForTests();
-
+    // The file's own schema is fresh, so this account is the first one and
+    // adopts the seeded workspace without resetting any rows.
     const alice = await createAccount({
       email: 'alice@team.dev',
       password: 'correct horse battery',
@@ -54,12 +53,11 @@ describe('workspace isolation', () => {
     assert.notEqual(alice.workspaceId, bob.workspaceId);
 
     const aliceState = await readPlatformState(alice.workspaceId);
-    // Another test file can create the first account before this one, and only
-    // the first account joins the workspace seeded with the starter projects.
-    // The isolation check needs one build, so it adds one when alice has none.
-    const aliceProjects = aliceState.projects.length
-      ? aliceState.projects
-      : [{ ...createInitialProjects()[0], id: 'proj-alice-private' }];
+    assert.ok(
+      aliceState.projects.length > 0,
+      'the first account of a fresh schema inherits the seeded builds'
+    );
+    const aliceProjects = aliceState.projects;
 
     const renamed = {
       ...aliceState,

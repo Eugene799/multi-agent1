@@ -4,7 +4,9 @@ import { Client } from 'pg';
 
 const { all, databaseKind, getDatabaseUrl, resolvePostgresConnection, run } = await import('./db');
 const { createInitialProjects } = await import('./engine');
-const { cleanUpTestRun, dropTestSchema, isLoopbackUrl } = await import('./test-run');
+const { cleanUpTestRun, dropTestSchema, isLoopbackUrl, testSchema } = await import(
+  './test-run'
+);
 
 // The schema only exists on a loopback Postgres.
 const skip =
@@ -117,6 +119,28 @@ test('a start-of-file cleanup drops the schema an abandoned run left', { skip },
     assert.equal(names.includes(abandoned), false, 'the abandoned schema is gone');
     assert.equal(names.includes(recent), true, 'a recent schema stays for its run');
   });
+});
+
+test('the end-of-file cleanup drops the run schema and everything in it', { skip }, async () => {
+  // This is the call each test file's after hook makes.
+  await dropTestSchema();
+
+  await withDatabaseClient(async (client) => {
+    const { rows } = await client.query<{ nspname: string }>(
+      'SELECT nspname FROM pg_namespace WHERE nspname = $1',
+      [testSchema]
+    );
+    assert.equal(rows.length, 0, 'the run schema is gone from the database');
+  });
+
+  // The next file's before hook starts over from an empty schema.
+  await cleanUpTestRun();
+  const seeded = await all<{ n: string | number }>('SELECT COUNT(*) AS n FROM projects');
+  assert.equal(
+    Number(seeded[0]?.n),
+    createInitialProjects().length,
+    'a fresh schema seeds its own builds'
+  );
 });
 
 test('a cleanup refuses a database the run did not opt into', { skip }, async () => {
