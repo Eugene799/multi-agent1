@@ -1,3 +1,4 @@
+# Throwaway check: this comment only exercises the pull_request trigger.
 name: CI
 
 on:
