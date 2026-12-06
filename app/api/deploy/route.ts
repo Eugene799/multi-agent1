@@ -7,7 +7,7 @@ import {
 } from '@/lib/forgepilot/deploy-credentials';
 import { publishBuildPreview } from '@/lib/forgepilot/deploy-publish';
 import { evaluateVerificationGate } from '@/lib/forgepilot/engine';
-import { readSessionCookie, resolveSession } from '@/lib/forgepilot/auth';
+import { canWrite, readSessionCookie, resolveSession } from '@/lib/forgepilot/auth';
 import { getProjectById } from '@/lib/forgepilot/store';
 import { logError } from '@/lib/forgepilot/logger';
 
@@ -54,6 +54,15 @@ export async function POST(request: Request) {
     return NextResponse.json(
       { error: 'Sign in to deploy a build.', code: 'unauthenticated' },
       { status: 401 }
+    );
+  }
+  if (!canWrite(user.role)) {
+    return NextResponse.json(
+      {
+        error: 'This account has read-only access to the workspace.',
+        code: 'forbidden',
+      },
+      { status: 403 }
     );
   }
 

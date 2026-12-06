@@ -28,6 +28,7 @@ const {
 const { INITIAL_AGENTS, PLATFORM_CONFIG } = await import('./config');
 const { createInitialProjects } = await import('./engine');
 const { cleanUpTestRun, dropTestSchema } = await import('./test-run');
+const { run } = await import('./db');
 const { previewWorkerName } = await import('./deploy-publish');
 const { createAccount, createSession, sessionCookieName } = await import('./auth');
 
@@ -329,6 +330,58 @@ test('POST /api/deploy requires a signed-in session before publishing', async ()
   assert.equal(body.deployed, undefined);
   assert.equal(body.record, undefined);
   assert.equal(calls.length, 0, 'an anonymous request never reaches Cloudflare');
+});
+
+test('POST /api/deploy refuses a read-only viewer before publishing', async () => {
+  const viewer = await createAccount({
+    email: 'deploy-viewer@example.com',
+    password: 'correct-horse-battery-staple',
+    name: 'Deploy Viewer',
+  });
+  const [seed] = createInitialProjects(INITIAL_AGENTS);
+  assert.ok(seed, 'seed project should exist');
+  const savedPassing = withCheckStatus(seed, 'passed');
+  await writePlatformState(viewer.workspaceId, {
+    agents: INITIAL_AGENTS,
+    projects: [savedPassing],
+    concurrencyLimit: PLATFORM_CONFIG.defaultConcurrency,
+    retentionDays: 90,
+  });
+  // The role is read when a request resolves its session, so the member this
+  // account starts as becomes a viewer before the deploy is attempted.
+  await run('UPDATE memberships SET role = ? WHERE user_id = ?', [
+    'viewer',
+    viewer.id,
+  ]);
+  const viewerCookie = `${sessionCookieName()}=${await createSession(
+    viewer.id
+  )}`;
+
+  const { response, calls } = await withCloudflareStub(
+    () => jsonResponse({ success: true, result: {} }),
+    () =>
+      POST(
+        new Request('http://localhost/api/deploy', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            cookie: viewerCookie,
+          },
+          body: JSON.stringify({ project: savedPassing, userAuthorized: true }),
+        })
+      )
+  );
+
+  assert.equal(response.status, 403, 'a read-only viewer cannot publish');
+  const body = (await response.json()) as {
+    code?: string;
+    deployed?: boolean;
+    record?: unknown;
+  };
+  assert.equal(body.code, 'forbidden');
+  assert.equal(body.deployed, undefined);
+  assert.equal(body.record, undefined);
+  assert.equal(calls.length, 0, 'a viewer never reaches Cloudflare');
 });
 
 test("POST /api/deploy refuses a project from another workspace", async () => {
