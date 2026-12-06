@@ -85,6 +85,9 @@ async function dropSchema(url: string): Promise<void> {
 }
 
 async function testDatabaseUrl(): Promise<string | null> {
+  // A run opts in to the cleanup: a plain `bun test` against a developer's
+  // local database keeps its rows, however the URL looks.
+  if (!process.env.FORGEPILOT_TEST_DATABASE_URL) return null;
   const url = await getDatabaseUrl();
   if ((await databaseKind()) !== 'postgres' || !isLoopbackUrl(url)) return null;
   return url ?? null;
@@ -93,8 +96,9 @@ async function testDatabaseUrl(): Promise<string | null> {
 /**
  * Gives the test file that is about to run a fresh schema: its tables and the
  * seed are created on the first query, so nothing a previous file or a run
- * that crashed left behind is visible. Only a loopback Postgres is touched,
- * so a configured remote database keeps its rows.
+ * that crashed left behind is visible. Only a loopback Postgres a run opted
+ * into is touched, so a configured remote database and a developer's local
+ * database keep their rows.
  */
 export async function cleanUpTestRun(): Promise<void> {
   const url = await testDatabaseUrl();

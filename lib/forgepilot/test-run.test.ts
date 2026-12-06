@@ -118,3 +118,29 @@ test('a start-of-file cleanup drops the schema an abandoned run left', { skip },
     assert.equal(names.includes(recent), true, 'a recent schema stays for its run');
   });
 });
+
+test('a cleanup refuses a database the run did not opt into', { skip }, async () => {
+  const optedIn = process.env.FORGEPILOT_TEST_DATABASE_URL;
+  const row = 'unopted+abc123-1@team.dev';
+  await run('INSERT INTO users (id, email, name, password_hash, created_at) VALUES (?, ?, ?, ?, ?)', [
+    'usr_unopted',
+    row,
+    'Unopted',
+    'x',
+    new Date().toISOString(),
+  ]);
+
+  try {
+    // A plain `bun test` against a local dev database looks the same as the
+    // suite's own, so the cleanup only runs when a run opted in.
+    delete process.env.FORGEPILOT_TEST_DATABASE_URL;
+    await cleanUpTestRun();
+    const kept = await all<{ n: string | number }>(
+      'SELECT COUNT(*) AS n FROM users WHERE email = ?',
+      [row]
+    );
+    assert.equal(Number(kept[0]?.n), 1, 'the cleanup kept the row');
+  } finally {
+    if (optedIn) process.env.FORGEPILOT_TEST_DATABASE_URL = optedIn;
+  }
+});
