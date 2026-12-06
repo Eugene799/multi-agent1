@@ -21,7 +21,6 @@ import type {
   AutoRouterDecision,
   BuildProfileId,
   BuildProject,
-  DeploymentRecord,
   FastBuildBenchmarkRun,
   NavigationTabId,
   ProjectType,
@@ -737,30 +736,9 @@ export default function ForgePilotPlatformPage() {
         }),
       });
       const data = await res.json();
-      // The server writes the deployment record and audits it; this tab only
-      // mirrors what it reports, so a client can never invent token evidence.
-      if (data.record) {
-        const mirrored: DeploymentRecord = data.record;
-        const updatedProject: BuildProject = {
-          ...activeProject,
-          deployments: [
-            mirrored,
-            ...activeProject.deployments.filter(
-              (deployment) => deployment.id !== mirrored.id
-            ),
-          ],
-        };
-        const nextProjects = projects.map((p) =>
-          p.id === activeProject.id ? updatedProject : p
-        );
-        setProjects(nextProjects);
-        if (data.persisted === false) {
-          // Reload instead of saving a local-only record the ledger lacks.
-          handleRetryLoad();
-        } else {
-          persistPlatformState({ projects: nextProjects });
-        }
-      }
+      // The server writes and audits the deployment record itself, so this tab
+      // reloads the ledger instead of saving a copy back over it.
+      handleRetryLoad();
       return {
         deployed: Boolean(data.deployed),
         message:

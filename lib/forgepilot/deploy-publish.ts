@@ -107,7 +107,7 @@ interface CloudflareReply {
   ok: boolean;
   data: {
     success?: boolean;
-    result?: { subdomain?: string };
+    result?: unknown;
     errors?: Array<{ code?: number; message?: string }>;
   } | null;
   detail: string;
@@ -151,6 +151,94 @@ export interface PreviewPublishResult {
   url?: string;
   workerName: string;
   detail: string;
+}
+
+/**
+ * True only for a Worker this platform published: the `-preview-` infix is
+ * what keeps a delete from reaching the platform's own Worker or a Worker the
+ * operator created by hand.
+ */
+export function isPreviewWorkerName(name: string): boolean {
+  return (
+    name.startsWith(`${CLOUDFLARE_WORKER_NAME}-preview-`) &&
+    name.length <= 63 &&
+    /^[a-z0-9][a-z0-9-]*$/.test(name)
+  );
+}
+
+export interface PreviewWorker {
+  name: string;
+  modifiedOn?: string;
+}
+
+export interface PreviewListResult {
+  ok: boolean;
+  workers: PreviewWorker[];
+  detail: string;
+}
+
+/** Lists the Workers this platform published for builds. */
+export async function listBuildPreviews(
+  credentials: { token: string; accountId: string },
+  fetchImpl: typeof fetch = fetch
+): Promise<PreviewListResult> {
+  const reply = await callCloudflare(
+    fetchImpl,
+    `${CLOUDFLARE_API_BASE}/accounts/${credentials.accountId}/workers/scripts`,
+    { method: 'GET', headers: { Authorization: `Bearer ${credentials.token}` } }
+  );
+
+  if (!reply.ok) {
+    return { ok: false, workers: [], detail: reply.detail };
+  }
+
+  // Cloudflare lists the whole account, so the platform's own Worker and the
+  // operator's Workers are filtered out rather than deleted by mistake.
+  const scripts = (reply.data?.result as Array<{ id?: string; modified_on?: string }>) ?? [];
+  const workers = scripts
+    .map((script) => ({ name: String(script.id ?? ''), modifiedOn: script.modified_on }))
+    .filter((worker) => isPreviewWorkerName(worker.name));
+
+  return {
+    ok: true,
+    workers,
+    detail: `Cloudflare lists ${workers.length} preview Worker(s) of ${scripts.length}.`,
+  };
+}
+
+export interface PreviewDeleteResult {
+  deleted: boolean;
+  workerName: string;
+  detail: string;
+}
+
+/** Deletes one published preview Worker by name. */
+export async function deleteBuildPreview(
+  workerName: string,
+  credentials: { token: string; accountId: string },
+  fetchImpl: typeof fetch = fetch
+): Promise<PreviewDeleteResult> {
+  if (!isPreviewWorkerName(workerName)) {
+    return {
+      deleted: false,
+      workerName,
+      detail: `"${workerName}" is not a preview Worker this platform published, so it was not deleted.`,
+    };
+  }
+
+  const reply = await callCloudflare(
+    fetchImpl,
+    `${CLOUDFLARE_API_BASE}/accounts/${credentials.accountId}/workers/scripts/${workerName}`,
+    { method: 'DELETE', headers: { Authorization: `Bearer ${credentials.token}` } }
+  );
+
+  return {
+    deleted: reply.ok,
+    workerName,
+    detail: reply.ok
+      ? `Cloudflare deleted the preview Worker "${workerName}".`
+      : reply.detail,
+  };
 }
 
 /**
@@ -210,7 +298,7 @@ export async function publishBuildPreview(
     `${CLOUDFLARE_API_BASE}/accounts/${credentials.accountId}/workers/subdomain`,
     { method: 'GET', headers }
   );
-  const zone = subdomain.data?.result?.subdomain;
+  const zone = (subdomain.data?.result as { subdomain?: string } | undefined)?.subdomain;
   if (!subdomain.ok || !zone) {
     return {
       published: false,
