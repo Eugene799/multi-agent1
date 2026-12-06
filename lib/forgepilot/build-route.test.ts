@@ -32,6 +32,7 @@ const {
   resetStoreForTests,
   BUILD_QUOTA_KEY,
   PROJECT_TOMBSTONE_LIMIT,
+  PROJECT_TOMBSTONE_MAX_AGE_DAYS,
 } = await import('./store');
 const { all, run } = await import('./db');
 const { POST: saveWorkspaceState } = await import('@/app/api/projects/route');
@@ -387,13 +388,8 @@ test('POST /api/projects deletes only the builds a save names', async () => {
     'a restore can bring the deleted build back'
   );
 
-  // Deleting builds for years cannot pile up stamps: only the newest are kept.
-  const seededStamps = Array.from(
-    { length: PROJECT_TOMBSTONE_LIMIT + 1 },
-    (_, index) => `stamp-seed-${index}`
-  );
-  for (const [index, id] of seededStamps.entries()) {
-    await run(
+  const seededStamp = async (id: string, deletedAt: Date) =>
+    run(
       `INSERT INTO projects (id, name, status, profile, updated_at, data, workspace_id, deleted_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
       [
@@ -404,28 +400,65 @@ test('POST /api/projects deletes only the builds a save names', async () => {
         new Date().toISOString(),
         '',
         session.workspaceId,
-        new Date(Date.UTC(2020, 0, 1, 0, index)).toISOString(),
+        deletedAt.toISOString(),
       ]
     );
+
+  const stampsFor = async (): Promise<string[]> =>
+    (
+      await all<{ id: string }>(
+        'SELECT id FROM projects WHERE workspace_id = ? AND deleted_at IS NOT NULL',
+        [session.workspaceId]
+      )
+    ).map((stamp) => stamp.id);
+  const daysAgo = (days: number) => new Date(Date.now() - days * 24 * 60 * 60 * 1000);
+
+  // The horizon is a fixed ceiling: a stamp on either side of it, pruned by a
+  // save that deletes nothing.
+  await seededStamp('stamp-inside-horizon', daysAgo(PROJECT_TOMBSTONE_MAX_AGE_DAYS - 1));
+  await seededStamp('stamp-past-horizon', daysAgo(PROJECT_TOMBSTONE_MAX_AGE_DAYS + 1));
+
+  assert.equal(
+    (await saveWorkspaceState(body([kept, removed]))).status,
+    200,
+    'a save without deletions is accepted'
+  );
+
+  const aged = await stampsFor();
+  assert.equal(
+    aged.includes('stamp-past-horizon'),
+    false,
+    'a stamp past the horizon is pruned'
+  );
+  assert.equal(
+    aged.includes('stamp-inside-horizon'),
+    true,
+    'a stamp inside the horizon is kept'
+  );
+
+  // The count cap keeps the newest stamps, however many are deleted.
+  const seededStamps = Array.from(
+    { length: PROJECT_TOMBSTONE_LIMIT + 1 },
+    (_, index) => `stamp-seed-${index}`
+  );
+  for (const [index, id] of seededStamps.entries()) {
+    await seededStamp(id, new Date(Date.now() - index * 60_000));
   }
 
   assert.equal(
     (await saveWorkspaceState(body([kept, removed], ['stamp-unused']))).status,
     200,
-    'the prune-triggering save is accepted'
+    'the cap-triggering save is accepted'
   );
 
-  const stamps = await all<{ id: string }>(
-    'SELECT id FROM projects WHERE workspace_id = ? AND deleted_at IS NOT NULL',
-    [session.workspaceId]
-  );
+  const capped = await stampsFor();
   assert.equal(
-    stamps.length,
+    capped.length,
     PROJECT_TOMBSTONE_LIMIT,
     'a workspace keeps at most the newest stamps'
   );
   assert.equal(
-    stamps.some((stamp) => stamp.id === 'stamp-seed-0'),
+    capped.includes(`stamp-seed-${PROJECT_TOMBSTONE_LIMIT}`),
     false,
     'the oldest stamp is pruned'
   );

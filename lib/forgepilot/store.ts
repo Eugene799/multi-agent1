@@ -31,11 +31,13 @@ export interface AuditEntry {
 const DEFAULT_RETENTION_DAYS = 90;
 
 /**
- * How many deletion stamps a workspace keeps. Older stamps are pruned, so a
- * workspace cannot accumulate one row per deleted build forever; a save from a
- * tab older than the newest stamps may still revive its build.
+ * How many deletion stamps a workspace keeps, and how old one may get. Both
+ * are limits on the stamps themselves, not on the retention setting: a stamp
+ * pruned here only stops a tab older than the horizon from reviving its build
+ * by saving it, which an explicit restore still can.
  */
 export const PROJECT_TOMBSTONE_LIMIT = 100;
+export const PROJECT_TOMBSTONE_MAX_AGE_DAYS = 90;
 export const BUILD_QUOTA_KEY = 'buildQuota.startedAt';
 
 export interface BuildQuotaReservation {
@@ -173,20 +175,26 @@ export async function writePlatformState(
       );
     }
 
-    if (input.removedProjectIds?.length) {
-      await tx.run(
-        `DELETE FROM projects
-          WHERE workspace_id = ?
-            AND deleted_at IS NOT NULL
-            AND id NOT IN (
+    // Stamps do not linger: one past the horizon, or one beyond the newest
+    // stamps, is pruned on every save, including saves that delete nothing.
+    const expiredBefore = new Date(
+      Date.now() - PROJECT_TOMBSTONE_MAX_AGE_DAYS * 24 * 60 * 60 * 1000
+    ).toISOString();
+    await tx.run(
+      `DELETE FROM projects
+        WHERE workspace_id = ?
+          AND deleted_at IS NOT NULL
+          AND (
+            deleted_at <= ?
+            OR id NOT IN (
               SELECT id FROM projects
                WHERE workspace_id = ? AND deleted_at IS NOT NULL
                ORDER BY deleted_at DESC, id DESC
                LIMIT ?
-            )`,
-        [workspaceId, workspaceId, PROJECT_TOMBSTONE_LIMIT]
-      );
-    }
+            )
+          )`,
+      [workspaceId, expiredBefore, workspaceId, PROJECT_TOMBSTONE_LIMIT]
+    );
 
     for (const [key, value] of [
       ['concurrencyLimit', String(input.concurrencyLimit)],
