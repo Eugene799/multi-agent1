@@ -22,7 +22,6 @@ const { POST } = await import('@/app/api/deploy/route');
 const {
   LEGACY_WORKSPACE_ID,
   getProjectById,
-  resetStoreForTests,
   writePlatformState,
 } = await import('./store');
 const { INITIAL_AGENTS, PLATFORM_CONFIG } = await import('./config');
@@ -40,7 +39,7 @@ function withCheckStatus(
 }
 
 before(async () => {
-  await resetStoreForTests();
+  await cleanUpTestRun();
 });
 
 after(async () => {

@@ -18,7 +18,7 @@ if (!process.env.FORGEPILOT_TEST_DATABASE_URL) {
 // Without a key the route must fall back to the deterministic tree, so no test
 // in this file can reach the network.
 delete process.env.OLLAMA_API_KEY;
-const { cleanUpTestRun, testEmail, testId } = await import('./test-run');
+const { cleanUpTestRun, isLoopbackUrl, testEmail, testId } = await import('./test-run');
 
 const { POST } = await import('@/app/api/build/route');
 const {
@@ -30,7 +30,6 @@ const {
 const {
   readPlatformState,
   reserveBuildQuota,
-  resetStoreForTests,
   BUILD_QUOTA_KEY,
   PROJECT_TOMBSTONE_LIMIT,
   PROJECT_TOMBSTONE_MAX_AGE_DAYS,
@@ -44,7 +43,7 @@ let cookie = '';
 let workspaceId = '';
 
 before(async () => {
-  await resetStoreForTests();
+  await cleanUpTestRun();
   const user = await createAccount({
     email: testEmail('build-route@example.com'),
     password: 'correct-horse-battery-staple',
@@ -466,16 +465,6 @@ test('POST /api/projects deletes only the builds a save names', async () => {
     'the oldest stamp is pruned'
   );
 });
-
-function isLoopbackUrl(url: string | undefined): boolean {
-  if (!url) return false;
-  try {
-    const host = new URL(url).hostname;
-    return host === '127.0.0.1' || host === 'localhost' || host === '::1';
-  } catch {
-    return false;
-  }
-}
 
 // The row lock is Postgres-only, so these run only when DATABASE_URL points at
 // a local test Postgres (`FORGEPILOT_TEST_DATABASE_URL` keeps it in place).

@@ -1,4 +1,4 @@
-import test, { after } from 'node:test';
+import test, { after, before } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   AUTO_ROUTER_CONFIG,
@@ -55,7 +55,12 @@ import {
 import { cleanUpTestRun, testEmail } from './test-run';
 
 // This file creates an account through the build route, so it runs the same
-// cleanup as the route files to remove the rows its run left behind.
+// cleanup as the route files: before to sweep a crashed run's rows, and after
+// to remove the rows its own run left behind.
+before(async () => {
+  await cleanUpTestRun();
+});
+
 after(async () => {
   await cleanUpTestRun();
 });

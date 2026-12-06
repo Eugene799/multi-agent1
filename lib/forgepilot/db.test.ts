@@ -10,11 +10,11 @@ if (!process.env.FORGEPILOT_TEST_DATABASE_URL) {
   delete process.env.DATABASE_URL;
 }
 
-const { all, resetStoreForTests, transaction } = await import('./db');
+const { all, transaction } = await import('./db');
 const { cleanUpTestRun } = await import('./test-run');
 
 before(async () => {
-  await resetStoreForTests();
+  await cleanUpTestRun();
 });
 
 after(async () => {

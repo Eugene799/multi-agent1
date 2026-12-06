@@ -27,7 +27,7 @@ const {
 } = await import('./auth');
 
 before(async () => {
-  await resetStoreForTests();
+  await cleanUpTestRun();
 });
 
 after(async () => {
