@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   AUTO_ROUTER_CONFIG,
@@ -52,6 +52,13 @@ import {
   resolvePostgresConnection,
   resolvePostgresSsl,
 } from './db';
+import { cleanUpTestRun, testEmail } from './test-run';
+
+// This file creates an account through the build route, so it runs the same
+// cleanup as the route files to remove the rows its run left behind.
+after(async () => {
+  await cleanUpTestRun();
+});
 
 test('Phase 3: selectAgentGroupForBuild selects lean agent subset for Quick Build and core 16 for Advanced Build', () => {
   const quickAgents = selectAgentGroupForBuild(
@@ -954,7 +961,7 @@ test('API /api/ollama route: requires a session, then reports the cloud contract
 
   const { createAccount, createSession, sessionCookieName } = await import('./auth');
   const user = await createAccount({
-    email: `route-${Date.now()}@team.dev`,
+    email: testEmail(`route-${Date.now()}@team.dev`),
     password: 'correct horse battery',
   });
   const token = await createSession(user.id);

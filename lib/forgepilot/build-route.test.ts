@@ -18,7 +18,7 @@ if (!process.env.FORGEPILOT_TEST_DATABASE_URL) {
 // Without a key the route must fall back to the deterministic tree, so no test
 // in this file can reach the network.
 delete process.env.OLLAMA_API_KEY;
-const { testEmail, testId } = await import('./test-run');
+const { cleanUpTestRun, testEmail, testId } = await import('./test-run');
 
 const { POST } = await import('@/app/api/build/route');
 const {
@@ -58,7 +58,7 @@ before(async () => {
 });
 
 after(async () => {
-  await resetStoreForTests();
+  await cleanUpTestRun();
   fs.rmSync(dbDir, { recursive: true, force: true });
 });
 
@@ -146,7 +146,9 @@ test('POST /api/build returns the model-backed build behind the 11-point gate', 
   assert.equal(playwright?.assignedModel, 'kimi-k2.7-code');
 });
 
-test('POST /api/build caps model builds for a workspace in a rolling window', async () => {
+// Twenty builds in a row, each behind the model gate, outlast the default
+// five seconds on a slower test database.
+test('POST /api/build caps model builds for a workspace in a rolling window', { timeout: 20_000 }, async () => {
   const before = await readPlatformState(workspaceId);
 
   // The 201 test above already spent one of the workspace's model builds.

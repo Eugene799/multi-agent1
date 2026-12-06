@@ -15,7 +15,7 @@ if (!process.env.FORGEPILOT_TEST_DATABASE_URL) {
 const { resetStoreForTests, readPlatformState, writePlatformState, listAudit, recordAudit } =
   await import('./store');
 const { createInitialProjects } = await import('./engine');
-const { testEmail } = await import('./test-run');
+const { cleanUpTestRun, testEmail } = await import('./test-run');
 const {
   authenticate,
   canWrite,
@@ -31,7 +31,7 @@ before(async () => {
 });
 
 after(async () => {
-  await resetStoreForTests();
+  await cleanUpTestRun();
   fs.rmSync(dbDir, { recursive: true, force: true });
 });
 
