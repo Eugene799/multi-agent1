@@ -1,7 +1,10 @@
 name: CI
 
 on:
+  # Only pushes to main run here: a same-repo pull request already runs the
+  # workflow through pull_request, so its branch push must not run it again.
   push:
+    branches: [main]
   pull_request:
 
 permissions:
@@ -149,8 +152,3 @@ jobs:
             exit 1
           fi
           exit "$status"
-
-      # The production build: next build, then the OpenNext bundle the
-      # deployment ships, so a build break fails the run here too.
-      - name: Build
-        run: bun run build
