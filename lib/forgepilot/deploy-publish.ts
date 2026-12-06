@@ -1,5 +1,6 @@
 import type { BuildProject, GeneratedProjectFile } from './types';
 import { CLOUDFLARE_API_BASE, CLOUDFLARE_WORKER_NAME } from './deploy-credentials';
+import { describeCloudflareError } from './cloudflare-errors';
 
 const WORKER_SCRIPT_FILE = 'worker.mjs';
 const WORKER_COMPATIBILITY_DATE = '2026-12-01';
@@ -104,7 +105,11 @@ export default {
 
 interface CloudflareReply {
   ok: boolean;
-  data: { success?: boolean; result?: { subdomain?: string }; errors?: Array<{ message?: string }> } | null;
+  data: {
+    success?: boolean;
+    result?: { subdomain?: string };
+    errors?: Array<{ code?: number; message?: string }>;
+  } | null;
   detail: string;
 }
 
@@ -123,7 +128,9 @@ async function callCloudflare(
     });
     const data = (await res.json().catch(() => null)) as CloudflareReply['data'];
     const ok = res.ok && Boolean(data?.success);
-    const reason = data?.errors?.[0]?.message || `HTTP ${res.status}`;
+    // The guidance, not the bare message: "Invalid API Token" alone sends the
+    // operator looking at the wrong thing.
+    const reason = describeCloudflareError(data?.errors, res.status);
     return {
       ok,
       data,

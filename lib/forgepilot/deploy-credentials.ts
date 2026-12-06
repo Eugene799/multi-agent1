@@ -1,4 +1,5 @@
 import { PLATFORM_CONFIG } from './config';
+import { describeCloudflareError } from './cloudflare-errors';
 
 export type DeploymentProvider = 'Cloudflare Workers';
 
@@ -63,8 +64,15 @@ export function resolveProviderCredentials(
   };
 }
 
-export function buildCloudflareTokenVerifyUrl(): string {
-  return `${CLOUDFLARE_API_BASE}/user/tokens/verify`;
+/**
+ * An account-owned token (`cfat_…`) is only accepted at the account endpoint;
+ * the user endpoint answers 401 "Invalid API Token" for it. Without an account
+ * id the user endpoint is the only one that can be called.
+ */
+export function buildCloudflareTokenVerifyUrl(accountId = ''): string {
+  return accountId
+    ? `${CLOUDFLARE_API_BASE}/accounts/${accountId}/tokens/verify`
+    : `${CLOUDFLARE_API_BASE}/user/tokens/verify`;
 }
 
 export interface CloudflareVerification {
@@ -72,19 +80,17 @@ export interface CloudflareVerification {
   detail: string;
 }
 
-/**
- * Proves the stored Cloudflare API token against the read-only token-verify endpoint.
- * Returns verified=false with a human-readable detail on any failure.
- */
-export async function verifyCloudflareToken(
+async function verifyAt(
+  url: string,
+  endpoint: 'account' | 'user',
   token: string,
   accountId: string,
-  fetchImpl: typeof fetch = fetch
+  fetchImpl: typeof fetch
 ): Promise<CloudflareVerification> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 8000);
   try {
-    const res = await fetchImpl(buildCloudflareTokenVerifyUrl(), {
+    const res = await fetchImpl(url, {
       method: 'GET',
       headers: { Authorization: `Bearer ${token}` },
       signal: controller.signal,
@@ -94,15 +100,14 @@ export async function verifyCloudflareToken(
     const data = (await res.json().catch(() => null)) as {
       success?: boolean;
       result?: { id?: string; status?: string };
-      errors?: Array<{ message?: string }>;
+      errors?: Array<{ code?: number; message?: string }>;
     } | null;
 
     if (!res.ok || !data?.success) {
-      const reason =
-        data?.errors?.[0]?.message || `HTTP ${res.status}`;
+      const reason = describeCloudflareError(data?.errors, res.status);
       return {
         verified: false,
-        detail: `Cloudflare API rejected the token: ${reason}`,
+        detail: `Cloudflare API rejected the token at the ${endpoint} endpoint: ${reason}`,
       };
     }
 
@@ -114,12 +119,11 @@ export async function verifyCloudflareToken(
       };
     }
 
-    const scope = accountId
-      ? ` Account scope ${accountId} is configured but was not exercised by this check.`
-      : ' No account id is configured.';
     return {
       verified: true,
-      detail: `Cloudflare API token verified (status: active).${scope}`,
+      detail: accountId
+        ? `Cloudflare API token verified at the ${endpoint} endpoint (status: active) for account ${accountId}.`
+        : `Cloudflare API token verified at the ${endpoint} endpoint (status: active).`,
     };
   } catch (error) {
     const reason = error instanceof Error ? error.message : 'unknown error';
@@ -130,6 +134,43 @@ export async function verifyCloudflareToken(
   } finally {
     clearTimeout(timer);
   }
+}
+
+/**
+ * Proves the stored Cloudflare API token against the read-only token-verify
+ * endpoint. With an account id the account endpoint is used, which is the only
+ * one that accepts an account-owned token; a token it rejects is retried once at
+ * the user endpoint so a user token still verifies. Returns verified=false with
+ * a human-readable detail on any failure.
+ */
+export async function verifyCloudflareToken(
+  token: string,
+  accountId: string,
+  fetchImpl: typeof fetch = fetch
+): Promise<CloudflareVerification> {
+  const attempts: Array<{ url: string; endpoint: 'account' | 'user' }> = [
+    { url: buildCloudflareTokenVerifyUrl(accountId), endpoint: accountId ? 'account' : 'user' },
+  ];
+  if (accountId) {
+    attempts.push({ url: buildCloudflareTokenVerifyUrl(), endpoint: 'user' });
+  }
+
+  let failure: CloudflareVerification | null = null;
+  for (const attempt of attempts) {
+    const result = await verifyAt(
+      attempt.url,
+      attempt.endpoint,
+      token,
+      accountId,
+      fetchImpl
+    );
+    if (result.verified) return result;
+    // Keep the first failure: it comes from the endpoint that should have
+    // accepted this token, so its reason is the one worth reporting.
+    failure = failure ?? result;
+  }
+
+  return failure as CloudflareVerification;
 }
 
 const TOKEN_VERIFY_CACHE_TTL_MS = 60_000;

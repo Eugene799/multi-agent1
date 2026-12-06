@@ -21,6 +21,7 @@ import type {
   AutoRouterDecision,
   BuildProfileId,
   BuildProject,
+  DeploymentRecord,
   FastBuildBenchmarkRun,
   NavigationTabId,
   ProjectType,
@@ -736,16 +737,29 @@ export default function ForgePilotPlatformPage() {
         }),
       });
       const data = await res.json();
+      // The server writes the deployment record and audits it; this tab only
+      // mirrors what it reports, so a client can never invent token evidence.
       if (data.record) {
+        const mirrored: DeploymentRecord = data.record;
         const updatedProject: BuildProject = {
           ...activeProject,
-          deployments: [data.record, ...activeProject.deployments],
+          deployments: [
+            mirrored,
+            ...activeProject.deployments.filter(
+              (deployment) => deployment.id !== mirrored.id
+            ),
+          ],
         };
         const nextProjects = projects.map((p) =>
           p.id === activeProject.id ? updatedProject : p
         );
         setProjects(nextProjects);
-        persistPlatformState({ projects: nextProjects });
+        if (data.persisted === false) {
+          // Reload instead of saving a local-only record the ledger lacks.
+          handleRetryLoad();
+        } else {
+          persistPlatformState({ projects: nextProjects });
+        }
       }
       return {
         deployed: Boolean(data.deployed),
@@ -755,32 +769,13 @@ export default function ForgePilotPlatformPage() {
           'Production deployment request evaluated.',
       };
     } catch {
-      const fallbackRecord = {
-        id: `dep-${Date.now()}`,
-        environment: 'production' as const,
-        provider: params.provider,
-        status: params.userAuthorized
-          ? ('blocked-missing-credentials' as const)
-          : ('awaiting-authorization' as const),
-        timestamp: new Date().toISOString(),
-        userAuthorized: params.userAuthorized,
-        credentialsConfigured: false,
-        notes: params.userAuthorized
-          ? `User authorized production promotion (${params.gitRepoUrl}), awaiting server-side deployment credentials (${params.provider}).`
-          : 'Production deployment blocked: Explicit user authorization checkbox was not confirmed.',
-      };
-      const updatedProject: BuildProject = {
-        ...activeProject,
-        deployments: [fallbackRecord, ...activeProject.deployments],
-      };
-      const nextProjects = projects.map((p) =>
-        p.id === activeProject.id ? updatedProject : p
-      );
-      setProjects(nextProjects);
-      persistPlatformState({ projects: nextProjects });
+      // A failed request proves nothing about the token, so no record is
+      // invented here: reload whatever the server has.
+      handleRetryLoad();
       return {
         deployed: false,
-        message: fallbackRecord.notes,
+        message:
+          'The deployment request did not reach the server, so nothing was recorded. Retry once the connection is back.',
       };
     }
   };

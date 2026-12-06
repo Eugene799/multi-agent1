@@ -7,7 +7,7 @@ import {
   LEGACY_WORKSPACE_ID,
   resetStoreForTests,
 } from './db';
-import type { AgentDefinition, BuildProject } from './types';
+import type { AgentDefinition, BuildProject, DeploymentRecord } from './types';
 
 export interface PlatformState {
   agents: AgentDefinition[];
@@ -114,6 +114,48 @@ export async function getProjectById(
       );
   if (rows.length === 0) return null;
   return JSON.parse(String(rows[0].data)) as BuildProject;
+}
+
+/**
+ * Writes one deployment record onto a saved project from the server's own
+ * outcome, so the ledger the Deployment and Settings views read is produced by
+ * the request that ran the publish instead of a record a client posts back.
+ * Returns the updated project, or null when it is not in this workspace.
+ */
+export async function recordDeployment(
+  workspaceId: string,
+  projectId: string,
+  record: DeploymentRecord
+): Promise<BuildProject | null> {
+  return transaction(async (tx) => {
+    if (await isPostgres()) {
+      await tx.run('SELECT pg_advisory_xact_lock(hashtextextended(?, 0))', [workspaceId]);
+    }
+
+    const rows = await tx.all<{ data: string }>(
+      'SELECT data FROM projects WHERE id = ? AND workspace_id = ? AND deleted_at IS NULL',
+      [projectId, workspaceId]
+    );
+    if (rows.length === 0) return null;
+
+    const project = JSON.parse(String(rows[0].data)) as BuildProject;
+    const updated: BuildProject = {
+      ...project,
+      // The record id is derived per request, so re-writing one replaces it
+      // instead of stacking a duplicate.
+      deployments: [
+        record,
+        ...project.deployments.filter((deployment) => deployment.id !== record.id),
+      ],
+      updatedAt: record.timestamp,
+    };
+
+    await tx.run(
+      'UPDATE projects SET data = ?, updated_at = ? WHERE workspace_id = ? AND id = ?',
+      [JSON.stringify(updated), record.timestamp, workspaceId, projectId]
+    );
+    return updated;
+  });
 }
 
 export type PlatformStateInput = Omit<PlatformState, 'updatedAt'> & {

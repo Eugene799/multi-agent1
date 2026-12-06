@@ -9,8 +9,45 @@ import {
 import { publishBuildPreview } from '@/lib/forgepilot/deploy-publish';
 import { evaluateVerificationGate } from '@/lib/forgepilot/engine';
 import { canWrite, readSessionCookie, resolveSession } from '@/lib/forgepilot/auth';
-import { getProjectById } from '@/lib/forgepilot/store';
+import {
+  getProjectById,
+  recordAudit,
+  recordDeployment,
+} from '@/lib/forgepilot/store';
 import { logError } from '@/lib/forgepilot/logger';
+
+/**
+ * Persists the record the route itself just produced and audits it. The client
+ * only mirrors what comes back, so a tampered tab cannot invent a deployment
+ * the badge would then trust. A failed write is logged and reported, never
+ * silently dropped, because the publish has already happened.
+ */
+async function persistOutcome(
+  workspaceId: string,
+  userId: string,
+  projectId: string | null,
+  record: DeploymentRecord
+): Promise<{ persisted: boolean; warning?: string }> {
+  if (!projectId) return { persisted: false };
+  try {
+    const updated = await recordDeployment(workspaceId, projectId, record);
+    if (!updated) return { persisted: false };
+    await recordAudit(
+      workspaceId,
+      userId,
+      `deploy.${record.status}`,
+      `${record.environment} publish of ${projectId}: ${record.notes}`
+    );
+    return { persisted: true };
+  } catch (error) {
+    logError('deploy.record_write_failed', error, { workspaceId, userId, projectId });
+    return {
+      persisted: false,
+      warning:
+        'The publish outcome could not be saved to the deployment ledger; reload before relying on it.',
+    };
+  }
+}
 
 export interface DeploymentCheckStatus {
   provider: 'Cloudflare Workers';
@@ -121,10 +158,19 @@ export async function POST(request: Request) {
         notes:
           'Production deployment blocked: Explicit user authorization checkbox was not confirmed.',
       };
+      const saved = await persistOutcome(
+        user.workspaceId,
+        user.id,
+        projectId || null,
+        blockedRecord
+      );
       return NextResponse.json({
         deployed: false,
         record: blockedRecord,
-        message: blockedRecord.notes,
+        persisted: saved.persisted,
+        message: saved.warning
+          ? `${blockedRecord.notes} ${saved.warning}`
+          : blockedRecord.notes,
       });
     }
 
@@ -192,10 +238,19 @@ export async function POST(request: Request) {
           ? `User authorized publishing the verified build (${gitRepoUrl}) to Cloudflare Workers, awaiting CLOUDFLARE_ACCOUNT_ID in the project settings.`
           : `User authorized publishing the verified build (${gitRepoUrl}) to Cloudflare Workers, awaiting CLOUDFLARE_API_TOKEN in the project settings.`,
       };
+      const saved = await persistOutcome(
+        user.workspaceId,
+        user.id,
+        project.id,
+        missingCredsRecord
+      );
       return NextResponse.json({
         deployed: false,
         record: missingCredsRecord,
-        message: missingCredsRecord.notes,
+        persisted: saved.persisted,
+        message: saved.warning
+          ? `${missingCredsRecord.notes} ${saved.warning}`
+          : missingCredsRecord.notes,
       });
     }
 
@@ -215,10 +270,19 @@ export async function POST(request: Request) {
         credentialsConfigured: true,
         notes: `${verification.detail}. Set a valid CLOUDFLARE_API_TOKEN in the project settings and retry; nothing was published.`,
       };
+      const saved = await persistOutcome(
+        user.workspaceId,
+        user.id,
+        project.id,
+        failedRecord
+      );
       return NextResponse.json({
         deployed: false,
         record: failedRecord,
-        message: failedRecord.notes,
+        persisted: saved.persisted,
+        message: saved.warning
+          ? `${failedRecord.notes} ${saved.warning}`
+          : failedRecord.notes,
       });
     }
 
@@ -244,11 +308,21 @@ export async function POST(request: Request) {
         : `${verification.detail} ${preview.detail}`,
     };
 
+    const saved = await persistOutcome(
+      user.workspaceId,
+      user.id,
+      project.id,
+      previewRecord
+    );
+
     return NextResponse.json({
       deployed: preview.published,
       record: previewRecord,
+      persisted: saved.persisted,
       liveUrl: previewRecord.url,
-      message: previewRecord.notes,
+      message: saved.warning
+        ? `${previewRecord.notes} ${saved.warning}`
+        : previewRecord.notes,
     });
   } catch {
     return NextResponse.json(

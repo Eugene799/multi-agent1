@@ -920,6 +920,10 @@ test('Cloudflare token probe reports verification results honestly', async () =>
     buildCloudflareTokenVerifyUrl(),
     'https://api.cloudflare.com/client/v4/user/tokens/verify'
   );
+  assert.equal(
+    buildCloudflareTokenVerifyUrl('acc_123'),
+    'https://api.cloudflare.com/client/v4/accounts/acc_123/tokens/verify'
+  );
 
   const okFetch = (async () =>
     new Response(
@@ -934,7 +938,7 @@ test('Cloudflare token probe reports verification results honestly', async () =>
 
   const noAccount = await verifyCloudflareToken(FAKE_TOKEN, '', okFetch);
   assert.equal(noAccount.verified, true);
-  assert.doesNotMatch(noAccount.detail, /for account/);
+  assert.match(noAccount.detail, /user endpoint/);
 
   const rejectedFetch = (async () =>
     new Response(

@@ -26,6 +26,7 @@ const { GET, POST } = await import('@/app/api/deploy/route');
 const {
   LEGACY_WORKSPACE_ID,
   getProjectById,
+  listAudit,
   writePlatformState,
 } = await import('./store');
 const { INITIAL_AGENTS, PLATFORM_CONFIG } = await import('./config');
@@ -234,7 +235,7 @@ test('POST /api/deploy publishes a verified build to its own Worker and returns 
 
   const { response } = await withCloudflareStub(
     (url, init) => {
-      if (url.endsWith('/user/tokens/verify')) {
+      if (url.endsWith('/tokens/verify')) {
         return jsonResponse({ success: true, result: { status: 'active' } });
       }
       if (init?.method === 'PUT' && url.includes('/workers/scripts/')) {
@@ -443,7 +444,7 @@ test('POST /api/deploy reports a failed preview when Cloudflare rejects the uplo
 
   const { response, calls } = await withCloudflareStub(
     (url, init) => {
-      if (url.endsWith('/user/tokens/verify')) {
+      if (url.endsWith('/tokens/verify')) {
         return jsonResponse({ success: true, result: { status: 'active' } });
       }
       if (init?.method === 'PUT' && url.includes('/workers/scripts/')) {
@@ -481,7 +482,7 @@ test('GET /api/deploy reports a rejected stored token without publishing', async
   const { response, calls } = await withCloudflareStub(
     (url) => {
       assert.ok(
-        url.endsWith('/user/tokens/verify'),
+        url.endsWith('/tokens/verify'),
         `the status path must only verify the token, got ${url}`
       );
       return jsonResponse(
@@ -501,10 +502,14 @@ test('GET /api/deploy reports a rejected stored token without publishing', async
   assert.equal(body.cloudflareConfigured, true);
   assert.equal(body.cloudflareTokenVerified, false);
   assert.match(body.cloudflareTokenDetail ?? '', /Invalid API Token/);
-  assert.deepEqual(
-    calls.map((call) => call.method),
-    ['GET'],
-    'a status check must not upload anything'
+  assert.ok(
+    calls.every((call) => call.method === 'GET' && call.url.endsWith('/tokens/verify')),
+    'a status check may only verify the token, never upload'
+  );
+  assert.equal(
+    calls[0]?.url,
+    `https://api.cloudflare.com/client/v4/accounts/${ACCOUNT_ID}/tokens/verify`,
+    'the account endpoint is tried first'
   );
 });
 
@@ -579,6 +584,73 @@ test('GET /api/deploy reuses one cached token verification', async () => {
   };
   assert.equal(body.first.cloudflareTokenVerified, true);
   assert.equal(body.second.cloudflareTokenVerified, true);
+});
+
+test('POST /api/deploy writes the deployment record and an audit entry itself', async () => {
+  const savedPassing = await savePassingProject();
+
+  const { response } = await withCloudflareStub(
+    (url, init) => {
+      if (url.endsWith('/tokens/verify')) {
+        return jsonResponse({ success: true, result: { status: 'active' } });
+      }
+      if (init?.method === 'PUT' && url.includes('/workers/scripts/')) {
+        return jsonResponse({ success: true, result: { id: 'preview' } });
+      }
+      if (init?.method === 'POST' && url.endsWith('/subdomain')) {
+        return jsonResponse({ success: true, result: { enabled: true } });
+      }
+      return jsonResponse({ success: true, result: { subdomain: 'acme-team' } });
+    },
+    () => POST(deployRequest(savedPassing))
+  );
+
+  const body = (await response.json()) as {
+    deployed?: boolean;
+    persisted?: boolean;
+    record?: { id?: string; status?: string; url?: string };
+  };
+  assert.equal(body.deployed, true);
+  assert.equal(body.persisted, true, 'the route reports that it wrote the record');
+
+  // The stored project, not the response body, is what the views read.
+  const stored = await getProjectById(savedPassing.id, LEGACY_WORKSPACE_ID);
+  assert.ok(stored, 'the project should still exist');
+  const newest = stored.deployments[0];
+  assert.equal(newest?.id, body.record?.id);
+  assert.equal(newest?.status, 'deployed');
+  assert.equal(newest?.environment, 'preview');
+  assert.match(newest?.url ?? '', /^https:\/\/.*\.workers\.dev$/);
+
+  const audit = await listAudit(LEGACY_WORKSPACE_ID, 5);
+  const entry = audit.find((row) => row.action === 'deploy.deployed');
+  assert.ok(entry, 'a successful publish is audited');
+  assert.match(entry.detail, new RegExp(savedPassing.id));
+});
+
+test('POST /api/deploy records a rejected token server-side too', async () => {
+  const savedPassing = await savePassingProject();
+
+  const { response } = await withCloudflareStub(
+    () =>
+      jsonResponse(
+        { success: false, errors: [{ message: 'Invalid API Token' }] },
+        401
+      ),
+    () => POST(deployRequest(savedPassing))
+  );
+
+  const body = (await response.json()) as { deployed?: boolean; persisted?: boolean };
+  assert.equal(body.deployed, false);
+  assert.equal(body.persisted, true);
+
+  const stored = await getProjectById(savedPassing.id, LEGACY_WORKSPACE_ID);
+  assert.equal(stored?.deployments[0]?.status, 'failed');
+  const audit = await listAudit(LEGACY_WORKSPACE_ID, 5);
+  assert.ok(
+    audit.some((row) => row.action === 'deploy.failed'),
+    'a rejected publish is audited'
+  );
 });
 
 test('POST /api/deploy stops at a missing account id without calling Cloudflare', async () => {
