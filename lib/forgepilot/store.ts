@@ -47,6 +47,7 @@ export interface BuildQuotaReservation {
   retryAfterSeconds: number;
 }
 
+
 export { LEGACY_WORKSPACE_ID, resetStoreForTests };
 
 async function readSetting(workspaceId: string, key: string, fallback: number): Promise<number> {
@@ -98,18 +99,28 @@ export async function readPlatformState(workspaceId: string): Promise<PlatformSt
 }
 
 /**
- * Every project id this workspace has ever saved, including deleted ones: a
+ * Every project this workspace has ever saved, including deleted ones: a
  * tombstone keeps its id, so the preview a deleted build published is still
  * owned by the workspace that can clean it up.
  */
+export async function listWorkspaceProjectStates(
+  workspaceId: string
+): Promise<Array<{ id: string; deleted: boolean }>> {
+  const rows = await all<{ id: string; deleted_at: string | null }>(
+    'SELECT id, deleted_at FROM projects WHERE workspace_id = ?',
+    [workspaceId]
+  );
+  return rows.map((row) => ({
+    id: String(row.id),
+    deleted: row.deleted_at !== null && row.deleted_at !== undefined,
+  }));
+}
+
 export async function listWorkspaceProjectIds(
   workspaceId: string
 ): Promise<string[]> {
-  const rows = await all<{ id: string }>(
-    'SELECT id FROM projects WHERE workspace_id = ?',
-    [workspaceId]
-  );
-  return rows.map((row) => String(row.id));
+  const projects = await listWorkspaceProjectStates(workspaceId);
+  return projects.map((project) => project.id);
 }
 
 export async function getProjectById(

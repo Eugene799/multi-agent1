@@ -275,11 +275,24 @@ export interface PreviewListResult {
   detail: string;
 }
 
-/** Lists the Workers this platform published for builds. */
-export async function listBuildPreviews(
+export interface PreviewScriptInfo {
+  name: string;
+  /** Cloudflare's last modified time, null when it did not report one. */
+  modifiedAt: string | null;
+}
+
+export interface PreviewScriptListResult {
+  ok: boolean;
+  scripts: PreviewScriptInfo[];
+  total: number;
+  detail: string;
+}
+
+/** Lists this platform's preview Workers with their last publish time. */
+export async function listBuildPreviewScripts(
   credentials: { token: string; accountId: string },
   fetchImpl: typeof fetch = fetch
-): Promise<PreviewListResult> {
+): Promise<PreviewScriptListResult> {
   const reply = await callCloudflare(
     fetchImpl,
     `${CLOUDFLARE_API_BASE}/accounts/${credentials.accountId}/workers/scripts`,
@@ -287,20 +300,41 @@ export async function listBuildPreviews(
   );
 
   if (!reply.ok) {
-    return { ok: false, workers: [], detail: reply.detail };
+    return { ok: false, scripts: [], total: 0, detail: reply.detail };
   }
 
   // Cloudflare lists the whole account, so the platform's own Worker and the
   // operator's Workers are filtered out rather than offered for deletion.
-  const scripts = (reply.data?.result as Array<{ id?: string }>) ?? [];
-  const workers = scripts
-    .map((script) => String(script.id ?? ''))
-    .filter(isPreviewWorkerName);
+  const result = reply.data?.result;
+  const scripts = Array.isArray(result)
+    ? (result as Array<{ id?: string; modified_on?: string }>)
+    : [];
+  const previews = scripts
+    .map((script) => ({
+      name: String(script.id ?? ''),
+      modifiedAt:
+        typeof script.modified_on === 'string' ? script.modified_on : null,
+    }))
+    .filter((script) => isPreviewWorkerName(script.name));
 
   return {
     ok: true,
-    workers,
-    detail: `Found ${workers.length} preview Worker(s) among ${scripts.length} account Worker(s).`,
+    scripts: previews,
+    total: scripts.length,
+    detail: `Found ${previews.length} preview Worker(s) among ${scripts.length} account Worker(s).`,
+  };
+}
+
+/** Lists the Workers this platform published for builds. */
+export async function listBuildPreviews(
+  credentials: { token: string; accountId: string },
+  fetchImpl: typeof fetch = fetch
+): Promise<PreviewListResult> {
+  const listed = await listBuildPreviewScripts(credentials, fetchImpl);
+  return {
+    ok: listed.ok,
+    workers: listed.scripts.map((script) => script.name),
+    detail: listed.detail,
   };
 }
 

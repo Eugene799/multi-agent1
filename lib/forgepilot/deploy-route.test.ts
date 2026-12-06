@@ -716,6 +716,10 @@ function publishStub(url: string, init?: RequestInit): Response {
   if (init?.method === 'POST' && url.endsWith('/subdomain')) {
     return jsonResponse({ success: true, result: { enabled: true } });
   }
+  if (init?.method === 'GET' && url.endsWith('/workers/scripts')) {
+    // A publish reads this list to count the workspace's previews first.
+    return jsonResponse({ success: true, result: [{ id: 'multi-agent1' }] });
+  }
   if (url.includes('.workers.dev/')) {
     if (url.endsWith('/assets/app.js')) {
       return new Response('createRoot(document.getElementById("root"));', {
@@ -894,6 +898,67 @@ test('an edited build at the same checkpoint still publishes', async () => {
   });
 
   assert.equal(uploads(calls), 2, 'the edited build reaches Cloudflare');
+});
+
+test('a workspace at its preview limit is refused before anything is uploaded', async () => {
+  const savedPassing = await savePassingProject('preview-limit-test');
+  const preview = previewWorkerName(savedPassing.id);
+  const before =
+    (await getProjectById(savedPassing.id, LEGACY_WORKSPACE_ID))?.deployments
+      .length ?? 0;
+  process.env.FORGEPILOT_PREVIEW_LIMIT = '1';
+
+  let calls: CloudflareCall[] = [];
+  let body: {
+    deployed?: boolean;
+    code?: string;
+    error?: string;
+    used?: number;
+    limit?: number;
+    retryAfterSeconds?: number;
+  } = {};
+  let response: Response;
+  try {
+    ({ response, calls } = await withCloudflareStub(
+      (url, init) => {
+        if (init?.method === 'GET' && url.endsWith('/workers/scripts')) {
+          return jsonResponse({
+            success: true,
+            result: [
+              { id: 'multi-agent1', modified_on: new Date().toISOString() },
+              { id: preview, modified_on: new Date().toISOString() },
+            ],
+          });
+        }
+        return publishStub(url, init);
+      },
+      () => POST(deployRequest(savedPassing))
+    ));
+    body = (await response.json()) as typeof body;
+  } finally {
+    delete process.env.FORGEPILOT_PREVIEW_LIMIT;
+  }
+
+  assert.equal(response.status, 429, 'the cap is a refusal, not a publish');
+  assert.equal(body.deployed, false);
+  assert.equal(body.code, 'preview_limit_reached');
+  assert.equal(body.used, 1);
+  assert.equal(body.limit, 1);
+  assert.ok((body.retryAfterSeconds ?? 0) >= 60, 'a retry time is named');
+  assert.equal(
+    response.headers.get('retry-after'),
+    String(body.retryAfterSeconds),
+    'the header carries the same retry time as the body'
+  );
+  assert.match(body.error ?? '', /Delete an old preview, or sweep/);
+  assert.equal(uploads(calls), 0, 'nothing reaches Cloudflare');
+
+  const stored = await getProjectById(savedPassing.id, LEGACY_WORKSPACE_ID);
+  assert.equal(
+    stored?.deployments.length ?? 0,
+    before,
+    'a refused publish writes no ledger record'
+  );
 });
 
 test('a publish already running for one build is refused instead of uploading again', async () => {

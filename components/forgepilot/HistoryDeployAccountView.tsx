@@ -11,6 +11,7 @@ import type {
   NavigationTabId,
 } from '@/lib/forgepilot/types';
 import { evaluateVerificationGate } from '@/lib/forgepilot/engine';
+import { ledgerDetail } from '@/lib/forgepilot/deploy-ledger';
 import {
   canDeletePreview,
   describeDeleteResult,
@@ -810,30 +811,48 @@ export function DeploymentSettingsView({
               Deployment Status Records
             </h3>
             <div className="space-y-2">
-              {project.deployments.map((dep) => (
-                <div
-                  key={dep.id}
-                  className="p-2.5 rounded border border-line text-xs flex items-center justify-between"
-                >
-                  <div>
-                    <span className="font-semibold text-text uppercase">
-                      [{dep.environment}]
-                    </span>{' '}
-                    <span className="text-text">{dep.provider}</span>
-                    <div className="text-muted mt-0.5">{dep.notes}</div>
-                  </div>
-                  <span
-                    className={`font-mono font-semibold shrink-0 ml-2 ${
-                      dep.status === 'ready-for-preview' ||
-                      dep.status === 'deployed'
-                        ? 'text-[#065f46]'
-                        : 'text-[#92400e]'
-                    }`}
+              {project.deployments.map((dep) => {
+                const detail = ledgerDetail(dep);
+                return (
+                  <div
+                    key={dep.id}
+                    className="p-2.5 rounded border border-line text-xs flex items-center justify-between"
                   >
-                    {dep.status}
-                  </span>
-                </div>
-              ))}
+                    <div className="min-w-0">
+                      <span className="font-semibold text-text uppercase">
+                        [{dep.environment}]
+                      </span>{' '}
+                      <span className="text-text">{dep.provider}</span>
+                      <div className="text-muted mt-0.5">{dep.notes}</div>
+                      {detail.url && (
+                        <a
+                          href={detail.url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="block font-mono text-[11px] text-[#1d4ed8] break-all mt-0.5"
+                        >
+                          {detail.url}
+                        </a>
+                      )}
+                      {detail.verifiedAtLabel && (
+                        <div className="text-[11px] text-muted mt-0.5">
+                          {detail.verifiedAtLabel}
+                        </div>
+                      )}
+                    </div>
+                    <span
+                      className={`font-mono font-semibold shrink-0 ml-2 ${
+                        dep.status === 'ready-for-preview' ||
+                        dep.status === 'deployed'
+                          ? 'text-[#065f46]'
+                          : 'text-[#92400e]'
+                      }`}
+                    >
+                      {dep.status}
+                    </span>
+                  </div>
+                );
+              })}
             </div>
           </div>
         </div>

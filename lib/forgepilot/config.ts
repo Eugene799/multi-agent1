@@ -26,6 +26,13 @@ export const BUILD_QUOTA = {
   maxBuildsPerWorkspace: 20,
 } as const;
 
+// How many preview Workers one workspace may keep live at Cloudflare. Cloudflare
+// caps the account's Workers, so a single workspace reaching that cap would
+// silently stop every other workspace from publishing a preview.
+export const PREVIEW_QUOTA = {
+  maxPreviewsPerWorkspace: 20,
+} as const;
+
 export const AUTO_ROUTER_CONFIG: AutoRouterConfig = {
   id: 'auto',
   name: 'Auto',

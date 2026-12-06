@@ -10,9 +10,18 @@ import {
   deleteBuildPreview,
   isPreviewWorkerName,
   listBuildPreviews,
+  listBuildPreviewScripts,
   previewWorkerName,
 } from '@/lib/forgepilot/deploy-publish';
-import { listWorkspaceProjectIds, recordAudit } from '@/lib/forgepilot/store';
+import {
+  listWorkspaceProjectIds,
+  listWorkspaceProjectStates,
+  recordAudit,
+} from '@/lib/forgepilot/store';
+import {
+  PREVIEW_MAX_AGE_DAYS,
+  selectPreviewSweep,
+} from '@/lib/forgepilot/preview-sweep';
 import { logError } from '@/lib/forgepilot/logger';
 
 type Authorized =
@@ -199,4 +208,82 @@ export async function DELETE(request: Request) {
     message: result.detail,
     auditRecorded,
   });
+}
+
+/**
+ * Sweeps this workspace's preview Workers whose project was deleted or whose
+ * last publish is older than the limit. It uses the same ownership mapping as
+ * list and delete, so it never reaches another workspace's Workers.
+ */
+export async function POST(request: Request) {
+  const auth = await authorize(request);
+  if (!auth.ok) return auth.response;
+
+  const maxAgeDays = Number(
+    process.env.FORGEPILOT_PREVIEW_MAX_AGE_DAYS || PREVIEW_MAX_AGE_DAYS
+  );
+
+  let projects: Array<{ id: string; deleted: boolean }>;
+  try {
+    projects = await listWorkspaceProjectStates(auth.user.workspaceId);
+  } catch (error) {
+    logError('deploy.preview_ownership_failed', error, {
+      workspaceId: auth.user.workspaceId,
+    });
+    return NextResponse.json(
+      {
+        error: "Could not read this workspace's projects, so nothing was swept.",
+        code: 'preview_ownership_unavailable',
+      },
+      { status: 503 }
+    );
+  }
+
+  const listed = await listBuildPreviewScripts(auth.credentials);
+  if (!listed.ok) {
+    return NextResponse.json(
+      { error: listed.detail, code: 'cloudflare_list_failed' },
+      { status: 502 }
+    );
+  }
+
+  const targets = selectPreviewSweep({
+    owned: new Set(projects.map((project) => previewWorkerName(project.id))),
+    live: new Set(
+      projects
+        .filter((project) => !project.deleted)
+        .map((project) => previewWorkerName(project.id))
+    ),
+    scripts: listed.scripts,
+    maxAgeDays,
+    now: Date.now(),
+  });
+
+  const deleted: string[] = [];
+  const failed: string[] = [];
+  for (const name of targets) {
+    const result = await deleteBuildPreview(name, auth.credentials);
+    if (!result.deleted) {
+      failed.push(name);
+      continue;
+    }
+    deleted.push(name);
+    // Each delete already happened at Cloudflare, so a failed audit is logged
+    // and reported instead of stopping the rest of the sweep.
+    try {
+      await recordAudit(
+        auth.user.workspaceId,
+        auth.user.id,
+        'deploy.preview_swept',
+        result.detail
+      );
+    } catch (error) {
+      logError('deploy.preview_sweep_audit_failed', error, {
+        workspaceId: auth.user.workspaceId,
+        workerName: name,
+      });
+    }
+  }
+
+  return NextResponse.json({ deleted, failed, maxAgeDays });
 }

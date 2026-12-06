@@ -6,13 +6,24 @@ import {
   verifyCloudflareToken,
   verifyCloudflareTokenCached,
 } from '@/lib/forgepilot/deploy-credentials';
-import { deployFingerprint, publishBuildPreview } from '@/lib/forgepilot/deploy-publish';
+import {
+  deployFingerprint,
+  listBuildPreviewScripts,
+  previewWorkerName,
+  publishBuildPreview,
+} from '@/lib/forgepilot/deploy-publish';
+import {
+  PREVIEW_MAX_AGE_DAYS,
+  previewCeiling,
+} from '@/lib/forgepilot/preview-sweep';
 import { describeStyleGaps } from '@/lib/forgepilot/preview-build';
+import { PREVIEW_QUOTA } from '@/lib/forgepilot/config';
 import { evaluateVerificationGate } from '@/lib/forgepilot/engine';
 import { canWrite, readSessionCookie, resolveSession } from '@/lib/forgepilot/auth';
 import {
   claimProjectDeploy,
   getProjectById,
+  listWorkspaceProjectStates,
   recordAudit,
   recordDeployment,
   releaseProjectDeployLease,
@@ -289,6 +300,74 @@ export async function POST(request: Request) {
           ? `${failedRecord.notes} ${saved.warning}`
           : failedRecord.notes,
       });
+    }
+
+    // Cloudflare caps the account's Workers, so one workspace must not fill the
+    // cap and leave every other workspace unable to publish. The count is a
+    // plain check of Cloudflare's list, and a refusal names when a sweep could
+    // free a slot instead of promising an immediate retry.
+    const previewLimit = Number(
+      process.env.FORGEPILOT_PREVIEW_LIMIT ||
+        PREVIEW_QUOTA.maxPreviewsPerWorkspace
+    );
+    if (previewLimit > 0) {
+      let owned: Set<string>;
+      try {
+        const projects = await listWorkspaceProjectStates(user.workspaceId);
+        owned = new Set(
+          projects.map((saved) => previewWorkerName(saved.id))
+        );
+      } catch (error) {
+        logError('deploy.preview_ownership_failed', error, {
+          workspaceId: user.workspaceId,
+        });
+        return NextResponse.json(
+          {
+            deployed: false,
+            code: 'preview_ownership_unavailable',
+            error:
+              'Could not count this workspace\'s previews, so nothing was published. Retry once the database is reachable.',
+          },
+          { status: 503 }
+        );
+      }
+
+      const listed = await listBuildPreviewScripts(credentials);
+      if (!listed.ok) {
+        return NextResponse.json(
+          {
+            deployed: false,
+            code: 'cloudflare_list_failed',
+            error: `${listed.detail} The workspace preview count could not be read, so nothing was published.`,
+          },
+          { status: 502 }
+        );
+      }
+
+      const quota = previewCeiling({
+        scripts: listed.scripts,
+        owned,
+        limit: previewLimit,
+        maxAgeDays: PREVIEW_MAX_AGE_DAYS,
+        now: Date.now(),
+      });
+
+      if (!quota.allowed) {
+        return NextResponse.json(
+          {
+            deployed: false,
+            code: 'preview_limit_reached',
+            error: `This workspace already keeps ${quota.used} of ${quota.limit} preview Workers. Delete an old preview, or sweep the stale ones, before publishing another.`,
+            retryAfterSeconds: quota.retryAfterSeconds,
+            used: quota.used,
+            limit: quota.limit,
+          },
+          {
+            status: 429,
+            headers: { 'retry-after': String(quota.retryAfterSeconds) },
+          }
+        );
+      }
     }
 
     // One publish per build at a time. A double-click or a second tab would

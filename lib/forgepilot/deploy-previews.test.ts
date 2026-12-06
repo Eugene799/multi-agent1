@@ -14,7 +14,7 @@ delete process.env.CLOUDFLARE_API_TOKEN;
 delete process.env.CF_API_TOKEN;
 delete process.env.CLOUDFLARE_ACCOUNT_ID;
 
-const { GET, DELETE } = await import('@/app/api/deploy/previews/route');
+const { GET, DELETE, POST } = await import('@/app/api/deploy/previews/route');
 const { LEGACY_WORKSPACE_ID, listAudit, writePlatformState } = await import(
   './store'
 );
@@ -163,6 +163,91 @@ test('DELETE removes a preview Worker and audits it', async () => {
   assert.ok(
     audit.some((row) => row.action === 'deploy.preview_deleted'),
     'a delete is audited'
+  );
+});
+
+test('the sweep deletes stale and deleted-project previews, never another workspace\'s', async () => {
+  const [seed] = createInitialProjects(INITIAL_AGENTS);
+  assert.ok(seed, 'seed project should exist');
+  const removed = { ...seed, id: 'proj-sweep-removed' };
+  const stale = { ...seed, id: 'proj-sweep-stale' };
+  const fresh = { ...seed, id: 'proj-sweep-fresh' };
+  await writePlatformState(LEGACY_WORKSPACE_ID, {
+    agents: INITIAL_AGENTS,
+    projects: [removed, stale, fresh],
+    concurrencyLimit: PLATFORM_CONFIG.defaultConcurrency,
+    retentionDays: 90,
+  });
+  // The removed project keeps only its tombstone, which still owns its preview.
+  await writePlatformState(LEGACY_WORKSPACE_ID, {
+    agents: INITIAL_AGENTS,
+    projects: [stale, fresh],
+    removedProjectIds: [removed.id],
+    concurrencyLimit: PLATFORM_CONFIG.defaultConcurrency,
+    retentionDays: 90,
+  });
+
+  const day = 24 * 60 * 60 * 1000;
+  const shownAt = new Date(Date.now() - 40 * day).toISOString();
+  const foreignPreview = 'multi-agent1-preview-proj-sweep-foreign';
+
+  const { response, calls } = await withCloudflareStub(
+    (url, init) => {
+      if (init?.method === 'GET') {
+        return jsonResponse({
+          success: true,
+          result: [
+            { id: PREVIEW, modified_on: new Date().toISOString() },
+            { id: 'multi-agent1-preview-proj-sweep-stale', modified_on: shownAt },
+            { id: 'multi-agent1-preview-proj-sweep-removed', modified_on: new Date().toISOString() },
+            { id: 'multi-agent1-preview-proj-sweep-fresh', modified_on: new Date().toISOString() },
+            { id: foreignPreview, modified_on: shownAt },
+          ],
+        });
+      }
+      return jsonResponse({ success: true, result: {} });
+    },
+    () =>
+      POST(
+        new Request('http://localhost/api/deploy/previews', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', cookie },
+        })
+      )
+  );
+
+  assert.equal(response.status, 200);
+  const body = (await response.json()) as {
+    deleted?: string[];
+    failed?: string[];
+    maxAgeDays?: number;
+  };
+  assert.deepEqual(body.deleted, [
+    'multi-agent1-preview-proj-sweep-removed',
+    'multi-agent1-preview-proj-sweep-stale',
+  ]);
+  assert.deepEqual(body.failed, []);
+  assert.equal(body.maxAgeDays, 30);
+  assert.deepEqual(
+    calls
+      .filter((call) => call.method === 'DELETE')
+      .map((call) => call.url.split('/').pop()),
+    [
+      'multi-agent1-preview-proj-sweep-removed',
+      'multi-agent1-preview-proj-sweep-stale',
+    ],
+    'only this workspace\'s deleted-project and stale previews are deleted'
+  );
+  assert.equal(
+    calls.some((call) => call.url.includes(foreignPreview)),
+    false,
+    "another workspace's preview is never touched"
+  );
+
+  const audit = await listAudit(LEGACY_WORKSPACE_ID, 5);
+  assert.equal(
+    audit.filter((row) => row.action === 'deploy.preview_swept').length,
+    2
   );
 });
 
