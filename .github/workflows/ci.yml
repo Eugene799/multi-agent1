@@ -58,8 +58,20 @@ jobs:
       - name: Run the suite
         shell: bash
         run: |
-          bun test 2>&1 | tee test.log
-          status=${PIPESTATUS[0]}
+          status=0
+          bun test 2>&1 | tee test.log || status=$?
+          pass=$(sed -nE 's/^ *([0-9]+) pass$/\1/p' test.log | tail -1)
+          skip=$(sed -nE 's/^ *([0-9]+) skip$/\1/p' test.log | tail -1)
+          fail=$(sed -nE 's/^ *([0-9]+) fail$/\1/p' test.log | tail -1)
+          if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            {
+              echo "### Suite against Postgres"
+              echo
+              echo "| Pass | Skip | Fail |"
+              echo "| ---: | ---: | ---: |"
+              echo "| ${pass:-?} | ${skip:-0} | ${fail:-?} |"
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
           if grep -q '(skip)' test.log; then
             echo '::error::a test skipped; the Postgres service was not used'
             exit 1
@@ -87,18 +99,30 @@ jobs:
 
       - run: bun install --frozen-lockfile
 
-      # The mirror of the Postgres job's guard: a suite that ran against
-      # Postgres would skip nothing, so a different count means this job did
-      # not cover the SQLite store it exists for. Bun repeats each skipped
-      # test in a summary block, so unique test lines are counted.
+      # The mirror of the Postgres job's guard: a suite on Postgres skips no
+      # test, so a run with none skipped means DATABASE_URL reached the job
+      # and the SQLite store it exists for was not covered. Any number of
+      # skipped tests keeps the job green, so a new Postgres-only test only
+      # skips here.
       - name: Run the suite
         shell: bash
         run: |
-          bun test 2>&1 | tee test.log
-          status=${PIPESTATUS[0]}
-          skips=$(grep -E '^\(skip\)' test.log | sed 's/ \[.*//' | sort -u | wc -l | tr -d ' ' || true)
-          if [ "$skips" -ne 2 ]; then
-            echo "::error::expected the 2 Postgres-only tests to skip, got $skips; the job did not run on the default SQLite store"
+          status=0
+          bun test 2>&1 | tee test.log || status=$?
+          pass=$(sed -nE 's/^ *([0-9]+) pass$/\1/p' test.log | tail -1)
+          skip=$(sed -nE 's/^ *([0-9]+) skip$/\1/p' test.log | tail -1)
+          fail=$(sed -nE 's/^ *([0-9]+) fail$/\1/p' test.log | tail -1)
+          if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            {
+              echo "### Suite on SQLite"
+              echo
+              echo "| Pass | Skip | Fail |"
+              echo "| ---: | ---: | ---: |"
+              echo "| ${pass:-?} | ${skip:-0} | ${fail:-?} |"
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if ! grep -qE '^\(skip\)' test.log; then
+            echo '::error::no test skipped; DATABASE_URL reached the job, so the suite did not run on the default SQLite store'
             exit 1
           fi
           exit "$status"
