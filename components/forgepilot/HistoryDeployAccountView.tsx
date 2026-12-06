@@ -12,6 +12,13 @@ import type {
 } from '@/lib/forgepilot/types';
 import { evaluateVerificationGate } from '@/lib/forgepilot/engine';
 import {
+  canDeletePreview,
+  describeDeleteResult,
+  parsePreviewList,
+  type DeleteResultNotice,
+  type PreviewPanelState,
+} from '@/lib/forgepilot/preview-panel';
+import {
   latestTokenDeployment,
   resolveGateStatus,
   resolveTokenBadge,
@@ -279,6 +286,7 @@ export function BuildHistoryView({
 
 interface DeploymentSettingsViewProps {
   project: BuildProject;
+  role?: 'owner' | 'admin' | 'member' | 'viewer';
   onTriggerProductionDeploy: (params: {
     provider: 'Cloudflare Workers';
     userAuthorized: boolean;
@@ -286,10 +294,148 @@ interface DeploymentSettingsViewProps {
   }) => Promise<{ deployed: boolean; message: string }> | void;
 }
 
+async function fetchPreviews(): Promise<PreviewPanelState> {
+  try {
+    const res = await fetch('/api/deploy/previews', { cache: 'no-store' });
+    const body = await res.json().catch(() => null);
+    return parsePreviewList(body);
+  } catch {
+    return { kind: 'error', message: 'Could not reach the preview list.' };
+  }
+}
+
+/**
+ * Lists the preview Workers this platform published and deletes one on demand.
+ * The list comes from the route, which already filters to this platform's
+ * Workers; the panel re-checks the name before showing a Delete button.
+ */
+function PublishedPreviewsPanel({
+  role,
+  refreshKey,
+}: {
+  role?: string;
+  refreshKey: number;
+}) {
+  const [state, setState] = useState<PreviewPanelState>({ kind: 'loading' });
+  const [pendingName, setPendingName] = useState<string | null>(null);
+  const [notice, setNotice] = useState<DeleteResultNotice | null>(null);
+
+  const load = React.useCallback(() => {
+    setState({ kind: 'loading' });
+    void fetchPreviews().then(setState);
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    void fetchPreviews().then((next) => {
+      if (!cancelled) setState(next);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [refreshKey]);
+
+  const handleDelete = async (name: string) => {
+    setPendingName(name);
+    setNotice(null);
+    try {
+      const res = await fetch('/api/deploy/previews', {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ workerName: name }),
+      });
+      setNotice(describeDeleteResult(await res.json().catch(() => null)));
+    } catch {
+      setNotice({
+        tone: 'error',
+        message: 'The delete request did not reach the server.',
+      });
+    } finally {
+      setPendingName(null);
+      load();
+    }
+  };
+
+  return (
+    <div className="surface p-5 space-y-3">
+      <div className="flex items-center justify-between gap-2">
+        <div>
+          <h2 className="text-sm font-bold text-text">Published Preview Workers</h2>
+          <p className="text-xs text-muted mt-0.5">
+            Each publish keeps its own Worker; deleting one removes its
+            workers.dev address. Styles cover the built-in generator&apos;s
+            Tailwind utilities; classes it does not define are named in the
+            publish record when the page writes them literally.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={load}
+          className="px-2.5 py-1.5 rounded-lg border border-line-strong text-text text-xs font-medium hover:bg-surface-2 shrink-0"
+        >
+          Refresh
+        </button>
+      </div>
+
+      {state.kind === 'loading' && (
+        <p className="text-xs text-muted">Reading published previews…</p>
+      )}
+      {state.kind === 'error' && (
+        <p className="text-xs text-[#92400e]">{state.message}</p>
+      )}
+      {state.kind === 'ready' && state.workers.length === 0 && (
+        <p className="text-xs text-muted">No preview Worker is published yet.</p>
+      )}
+      {state.kind === 'ready' && state.workers.length > 0 && (
+        <ul className="space-y-2">
+          {state.workers.map((name) => (
+            <li
+              key={name}
+              className="p-2.5 rounded border border-line text-xs flex items-center justify-between gap-2"
+            >
+              <span className="font-mono text-text truncate">{name}</span>
+              <button
+                type="button"
+                aria-label={`Delete preview ${name}`}
+                disabled={!canDeletePreview(state, name, role, pendingName)}
+                onClick={() => handleDelete(name)}
+                className="px-2.5 py-1 rounded border border-red-200 text-red-700 font-medium hover:bg-red-50 disabled:opacity-50 shrink-0"
+              >
+                {pendingName === name ? 'Deleting…' : 'Delete'}
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {role === 'viewer' && state.kind === 'ready' && state.workers.length > 0 && (
+        <p className="text-[11px] text-muted">
+          Read-only accounts can see published previews but not delete them.
+        </p>
+      )}
+      {notice && (
+        <p
+          data-testid="preview-delete-result"
+          className={`text-xs ${
+            notice.tone === 'ok'
+              ? 'text-[#065f46]'
+              : notice.tone === 'warn'
+                ? 'text-[#92400e]'
+                : 'text-[#991b1b]'
+          }`}
+        >
+          {notice.message}
+        </p>
+      )}
+    </div>
+  );
+}
+
 export function DeploymentSettingsView({
   project,
+  role,
   onTriggerProductionDeploy,
 }: DeploymentSettingsViewProps) {
+  const [previewRefreshKey, setPreviewRefreshKey] = useState(0);
   const provider = 'Cloudflare Workers' as const;
   const [gitRepoUrl, setGitRepoUrl] = useState(
     `https://github.com/organization/${project.id}.git`
@@ -394,6 +540,8 @@ export function DeploymentSettingsView({
       }
     } finally {
       setIsDeploying(false);
+      // A publish creates or replaces a preview Worker, so re-read the list.
+      setPreviewRefreshKey((key) => key + 1);
     }
   };
 
@@ -690,6 +838,8 @@ export function DeploymentSettingsView({
           </div>
         </div>
       </div>
+
+      <PublishedPreviewsPanel role={role} refreshKey={previewRefreshKey} />
 
       {/* Embedded Live Interactive Preview Sandbox inside Deployment Settings */}
       {showEmbeddedPreview && (

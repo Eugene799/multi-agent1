@@ -97,6 +97,21 @@ export async function readPlatformState(workspaceId: string): Promise<PlatformSt
   };
 }
 
+/**
+ * Every project id this workspace has ever saved, including deleted ones: a
+ * tombstone keeps its id, so the preview a deleted build published is still
+ * owned by the workspace that can clean it up.
+ */
+export async function listWorkspaceProjectIds(
+  workspaceId: string
+): Promise<string[]> {
+  const rows = await all<{ id: string }>(
+    'SELECT id FROM projects WHERE workspace_id = ?',
+    [workspaceId]
+  );
+  return rows.map((row) => String(row.id));
+}
+
 export async function getProjectById(
   projectId: string,
   workspaceId?: string
@@ -346,6 +361,166 @@ export async function reserveBuildQuota(
 
     return { allowed: true, used: inWindow.length, limit, retryAfterSeconds: 0 };
   });
+}
+
+/**
+ * A publish is a read-modify-write against Cloudflare followed by a ledger
+ * write, so two clicks (or two tabs) must not both run it. The claim is a
+ * settings row per project, locked the same way the build quota row is:
+ * `FOR UPDATE` on Postgres, one queued transaction at a time on SQLite.
+ */
+export const DEPLOY_LEASE_TTL_MS = 90_000;
+/** How long a finished publish may be reused instead of uploaded again. */
+export const DEPLOY_REPLAY_WINDOW_MS = 120_000;
+
+export type DeployClaim =
+  | { kind: 'acquired'; owner: string }
+  | { kind: 'busy'; retryAfterSeconds: number }
+  | { kind: 'replay'; record: DeploymentRecord };
+
+interface DeployLeaseRow {
+  owner?: string;
+  expiresAt?: number;
+}
+
+interface DeployResultRow {
+  buildKey?: string;
+  completedAt?: number;
+  record?: DeploymentRecord;
+}
+
+function deployLeaseKey(projectId: string): string {
+  return `deployLease.${projectId}`;
+}
+
+function deployResultKey(projectId: string): string {
+  return `deployResult.${projectId}`;
+}
+
+function parseRow<T>(value: unknown): T | null {
+  if (typeof value !== 'string' || !value) return null;
+  try {
+    const parsed: unknown = JSON.parse(value);
+    return parsed && typeof parsed === 'object' ? (parsed as T) : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Takes the per-project publish lease, or reports why this request must not
+ * publish: another request holds it, or this checkpoint finished publishing so
+ * recently that its result is reused instead of uploading the Worker again.
+ */
+export async function claimProjectDeploy(
+  workspaceId: string,
+  projectId: string,
+  buildKey: string,
+  owner: string,
+  options: { ttlMs?: number; replayWindowMs?: number } = {}
+): Promise<DeployClaim> {
+  const now = Date.now();
+  const ttlMs = options.ttlMs ?? DEPLOY_LEASE_TTL_MS;
+  const replayWindowMs = options.replayWindowMs ?? DEPLOY_REPLAY_WINDOW_MS;
+  const lockClause = (await isPostgres()) ? ' FOR UPDATE' : '';
+  const leaseKey = deployLeaseKey(projectId);
+
+  return transaction(async (tx) => {
+    // Create the lease row before locking it, so two requests that both find
+    // no row cannot both see an unlocked slot.
+    await tx.run(
+      `INSERT INTO settings (workspace_id, key, value) VALUES (?, ?, ?)
+       ON CONFLICT (workspace_id, key) DO NOTHING`,
+      [workspaceId, leaseKey, '{}']
+    );
+
+    const rows = await tx.all<{ value: string }>(
+      `SELECT value FROM settings WHERE workspace_id = ? AND key = ?${lockClause}`,
+      [workspaceId, leaseKey]
+    );
+    const lease = parseRow<DeployLeaseRow>(rows[0]?.value) ?? {};
+
+    if (typeof lease.expiresAt === 'number' && lease.expiresAt > now) {
+      return {
+        kind: 'busy',
+        retryAfterSeconds: Math.max(1, Math.ceil((lease.expiresAt - now) / 1000)),
+      };
+    }
+
+    const resultRows = await tx.all<{ value: string }>(
+      'SELECT value FROM settings WHERE workspace_id = ? AND key = ?',
+      [workspaceId, deployResultKey(projectId)]
+    );
+    const result = parseRow<DeployResultRow>(resultRows[0]?.value);
+    if (
+      result?.record &&
+      result.buildKey === buildKey &&
+      typeof result.completedAt === 'number' &&
+      result.completedAt > now - replayWindowMs
+    ) {
+      return { kind: 'replay', record: result.record };
+    }
+
+    await tx.run(
+      `INSERT INTO settings (workspace_id, key, value) VALUES (?, ?, ?)
+       ON CONFLICT (workspace_id, key) DO UPDATE SET value = excluded.value`,
+      [workspaceId, leaseKey, JSON.stringify({ owner, expiresAt: now + ttlMs })]
+    );
+
+    return { kind: 'acquired', owner };
+  });
+}
+
+/**
+ * Releases the lease this request took. A request whose lease already expired
+ * must not clear a newer one, so the owner is checked under the same lock.
+ */
+export async function releaseProjectDeployLease(
+  workspaceId: string,
+  projectId: string,
+  owner: string
+): Promise<void> {
+  const lockClause = (await isPostgres()) ? ' FOR UPDATE' : '';
+  const leaseKey = deployLeaseKey(projectId);
+
+  await transaction(async (tx) => {
+    const rows = await tx.all<{ value: string }>(
+      `SELECT value FROM settings WHERE workspace_id = ? AND key = ?${lockClause}`,
+      [workspaceId, leaseKey]
+    );
+    const lease = parseRow<DeployLeaseRow>(rows[0]?.value) ?? {};
+    if (lease.owner !== owner) return;
+
+    await tx.run(
+      `INSERT INTO settings (workspace_id, key, value) VALUES (?, ?, ?)
+       ON CONFLICT (workspace_id, key) DO UPDATE SET value = excluded.value`,
+      [workspaceId, leaseKey, '{}']
+    );
+  });
+}
+
+/**
+ * Remembers a successful publish so the same checkpoint reuses its result
+ * instead of uploading the Worker again. Only a deployed record is remembered:
+ * a failure leaves the next attempt free to retry.
+ */
+export async function rememberProjectDeployResult(
+  workspaceId: string,
+  projectId: string,
+  buildKey: string,
+  record: DeploymentRecord
+): Promise<void> {
+  const value = JSON.stringify({
+    buildKey,
+    completedAt: Date.now(),
+    record,
+  });
+
+  await run(
+    `INSERT INTO settings (workspace_id, key, value) VALUES (?, ?, ?)
+     ON CONFLICT (workspace_id, key) DO UPDATE SET value = excluded.value`,
+    [workspaceId, deployResultKey(projectId), value]
+  );
 }
 
 export async function recordAudit(

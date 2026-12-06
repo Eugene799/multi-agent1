@@ -728,8 +728,9 @@ export default function ForgePilotPlatformPage() {
       const res = await fetch('/api/deploy', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        // The route reads only the id; posted checks are never trusted.
         body: JSON.stringify({
-          project: activeProject,
+          project: { id: activeProject.id },
           provider: params.provider,
           userAuthorized: params.userAuthorized,
           gitRepoUrl: params.gitRepoUrl,
@@ -1069,6 +1070,7 @@ export default function ForgePilotPlatformPage() {
           {activeTab === 'deployment' && (
             <DeploymentSettingsView
               project={activeProject}
+              role={authUser?.role}
               onTriggerProductionDeploy={handleTriggerProductionDeploy}
             />
           )}

@@ -1,22 +1,11 @@
-import type { BuildProject, GeneratedProjectFile } from './types';
+import type { BuildProject } from './types';
 import { CLOUDFLARE_API_BASE, CLOUDFLARE_WORKER_NAME } from './deploy-credentials';
 import { describeCloudflareError } from './cloudflare-errors';
+import { compilePreviewApp, type CompiledPreviewApp } from './preview-build';
 
 const WORKER_SCRIPT_FILE = 'worker.mjs';
 const WORKER_COMPATIBILITY_DATE = '2026-12-01';
 const REQUEST_TIMEOUT_MS = 20_000;
-
-// The Worker serves the finished build as its source tree, so a file is shown
-// as text: nothing generated is executed on workers.dev.
-const CONTENT_TYPES: Record<GeneratedProjectFile['language'], string> = {
-  typescript: 'text/plain; charset=utf-8',
-  tsx: 'text/plain; charset=utf-8',
-  css: 'text/css; charset=utf-8',
-  json: 'application/json; charset=utf-8',
-  sql: 'text/plain; charset=utf-8',
-  markdown: 'text/markdown; charset=utf-8',
-  env: 'text/plain; charset=utf-8',
-};
 
 /**
  * The Worker a build publishes to. It is derived from the saved project id and
@@ -32,72 +21,66 @@ export function previewWorkerName(projectId: string): string {
     .replace(/-+$/, '');
 }
 
-function escapeHtml(value: string): string {
-  return value.replace(
-    /[&<>"']/g,
-    (character) =>
-      ({
-        '&': '&amp;',
-        '<': '&lt;',
-        '>': '&gt;',
-        '"': '&quot;',
-        "'": '&#39;',
-      })[character] ?? character
-  );
-}
-
 /**
- * Builds the Worker module for a finished build: its file tree is embedded in
- * the module, `/` lists the files and every other path serves one file.
+ * Builds the Worker module for a finished build: the compiled app is embedded
+ * in the module, `/` serves the page shell and the assets run it in the
+ * browser. Unmatched paths return the shell, so a client-side route still
+ * loads the app.
  */
-export function buildPreviewWorker(project: BuildProject): string {
-  const files: Record<string, { content: string; type: string }> = {};
-  for (const file of project.files) {
-    files[file.path] = {
-      content: file.content,
-      type: CONTENT_TYPES[file.language] ?? 'text/plain; charset=utf-8',
-    };
-  }
+export function buildPreviewWorker(app: CompiledPreviewApp): string {
+  const assets: Record<string, { body: string; type: string; cache: string }> = {
+    '/': { body: app.html, type: 'text/html; charset=utf-8', cache: 'no-store' },
+    '/index.html': {
+      body: app.html,
+      type: 'text/html; charset=utf-8',
+      cache: 'no-store',
+    },
+    '/assets/app.js': {
+      body: app.js,
+      type: 'application/javascript; charset=utf-8',
+      cache: 'public, max-age=300',
+    },
+    '/assets/app.css': {
+      body: app.css,
+      type: 'text/css; charset=utf-8',
+      cache: 'public, max-age=300',
+    },
+  };
 
-  const list = project.files
-    .map(
-      (file) =>
-        `<li><a href="/${escapeHtml(file.path)}">${escapeHtml(file.path)}</a></li>`
-    )
-    .join('');
-  const index = `<!doctype html>
-<html lang="en">
-<head><meta charset="utf-8"><title>${escapeHtml(project.name)}</title></head>
-<body style="font-family: ui-sans-serif, system-ui, sans-serif; margin: 2rem;">
-<h1>${escapeHtml(project.name)}</h1>
-<p>Checkpoint v${project.checkpointVersion} · ${project.files.length} files · published by ForgePilot.</p>
-<ul>${list}</ul>
-</body>
-</html>`;
+  return `const ASSETS = ${JSON.stringify(assets)};
 
-  return `const FILES = ${JSON.stringify(files)};
-const INDEX = ${JSON.stringify(index)};
+function send(request, asset, status) {
+  return new Response(request.method === 'HEAD' ? null : asset.body, {
+    status: status || 200,
+    headers: {
+      'content-type': asset.type,
+      'cache-control': asset.cache,
+    },
+  });
+}
 
 export default {
   async fetch(request) {
+    if (request.method !== 'GET' && request.method !== 'HEAD') {
+      return new Response('Method not allowed', {
+        status: 405,
+        headers: { allow: 'GET, HEAD' },
+      });
+    }
     const { pathname } = new URL(request.url);
-    let path = pathname.replace(/^\\/+/, '');
-    try {
-      path = decodeURIComponent(path);
-    } catch {}
-    if (!path || path === 'index.html') {
-      return new Response(INDEX, {
-        headers: { 'content-type': 'text/html; charset=utf-8' },
-      });
+    const asset = ASSETS[pathname];
+    if (asset) return send(request, asset);
+
+    // Only a page navigation boots the app: a missing script or stylesheet must
+    // fail as a missing file, not as 200 HTML a browser would try to parse.
+    const acceptsHtml = (request.headers.get('accept') || '').includes('text/html');
+    if (!pathname.includes('.') && acceptsHtml) {
+      return send(request, ASSETS['/']);
     }
-    const file = FILES[path];
-    if (!file) {
-      return new Response('Not found', {
-        status: 404,
-        headers: { 'content-type': 'text/plain; charset=utf-8' },
-      });
-    }
-    return new Response(file.content, { headers: { 'content-type': file.type } });
+    return new Response(request.method === 'HEAD' ? null : 'Not found', {
+      status: 404,
+      headers: { 'content-type': 'text/plain; charset=utf-8' },
+    });
   },
 };
 `;
@@ -146,11 +129,130 @@ async function callCloudflare(
   }
 }
 
+/**
+ * Identifies one publishable build. Two requests for the same files and
+ * checkpoint are the same publish, so the second reuses the first result;
+ * an edited build with the same checkpoint version is not, and publishes.
+ */
+export function deployFingerprint(project: BuildProject): string {
+  let hash = 2166136261;
+  const push = (text: string) => {
+    for (let index = 0; index < text.length; index += 1) {
+      hash ^= text.charCodeAt(index);
+      hash = Math.imul(hash, 16777619);
+    }
+  };
+
+  push(`v${project.checkpointVersion}`);
+  push(project.name);
+  for (const file of [...project.files].sort((a, b) => a.path.localeCompare(b.path))) {
+    push(file.path);
+    push(file.content);
+  }
+
+  return (hash >>> 0).toString(16);
+}
+
+export interface PreviewVerification {
+  verified: boolean;
+  detail: string;
+  verifiedAt: string;
+}
+
+const PROBE_TIMEOUT_MS = 5_000;
+
+async function probe(
+  fetchImpl: typeof fetch,
+  url: string
+): Promise<{ response: Response | null; body: string }> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), PROBE_TIMEOUT_MS);
+  try {
+    const response = await fetchImpl(url, {
+      signal: controller.signal,
+      cache: 'no-store',
+    });
+    return { response, body: await response.text().catch(() => '') };
+  } catch {
+    return { response: null, body: '' };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * A publish is only a working preview when the URL answers: the shell has to
+ * come back as HTML with the mount point and the app asset as JavaScript that
+ * boots React. Cloudflare accepting an upload proves neither.
+ */
+export async function verifyPublishedPreview(
+  baseUrl: string,
+  fetchImpl: typeof fetch = fetch
+): Promise<PreviewVerification> {
+  const verifiedAt = new Date().toISOString();
+  const shell = await probe(fetchImpl, `${baseUrl}/`);
+  if (!shell.response || shell.response.status !== 200) {
+    return {
+      verified: false,
+      detail: `The published URL did not answer at ${baseUrl}/ (${shell.response ? `HTTP ${shell.response.status}` : 'no response'}).`,
+      verifiedAt,
+    };
+  }
+  if (!/text\/html/.test(shell.response.headers.get('content-type') ?? '')) {
+    return {
+      verified: false,
+      detail: `The published URL served ${baseUrl}/ as ${shell.response.headers.get('content-type') ?? 'no content type'}, not HTML.`,
+      verifiedAt,
+    };
+  }
+  if (!/id="root"/.test(shell.body)) {
+    return {
+      verified: false,
+      detail: `The published URL served an HTML page without the app's mount point at ${baseUrl}/.`,
+      verifiedAt,
+    };
+  }
+
+  const app = await probe(fetchImpl, `${baseUrl}/assets/app.js`);
+  if (!app.response || app.response.status !== 200) {
+    return {
+      verified: false,
+      detail: `The published URL did not serve its app script (${app.response ? `HTTP ${app.response.status}` : 'no response'}) at ${baseUrl}/assets/app.js.`,
+      verifiedAt,
+    };
+  }
+  if (!/javascript/.test(app.response.headers.get('content-type') ?? '')) {
+    return {
+      verified: false,
+      detail: `The published URL served its app script as ${app.response.headers.get('content-type') ?? 'no content type'}, not JavaScript.`,
+      verifiedAt,
+    };
+  }
+  if (!/createRoot/.test(app.body)) {
+    return {
+      verified: false,
+      detail:
+        "The published URL served an app script that does not boot React, so the page would stay blank.",
+      verifiedAt,
+    };
+  }
+
+  return {
+    verified: true,
+    detail: `The published URL answered with the app shell and its script at ${verifiedAt}.`,
+    verifiedAt,
+  };
+}
+
 export interface PreviewPublishResult {
   published: boolean;
   url?: string;
   workerName: string;
   detail: string;
+  /** Whether the published URL answered with the app; absent if not published. */
+  verification?: PreviewVerification;
+  /** Generated classes the shipped stylesheet does not define. */
+  styleGaps?: string[];
 }
 
 /**
@@ -159,21 +261,17 @@ export interface PreviewPublishResult {
  * operator created by hand.
  */
 export function isPreviewWorkerName(name: string): boolean {
-  return (
-    name.startsWith(`${CLOUDFLARE_WORKER_NAME}-preview-`) &&
-    name.length <= 63 &&
-    /^[a-z0-9][a-z0-9-]*$/.test(name)
-  );
-}
-
-export interface PreviewWorker {
-  name: string;
-  modifiedOn?: string;
+  // A slug is required after the prefix, and the character class also keeps a
+  // name out of the API path: a slash or dot segment could otherwise reach a
+  // Worker this platform never published.
+  return new RegExp(
+    `^${CLOUDFLARE_WORKER_NAME}-preview-[a-z0-9][a-z0-9-]*$`
+  ).test(name);
 }
 
 export interface PreviewListResult {
   ok: boolean;
-  workers: PreviewWorker[];
+  workers: string[];
   detail: string;
 }
 
@@ -193,16 +291,16 @@ export async function listBuildPreviews(
   }
 
   // Cloudflare lists the whole account, so the platform's own Worker and the
-  // operator's Workers are filtered out rather than deleted by mistake.
-  const scripts = (reply.data?.result as Array<{ id?: string; modified_on?: string }>) ?? [];
+  // operator's Workers are filtered out rather than offered for deletion.
+  const scripts = (reply.data?.result as Array<{ id?: string }>) ?? [];
   const workers = scripts
-    .map((script) => ({ name: String(script.id ?? ''), modifiedOn: script.modified_on }))
-    .filter((worker) => isPreviewWorkerName(worker.name));
+    .map((script) => String(script.id ?? ''))
+    .filter(isPreviewWorkerName);
 
   return {
     ok: true,
     workers,
-    detail: `Cloudflare lists ${workers.length} preview Worker(s) of ${scripts.length}.`,
+    detail: `Found ${workers.length} preview Worker(s) among ${scripts.length} account Worker(s).`,
   };
 }
 
@@ -242,7 +340,7 @@ export async function deleteBuildPreview(
 }
 
 /**
- * Publishes a finished build's file tree as its own Worker and returns its
+ * Publishes a finished build's compiled app as its own Worker and returns its
  * live URL. The upload replaces the Worker the build published before, so a
  * retry publishes the current checkpoint instead of stacking deployments.
  */
@@ -252,6 +350,14 @@ export async function publishBuildPreview(
   fetchImpl: typeof fetch = fetch
 ): Promise<PreviewPublishResult> {
   const workerName = previewWorkerName(project.id);
+  const built = compilePreviewApp(project);
+  if (!built.ok) {
+    return {
+      published: false,
+      workerName,
+      detail: `The preview was not published because the app did not build: ${built.error}`,
+    };
+  }
   const scriptUrl = `${CLOUDFLARE_API_BASE}/accounts/${credentials.accountId}/workers/scripts/${workerName}`;
   const headers = { Authorization: `Bearer ${credentials.token}` };
 
@@ -265,7 +371,7 @@ export async function publishBuildPreview(
   );
   form.append(
     WORKER_SCRIPT_FILE,
-    new Blob([buildPreviewWorker(project)], {
+    new Blob([buildPreviewWorker(built.app)], {
       type: 'application/javascript+module',
     }),
     WORKER_SCRIPT_FILE
@@ -307,10 +413,15 @@ export async function publishBuildPreview(
     };
   }
 
+  const url = `https://${workerName}.${zone}.workers.dev`;
+  const verification = await verifyPublishedPreview(url, fetchImpl);
+
   return {
     published: true,
     workerName,
-    url: `https://${workerName}.${zone}.workers.dev`,
-    detail: `${upload.detail} ${project.files.length} files are live on the Worker "${workerName}".`,
+    url,
+    detail: `${upload.detail} The built ${project.name} app is on the Worker "${workerName}". ${verification.detail}`,
+    verification,
+    styleGaps: built.app.styleGaps,
   };
 }

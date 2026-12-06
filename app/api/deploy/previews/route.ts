@@ -1,15 +1,25 @@
 import { NextResponse } from 'next/server';
-import { canWrite, readSessionCookie, resolveSession } from '@/lib/forgepilot/auth';
+import {
+  canWrite,
+  readSessionCookie,
+  resolveSession,
+  type SessionUser,
+} from '@/lib/forgepilot/auth';
 import { resolveCloudflareCredentials } from '@/lib/forgepilot/deploy-credentials';
-import { deleteBuildPreview, listBuildPreviews } from '@/lib/forgepilot/deploy-publish';
-import { recordAudit } from '@/lib/forgepilot/store';
+import {
+  deleteBuildPreview,
+  isPreviewWorkerName,
+  listBuildPreviews,
+  previewWorkerName,
+} from '@/lib/forgepilot/deploy-publish';
+import { listWorkspaceProjectIds, recordAudit } from '@/lib/forgepilot/store';
 import { logError } from '@/lib/forgepilot/logger';
 
 type Authorized =
   | { ok: false; response: NextResponse }
   | {
       ok: true;
-      user: { id: string; workspaceId: string };
+      user: SessionUser;
       credentials: { token: string; accountId: string };
     };
 
@@ -57,9 +67,19 @@ async function authorize(request: Request): Promise<Authorized> {
   }
   return {
     ok: true,
-    user: { id: user.id, workspaceId: user.workspaceId },
+    user,
     credentials: { token: credentials.token, accountId: credentials.accountId },
   };
+}
+
+/**
+ * The preview Worker names this workspace owns. Cloudflare lists the whole
+ * account, and the name prefix is shared by every workspace, so the name is
+ * matched back to a project id the caller's workspace actually saved.
+ */
+async function ownedPreviewNames(workspaceId: string): Promise<Set<string>> {
+  const projectIds = await listWorkspaceProjectIds(workspaceId);
+  return new Set(projectIds.map(previewWorkerName));
 }
 
 export async function GET(request: Request) {
@@ -73,37 +93,92 @@ export async function GET(request: Request) {
       { status: 502 }
     );
   }
-  return NextResponse.json({ workers: listed.workers, detail: listed.detail });
+
+  let owned: Set<string>;
+  try {
+    owned = await ownedPreviewNames(auth.user.workspaceId);
+  } catch (error) {
+    logError('deploy.preview_ownership_failed', error, {
+      workspaceId: auth.user.workspaceId,
+    });
+    return NextResponse.json(
+      {
+        error:
+          'Could not read this workspace\'s projects, so its previews cannot be listed. Retry once the database is reachable.',
+        code: 'preview_ownership_unavailable',
+      },
+      { status: 503 }
+    );
+  }
+
+  const workers = listed.workers.filter((name) => owned.has(name));
+  return NextResponse.json({
+    workers,
+    detail: `Found ${workers.length} preview Worker(s) owned by this workspace.`,
+  });
 }
 
 export async function DELETE(request: Request) {
   const auth = await authorize(request);
   if (!auth.ok) return auth.response;
 
-  let name = '';
-  try {
-    const body = (await request.json()) as { workerName?: string };
-    name = typeof body.workerName === 'string' ? body.workerName.trim() : '';
-  } catch {
-    // A body is required; an empty one fails the name check below.
-  }
-  if (!name) {
+  const body = (await request.json().catch(() => null)) as {
+    workerName?: unknown;
+  } | null;
+  const name = typeof body?.workerName === 'string' ? body.workerName.trim() : '';
+
+  // The name is the whole gate: only a Worker this platform published may be
+  // deleted, so a caller error never reaches Cloudflare.
+  if (!isPreviewWorkerName(name)) {
     return NextResponse.json(
-      { error: 'A workerName is required to delete a preview.', code: 'invalid_request' },
+      {
+        error: `"${name}" is not a preview Worker this platform published.`,
+        code: 'not_a_preview_worker',
+      },
       { status: 400 }
+    );
+  }
+
+  // A preview belongs to the workspace whose project published it. Another
+  // workspace's preview is reported as absent, so this route reveals nothing
+  // about Workers the caller does not own.
+  let owned: Set<string>;
+  try {
+    owned = await ownedPreviewNames(auth.user.workspaceId);
+  } catch (error) {
+    logError('deploy.preview_ownership_failed', error, {
+      workspaceId: auth.user.workspaceId,
+    });
+    return NextResponse.json(
+      {
+        error:
+          'Could not read this workspace\'s projects, so nothing was deleted.',
+        code: 'preview_ownership_unavailable',
+      },
+      { status: 503 }
+    );
+  }
+  if (!owned.has(name)) {
+    return NextResponse.json(
+      {
+        error: `No project in this workspace published the preview "${name}".`,
+        code: 'preview_not_found',
+      },
+      { status: 404 }
     );
   }
 
   const result = await deleteBuildPreview(name, auth.credentials);
   if (!result.deleted) {
-    // A name this platform never published is a caller error, not an outage.
-    const refused = /not a preview Worker/.test(result.detail);
     return NextResponse.json(
-      { error: result.detail, code: refused ? 'not_a_preview_worker' : 'cloudflare_delete_failed' },
-      { status: refused ? 400 : 502 }
+      { error: result.detail, code: 'cloudflare_delete_failed' },
+      { status: 502 }
     );
   }
 
+  // The delete already happened at Cloudflare, so a failed audit cannot be
+  // retried away: report it rather than presenting the delete as clean.
+  let auditRecorded = true;
   try {
     await recordAudit(
       auth.user.workspaceId,
@@ -112,10 +187,16 @@ export async function DELETE(request: Request) {
       result.detail
     );
   } catch (error) {
+    auditRecorded = false;
     logError('deploy.preview_delete_audit_failed', error, {
       workspaceId: auth.user.workspaceId,
     });
   }
 
-  return NextResponse.json({ deleted: true, workerName: name, message: result.detail });
+  return NextResponse.json({
+    deleted: true,
+    workerName: name,
+    message: result.detail,
+    auditRecorded,
+  });
 }

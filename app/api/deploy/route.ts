@@ -6,13 +6,18 @@ import {
   verifyCloudflareToken,
   verifyCloudflareTokenCached,
 } from '@/lib/forgepilot/deploy-credentials';
-import { publishBuildPreview } from '@/lib/forgepilot/deploy-publish';
+import { deployFingerprint, publishBuildPreview } from '@/lib/forgepilot/deploy-publish';
+import { describeStyleGaps } from '@/lib/forgepilot/preview-build';
 import { evaluateVerificationGate } from '@/lib/forgepilot/engine';
 import { canWrite, readSessionCookie, resolveSession } from '@/lib/forgepilot/auth';
 import {
+  claimProjectDeploy,
   getProjectById,
   recordAudit,
   recordDeployment,
+  releaseProjectDeployLease,
+  rememberProjectDeployResult,
+  type DeployClaim,
 } from '@/lib/forgepilot/store';
 import { logError } from '@/lib/forgepilot/logger';
 
@@ -286,44 +291,141 @@ export async function POST(request: Request) {
       });
     }
 
-    // The verification gate above opened, so the finished build is published
-    // as its own Worker: its checkpoint file tree is the site, never the
-    // platform's own Worker.
-    const preview = await publishBuildPreview(project, {
-      token: credentials.token,
-      accountId: credentials.accountId,
-    });
+    // One publish per build at a time. A double-click or a second tab would
+    // otherwise upload the same Worker twice and write two records for one
+    // checkpoint, so the request takes a per-project lease first.
+    const owner = crypto.randomUUID();
+    // The fingerprint, not just the checkpoint number, identifies the publish:
+    // an edited build kept at the same version must still reach Cloudflare.
+    const buildKey = deployFingerprint(project);
+    let claim: DeployClaim;
+    try {
+      claim = await claimProjectDeploy(
+        user.workspaceId,
+        project.id,
+        buildKey,
+        owner
+      );
+    } catch (error) {
+      logError('deploy.lease_claim_failed', error, {
+        workspaceId: user.workspaceId,
+        projectId: project.id,
+      });
+      return NextResponse.json(
+        {
+          deployed: false,
+          code: 'deploy_lock_unavailable',
+          error:
+            'Could not lock this build for publishing, so nothing was uploaded. Retry once the database is reachable.',
+        },
+        { status: 503 }
+      );
+    }
 
-    const previewRecord: DeploymentRecord = {
-      id: `dep-${Date.now()}`,
-      environment: 'preview',
-      provider,
-      status: preview.published ? 'deployed' : 'failed',
-      url: preview.url,
-      timestamp: new Date().toISOString(),
-      userAuthorized: true,
-      credentialsConfigured: true,
-      notes: preview.published
-        ? `${verification.detail} Checkpoint v${project.checkpointVersion} (${project.files.length} files) is live on the Worker "${preview.workerName}" behind the verification gate. ${preview.detail}`
-        : `${verification.detail} ${preview.detail}`,
-    };
+    if (claim.kind === 'busy') {
+      return NextResponse.json(
+        {
+          deployed: false,
+          code: 'deploy_in_progress',
+          error: `A publish of this build is already running. Retry in ${claim.retryAfterSeconds}s.`,
+          retryAfterSeconds: claim.retryAfterSeconds,
+        },
+        {
+          status: 409,
+          headers: { 'retry-after': String(claim.retryAfterSeconds) },
+        }
+      );
+    }
 
-    const saved = await persistOutcome(
-      user.workspaceId,
-      user.id,
-      project.id,
-      previewRecord
-    );
+    if (claim.kind === 'replay') {
+      return NextResponse.json({
+        deployed: true,
+        record: claim.record,
+        persisted: true,
+        replayed: true,
+        liveUrl: claim.record.url,
+        message: `${claim.record.notes} This checkpoint was published moments ago, so the request reused that result instead of uploading the Worker again.`,
+      });
+    }
 
-    return NextResponse.json({
-      deployed: preview.published,
-      record: previewRecord,
-      persisted: saved.persisted,
-      liveUrl: previewRecord.url,
-      message: saved.warning
-        ? `${previewRecord.notes} ${saved.warning}`
-        : previewRecord.notes,
-    });
+    try {
+      // The verification gate above opened, so the built checkpoint is
+      // published as its own Worker, never over the platform's Worker.
+      const preview = await publishBuildPreview(project, {
+        token: credentials.token,
+        accountId: credentials.accountId,
+      });
+
+      // A model-generated page can use classes the preview's fixed stylesheet
+      // does not define, so the record says what will look plain.
+      const styleNote = describeStyleGaps(preview.styleGaps ?? []);
+
+      // A deployed record means the URL answered with the app, not just that
+      // Cloudflare accepted an upload: an upload with a dead or broken URL is
+      // recorded as a failure.
+      const appVerified =
+        preview.published && preview.verification?.verified === true;
+
+      const previewRecord: DeploymentRecord = {
+        id: `dep-${Date.now()}`,
+        environment: 'preview',
+        provider,
+        status: appVerified ? 'deployed' : 'failed',
+        url: preview.published ? preview.url : undefined,
+        verifiedAt: appVerified ? preview.verification?.verifiedAt : undefined,
+        timestamp: new Date().toISOString(),
+        userAuthorized: true,
+        credentialsConfigured: true,
+        notes: appVerified
+          ? `${verification.detail} Checkpoint v${project.checkpointVersion} (${project.files.length} files) is live on the Worker "${preview.workerName}" behind the verification gate. ${preview.detail}${styleNote}`
+          : preview.published
+            ? `${verification.detail} The build reached Cloudflare, but it is not a working preview: ${preview.verification?.detail ?? 'the published URL was not verified.'} ${preview.detail}`
+            : `${verification.detail} ${preview.detail}`,
+      };
+
+      const saved = await persistOutcome(
+        user.workspaceId,
+        user.id,
+        project.id,
+        previewRecord
+      );
+
+      if (preview.published) {
+        // Recorded before the reply, so a second click that lands right after
+        // this one replays the result instead of publishing again.
+        try {
+          await rememberProjectDeployResult(
+            user.workspaceId,
+            project.id,
+            buildKey,
+            previewRecord
+          );
+        } catch (error) {
+          logError('deploy.replay_marker_failed', error, {
+            workspaceId: user.workspaceId,
+            projectId: project.id,
+          });
+        }
+      }
+
+      return NextResponse.json({
+        deployed: appVerified,
+        record: previewRecord,
+        persisted: saved.persisted,
+        liveUrl: previewRecord.url,
+        message: saved.warning
+          ? `${previewRecord.notes} ${saved.warning}`
+          : previewRecord.notes,
+      });
+    } finally {
+      await releaseProjectDeployLease(user.workspaceId, project.id, owner).catch(
+        (error: unknown) =>
+          logError('deploy.lease_release_failed', error, {
+            workspaceId: user.workspaceId,
+            projectId: project.id,
+          })
+      );
+    }
   } catch {
     return NextResponse.json(
       {

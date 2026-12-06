@@ -15,13 +15,31 @@ delete process.env.CF_API_TOKEN;
 delete process.env.CLOUDFLARE_ACCOUNT_ID;
 
 const { GET, DELETE } = await import('@/app/api/deploy/previews/route');
-const { LEGACY_WORKSPACE_ID, listAudit } = await import('./store');
+const { LEGACY_WORKSPACE_ID, listAudit, writePlatformState } = await import(
+  './store'
+);
+const { INITIAL_AGENTS, PLATFORM_CONFIG } = await import('./config');
+const { previewWorkerName } = await import('./deploy-publish');
+const { createInitialProjects } = await import('./engine');
 const { cleanUpTestRun, dropTestSchema } = await import('./test-run');
 const { run } = await import('./db');
 const { createAccount, createSession, sessionCookieName } = await import('./auth');
 
 const ACCOUNT_ID = 'acct-previews-test';
 const PREVIEW = 'multi-agent1-preview-proj-demo';
+
+// The caller's own project, saved before the route runs so its preview is
+// recognisably this workspace's.
+async function saveOwnedProject(projectId: string, workspaceId = LEGACY_WORKSPACE_ID) {
+  const [seed] = createInitialProjects(INITIAL_AGENTS);
+  assert.ok(seed, 'seed project should exist');
+  await writePlatformState(workspaceId, {
+    agents: INITIAL_AGENTS,
+    projects: [{ ...seed, id: projectId, name: `Owned ${projectId}` }],
+    concurrencyLimit: PLATFORM_CONFIG.defaultConcurrency,
+    retentionDays: 90,
+  });
+}
 
 function jsonResponse(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), {
@@ -65,6 +83,7 @@ before(async () => {
   dbDir = fs.mkdtempSync(path.join(os.tmpdir(), 'forgepilot-previews-'));
   process.env.FORGEPILOT_DB_PATH = path.join(dbDir, 'test.db');
   await cleanUpTestRun();
+  await saveOwnedProject('proj-demo');
   const owner = await createAccount({
     email: 'previews@example.com',
     password: 'correct-horse-battery-staple',
@@ -108,9 +127,9 @@ test('GET lists only the Workers this platform published', async () => {
   );
 
   assert.equal(response.status, 200);
-  const body = (await response.json()) as { workers?: Array<{ name: string }> };
+  const body = (await response.json()) as { workers?: string[] };
   assert.deepEqual(
-    body.workers?.map((worker) => worker.name),
+    body.workers,
     [PREVIEW],
     'the platform Worker and a hand-made Worker are not previews'
   );
@@ -125,9 +144,18 @@ test('DELETE removes a preview Worker and audits it', async () => {
   );
 
   assert.equal(response.status, 200);
-  const body = (await response.json()) as { deleted?: boolean; workerName?: string };
+  const body = (await response.json()) as {
+    deleted?: boolean;
+    workerName?: string;
+    auditRecorded?: boolean;
+  };
   assert.equal(body.deleted, true);
   assert.equal(body.workerName, PREVIEW);
+  assert.equal(
+    body.auditRecorded,
+    true,
+    'the reply says the audit entry was written'
+  );
   assert.equal(calls[0]?.method, 'DELETE');
   assert.match(calls[0]?.url ?? '', new RegExp(`/workers/scripts/${PREVIEW}$`));
 
@@ -138,8 +166,90 @@ test('DELETE removes a preview Worker and audits it', async () => {
   );
 });
 
-test('DELETE refuses a Worker this platform did not publish, without calling Cloudflare', async () => {
-  for (const name of ['multi-agent1', 'some-other-worker', '']) {
+test("another workspace's preview is neither listed nor deleted", async () => {
+  // A second account gets its own workspace; the first workspace's preview is
+  // the one it must not reach.
+  const neighbour = await createAccount({
+    email: 'previews-neighbour@example.com',
+    password: 'correct-horse-battery-staple',
+    name: 'Neighbour',
+  });
+  assert.notEqual(neighbour.workspaceId, LEGACY_WORKSPACE_ID);
+  const neighbourCookie = `${sessionCookieName()}=${await createSession(
+    neighbour.id
+  )}`;
+  await saveOwnedProject('proj-neighbour', neighbour.workspaceId);
+  const neighbourPreview = 'multi-agent1-preview-proj-neighbour';
+
+  const list = await withCloudflareStub(
+    () =>
+      jsonResponse({
+        success: true,
+        result: [{ id: PREVIEW }, { id: neighbourPreview }],
+      }),
+    () => GET(request('GET', undefined, neighbourCookie))
+  );
+  assert.equal(list.response.status, 200);
+  assert.deepEqual(
+    ((await list.response.json()) as { workers?: string[] }).workers,
+    [neighbourPreview],
+    'the list shows only the caller workspace\'s preview'
+  );
+
+  const foreignDelete = await withCloudflareStub(
+    () => jsonResponse({ success: true, result: {} }),
+    () => DELETE(request('DELETE', { workerName: PREVIEW }, neighbourCookie))
+  );
+  assert.equal(
+    foreignDelete.response.status,
+    404,
+    "another workspace's preview is not deletable"
+  );
+  const body = (await foreignDelete.response.json()) as { code?: string };
+  assert.equal(body.code, 'preview_not_found');
+  assert.equal(
+    foreignDelete.calls.length,
+    0,
+    'nothing is sent to Cloudflare for a Worker this workspace does not own'
+  );
+});
+
+test('a preview of a deleted project is still owned and deletable', async () => {
+  await saveOwnedProject('proj-removed');
+  const removedPreview = 'multi-agent1-preview-proj-removed';
+
+  // Deleting the project leaves its tombstone, which is what keeps the id
+  // owned so its published preview can still be cleaned up.
+  await writePlatformState(LEGACY_WORKSPACE_ID, {
+    agents: INITIAL_AGENTS,
+    projects: [],
+    removedProjectIds: ['proj-removed'],
+    concurrencyLimit: PLATFORM_CONFIG.defaultConcurrency,
+    retentionDays: 90,
+  });
+
+  const { response, calls } = await withCloudflareStub(
+    () => jsonResponse({ success: true, result: {} }),
+    () => DELETE(request('DELETE', { workerName: removedPreview }))
+  );
+
+  assert.equal(response.status, 200);
+  assert.equal(calls.length, 1);
+});
+
+test('the preview name is the only gate: anything else never reaches Cloudflare', async () => {
+  const refused = [
+    'multi-agent1',
+    'some-other-worker',
+    '',
+    // A prefix alone is not enough: these could steer the request path.
+    'multi-agent1-preview-proj-demo/../../multi-agent1',
+    'multi-agent1-preview-proj-demo/versions',
+    'multi-agent1-preview-',
+    'Multi-agent1-preview-demo',
+  ];
+
+  for (const name of refused) {
     const { response, calls } = await withCloudflareStub(
       () => jsonResponse({ success: true, result: {} }),
       () => DELETE(request('DELETE', { workerName: name }))
@@ -147,7 +257,25 @@ test('DELETE refuses a Worker this platform did not publish, without calling Clo
 
     assert.equal(calls.length, 0, `"${name}" must not reach Cloudflare`);
     assert.equal(response.status, 400, `"${name}" is refused as a bad request`);
+    const body = (await response.json()) as { code?: string };
+    assert.equal(body.code, 'not_a_preview_worker');
   }
+});
+
+test('DELETE accepts a name at the 63-character Worker limit', async () => {
+  // A project id long enough that its preview name fills the Worker limit.
+  const longId = `proj-${'x'.repeat(60)}`;
+  await saveOwnedProject(longId);
+  const longest = previewWorkerName(longId);
+  assert.equal(longest.length, 63);
+
+  const { response, calls } = await withCloudflareStub(
+    () => jsonResponse({ success: true, result: {} }),
+    () => DELETE(request('DELETE', { workerName: longest }))
+  );
+
+  assert.equal(response.status, 200);
+  assert.equal(calls.length, 1, 'a legal preview name reaches Cloudflare');
 });
 
 test('a rejected delete reports Cloudflare guidance and does not claim success', async () => {
@@ -161,8 +289,9 @@ test('a rejected delete reports Cloudflare guidance and does not claim success',
   );
 
   assert.equal(response.status, 502);
-  const body = (await response.json()) as { error?: string; deleted?: boolean };
+  const body = (await response.json()) as { error?: string; deleted?: boolean; code?: string };
   assert.equal(body.deleted, undefined);
+  assert.equal(body.code, 'cloudflare_delete_failed');
   assert.match(body.error ?? '', /Workers Scripts: Edit/);
 });
 

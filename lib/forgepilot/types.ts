@@ -218,6 +218,8 @@ export interface DeploymentRecord {
   provider: 'ForgePilot Preview Sandbox' | 'Cloudflare Workers';
   status: 'ready-for-preview' | 'awaiting-authorization' | 'blocked-missing-credentials' | 'deployed' | 'failed';
   url?: string;
+  /** When the published URL answered with the app; only a verified publish sets it. */
+  verifiedAt?: string;
   timestamp: string;
   userAuthorized: boolean;
   credentialsConfigured: boolean;
