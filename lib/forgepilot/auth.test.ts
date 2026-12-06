@@ -14,6 +14,7 @@ if (!process.env.FORGEPILOT_TEST_DATABASE_URL) {
 
 const { resetStoreForTests, readPlatformState, writePlatformState, listAudit, recordAudit } =
   await import('./store');
+const { createInitialProjects } = await import('./engine');
 const {
   authenticate,
   canWrite,
@@ -46,11 +47,16 @@ describe('workspace isolation', () => {
     assert.notEqual(alice.workspaceId, bob.workspaceId);
 
     const aliceState = await readPlatformState(alice.workspaceId);
-    assert.ok(aliceState.projects.length > 0);
+    // Another test file can create the first account before this one, and only
+    // the first account joins the workspace seeded with the starter projects.
+    // The isolation check needs one build, so it adds one when alice has none.
+    const aliceProjects = aliceState.projects.length
+      ? aliceState.projects
+      : [{ ...createInitialProjects()[0], id: 'proj-alice-private' }];
 
     const renamed = {
       ...aliceState,
-      projects: aliceState.projects.map((project, index) =>
+      projects: aliceProjects.map((project, index) =>
         index === 0 ? { ...project, name: 'Alice Private Build' } : project
       ),
     };
