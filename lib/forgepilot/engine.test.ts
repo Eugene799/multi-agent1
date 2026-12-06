@@ -1,5 +1,8 @@
 import test, { after, before } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import {
   AUTO_ROUTER_CONFIG,
   PLATFORM_CONFIG,
@@ -57,12 +60,19 @@ import { cleanUpTestRun, dropTestSchema, testEmail } from './test-run';
 // This file creates an account through the build route, so it runs the same
 // cleanup as the route files: before to start in a fresh schema, and after to
 // drop the schema its run used.
+let dbDir = '';
+
 before(async () => {
+  // One bun process runs every file, so each file points the store at its own
+  // database before it opens one.
+  dbDir = fs.mkdtempSync(path.join(os.tmpdir(), 'forgepilot-engine-'));
+  process.env.FORGEPILOT_DB_PATH = path.join(dbDir, 'test.db');
   await cleanUpTestRun();
 });
 
 after(async () => {
   await dropTestSchema();
+  fs.rmSync(dbDir, { recursive: true, force: true });
 });
 
 test('Phase 3: selectAgentGroupForBuild selects lean agent subset for Quick Build and core 16 for Advanced Build', () => {
@@ -958,12 +968,6 @@ test('Cloudflare token probe reports verification results honestly', async () =>
 });
 
 test('API /api/ollama route: requires a session, then reports the cloud contract and returns a typed result', async () => {
-  const fs = await import('node:fs');
-  const os = await import('node:os');
-  const path = await import('node:path');
-  const dbDir = fs.mkdtempSync(path.join(os.tmpdir(), 'forgepilot-ollama-route-'));
-  process.env.FORGEPILOT_DB_PATH = path.join(dbDir, 'route.db');
-
   const { createAccount, createSession, sessionCookieName } = await import('./auth');
   const user = await createAccount({
     email: testEmail(`route-${Date.now()}@team.dev`),

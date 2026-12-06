@@ -4,8 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-const dbDir = fs.mkdtempSync(path.join(os.tmpdir(), 'forgepilot-auth-'));
-process.env.FORGEPILOT_DB_PATH = path.join(dbDir, 'test.db');
+let dbDir = '';
 // Project settings inject DATABASE_URL into every command. Tests keep their
 // isolated temp SQLite database unless they explicitly opt into Postgres.
 if (!process.env.FORGEPILOT_TEST_DATABASE_URL) {
@@ -27,6 +26,10 @@ const {
 } = await import('./auth');
 
 before(async () => {
+  // One bun process runs every file, so each file points the store at its own
+  // database before it opens one.
+  dbDir = fs.mkdtempSync(path.join(os.tmpdir(), 'forgepilot-auth-'));
+  process.env.FORGEPILOT_DB_PATH = path.join(dbDir, 'test.db');
   await cleanUpTestRun();
 });
 

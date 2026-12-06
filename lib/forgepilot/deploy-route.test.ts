@@ -5,8 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { BuildProject, VerificationCheckResult } from './types';
 
-const dbDir = fs.mkdtempSync(path.join(os.tmpdir(), 'forgepilot-deploy-route-'));
-process.env.FORGEPILOT_DB_PATH = path.join(dbDir, 'test.db');
+let dbDir = '';
 // Project settings inject DATABASE_URL into every command. Tests keep their
 // isolated temp SQLite database unless they explicitly opt into Postgres.
 if (!process.env.FORGEPILOT_TEST_DATABASE_URL) {
@@ -39,6 +38,10 @@ function withCheckStatus(
 }
 
 before(async () => {
+  // One bun process runs every file, so each file points the store at its own
+  // database before it opens one.
+  dbDir = fs.mkdtempSync(path.join(os.tmpdir(), 'forgepilot-deploy-route-'));
+  process.env.FORGEPILOT_DB_PATH = path.join(dbDir, 'test.db');
   await cleanUpTestRun();
 });
 

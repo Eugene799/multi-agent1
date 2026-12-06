@@ -4,16 +4,19 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-const dbDir = fs.mkdtempSync(path.join(os.tmpdir(), 'forgepilot-db-'));
-process.env.FORGEPILOT_DB_PATH = path.join(dbDir, 'test.db');
+let dbDir = '';
 if (!process.env.FORGEPILOT_TEST_DATABASE_URL) {
   delete process.env.DATABASE_URL;
 }
 
-const { all, transaction } = await import('./db');
+const { all, databaseKind, resetStoreForTests, transaction } = await import('./db');
 const { cleanUpTestRun, dropTestSchema } = await import('./test-run');
 
 before(async () => {
+  // One bun process runs every file, so each file points the store at its own
+  // database before it opens one.
+  dbDir = fs.mkdtempSync(path.join(os.tmpdir(), 'forgepilot-db-'));
+  process.env.FORGEPILOT_DB_PATH = path.join(dbDir, 'test.db');
   await cleanUpTestRun();
 });
 
@@ -21,6 +24,10 @@ after(async () => {
   await dropTestSchema();
   fs.rmSync(dbDir, { recursive: true, force: true });
 });
+
+// The store's file only matters where SQLite backs it; Postgres ignores it.
+const skip =
+  (await databaseKind()) === 'postgres' ? 'SQLite opens the file the path names' : false;
 
 const UPSERT_META = `INSERT INTO meta (key, value) VALUES (?, ?)
   ON CONFLICT (key) DO UPDATE SET value = excluded.value`;
@@ -80,3 +87,33 @@ test(
     );
   }
 );
+
+test('the store opens the database the path points at', { skip }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'forgepilot-paths-'));
+  const first = path.join(dir, 'first.db');
+  const second = path.join(dir, 'second.db');
+  const file = process.env.FORGEPILOT_DB_PATH;
+
+  try {
+    process.env.FORGEPILOT_DB_PATH = first;
+    await resetStoreForTests();
+    await all(UPSERT_META, ['path-first', 'a']);
+
+    process.env.FORGEPILOT_DB_PATH = second;
+    await resetStoreForTests();
+    await all(UPSERT_META, ['path-second', 'b']);
+    assert.deepEqual(await readMeta(['path-first']), [], 'another file is another database');
+
+    process.env.FORGEPILOT_DB_PATH = first;
+    await resetStoreForTests();
+    assert.deepEqual(
+      await readMeta(['path-first']),
+      [{ key: 'path-first', value: 'a' }],
+      'the first database kept its row'
+    );
+  } finally {
+    if (file) process.env.FORGEPILOT_DB_PATH = file;
+    await resetStoreForTests();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

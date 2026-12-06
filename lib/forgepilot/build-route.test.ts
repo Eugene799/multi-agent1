@@ -5,8 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { BuildProject } from './types';
 
-const dbDir = fs.mkdtempSync(path.join(os.tmpdir(), 'forgepilot-build-route-'));
-process.env.FORGEPILOT_DB_PATH = path.join(dbDir, 'test.db');
+let dbDir = '';
 // Captured before the cleanup below: the Postgres row-lock test only runs
 // against a local test server, never against whatever database is configured.
 const postgresUrl = process.env.DATABASE_URL;
@@ -44,6 +43,10 @@ let cookie = '';
 let workspaceId = '';
 
 before(async () => {
+  // One bun process runs every file, so each file points the store at its own
+  // database before it opens one.
+  dbDir = fs.mkdtempSync(path.join(os.tmpdir(), 'forgepilot-build-route-'));
+  process.env.FORGEPILOT_DB_PATH = path.join(dbDir, 'test.db');
   await cleanUpTestRun();
   const user = await createAccount({
     email: testEmail('build-route@example.com'),
