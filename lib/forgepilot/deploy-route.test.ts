@@ -790,7 +790,7 @@ test('the publish record names the classes the preview cannot style', async () =
             ...file,
             content: page.content.replace(
               'className="max-w-5xl mx-auto p-8 space-y-6"',
-              'className="max-w-5xl mx-auto p-8 grid grid-cols-2 gap-4 bg-indigo-600"'
+              'className="max-w-5xl mx-auto p-8 animate-pulse bg-gradient-to-r"'
             ),
           }
         : file
@@ -815,15 +815,15 @@ test('the publish record names the classes the preview cannot style', async () =
   assert.equal(body.deployed, true);
   assert.match(
     body.record?.notes ?? '',
-    /are not in the preview's fixed stylesheet/,
+    /could not be compiled for the preview/,
     'the record says the page is partly unstyled'
   );
-  assert.match(body.record?.notes ?? '', /bg-indigo-600|grid-cols-2/);
+  assert.match(body.record?.notes ?? '', /animate-pulse|bg-gradient-to-r/);
 
   const stored = await getProjectById(savedPassing.id, LEGACY_WORKSPACE_ID);
   assert.match(
     stored?.deployments[0]?.notes ?? '',
-    /are not in the preview's fixed stylesheet/,
+    /could not be compiled for the preview/,
     'the ledger keeps the warning, not just the reply'
   );
 });

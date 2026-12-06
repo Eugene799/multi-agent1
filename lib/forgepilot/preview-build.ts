@@ -1,5 +1,6 @@
 import { transform } from 'sucrase';
 import { PREVIEW_REACT_RUNTIME } from './preview-runtime.generated';
+import { compilePreviewStyles } from './preview-styles';
 
 /** The part of a build the compiler reads: the checkpoint's file tree. */
 export interface PreviewProject {
@@ -16,9 +17,9 @@ export interface CompiledPreviewApp {
   /** Transpiled CommonJS source per module, keyed by module id. */
   modules: Record<string, string>;
   /**
-   * Literal class names the generated page writes that the shipped
-   * stylesheet does not define, so the publish can say what renders
-   * unstyled instead of letting a reviewer guess.
+   * Literal class names the generated page writes that the compiler could not
+   * express, so the publish can say what renders unstyled instead of letting
+   * a reviewer guess.
    */
   styleGaps: string[];
 }
@@ -172,27 +173,26 @@ function shippedStyleClasses(): Set<string> {
 const LITERAL_CLASS_PROPERTY =
   /className\s*:\s*(?:"([^"]*)"|'([^']*)')\s*(?=[,}])/g;
 
-function unstyledClasses(moduleSources: string[]): string[] {
-  const shipped = shippedStyleClasses();
-  const gaps = new Set<string>();
+function literalClasses(moduleSources: string[]): string[] {
+  const tokens: string[] = [];
 
   for (const source of moduleSources) {
     for (const match of source.matchAll(LITERAL_CLASS_PROPERTY)) {
       const value = match[1] ?? match[2] ?? '';
       for (const token of value.split(/\s+/)) {
-        if (token && !shipped.has(token)) gaps.add(token);
+        if (token) tokens.push(token);
       }
     }
   }
 
-  return [...gaps].sort();
+  return tokens;
 }
 
 /** The sentence a publish record carries when some classes will not be styled. */
 export function describeStyleGaps(gaps: string[]): string {
   if (gaps.length === 0) return '';
   const shown = gaps.slice(0, 4).join(', ');
-  return ` ${gaps.length} class name(s) the page writes literally are not in the preview's fixed stylesheet (${shown}${
+  return ` ${gaps.length} class name(s) the page writes literally could not be compiled for the preview (${shown}${
     gaps.length > 4 ? ', …' : ''
   }), so those parts render unstyled; a class computed at runtime is not checked.`;
 }
@@ -388,15 +388,24 @@ ${factories}
 </body>
 </html>`;
 
+  // The page's Tailwind utilities are compiled from the modules that actually
+  // ship, so a generated page is styled without a Tailwind build at publish.
+  // Classes the base stylesheet already defines are left to it.
+  const shipped = shippedStyleClasses();
+  const styles = compilePreviewStyles(
+    literalClasses(Object.values(modules)).filter((name) => !shipped.has(name))
+  );
+  const styleGaps = styles.gaps;
+
   return {
     ok: true,
     app: {
       entry,
       html,
       js: `${PREVIEW_REACT_RUNTIME}\n${js}`,
-      css: PREVIEW_STYLES,
+      css: `${PREVIEW_STYLES}\n${styles.css}`,
       modules,
-      styleGaps: unstyledClasses(Object.values(modules)),
+      styleGaps,
     },
   };
 }

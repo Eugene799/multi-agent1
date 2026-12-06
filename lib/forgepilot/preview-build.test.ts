@@ -102,11 +102,11 @@ test('the inlined runtime provides React and a client root', () => {
   assert.equal(typeof runtime?.createRoot, 'function');
 });
 
-test('the built-in generator uses only classes the stylesheet defines', () => {
+test('the built-in generator compiles without style gaps', () => {
   assert.deepEqual(build().styleGaps, []);
 });
 
-test('a model-generated page reports the classes the preview cannot style', () => {
+test("a model-generated page's Tailwind classes are compiled into the preview", () => {
   const built = compilePreviewApp({
     name: 'Model page',
     files: [
@@ -114,7 +114,7 @@ test('a model-generated page reports the classes the preview cannot style', () =
         path: 'src/app/page.tsx',
         content:
           "export default function Page() {\n" +
-          "  return <main className=\"grid grid-cols-2 gap-4 bg-indigo-600 p-8\">\n" +
+          "  return <main className=\"grid grid-cols-2 gap-4 bg-indigo-600 p-8 animate-pulse\">\n" +
           "    <p className={'text-emerald-400 ' + 'font-semibold'}>hi</p>\n" +
           '  </main>;\n' +
           '}\n',
@@ -124,16 +124,23 @@ test('a model-generated page reports the classes the preview cannot style', () =
 
   if (!built.ok) throw new Error(built.error);
 
-  for (const missing of ['grid', 'grid-cols-2', 'gap-4', 'bg-indigo-600']) {
-    assert.ok(
-      built.app.styleGaps.includes(missing),
-      `"${missing}" is not in the shipped stylesheet`
-    );
+  for (const rule of [
+    '.grid { display: grid; }',
+    '.grid-cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }',
+    '.gap-4 { gap: 1rem; }',
+    '.bg-indigo-600 { background-color: oklch(51.1% 0.262 276.966); }',
+  ]) {
+    assert.ok(built.app.css.includes(rule), `expected ${rule}`);
   }
+  assert.deepEqual(
+    built.app.styleGaps,
+    ['animate-pulse'],
+    'only the class the compiler cannot express is reported'
+  );
   assert.equal(
     built.app.styleGaps.includes('p-8'),
     false,
-    'a class the stylesheet defines is never reported'
+    'a class already in the base stylesheet is never reported'
   );
 });
 
