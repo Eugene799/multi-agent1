@@ -99,74 +99,18 @@ function escapeHtml(value: string): string {
 }
 
 /**
- * Utilities the built-in generator emits. A generated page is styled Tailwind
- * utilities, and the preview ships this fixed subset instead of running the
- * Tailwind compiler on every publish.
+ * The reset every preview needs. Utilities are deliberately absent: they are
+ * compiled from the page's own classes (see preview-styles.ts), so a preview
+ * paints Tailwind 4's colours and a copy here would shadow the compiled rule.
+ * The border colour is set once, the way Tailwind preflight did, because
+ * `border` itself carries only a width.
  */
 const PREVIEW_STYLES = `
-*, *::before, *::after { box-sizing: border-box; }
-body { margin: 0; font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; color: #0f172a; background: #ffffff; }
+*, *::before, *::after { box-sizing: border-box; border-color: oklch(92.9% 0.013 255.508); }
+body { margin: 0; font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; color: oklch(20.8% 0.042 265.755); background: #ffffff; }
 h1, h2, h3, p { margin: 0; }
 button, input, select, textarea { font: inherit; }
-.mx-auto { margin-left: auto; margin-right: auto; }
-.max-w-5xl { max-width: 64rem; }
-.p-8 { padding: 2rem; }
-.p-4 { padding: 1rem; }
-.space-y-6 > * + * { margin-top: 1.5rem; }
-.space-y-4 > * + * { margin-top: 1rem; }
-.space-y-2 > * + * { margin-top: 0.5rem; }
-.flex { display: flex; }
-.flex-col { flex-direction: column; }
-.flex-1 { flex: 1 1 0%; }
-.items-center { align-items: center; }
-.justify-between { justify-content: space-between; }
-.gap-3 { gap: 0.75rem; }
-.gap-2 { gap: 0.5rem; }
-.border { border: 1px solid #e2e8f0; }
-.border-b { border-bottom: 1px solid #e2e8f0; }
-.border-slate-200 { border-color: #e2e8f0; }
-.border-slate-300 { border-color: #cbd5e1; }
-.rounded { border-radius: 0.25rem; }
-.rounded-lg { border-radius: 0.5rem; }
-.divide-y > * + * { border-top: 1px solid #e2e8f0; }
-.divide-slate-200 > * + * { border-color: #e2e8f0; }
-.px-3 { padding-left: 0.75rem; padding-right: 0.75rem; }
-.px-3\\.5 { padding-left: 0.875rem; padding-right: 0.875rem; }
-.px-4 { padding-left: 1rem; padding-right: 1rem; }
-.py-1\\.5 { padding-top: 0.375rem; padding-bottom: 0.375rem; }
-.py-2 { padding-top: 0.5rem; padding-bottom: 0.5rem; }
-.pb-4 { padding-bottom: 1rem; }
-.mt-1 { margin-top: 0.25rem; }
-.mt-2 { margin-top: 0.5rem; }
-.mb-2 { margin-bottom: 0.5rem; }
-.text-xs { font-size: 0.75rem; line-height: 1rem; }
-.text-sm { font-size: 0.875rem; line-height: 1.25rem; }
-.text-2xl { font-size: 1.5rem; line-height: 2rem; }
-.font-medium { font-weight: 500; }
-.font-bold { font-weight: 700; }
-.font-mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
-.tabular-nums { font-variant-numeric: tabular-nums; }
-.text-slate-900 { color: #0f172a; }
-.text-slate-600 { color: #475569; }
-.text-slate-500 { color: #64748b; }
-.text-white { color: #ffffff; }
-.bg-slate-900 { background-color: #0f172a; }
-.w-full { width: 100%; }
 `.trim();
-
-/**
- * Class names the shipped stylesheet defines. Derived from the stylesheet
- * itself, so a rule added there is never reported as a gap.
- */
-function shippedStyleClasses(): Set<string> {
-  const names = new Set<string>();
-  for (const match of PREVIEW_STYLES.matchAll(
-    /(?:^|[\s,{}])\.([A-Za-z][A-Za-z0-9_-]*(?:\\\.[0-9]+)?)/g
-  )) {
-    names.add(match[1].replace(/\\/g, ''));
-  }
-  return names;
-}
 
 // Only a class written as the whole value is checked: `className: "text-" + tone`
 // is chosen at runtime, so claiming it is unstyled would be a guess.
@@ -390,11 +334,9 @@ ${factories}
 
   // The page's Tailwind utilities are compiled from the modules that actually
   // ship, so a generated page is styled without a Tailwind build at publish.
-  // Classes the base stylesheet already defines are left to it.
-  const shipped = shippedStyleClasses();
-  const styles = compilePreviewStyles(
-    literalClasses(Object.values(modules)).filter((name) => !shipped.has(name))
-  );
+  // Nothing is filtered out first: the reset above carries no class rules, so
+  // every utility the page writes has to come from here.
+  const styles = compilePreviewStyles(literalClasses(Object.values(modules)));
   const styleGaps = styles.gaps;
 
   return {

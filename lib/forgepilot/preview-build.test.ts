@@ -106,6 +106,26 @@ test('the built-in generator compiles without style gaps', () => {
   assert.deepEqual(build().styleGaps, []);
 });
 
+test("the generator's utilities are compiled, so the page gets Tailwind 4's colours", () => {
+  const app = build();
+
+  assert.match(app.css, /\.mx-auto \{ margin-left: auto; margin-right: auto; \}/);
+  assert.equal(
+    app.css.match(/\.mx-auto \{/g)?.length,
+    1,
+    'a utility is written once, not both shipped and compiled'
+  );
+  assert.match(
+    app.css,
+    /\.text-slate-500 \{ color: oklch\(55\.4% 0\.046 257\.417\); \}/,
+    'the page is painted with the palette Tailwind 4 states'
+  );
+  assert.match(app.css, /\.border \{ border-width: 1px; border-style: solid; \}/);
+
+  const hexes = [...new Set([...app.css.matchAll(/#[0-9a-fA-F]{6}\b/g)].map((m) => m[0]))];
+  assert.deepEqual(hexes, ['#ffffff'], 'no Tailwind 3 hex is left in the stylesheet');
+});
+
 test("a model-generated page's Tailwind classes are compiled into the preview", () => {
   const built = compilePreviewApp({
     name: 'Model page',
@@ -140,7 +160,7 @@ test("a model-generated page's Tailwind classes are compiled into the preview", 
   assert.equal(
     built.app.styleGaps.includes('p-8'),
     false,
-    'a class already in the base stylesheet is never reported'
+    'a class the compiler can express is never reported'
   );
 });
 

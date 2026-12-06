@@ -611,7 +611,9 @@ function declarationsFor(base: string): string | null {
   }
 
   if (base === 'border') {
-    return 'border-width: 1px; border-style: solid; border-color: #e2e8f0;';
+    // The colour comes from the preview's reset, the way Tailwind's preflight
+    // supplied it, so a page that also names a border colour wins on specificity.
+    return 'border-width: 1px; border-style: solid;';
   }
   const borderWidth = /^border-(0|2|4|8)$/.exec(base);
   if (borderWidth) return `border-width: ${borderWidth[1]}px;`;
