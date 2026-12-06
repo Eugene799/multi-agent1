@@ -100,7 +100,7 @@ Power the 5 Advanced Autonomous Engineering Suites:
 8. **6. Build History (`Checkpoints`)**: Checkpoint creation, retention controls, and rollback recovery.
 9. **7. Project Files (`05 Code Editor`)**: Single-owner file lock inspector, AST diff summary, controlled patch simulator, JSON bundle export, and split-pane **Interactive Runtime Sandbox Preview**.
 10. **8. Test Results (`05 Verification Lab`)**: 11-point verification gate runner, controlled fault injector, and automated repair loop (`review-repair-agent`).
-11. **9. Deployment Settings (`06 Deployment Center`)**: Gated production promotion to the **Cloudflare Worker `forgepilot`** via `POST /api/deploy`, using the server-side `CLOUDFLARE_API_TOKEN`. Cloudflare Workers is the only wired target; every other provider path has been removed.
+11. **9. Deployment Settings (`06 Deployment Center`)**: Gated preview publication of a finished build's file tree to its own **Cloudflare Worker** via `POST /api/deploy`, returning the live `*.workers.dev` URL, using the server-side `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`. Cloudflare Workers is the only wired target; every other provider path has been removed.
 12. **10. Account Settings (`08 Admin & Readiness`)**: 10-phase architectural readiness report and workspace isolation boundaries.
 
 ---
@@ -153,7 +153,7 @@ Copy `.env.example` to `.env.local` and configure your server-side credentials (
 | `OLLAMA_BASE_URL` | `https://ollama.com` | Ollama Cloud API host |
 | `OLLAMA_DEFAULT_MODEL` | `glm-5.3-flash` | Default model for low-latency agent routing |
 | `CLOUDFLARE_API_TOKEN` | *(Server-side secret)* | Cloudflare API token (Workers Scripts: Edit); verified by `/api/deploy` before any promotion |
-| `CLOUDFLARE_ACCOUNT_ID` | *(Account id)* | Cloudflare account that owns the `forgepilot` Worker |
+| `CLOUDFLARE_ACCOUNT_ID` | *(Account id)* | Cloudflare account the build previews publish into (required by `/api/deploy`) |
 | `FORGEPILOT_MAX_CONCURRENCY` | `6` (max `16`) | Concurrent DAG agent execution slots |
 | `FORGEPILOT_FAST_BUILD_TARGET_SECONDS` | `180` | Quick-Build SLA target in seconds |
 

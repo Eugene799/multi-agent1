@@ -5,6 +5,7 @@ import {
   resolveCloudflareCredentials,
   verifyCloudflareToken,
 } from '@/lib/forgepilot/deploy-credentials';
+import { publishBuildPreview } from '@/lib/forgepilot/deploy-publish';
 import { evaluateVerificationGate } from '@/lib/forgepilot/engine';
 import { getProjectById } from '@/lib/forgepilot/store';
 import { logError } from '@/lib/forgepilot/logger';
@@ -129,16 +130,18 @@ export async function POST(request: Request) {
 
     const credentials = resolveCloudflareCredentials();
 
-    if (!credentials.configured) {
+    if (!credentials.configured || !credentials.accountId) {
       const missingCredsRecord: DeploymentRecord = {
         id: `dep-${Date.now()}`,
-        environment: 'production',
+        environment: 'preview',
         provider,
         status: 'blocked-missing-credentials',
         timestamp: new Date().toISOString(),
         userAuthorized: true,
-        credentialsConfigured: false,
-        notes: `User authorized production promotion (${gitRepoUrl}) to Cloudflare Workers, awaiting server-side CLOUDFLARE_API_TOKEN.`,
+        credentialsConfigured: credentials.configured,
+        notes: credentials.configured
+          ? `User authorized publishing the verified build (${gitRepoUrl}) to Cloudflare Workers, awaiting server-side CLOUDFLARE_ACCOUNT_ID.`
+          : `User authorized publishing the verified build (${gitRepoUrl}) to Cloudflare Workers, awaiting server-side CLOUDFLARE_API_TOKEN.`,
       };
       return NextResponse.json({
         deployed: false,
@@ -152,23 +155,51 @@ export async function POST(request: Request) {
       credentials.accountId
     );
 
-    const handoffRecord: DeploymentRecord = {
+    if (!verification.verified) {
+      const failedRecord: DeploymentRecord = {
+        id: `dep-${Date.now()}`,
+        environment: 'preview',
+        provider,
+        status: 'failed',
+        timestamp: new Date().toISOString(),
+        userAuthorized: true,
+        credentialsConfigured: true,
+        notes: `${verification.detail}. Set a valid CLOUDFLARE_API_TOKEN in the Worker secrets and retry; nothing was published.`,
+      };
+      return NextResponse.json({
+        deployed: false,
+        record: failedRecord,
+        message: failedRecord.notes,
+      });
+    }
+
+    // The verification gate above opened, so the finished build is published
+    // as its own Worker: its checkpoint file tree is the site, never the
+    // platform's own Worker.
+    const preview = await publishBuildPreview(project, {
+      token: credentials.token,
+      accountId: credentials.accountId,
+    });
+
+    const previewRecord: DeploymentRecord = {
       id: `dep-${Date.now()}`,
-      environment: 'production',
+      environment: 'preview',
       provider,
-      status: verification.verified ? 'ready-for-preview' : 'failed',
+      status: preview.published ? 'deployed' : 'failed',
+      url: preview.url,
       timestamp: new Date().toISOString(),
       userAuthorized: true,
-      credentialsConfigured: verification.verified,
-      notes: verification.verified
-        ? `${verification.detail}. Checkpoint v${project.checkpointVersion} (${project.files.length} files) is staged for the Cloudflare Worker "${CLOUDFLARE_WORKER_NAME}". Release with the OpenNext build and the deploy approval flow; this request does not create a deployment by itself.`
-        : `${verification.detail}. Set CLOUDFLARE_API_TOKEN (and CLOUDFLARE_ACCOUNT_ID) in the Worker secrets and retry.`,
+      credentialsConfigured: true,
+      notes: preview.published
+        ? `${verification.detail} Checkpoint v${project.checkpointVersion} (${project.files.length} files) is live on the Worker "${preview.workerName}" behind the verification gate. ${preview.detail}`
+        : `${verification.detail} ${preview.detail}`,
     };
 
     return NextResponse.json({
-      deployed: false,
-      record: handoffRecord,
-      message: handoffRecord.notes,
+      deployed: preview.published,
+      record: previewRecord,
+      liveUrl: previewRecord.url,
+      message: previewRecord.notes,
     });
   } catch {
     return NextResponse.json(

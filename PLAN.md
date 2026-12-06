@@ -123,7 +123,10 @@ Goal: state survives deploys and scales beyond one instance.
 - [x] Health endpoint, structured logging and error monitoring.
 - [x] Deployment wiring consolidated to Cloudflare Workers only. Vercel, Render, Server4Agent MCP,
   Cloud Run, Docker and Firebase tooling were removed 2026-12-02; `POST /api/deploy` verifies
-  `CLOUDFLARE_API_TOKEN` against Cloudflare's token-verify endpoint and records a handoff.
+  `CLOUDFLARE_API_TOKEN` against Cloudflare's token-verify endpoint and, once the verification
+  gate is open, publishes the build's checkpoint file tree as its own Worker and returns the
+  live `*.workers.dev` URL. It needs `CLOUDFLARE_ACCOUNT_ID`; without the credentials it records
+  `blocked-missing-credentials` and publishes nothing.
   Re-verified in the Workers runtime (`wrangler dev`, workerd): health 200 against Postgres in
   59 ms, signup 201, session 200, workspace write 200, state re-read shows the saved build, audit
   row `state.saved`, unauthenticated reads 401.

@@ -26,6 +26,71 @@ const {
 const { INITIAL_AGENTS, PLATFORM_CONFIG } = await import('./config');
 const { createInitialProjects } = await import('./engine');
 const { cleanUpTestRun, dropTestSchema } = await import('./test-run');
+const { previewWorkerName } = await import('./deploy-publish');
+
+const ACCOUNT_ID = 'acct-preview-test';
+
+function jsonResponse(data: unknown, status = 200): Response {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+function deployRequest(project: BuildProject): Request {
+  return new Request('http://localhost/api/deploy', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ project, userAuthorized: true }),
+  });
+}
+
+type CloudflareCall = { url: string; method: string };
+
+// Standing in for Cloudflare keeps the publish path off the network and
+// records every call, so a test can prove which requests were made.
+async function withCloudflareStub(
+  handler: (url: string, init?: RequestInit) => Response,
+  run: () => Promise<Response>,
+  env: { token?: string; accountId?: string } = {
+    token: 'test-token',
+    accountId: ACCOUNT_ID,
+  }
+): Promise<{ response: Response; calls: CloudflareCall[] }> {
+  const original = globalThis.fetch;
+  const calls: CloudflareCall[] = [];
+  globalThis.fetch = (async (
+    input: string | URL | Request,
+    init?: RequestInit
+  ) => {
+    const url = String(input);
+    calls.push({ url, method: init?.method ?? 'GET' });
+    return handler(url, init);
+  }) as typeof fetch;
+  if (env.token) process.env.CLOUDFLARE_API_TOKEN = env.token;
+  if (env.accountId) process.env.CLOUDFLARE_ACCOUNT_ID = env.accountId;
+  try {
+    return { response: await run(), calls };
+  } finally {
+    globalThis.fetch = original;
+    delete process.env.CLOUDFLARE_API_TOKEN;
+    delete process.env.CLOUDFLARE_ACCOUNT_ID;
+    delete process.env.CF_API_TOKEN;
+  }
+}
+
+async function savePassingProject(): Promise<BuildProject> {
+  const [seed] = createInitialProjects(INITIAL_AGENTS);
+  assert.ok(seed, 'seed project should exist');
+  const savedPassing = withCheckStatus(seed, 'passed');
+  await writePlatformState(LEGACY_WORKSPACE_ID, {
+    agents: INITIAL_AGENTS,
+    projects: [savedPassing],
+    concurrencyLimit: PLATFORM_CONFIG.defaultConcurrency,
+    retentionDays: 90,
+  });
+  return savedPassing;
+}
 
 function withCheckStatus(
   project: BuildProject,
@@ -149,4 +214,120 @@ test('POST /api/deploy uses saved passing checks even when the body claims failu
     stored.checks.every((check) => check.status === 'passed'),
     'the posted failing checks must not overwrite the saved state'
   );
+});
+
+test('POST /api/deploy publishes a verified build to its own Worker and returns the live URL', async () => {
+  const savedPassing = await savePassingProject();
+  let uploaded: FormData | null = null;
+
+  const { response } = await withCloudflareStub(
+    (url, init) => {
+      if (url.endsWith('/user/tokens/verify')) {
+        return jsonResponse({ success: true, result: { status: 'active' } });
+      }
+      if (init?.method === 'PUT' && url.includes('/workers/scripts/')) {
+        uploaded = init.body as FormData;
+        return jsonResponse({ success: true, result: { id: 'preview' } });
+      }
+      if (init?.method === 'POST' && url.endsWith('/subdomain')) {
+        return jsonResponse({ success: true, result: { enabled: true } });
+      }
+      if (init?.method === 'GET' && url.endsWith('/workers/subdomain')) {
+        return jsonResponse({ success: true, result: { subdomain: 'acme-team' } });
+      }
+      return jsonResponse(
+        { success: false, errors: [{ message: `unexpected ${url}` }] },
+        500
+      );
+    },
+    () => POST(deployRequest(savedPassing))
+  );
+
+  assert.equal(response.status, 200);
+  const body = (await response.json()) as {
+    deployed?: boolean;
+    liveUrl?: string;
+    record?: { status?: string; environment?: string; url?: string };
+  };
+  assert.equal(body.deployed, true, 'a verified build must be published');
+  assert.equal(body.record?.status, 'deployed');
+  assert.equal(body.record?.environment, 'preview');
+
+  const workerName = previewWorkerName(savedPassing.id);
+  assert.equal(body.liveUrl, `https://${workerName}.acme-team.workers.dev`);
+  assert.equal(body.record?.url, body.liveUrl);
+
+  assert.ok(uploaded, 'the build must upload a Worker script');
+  const form = uploaded as FormData;
+  const metadata = JSON.parse(String(form.get('metadata'))) as {
+    main_module?: string;
+  };
+  assert.equal(metadata.main_module, 'worker.mjs');
+  const script = form.get('worker.mjs');
+  assert.ok(script instanceof Blob, 'the Worker module must be uploaded');
+  const source = await script.text();
+  for (const file of savedPassing.files) {
+    assert.ok(
+      source.includes(JSON.stringify(file.path)),
+      `the published Worker must embed ${file.path}`
+    );
+  }
+});
+
+test('POST /api/deploy reports a failed preview when Cloudflare rejects the upload', async () => {
+  const savedPassing = await savePassingProject();
+
+  const { response, calls } = await withCloudflareStub(
+    (url, init) => {
+      if (url.endsWith('/user/tokens/verify')) {
+        return jsonResponse({ success: true, result: { status: 'active' } });
+      }
+      if (init?.method === 'PUT' && url.includes('/workers/scripts/')) {
+        return jsonResponse(
+          { success: false, errors: [{ message: 'Authentication error' }] },
+          403
+        );
+      }
+      return jsonResponse({ success: true, result: {} });
+    },
+    () => POST(deployRequest(savedPassing))
+  );
+
+  assert.equal(response.status, 200);
+  const body = (await response.json()) as {
+    deployed?: boolean;
+    liveUrl?: string;
+    record?: { status?: string; url?: string; notes?: string };
+  };
+  assert.equal(body.deployed, false, 'a rejected upload must not claim a deployment');
+  assert.equal(body.record?.status, 'failed');
+  assert.equal(body.record?.url, undefined);
+  assert.equal(body.liveUrl, undefined);
+  assert.match(body.record?.notes ?? '', /Authentication error/);
+  assert.equal(
+    calls.filter(
+      (call) => call.method === 'POST' && call.url.endsWith('/subdomain')
+    ).length,
+    0,
+    'a failed upload must not enable workers.dev'
+  );
+});
+
+test('POST /api/deploy stops at a missing account id without calling Cloudflare', async () => {
+  const savedPassing = await savePassingProject();
+
+  const { response, calls } = await withCloudflareStub(
+    () => jsonResponse({ success: true, result: {} }),
+    () => POST(deployRequest(savedPassing)),
+    { token: 'test-token' }
+  );
+
+  assert.equal(calls.length, 0, 'no Cloudflare call is made without an account id');
+  const body = (await response.json()) as {
+    deployed?: boolean;
+    record?: { status?: string; notes?: string };
+  };
+  assert.equal(body.deployed, false);
+  assert.equal(body.record?.status, 'blocked-missing-credentials');
+  assert.match(body.record?.notes ?? '', /CLOUDFLARE_ACCOUNT_ID/);
 });
