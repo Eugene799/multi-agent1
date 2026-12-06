@@ -1,0 +1,61 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  postgres-suite:
+    name: Suite against Postgres
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    # The row-lock and tombstone tests need a real Postgres: they skip when
+    # DATABASE_URL is not a loopback test server. The service is mapped to
+    # localhost so the suite runs on the runner, not inside the container,
+    # which also keeps DATABASE_URL on a loopback host as the guard requires.
+    services:
+      postgres:
+        image: postgres:19.0
+        env:
+          POSTGRES_USER: forgepilot
+          POSTGRES_PASSWORD: forgepilot
+          POSTGRES_DB: forgepilot
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U forgepilot -d forgepilot"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      # FORGEPILOT_TEST_DATABASE_URL keeps the tests on Postgres instead of
+      # their isolated temp SQLite database.
+      DATABASE_URL: postgresql://forgepilot:forgepilot@localhost:5432/forgepilot
+      FORGEPILOT_TEST_DATABASE_URL: '1'
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+
+      - run: bun install --frozen-lockfile
+
+      # Fails when a test skipped, so a Postgres service that never became
+      # reachable cannot pass this job by silently skipping the Postgres tests.
+      - name: Run the suite
+        shell: bash
+        run: |
+          bun test 2>&1 | tee test.log
+          status=${PIPESTATUS[0]}
+          if grep -q '(skip)' test.log; then
+            echo '::error::a test skipped; the Postgres service was not used'
+            exit 1
+          fi
+          exit "$status"
