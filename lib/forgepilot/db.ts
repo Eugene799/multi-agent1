@@ -625,8 +625,20 @@ export async function resetStoreForTests(): Promise<void> {
   globalForDb.__forgepilotSqlite = null;
   globalForDb.__forgepilotSqlitePath = undefined;
   globalForDb.__forgepilotReady = null;
-  globalForDb.__forgepilotPgReady = false;
   sqliteTransactionQueue = Promise.resolve();
+
+  // Each SQLite test file gets its own database file, but every file shares one
+  // Postgres service. Emptying it here gives Postgres the same fresh start, so
+  // the seeding runs again and one file cannot change what another file expects.
+  if (globalForDb.__forgepilotPgReady) {
+    globalForDb.__forgepilotPgReady = false;
+    await withPostgresClient((client) =>
+      client.query(
+        `TRUNCATE TABLE audit_log, sessions, memberships, workspaces, users,
+           agents, settings, projects, meta`
+      )
+    );
+  }
 }
 
 export { ensureReady as ensureStoreReady };
