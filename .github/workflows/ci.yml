@@ -47,6 +47,12 @@ jobs:
 
       - run: bun install --frozen-lockfile
 
+      - name: Type check
+        run: bunx tsc --noEmit
+
+      - name: Lint
+        run: bunx eslint .
+
       # Fails when a test skipped, so a Postgres service that never became
       # reachable cannot pass this job by silently skipping the Postgres tests.
       - name: Run the suite
