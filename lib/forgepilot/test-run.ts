@@ -6,12 +6,7 @@ import {
   resolvePostgresConnection,
 } from './db';
 
-// The Postgres suite can run twice against the same database, so every run
-// needs its own rows instead of colliding with the accounts and builds a
-// previous run left behind. The token is fixed per process, which keeps an
-// email or id that a test reuses the same within one run.
 const runStartedAt = Date.now();
-const runToken = `${runStartedAt.toString(36)}-${process.pid}`;
 
 // A run's tables live in its own schema, so two runs on one database never
 // meet and a finished run leaves nothing behind. Postgres reads the schema
@@ -21,14 +16,14 @@ const SCHEMA_PREFIX = 'forgepilot_test_';
 const STALE_SCHEMA_MS = 60 * 60 * 1000;
 export const testSchema = `${SCHEMA_PREFIX}${runStartedAt}_${process.pid}`;
 
+// A run's tables live in a schema of their own, so an address or id needs no
+// run token: no row a previous run left is in reach.
 export function testEmail(address: string): string {
-  const at = address.indexOf('@');
-  if (at === -1) return address;
-  return `${address.slice(0, at)}+${runToken}${address.slice(at)}`;
+  return address;
 }
 
 export function testId(id: string): string {
-  return `${id}-${runToken}`;
+  return id;
 }
 
 export function isLoopbackUrl(url: string | undefined): boolean {
