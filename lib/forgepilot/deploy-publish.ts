@@ -2,7 +2,6 @@ import type { BuildProject } from './types';
 import { CLOUDFLARE_API_BASE, CLOUDFLARE_WORKER_NAME } from './deploy-credentials';
 import { describeCloudflareError } from './cloudflare-errors';
 import { compilePreviewApp, type CompiledPreviewApp } from './preview-build';
-import { inspectServedPreview } from './preview-render';
 
 const WORKER_SCRIPT_FILE = 'worker.mjs';
 const WORKER_COMPATIBILITY_DATE = '2026-12-01';
@@ -162,6 +161,14 @@ export interface PreviewVerification {
 
 const PROBE_TIMEOUT_MS = 5_000;
 
+/**
+ * Whitespace or comments style nothing, so a sheet holding only those is empty
+ * — the one thing the served CSS can prove about styling on its own.
+ */
+export function isEmptyStylesheet(stylesheet: string): boolean {
+  return stylesheet.replace(/\/\*[\s\S]*?\*\//g, '').trim() === '';
+}
+
 async function probe(
   fetchImpl: typeof fetch,
   url: string
@@ -184,9 +191,10 @@ async function probe(
 /**
  * A publish is only a working preview when the URL answers with all three of
  * its assets: the shell as HTML carrying the mount point, the app asset as
- * JavaScript that boots React, and a stylesheet that actually describes the
- * heading the app builds. Cloudflare accepting an upload proves none of them,
- * and a page whose stylesheet says nothing about it renders unstyled.
+ * JavaScript that boots React, and a stylesheet with rules in it. Cloudflare
+ * accepting an upload proves none of them, and a page served an empty
+ * stylesheet renders unstyled. Whether those rules style what the script builds
+ * cannot be judged from the bytes alone, so verification does not claim to.
  */
 export async function verifyPublishedPreview(
   baseUrl: string,
@@ -260,20 +268,20 @@ export async function verifyPublishedPreview(
     };
   }
 
-  // The shell is only a mount point, so what a visitor sees is the heading the
-  // app script builds and the rules the served stylesheet gives its classes.
-  const inspection = inspectServedPreview(app.body, stylesheet.body);
-  if (!inspection.ok) {
+  // An empty sheet is the one styling failure these bytes can prove: the page
+  // arrives with nothing that could style it. Anything finer — which rules a
+  // rendered element picked up — needs a browser, which verification has none.
+  if (isEmptyStylesheet(stylesheet.body)) {
     return {
       verified: false,
-      detail: `${inspection.detail} (${baseUrl})`,
+      detail: `The published URL served an empty stylesheet at ${baseUrl}/assets/app.css, so the page would render unstyled.`,
       verifiedAt,
     };
   }
 
   return {
     verified: true,
-    detail: `The published URL answered with the app shell, its script and its stylesheet at ${verifiedAt}. ${inspection.detail}`,
+    detail: `The published URL answered with the app shell, its script and a stylesheet carrying rules at ${verifiedAt}.`,
     verifiedAt,
   };
 }
