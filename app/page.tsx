@@ -156,12 +156,12 @@ export default function ForgePilotPlatformPage() {
       const pending = readPendingSave();
       if (pending && pending.email === authUser.email) {
         try {
-          await fetch('/api/projects', {
+          const response = await fetch('/api/projects', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: pending.body,
           });
-          clearPendingSave(pending.body);
+          if (response.ok) clearPendingSave(pending.body);
         } catch {
           // The unconfirmed save stays queued and is retried on the next load.
         }
@@ -255,7 +255,6 @@ export default function ForgePilotPlatformPage() {
       .then(async (res) => {
         if (!res.ok) {
           const info = (await res.json().catch(() => null)) as { error?: string } | null;
-          clearPendingSave(body);
           throw new Error(info?.error || `The server responded with HTTP ${res.status}.`);
         }
         clearPendingSave(body);
@@ -788,7 +787,6 @@ export default function ForgePilotPlatformPage() {
   const activeContent = (
     <div className="min-w-0">
       <div>
-        <main>
           {activeTab === 'dashboard' && (
             <DashboardView
               projects={projects}
@@ -1046,7 +1044,6 @@ export default function ForgePilotPlatformPage() {
               }
             />
           )}
-        </main>
       </div>
     </div>
   );
