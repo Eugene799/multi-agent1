@@ -2,6 +2,7 @@ import type { BuildProject } from './types';
 import { CLOUDFLARE_API_BASE, CLOUDFLARE_WORKER_NAME } from './deploy-credentials';
 import { describeCloudflareError } from './cloudflare-errors';
 import { compilePreviewApp, type CompiledPreviewApp } from './preview-build';
+import { verifyRenderedPreview, type RenderCredentials } from './preview-render';
 
 const WORKER_SCRIPT_FILE = 'worker.mjs';
 const WORKER_COMPATIBILITY_DATE = '2026-12-01';
@@ -193,12 +194,18 @@ async function probe(
  * its assets: the shell as HTML carrying the mount point, the app asset as
  * JavaScript that boots React, and a stylesheet with rules in it. Cloudflare
  * accepting an upload proves none of them, and a page served an empty
- * stylesheet renders unstyled. Whether those rules style what the script builds
- * cannot be judged from the bytes alone, so verification does not claim to.
+ * stylesheet renders unstyled.
+ *
+ * The bytes cannot say whether the script ran or the rules reach what it built,
+ * so when browser credentials are supplied the published page is also rendered
+ * in Cloudflare's browser and the DOM it produced is checked. That check
+ * reports its own failures as "did not run", which leaves the byte evidence
+ * standing without claiming a render happened.
  */
 export async function verifyPublishedPreview(
   baseUrl: string,
-  fetchImpl: typeof fetch = fetch
+  fetchImpl: typeof fetch = fetch,
+  browser?: RenderCredentials
 ): Promise<PreviewVerification> {
   const verifiedAt = new Date().toISOString();
   const shell = await probe(fetchImpl, `${baseUrl}/`);
@@ -279,9 +286,57 @@ export async function verifyPublishedPreview(
     };
   }
 
+  const served = `The published URL answered with the app shell, its script and a stylesheet carrying rules at ${verifiedAt}.`;
+  if (!browser) {
+    return { verified: true, detail: served, verifiedAt };
+  }
+
+  const rendered = await verifyRenderedPreview(baseUrl, browser, fetchImpl);
+  if (!rendered.ran) {
+    return {
+      verified: true,
+      detail: `${served} The rendered check did not run: ${rendered.reason}`,
+      verifiedAt,
+    };
+  }
+  if (rendered.rootElements === 0) {
+    return {
+      verified: false,
+      detail: `A headless browser loaded ${baseUrl}/ but the app mounted nothing inside #root${
+        rendered.rootText ? ` (\"${rendered.rootText}\")` : ''
+      }, so the page is blank.`,
+      verifiedAt,
+    };
+  }
+  // The universal resets are already left out of these counts: they match every
+  // page, so counting them would claim more of the sheet styles the app than it
+  // does. A sheet holding nothing else rests on the reset alone.
+  if (rendered.rules === 0) {
+    const only =
+      rendered.blanketRules > 0
+        ? `only ${rendered.blanketRules} universal reset rule(s), which match every page`
+        : 'no rule the browser could read';
+    return {
+      verified: false,
+      detail: `A headless browser rendered ${rendered.rootElements} element(s) inside #root, but the stylesheet holds ${only}, so nothing in it styles what the app built.`,
+      verifiedAt,
+    };
+  }
+  if (rendered.matchedRules === 0) {
+    return {
+      verified: false,
+      detail: `A headless browser rendered ${rendered.rootElements} element(s) inside #root, but none of the stylesheet's ${rendered.rules} style rule(s) matched them, so nothing in it styles the page.`,
+      verifiedAt,
+    };
+  }
+
+  const excluded =
+    rendered.blanketRules > 0
+      ? ` ${rendered.blanketRules} universal reset rule(s) were left out of that count, since they match every page.`
+      : '';
   return {
     verified: true,
-    detail: `The published URL answered with the app shell, its script and a stylesheet carrying rules at ${verifiedAt}.`,
+    detail: `A headless browser rendered ${rendered.rootElements} element(s) inside #root, and ${rendered.matchedRules} of the stylesheet's ${rendered.rules} style rule(s) matched them at ${verifiedAt}.${excluded}`,
     verifiedAt,
   };
 }
@@ -490,7 +545,7 @@ export async function publishBuildPreview(
   }
 
   const url = `https://${workerName}.${zone}.workers.dev`;
-  const verification = await verifyPublishedPreview(url, fetchImpl);
+  const verification = await verifyPublishedPreview(url, fetchImpl, credentials);
 
   return {
     published: true,

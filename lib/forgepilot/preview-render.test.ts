@@ -1,0 +1,194 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  countRuleMatches,
+  isBlanketSelector,
+  renderProbeCode,
+  verifyRenderedPreview,
+} from './preview-render';
+
+type Call = { url: string; method: string; body?: unknown };
+
+function stubFetch(
+  reply: (url: string, init?: RequestInit) => Response
+): { impl: typeof fetch; calls: Call[] } {
+  const calls: Call[] = [];
+  const impl = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input);
+    calls.push({ url, method: init?.method ?? 'GET', body: init?.body });
+    return reply(url, init);
+  }) as typeof fetch;
+  return { impl, calls };
+}
+
+function renderReply(
+  body: unknown,
+  status = 200,
+  sessionId?: string
+): Response {
+  const headers: Record<string, string> = {
+    'content-type': 'application/json',
+  };
+  if (sessionId) headers['cf-browser-session-id'] = sessionId;
+  return new Response(JSON.stringify(body), { status, headers });
+}
+
+test('the probe script loads the published URL and reads the mounted DOM', () => {
+  const code = renderProbeCode('https://preview.example.workers.dev');
+
+  assert.match(code, /^async \(\{ page \}\) =>/);
+  assert.ok(
+    code.includes('"https://preview.example.workers.dev"'),
+    'the script navigates to the published page'
+  );
+  assert.match(code, /getElementById\('root'\)/);
+  assert.match(code, /root\.querySelectorAll\(selector\)/);
+  assert.match(code, /page\.evaluate/);
+});
+
+test('the render check posts a Playwright script and closes its session', async () => {
+  const { impl, calls } = stubFetch(() =>
+    renderReply(
+      {
+        success: true,
+        result: { elements: 6, text: 'SLA Portal', rules: 9, matched: 4, blanket: 2 },
+      },
+      200,
+      'sess-1'
+    )
+  );
+
+  const evidence = await verifyRenderedPreview(
+    'https://preview.example.workers.dev',
+    { token: 'tkn', accountId: 'acct' },
+    impl
+  );
+
+  assert.equal(evidence.ran, true);
+  assert.equal(evidence.rootElements, 6);
+  assert.equal(evidence.rootText, 'SLA Portal');
+  assert.equal(evidence.rules, 9);
+  assert.equal(evidence.matchedRules, 4);
+  assert.equal(evidence.blanketRules, 2);
+
+  const posted = calls.find((call) => call.method === 'POST');
+  assert.ok(posted, 'the check asks Browser Run to render the page');
+  assert.match(
+    posted.url,
+    /\/accounts\/acct\/browser-run\/script\?keep_alive=10000$/,
+    'the shortest keep-alive keeps the billed browser time small'
+  );
+  const body = JSON.parse(String(posted.body)) as {
+    code?: string;
+    library?: string;
+  };
+  assert.equal(body.library, 'playwright');
+  assert.ok(
+    String(body.code).includes('https://preview.example.workers.dev'),
+    'the script the browser runs is the one that loads this preview'
+  );
+
+  const closed = calls.find((call) => call.method === 'DELETE');
+  assert.ok(closed, 'the session is closed instead of idling to its timeout');
+  assert.match(closed.url, /\/browser-run\/devtools\/browser\/sess-1$/);
+});
+
+test('universal resets are counted apart from the rules that style the page', () => {
+  const root = {
+    querySelectorAll: (selector: string) =>
+      selector === '.card' ? [{}] : [],
+  };
+  const rules = ['*, ::after, ::before, ::backdrop', ':root', '.card', '.missing', 'h1'];
+  const evidence = countRuleMatches(
+    [{ cssRules: rules.map((selectorText) => ({ selectorText, style: {} })) }],
+    root
+  );
+
+  assert.equal(evidence.blanket, 2, 'the reset and :root match every page');
+  assert.equal(evidence.rules, 3, 'only the page-facing rules are counted');
+  assert.equal(
+    evidence.matched,
+    1,
+    'a matched reset is not reported as the sheet styling the page'
+  );
+});
+
+test('only a universal selector counts as a blanket selector', () => {
+  for (const blanket of ['*', '*::before', '::after', ':root', ':where(*)']) {
+    assert.equal(isBlanketSelector(blanket), true, `${blanket} matches every page`);
+  }
+  for (const specific of ['.card', 'h1', '#root', '[data-slot]', 'div::after']) {
+    assert.equal(
+      isBlanketSelector(specific),
+      false,
+      `${specific} only reaches elements the page chose`
+    );
+  }
+});
+
+test('a sheet the browser will not expose is skipped instead of failing the count', () => {
+  const secret = {
+    get cssRules(): never {
+      throw new Error('cross-origin');
+    },
+  };
+  const evidence = countRuleMatches(
+    [secret, { cssRules: [{ selectorText: '.card', style: {} }] }],
+    { querySelectorAll: () => [{}] }
+  );
+
+  assert.equal(evidence.rules, 1);
+  assert.equal(evidence.matched, 1);
+  assert.equal(evidence.blanket, 0);
+});
+
+test('a refused render is reported as not run, not as a failed page', async () => {
+  const { impl, calls } = stubFetch(() =>
+    renderReply(
+      { success: false, errors: [{ code: 9109, message: 'Unauthorized' }] },
+      403
+    )
+  );
+
+  const evidence = await verifyRenderedPreview(
+    'https://preview.example.workers.dev',
+    { token: 'tkn', accountId: 'acct' },
+    impl
+  );
+
+  assert.equal(evidence.ran, false);
+  assert.match(evidence.reason ?? '', /Unauthorized/);
+  assert.equal(
+    calls.some((call) => call.method === 'DELETE'),
+    false,
+    'a session Cloudflare never opened has nothing to close'
+  );
+});
+
+test('a reply without page evidence counts as a check that did not run', async () => {
+  const { impl } = stubFetch(() => renderReply({ success: true, result: 'ok' }));
+
+  const evidence = await verifyRenderedPreview(
+    'https://preview.example.workers.dev',
+    { token: 'tkn', accountId: 'acct' },
+    impl
+  );
+
+  assert.equal(evidence.ran, false);
+  assert.match(evidence.reason ?? '', /no page evidence/);
+});
+
+test('a browser that cannot be reached is reported, not thrown', async () => {
+  const impl = (async () => {
+    throw new Error('connect ECONNREFUSED');
+  }) as unknown as typeof fetch;
+
+  const evidence = await verifyRenderedPreview(
+    'https://preview.example.workers.dev',
+    { token: 'tkn', accountId: 'acct' },
+    impl
+  );
+
+  assert.equal(evidence.ran, false);
+  assert.match(evidence.reason ?? '', /ECONNREFUSED/);
+});

@@ -874,6 +874,77 @@ test('a preview served an empty stylesheet is not recorded as deployed', async (
   );
 });
 
+// The browser ran the page and found nothing inside #root, so the publish has
+// evidence the preview is blank rather than a guess about its markup.
+function unmountedPageStub(url: string, init?: RequestInit): Response {
+  if (url.includes('/browser-run/script')) {
+    return jsonResponse({
+      success: true,
+      result: {
+        elements: 0,
+        text: 'This preview could not start: boom',
+        rules: 3,
+        matched: 0,
+        blanket: 0,
+      },
+    });
+  }
+  return publishStub(url, init);
+}
+
+test('a preview whose app mounts nothing when rendered is not recorded as deployed', async () => {
+  const savedPassing = await savePassingProject('preview-unmounted-test');
+
+  const { response } = await withCloudflareStub(unmountedPageStub, () =>
+    POST(deployRequest(savedPassing))
+  );
+
+  assert.equal(response.status, 200);
+  const body = (await response.json()) as {
+    deployed?: boolean;
+    record?: { status?: string; verifiedAt?: string; notes?: string };
+  };
+  assert.equal(body.deployed, false, 'a page that renders empty is not a working preview');
+  assert.equal(body.record?.status, 'failed');
+  assert.equal(body.record?.verifiedAt, undefined);
+  assert.match(
+    body.record?.notes ?? '',
+    /mounted nothing inside #root/,
+    'the record names what the browser saw'
+  );
+});
+
+// The render check needs a token scope the publish token may not carry, so its
+// absence must not fail a publish the served assets already proved.
+function unrenderablePageStub(url: string, init?: RequestInit): Response {
+  if (url.includes('/browser-run/script')) {
+    return jsonResponse(
+      { success: false, errors: [{ code: 9109, message: 'Unauthorized' }] },
+      403
+    );
+  }
+  return publishStub(url, init);
+}
+
+test('a publish whose render check cannot run still deploys and says so', async () => {
+  const savedPassing = await savePassingProject('preview-render-unavailable-test');
+
+  const { response } = await withCloudflareStub(unrenderablePageStub, () =>
+    POST(deployRequest(savedPassing))
+  );
+
+  const body = (await response.json()) as {
+    deployed?: boolean;
+    record?: { status?: string; notes?: string };
+  };
+  assert.equal(body.deployed, true, 'the served assets are still evidence the preview works');
+  assert.match(
+    body.record?.notes ?? '',
+    /rendered check did not run/,
+    'the record says the render was not checked instead of implying it was'
+  );
+});
+
 // A heading styled by a class chosen at runtime leaves nothing the stylesheet
 // can be matched to, which is not evidence of a broken page.
 function runtimeClassStub(url: string, init?: RequestInit): Response {
