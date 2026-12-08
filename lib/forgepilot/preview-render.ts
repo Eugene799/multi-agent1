@@ -120,11 +120,13 @@ export function countRuleMatches(
  */
 export function renderProbeCode(url: string): string {
   return `async ({ page }) => {
-  // Shipped as source so the page runs the counting the tests cover.
-  const isBlanketSelector = ${isBlanketSelector.toString()};
-  const countRuleMatches = ${countRuleMatches.toString()};
   await page.goto(${JSON.stringify(url)}, { waitUntil: 'load', timeout: ${PAGE_LOAD_TIMEOUT_MS} });
+  // Playwright sends only this callback's source to the page, so the counting
+  // is defined inside it, shipped as source: the page runs the functions the
+  // tests cover, and nothing here depends on the script's outer scope.
   return await page.evaluate(() => {
+    const isBlanketSelector = ${isBlanketSelector.toString()};
+    const countRuleMatches = ${countRuleMatches.toString()};
     const root = document.getElementById('root');
     const elements = root ? root.querySelectorAll('*').length : 0;
     const text = root && root.textContent ? root.textContent.trim().slice(0, 200) : '';

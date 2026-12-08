@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import vm from 'node:vm';
 import {
   countRuleMatches,
   isBlanketSelector,
@@ -91,6 +92,51 @@ test('the render check posts a Playwright script and closes its session', async 
   const closed = calls.find((call) => call.method === 'DELETE');
   assert.ok(closed, 'the session is closed instead of idling to its timeout');
   assert.match(closed.url, /\/browser-run\/devtools\/browser\/sess-1$/);
+});
+
+test('the probe counts rules inside the page, where the script scope is gone', async () => {
+  // Playwright runs the evaluate callback in the page with only its own source,
+  // so a fresh context reproduces what the probe can actually see there.
+  const elements = new Set(['.card']);
+  const document = {
+    getElementById: (id: string) =>
+      id === 'root'
+        ? {
+            querySelectorAll: (selector: string) =>
+              selector === '*' ? [{}, {}, {}] : elements.has(selector) ? [{}] : [],
+            textContent: 'SLA Portal',
+          }
+        : null,
+    styleSheets: [
+      {
+        cssRules: ['*, ::before', ':root', '.card', '.missing'].map(
+          (selectorText) => ({ selectorText, style: {} })
+        ),
+      },
+    ],
+  };
+  const page = {
+    goto: async () => undefined,
+    evaluate: async (callback: () => unknown) =>
+      vm.runInContext(`(${callback.toString()})()`, vm.createContext({ document })),
+  };
+
+  const probe = vm.runInThisContext(
+    `(${renderProbeCode('https://preview.example.workers.dev')})`
+  ) as (context: { page: unknown }) => Promise<{
+    elements: number;
+    text: string;
+    rules: number;
+    matched: number;
+    blanket: number;
+  }>;
+  const seen = await probe({ page });
+
+  assert.equal(seen.elements, 3);
+  assert.equal(seen.text, 'SLA Portal');
+  assert.equal(seen.blanket, 2);
+  assert.equal(seen.rules, 2);
+  assert.equal(seen.matched, 1);
 });
 
 test('universal resets are counted apart from the rules that style the page', () => {
