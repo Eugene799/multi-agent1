@@ -2,7 +2,11 @@ import type { BuildProject } from './types';
 import { CLOUDFLARE_API_BASE, CLOUDFLARE_WORKER_NAME } from './deploy-credentials';
 import { describeCloudflareError } from './cloudflare-errors';
 import { compilePreviewApp, type CompiledPreviewApp } from './preview-build';
-import { verifyRenderedPreview, type RenderCredentials } from './preview-render';
+import {
+  verifyRenderedPreview,
+  type RenderedPreview,
+  type RenderCredentials,
+} from './preview-render';
 
 const WORKER_SCRIPT_FILE = 'worker.mjs';
 const WORKER_COMPATIBILITY_DATE = '2026-12-01';
@@ -190,6 +194,24 @@ async function probe(
 }
 
 /**
+ * What the browser saw of the stylesheet reaching the rendered page. It is
+ * recorded, not enforced: class names put together at runtime or inline styles
+ * leave the sheet looking unused on a page that is styled, so none of these
+ * counts is proof the page is unstyled.
+ */
+function styleReach(rendered: RenderedPreview): string {
+  if (rendered.rules === 0) {
+    return rendered.blanketRules > 0
+      ? `its stylesheet holds only ${rendered.blanketRules} universal reset rule(s), which match every page`
+      : 'its stylesheet holds no rule the browser could read';
+  }
+  const matched = `${rendered.matchedRules} of its ${rendered.rules} style rule(s) matched them`;
+  return rendered.blanketRules > 0
+    ? `${matched}, leaving out ${rendered.blanketRules} universal reset rule(s) that match every page`
+    : matched;
+}
+
+/**
  * A publish is only a working preview when the URL answers with all three of
  * its assets: the shell as HTML carrying the mount point, the app asset as
  * JavaScript that boots React, and a stylesheet with rules in it. Cloudflare
@@ -198,9 +220,10 @@ async function probe(
  *
  * The bytes cannot say whether the script ran or the rules reach what it built,
  * so when browser credentials are supplied the published page is also rendered
- * in Cloudflare's browser and the DOM it produced is checked. That check
- * reports its own failures as "did not run", which leaves the byte evidence
- * standing without claiming a render happened.
+ * in Cloudflare's browser. Only a page that mounted nothing fails on that
+ * evidence; how much of the stylesheet reached it is recorded instead, because
+ * class names built at runtime or inline styles leave a working page looking
+ * unused. A check that could not run says so rather than claiming a render.
  */
 export async function verifyPublishedPreview(
   baseUrl: string,
@@ -277,7 +300,8 @@ export async function verifyPublishedPreview(
 
   // An empty sheet is the one styling failure these bytes can prove: the page
   // arrives with nothing that could style it. Anything finer — which rules a
-  // rendered element picked up — needs a browser, which verification has none.
+  // rendered element picked up — is measured in the browser below, never guessed
+  // from the served text.
   if (isEmptyStylesheet(stylesheet.body)) {
     return {
       verified: false,
@@ -308,35 +332,9 @@ export async function verifyPublishedPreview(
       verifiedAt,
     };
   }
-  // The universal resets are already left out of these counts: they match every
-  // page, so counting them would claim more of the sheet styles the app than it
-  // does. A sheet holding nothing else rests on the reset alone.
-  if (rendered.rules === 0) {
-    const only =
-      rendered.blanketRules > 0
-        ? `only ${rendered.blanketRules} universal reset rule(s), which match every page`
-        : 'no rule the browser could read';
-    return {
-      verified: false,
-      detail: `A headless browser rendered ${rendered.rootElements} element(s) inside #root, but the stylesheet holds ${only}, so nothing in it styles what the app built.`,
-      verifiedAt,
-    };
-  }
-  if (rendered.matchedRules === 0) {
-    return {
-      verified: false,
-      detail: `A headless browser rendered ${rendered.rootElements} element(s) inside #root, but none of the stylesheet's ${rendered.rules} style rule(s) matched them, so nothing in it styles the page.`,
-      verifiedAt,
-    };
-  }
-
-  const excluded =
-    rendered.blanketRules > 0
-      ? ` ${rendered.blanketRules} universal reset rule(s) were left out of that count, since they match every page.`
-      : '';
   return {
     verified: true,
-    detail: `A headless browser rendered ${rendered.rootElements} element(s) inside #root, and ${rendered.matchedRules} of the stylesheet's ${rendered.rules} style rule(s) matched them at ${verifiedAt}.${excluded}`,
+    detail: `A headless browser rendered ${rendered.rootElements} element(s) inside #root, and ${styleReach(rendered)} at ${verifiedAt}.`,
     verifiedAt,
   };
 }

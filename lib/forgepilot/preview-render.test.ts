@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import {
   countRuleMatches,
-  isBlanketSelector,
   renderProbeCode,
   verifyRenderedPreview,
 } from './preview-render';
@@ -159,17 +158,28 @@ test('universal resets are counted apart from the rules that style the page', ()
   );
 });
 
-test('only a universal selector counts as a blanket selector', () => {
+test('only a universal selector is treated as a reset', () => {
+  const counted = (selectors: string[]) =>
+    countRuleMatches(
+      [{ cssRules: selectors.map((selectorText) => ({ selectorText })) }],
+      { querySelectorAll: () => [] }
+    );
+
   for (const blanket of ['*', '*::before', '::after', ':root', ':where(*)']) {
-    assert.equal(isBlanketSelector(blanket), true, `${blanket} matches every page`);
+    const evidence = counted([blanket]);
+    assert.equal(evidence.blanket, 1, `${blanket} matches every page`);
+    assert.equal(evidence.rules, 0, `${blanket} is not counted as styling the page`);
   }
   for (const specific of ['.card', 'h1', '#root', '[data-slot]', 'div::after']) {
-    assert.equal(
-      isBlanketSelector(specific),
-      false,
-      `${specific} only reaches elements the page chose`
-    );
+    const evidence = counted([specific]);
+    assert.equal(evidence.blanket, 0, `${specific} is not a reset`);
+    assert.equal(evidence.rules, 1, `${specific} only reaches elements the page chose`);
   }
+  assert.equal(
+    counted(['*', '.card']).rules,
+    1,
+    'a selector list matching something specific is not a reset'
+  );
 });
 
 test('a sheet the browser will not expose is skipped instead of failing the count', () => {

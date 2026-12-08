@@ -83,7 +83,7 @@ test('a page a browser rendered is verified with what the browser saw', async ()
   );
   assert.match(
     verification.detail,
-    /3 of the stylesheet's 5 style rule\(s\) matched them/,
+    /3 of its 5 style rule\(s\) matched them/,
     'the detail reports the page-facing rules that reached the rendered DOM'
   );
   assert.doesNotMatch(
@@ -104,17 +104,12 @@ test('universal resets are left out of the matched count in the record', async (
   assert.equal(verification.verified, true);
   assert.match(
     verification.detail,
-    /3 of the stylesheet's 4 style rule\(s\) matched them/,
-    'the denominator leaves out the resets as well as the numerator'
-  );
-  assert.match(
-    verification.detail,
-    /2 universal reset rule\(s\) were left out of that count/,
-    'the record says how many matches it did not count'
+    /3 of its 4 style rule\(s\) matched them, leaving out 2 universal reset rule\(s\) that match every page/,
+    'both numbers leave the resets out, and the record says how many'
   );
 });
 
-test('a stylesheet that is only a universal reset is not verified', async () => {
+test('a stylesheet that is only a universal reset is recorded, not failed', async () => {
   const calls: string[] = [];
   const verification = await verifyPublishedPreview(
     BASE,
@@ -122,11 +117,11 @@ test('a stylesheet that is only a universal reset is not verified', async () => 
     CREDENTIALS
   );
 
-  assert.equal(verification.verified, false);
+  assert.equal(verification.verified, true);
   assert.match(
     verification.detail,
     /holds only 3 universal reset rule\(s\), which match every page/,
-    'a reset alone is named as the reason nothing styles the page'
+    'the record says the sheet styles nothing particular, without calling the page broken'
   );
 });
 
@@ -150,7 +145,7 @@ test('a page whose app mounted nothing is not verified', async () => {
   );
 });
 
-test('a stylesheet no rule of which matched the page is not verified', async () => {
+test('a stylesheet no rule of which matched is recorded, not failed', async () => {
   const calls: string[] = [];
   const verification = await verifyPublishedPreview(
     BASE,
@@ -158,10 +153,15 @@ test('a stylesheet no rule of which matched the page is not verified', async () 
     CREDENTIALS
   );
 
-  assert.equal(verification.verified, false);
+  assert.equal(
+    verification.verified,
+    true,
+    'a low count can be class names built at runtime, not an unstyled page'
+  );
   assert.match(
     verification.detail,
-    /none of the stylesheet's 9 style rule\(s\) matched them/
+    /0 of its 9 style rule\(s\) matched them/,
+    'the record still carries what the browser measured'
   );
 });
 

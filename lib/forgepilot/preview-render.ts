@@ -1,15 +1,20 @@
 import { CLOUDFLARE_API_BASE } from './deploy-credentials';
 import { describeCloudflareError } from './cloudflare-errors';
 
-// Browser Run bills the time a browser session stays open, not the request, so
-// the call asks for the shortest keep-alive Cloudflare allows and closes the
-// session itself as soon as the evidence is in.
+// Browser Run bills the time a session stays open, not the request, so the call
+// asks for the shortest keep-alive Cloudflare allows and closes the session
+// itself as soon as the evidence is in.
 const KEEP_ALIVE_MS = 10_000;
 const SCRIPT_TIMEOUT_MS = 25_000;
 const PAGE_LOAD_TIMEOUT_MS = 20_000;
 const CALL_TIMEOUT_MS = 40_000;
 
-/** What a browser saw after running the published app. */
+/**
+ * What a browser saw after running the published app. The styling counts are
+ * evidence for the record, not a verdict: a page can be styled by inline styles
+ * or by class names put together at runtime, so what the stylesheet matched says
+ * how far its rules reached, not whether the page looks right.
+ */
 export interface RenderedPreview {
   /** False when Browser Run was not reached or returned no page evidence. */
   ran: boolean;
@@ -19,14 +24,11 @@ export interface RenderedPreview {
   rootElements: number;
   /** What `#root` says when it mounted nothing — the preview's own error text. */
   rootText: string;
-  /**
-   * Style rules that can reach one element rather than every one; the sheet's
-   * universal resets are left out, so this is the sheet's page-facing rules.
-   */
+  /** Page-facing style rules the browser read; universal resets excluded. */
   rules: number;
-  /** Of those, the rules that matched at least one element the app rendered. */
+  /** Of those, the rules that matched at least one rendered element. */
   matchedRules: number;
-  /** Universal resets, counted apart because they match every page. */
+  /** Universal resets, which match every page and so count for nothing. */
   blanketRules: number;
 }
 
@@ -35,13 +37,9 @@ export interface RenderCredentials {
   accountId: string;
 }
 
-/** What counting one stylesheet's rules against the page produced. */
-export interface RuleEvidence {
-  /** Page-facing rules: those that can reach one element, resets excluded. */
+interface RuleEvidence {
   rules: number;
-  /** Of those, the rules that matched at least one element the app rendered. */
   matched: number;
-  /** Universal resets, which say nothing about this page by matching it. */
   blanket: number;
 }
 
@@ -54,53 +52,42 @@ interface ElementQuery {
 }
 
 /**
- * True for one selector of a list that targets whatever the page holds: the
- * universal selector with optional pseudo-elements (`*`, `*::before`, `::after`)
- * and bare pseudo-classes such as `:root`. A reset built only from these
- * matches every page, used or not, so counting it as styling would overstate
- * how much of the sheet reaches what the app rendered. A selector this cannot
- * tell apart is treated as a reset, which can only make the count smaller.
- */
-export function isBlanketSelector(part: string): boolean {
-  const rest = part.replace(/::?[a-z-]+(?:\([^)]*\))?/gi, '');
-  return rest === '' || rest === '*';
-}
-
-/**
- * Counts the stylesheet's page-facing rules and how many of them matched what
- * the app rendered, keeping universal resets out of both numbers. It runs
- * inside the browser, so the probe ships it as source: the function the tests
- * cover is the function the page executes.
+ * Counts the stylesheet's page-facing rules and how many reached what the app
+ * rendered. Universal resets are counted apart: `*`, `*::before` and `:root`
+ * match any page, used or not, so counting them would overstate how much of the
+ * sheet styles the app. A selector this cannot tell apart is treated as a
+ * reset, which can only make the count smaller.
+ *
+ * It runs inside the page, so the probe ships it as source: the tests cover the
+ * function the browser executes, and it has to stay self-contained.
  */
 export function countRuleMatches(
   sheets: ArrayLike<StyleSheetLike>,
-  root: ElementQuery | null
+  root: ElementQuery
 ): RuleEvidence {
+  const isBlanket = (selector: string): boolean => {
+    const rest = selector.replace(/::?[a-z-]+(?:\([^)]*\))?/gi, '');
+    return rest === '' || rest === '*';
+  };
   const evidence: RuleEvidence = { rules: 0, matched: 0, blanket: 0 };
-  for (let index = 0; index < sheets.length; index += 1) {
-    const sheet = sheets[index];
-    let list: ArrayLike<unknown> | undefined;
+  for (let sheetIndex = 0; sheetIndex < sheets.length; sheetIndex += 1) {
+    let list: ArrayLike<unknown>;
     try {
-      list = sheet.cssRules;
+      list = sheets[sheetIndex].cssRules;
     } catch (error) {
       // A sheet the browser refuses to expose cannot be counted either way.
       continue;
     }
-    if (!list) continue;
     for (let ruleIndex = 0; ruleIndex < list.length; ruleIndex += 1) {
-      const rule = list[ruleIndex] as { selectorText?: string; style?: unknown } | null;
+      const rule = list[ruleIndex] as { selectorText?: string } | null;
+      // At-rules carry no selector of their own, so they are not style rules.
       const selector = rule && rule.selectorText;
-      if (!selector || !rule.style) continue;
-      const parts = selector
-        .split(',')
-        .map((part) => part.trim())
-        .filter(Boolean);
-      if (parts.length > 0 && parts.every((part) => isBlanketSelector(part))) {
+      if (!selector) continue;
+      if (selector.split(',').every((part) => isBlanket(part.trim()))) {
         evidence.blanket += 1;
         continue;
       }
       evidence.rules += 1;
-      if (!root) continue;
       try {
         if (root.querySelectorAll(selector).length > 0) evidence.matched += 1;
       } catch (error) {
@@ -114,26 +101,24 @@ export function countRuleMatches(
 /**
  * A Cloudflare Playwright script. It loads the published page, then asks the
  * browser what it built: the elements inside `#root` and how many of the
- * stylesheet's page-facing rules match them. Both are read from the live DOM,
- * so they say something the served bytes cannot — that the script ran and the
- * CSS reached the elements it rendered.
+ * stylesheet's page-facing rules match them. Both are read from the live DOM, so
+ * they say something the served bytes cannot — that the script ran and the CSS
+ * reached the elements it rendered.
  */
 export function renderProbeCode(url: string): string {
   return `async ({ page }) => {
   await page.goto(${JSON.stringify(url)}, { waitUntil: 'load', timeout: ${PAGE_LOAD_TIMEOUT_MS} });
   // Playwright sends only this callback's source to the page, so the counting
-  // is defined inside it, shipped as source: the page runs the functions the
-  // tests cover, and nothing here depends on the script's outer scope.
+  // is defined inside it as source: the page runs the function the tests cover
+  // and cannot see this script's scope.
   return await page.evaluate(() => {
-    const isBlanketSelector = ${isBlanketSelector.toString()};
     const countRuleMatches = ${countRuleMatches.toString()};
     const root = document.getElementById('root');
-    const elements = root ? root.querySelectorAll('*').length : 0;
-    const text = root && root.textContent ? root.textContent.trim().slice(0, 200) : '';
+    if (!root) return { elements: 0, text: '', rules: 0, matched: 0, blanket: 0 };
     const counted = countRuleMatches(Array.from(document.styleSheets), root);
     return {
-      elements,
-      text,
+      elements: root.querySelectorAll('*').length,
+      text: root.textContent ? root.textContent.trim().slice(0, 200) : '',
       rules: counted.rules,
       matched: counted.matched,
       blanket: counted.blanket,
@@ -160,9 +145,7 @@ function unavailable(reason: string): RenderedPreview {
   };
 }
 
-function isEvidence(
-  value: unknown
-): value is {
+function isEvidence(value: unknown): value is {
   elements: number;
   text: string;
   rules: number;
@@ -173,13 +156,18 @@ function isEvidence(
   const record = value as Record<string, unknown>;
   return (
     typeof record.elements === 'number' &&
+    typeof record.text === 'string' &&
     typeof record.rules === 'number' &&
     typeof record.matched === 'number' &&
     typeof record.blanket === 'number'
   );
 }
 
-/** Ends the session, so its browser time stops rather than idling to timeout. */
+/**
+ * Ends the session, so its browser time stops rather than idling to timeout.
+ * Browser Run does not close a session itself once the script has started, and
+ * closing from inside the script fails the run instead.
+ */
 async function closeSession(
   credentials: RenderCredentials,
   sessionId: string,
@@ -191,7 +179,6 @@ async function closeSession(
       {
         method: 'DELETE',
         headers: { Authorization: `Bearer ${credentials.token}` },
-        cache: 'no-store',
       }
     );
   } catch {
@@ -211,26 +198,28 @@ export async function verifyRenderedPreview(
   credentials: RenderCredentials,
   fetchImpl: typeof fetch = fetch
 ): Promise<RenderedPreview> {
-  const endpoint = `${CLOUDFLARE_API_BASE}/accounts/${credentials.accountId}/browser-run/script?keep_alive=${KEEP_ALIVE_MS}`;
-
-  let reply: Response;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), CALL_TIMEOUT_MS);
+  let reply: Response;
+  let data: ScriptReply | null;
   try {
-    reply = await fetchImpl(endpoint, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${credentials.token}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        code: renderProbeCode(url),
-        library: 'playwright',
-        timeout: SCRIPT_TIMEOUT_MS,
-      }),
-      signal: controller.signal,
-      cache: 'no-store',
-    });
+    reply = await fetchImpl(
+      `${CLOUDFLARE_API_BASE}/accounts/${credentials.accountId}/browser-run/script?keep_alive=${KEEP_ALIVE_MS}`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${credentials.token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          code: renderProbeCode(url),
+          library: 'playwright',
+          timeout: SCRIPT_TIMEOUT_MS,
+        }),
+        signal: controller.signal,
+      }
+    );
+    data = (await reply.json().catch(() => null)) as ScriptReply | null;
   } catch (error) {
     return unavailable(
       error instanceof Error
@@ -241,29 +230,24 @@ export async function verifyRenderedPreview(
     clearTimeout(timer);
   }
 
+  // Closed for any outcome that acquired a browser, a refused script included.
   const sessionId = reply.headers.get('cf-browser-session-id');
-  const data = (await reply.json().catch(() => null)) as ScriptReply | null;
+  if (sessionId) await closeSession(credentials, sessionId, fetchImpl);
 
-  let outcome: RenderedPreview;
   if (!reply.ok || !data?.success) {
-    outcome = unavailable(
+    return unavailable(
       `Browser Run refused the render: ${describeCloudflareError(data?.errors, reply.status)}`
     );
-  } else if (!isEvidence(data.result)) {
-    outcome = unavailable('Browser Run returned no page evidence.');
-  } else {
-    outcome = {
-      ran: true,
-      rootElements: data.result.elements,
-      rootText: typeof data.result.text === 'string' ? data.result.text : '',
-      rules: data.result.rules,
-      matchedRules: data.result.matched,
-      blanketRules: data.result.blanket,
-    };
   }
-
-  // Closed for every outcome, including a refused script: a session that ran
-  // at all is already being billed.
-  if (sessionId) await closeSession(credentials, sessionId, fetchImpl);
-  return outcome;
+  if (!isEvidence(data.result)) {
+    return unavailable('Browser Run returned no page evidence.');
+  }
+  return {
+    ran: true,
+    rootElements: data.result.elements,
+    rootText: data.result.text,
+    rules: data.result.rules,
+    matchedRules: data.result.matched,
+    blanketRules: data.result.blanket,
+  };
 }
