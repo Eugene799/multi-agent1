@@ -124,8 +124,6 @@ test('a saved build comes back as one self-contained document', async () => {
   const body = (await response.json()) as {
     document?: string;
     styleNote?: unknown;
-    sandboxOrigin?: unknown;
-    compiledAt?: unknown;
   };
   const document = body.document ?? '';
   assert.match(document, /<style>/, 'the stylesheet is inlined');
@@ -133,7 +131,7 @@ test('a saved build comes back as one self-contained document', async () => {
   assert.equal(
     document.includes('/assets/app.js'),
     false,
-    'the frame is not asked to fetch assets the sandbox host does not serve'
+    'both assets are inlined, so the frame fetches nothing'
   );
   assert.match(document, /id="root"/, 'the document carries the mount point');
   assert.equal(
@@ -141,49 +139,11 @@ test('a saved build comes back as one self-contained document', async () => {
     'string',
     'the panel gets the styling sentence ready to show'
   );
-  assert.match(String(body.compiledAt), /^\d{4}-\d{2}-\d{2}T/);
-  assert.equal(
-    body.sandboxOrigin,
-    null,
-    'without a configured host the panel falls back to a local sandbox'
+  assert.deepEqual(
+    Object.keys(body).sort(),
+    ['document', 'styleNote'],
+    'the response carries the document and its note and nothing about a host'
   );
-});
-
-test('only a plain https sandbox origin is handed to the browser', async () => {
-  const project = await saveProject('preview-app-origin');
-  const previous = process.env.FORGEPILOT_PREVIEW_SANDBOX_ORIGIN;
-
-  try {
-    process.env.FORGEPILOT_PREVIEW_SANDBOX_ORIGIN =
-      'https://forgepilot-sandbox.pages.dev/';
-    let body = (await (await GET(previewRequest(project.id))).json()) as {
-      sandboxOrigin?: unknown;
-    };
-    assert.equal(
-      body.sandboxOrigin,
-      'https://forgepilot-sandbox.pages.dev',
-      'a trailing slash is normalised away'
-    );
-
-    for (const rejected of [
-      'http://forgepilot-sandbox.pages.dev',
-      'https://forgepilot-sandbox.pages.dev/?build=1',
-      'not a url',
-    ]) {
-      process.env.FORGEPILOT_PREVIEW_SANDBOX_ORIGIN = rejected;
-      body = (await (await GET(previewRequest(project.id))).json()) as {
-        sandboxOrigin?: unknown;
-      };
-      assert.equal(
-        body.sandboxOrigin,
-        null,
-        `${rejected} is not handed to the frame as its address`
-      );
-    }
-  } finally {
-    if (previous === undefined) delete process.env.FORGEPILOT_PREVIEW_SANDBOX_ORIGIN;
-    else process.env.FORGEPILOT_PREVIEW_SANDBOX_ORIGIN = previous;
-  }
 });
 
 test('a build the compiler refuses is reported instead of framed', async () => {

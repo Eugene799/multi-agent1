@@ -90,9 +90,8 @@ export function InteractiveProjectPreview({
 
         <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted">
           <p className="max-w-2xl">
-            The generated app runs in a frame served from another site,
-            sandboxed without same-origin access, so it cannot read this
-            workspace&apos;s session, storage or page.
+            The generated app runs in a sandboxed frame with an opaque origin,
+            so it cannot read this workspace&apos;s session, storage or page.
           </p>
           {onNavigate && (
             <button

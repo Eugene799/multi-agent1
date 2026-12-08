@@ -1,11 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  PREVIEW_FRAME_READY,
-  PREVIEW_FRAME_RENDER,
   PREVIEW_SANDBOX_ATTRS,
   bundlePreviewDocument,
-  readPreviewMessage,
+  parsePreviewResponse,
 } from './preview-frame';
 
 const SHELL = [
@@ -28,7 +26,7 @@ test('the frame document inlines the assets the Worker would have served', () =>
   assert.equal(
     document.includes('/assets/app.js'),
     false,
-    'the frame must not fetch an asset the sandbox host does not serve'
+    'both assets are inlined, so the frame fetches nothing'
   );
   assert.equal(document.includes('/assets/app.css'), false);
   assert.match(document, /<div id="root"><\/div>/, 'the mount point survives');
@@ -92,21 +90,26 @@ test('the frame may run scripts but never share an origin with the app', () => {
   }
 });
 
-test('only the two frame messages are read, whatever else is posted', () => {
-  assert.deepEqual(readPreviewMessage({ type: PREVIEW_FRAME_READY }), {
-    type: PREVIEW_FRAME_READY,
-  });
+test('a response is read only when it carries a document or an error', () => {
   assert.deepEqual(
-    readPreviewMessage({ type: PREVIEW_FRAME_RENDER, document: '<html></html>' }),
-    { type: PREVIEW_FRAME_RENDER, document: '<html></html>' }
+    parsePreviewResponse({ document: '<html></html>', styleNote: 'gaps' }),
+    { document: '<html></html>', styleNote: 'gaps' }
+  );
+  assert.deepEqual(
+    parsePreviewResponse({ document: '<html></html>' }),
+    { document: '<html></html>', styleNote: '' },
+    'a missing note reads as no note, not as an error'
+  );
+  assert.deepEqual(
+    parsePreviewResponse({ error: { code: 'not_found', message: 'gone' } }),
+    { error: { code: 'not_found', message: 'gone' } }
   );
 
-  assert.equal(readPreviewMessage(null), null);
-  assert.equal(readPreviewMessage('ready'), null);
-  assert.equal(readPreviewMessage({ type: 'forgepilot-preview:other' }), null);
+  assert.equal(parsePreviewResponse(null), null);
+  assert.equal(parsePreviewResponse('<html></html>'), null);
   assert.equal(
-    readPreviewMessage({ type: PREVIEW_FRAME_RENDER, document: 42 }),
+    parsePreviewResponse({ document: 42 }),
     null,
-    'a render message without a document is not followed'
+    'a body without a document is not drawn'
   );
 });
