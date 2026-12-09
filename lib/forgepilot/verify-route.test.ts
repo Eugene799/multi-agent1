@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import type { BuildProject } from './types';
 
 let dbDir = '';
 const TOKEN = 'verify-route-test-token';
@@ -30,12 +31,17 @@ function request(url: string, init: RequestInit = {}, token = TOKEN): Request {
 
 const params = (id: string) => ({ params: Promise.resolve({ id }) });
 
-async function saveProject(id: string): Promise<void> {
+let saved: BuildProject[] = [];
+
+async function saveProject(id: string, updatedAt = '2026-01-01T00:00:00.000Z'): Promise<void> {
   const [seed] = createInitialProjects(INITIAL_AGENTS);
   assert.ok(seed, 'seed project should exist');
+  const project = { ...seed, id, name: `Verified ${id}`, updatedAt };
+  // Every save writes the whole workspace, so keep the list here.
+  saved = [...saved.filter((entry) => entry.id !== id), project];
   await writePlatformState(LEGACY_WORKSPACE_ID, {
     agents: INITIAL_AGENTS,
-    projects: [{ ...seed, id, name: `Verified ${id}` }],
+    projects: saved,
     concurrencyLimit: PLATFORM_CONFIG.defaultConcurrency,
     retentionDays: 90,
   });
@@ -78,7 +84,7 @@ test('a missing server token says so instead of reading the queue', async () => 
 test('the queue lists a build that has no sandbox result yet', async () => {
   await saveProject('proj-verify-a');
 
-  const response = await queue(request('http://localhost/api/verify'));
+  const response = await queue(request('http://localhost/api/verify?limit=10'));
   const body = (await response.json()) as { pending?: Array<{ id: string }> };
 
   assert.equal(response.status, 200);
@@ -134,6 +140,30 @@ test('the runner can read one build and save its real results', async () => {
     false,
     'a saved result clears the build from the queue'
   );
+});
+
+test('a run takes the newest builds and leaves the rest for later', async () => {
+  await saveProject('proj-verify-old', '2025-02-01T00:00:00.000Z');
+  await saveProject('proj-verify-newest', '2030-11-01T00:00:00.000Z');
+
+  const one = await queue(request('http://localhost/api/verify?limit=1'));
+  const oneBody = (await one.json()) as {
+    pending?: Array<{ id: string }>;
+    limit?: number;
+    remaining?: number;
+  };
+
+  assert.equal(oneBody.limit, 1);
+  assert.deepEqual(
+    oneBody.pending?.map((entry) => entry.id),
+    ['proj-verify-newest'],
+    'the newest build goes first'
+  );
+  assert.ok((oneBody.remaining ?? 0) > 0, 'the older builds wait for the next run');
+
+  const many = await queue(request('http://localhost/api/verify?limit=99'));
+  const manyBody = (await many.json()) as { limit?: number };
+  assert.equal(manyBody.limit, 10, 'the limit has a ceiling');
 });
 
 test('a result without command fields is refused', async () => {

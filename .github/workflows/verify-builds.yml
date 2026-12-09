@@ -49,8 +49,10 @@ jobs:
           FORGEPILOT_VERIFY_WORKSPACE: ${{ secrets.FORGEPILOT_VERIFY_WORKSPACE }}
           FORGEPILOT_BASE_URL: ${{ vars.FORGEPILOT_BASE_URL }}
         run: |
+          # Three builds per run: an install plus a next build can take minutes,
+          # and the rest wait for the next run instead of passing 45 minutes.
           if [ -n "${{ inputs.project }}" ]; then
             bun scripts/verify-project.ts --project "${{ inputs.project }}" --base "${FORGEPILOT_BASE_URL:-https://multi-agent1.eugenemcmillian26.workers.dev}"
           else
-            bun scripts/verify-project.ts --all --base "${FORGEPILOT_BASE_URL:-https://multi-agent1.eugenemcmillian26.workers.dev}"
+            bun scripts/verify-project.ts --all --limit 3 --base "${FORGEPILOT_BASE_URL:-https://multi-agent1.eugenemcmillian26.workers.dev}"
           fi

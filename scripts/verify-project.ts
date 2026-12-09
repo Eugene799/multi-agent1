@@ -8,6 +8,7 @@
  *   bun scripts/verify-project.ts --all [--base https://...]
  *   bun scripts/verify-project.ts --project proj-abc123
  * Options: --dir <path>  sandbox root (default /tmp/forgepilot-sandbox)
+ *          --limit <n>   builds per --all run (default 3, max 10)
  *          --reuse       keep node_modules from the last run
  *          --token <v>   default FORGEPILOT_VERIFY_TOKEN
  *          --workspace <v> default FORGEPILOT_VERIFY_WORKSPACE
@@ -23,6 +24,7 @@ interface Args {
   all: boolean;
   base: string;
   dir: string;
+  limit: number;
   reuse: boolean;
   token: string;
   workspace: string;
@@ -34,6 +36,7 @@ function parseArgs(argv: string[]): Args {
     all: false,
     base: 'https://multi-agent1.eugenemcmillian26.workers.dev',
     dir: '/tmp/forgepilot-sandbox',
+    limit: 3,
     reuse: false,
     token: process.env.FORGEPILOT_VERIFY_TOKEN?.trim() ?? '',
     workspace: process.env.FORGEPILOT_VERIFY_WORKSPACE?.trim() ?? '',
@@ -49,6 +52,9 @@ function parseArgs(argv: string[]): Args {
       i += 1;
     } else if (flag === '--dir' && next) {
       args.dir = next;
+      i += 1;
+    } else if (flag === '--limit' && next) {
+      args.limit = Number.parseInt(next, 10) || args.limit;
       i += 1;
     } else if (flag === '--token' && next) {
       args.token = next;
@@ -82,7 +88,9 @@ interface PendingBuild {
 }
 
 async function pendingBuilds(args: Args): Promise<PendingBuild[] | null> {
-  const response = await fetch(`${args.base}/api/verify`, { headers: headers(args) });
+  const response = await fetch(`${args.base}/api/verify?limit=${args.limit}`, {
+    headers: headers(args),
+  });
   if (response.status === 503) {
     console.log(
       'verify: no FORGEPILOT_VERIFY_TOKEN on the server, so the queue cannot be read.'
@@ -92,7 +100,11 @@ async function pendingBuilds(args: Args): Promise<PendingBuild[] | null> {
   if (!response.ok) {
     throw new Error(`GET /api/verify returned ${response.status}.`);
   }
-  const body = (await response.json()) as { pending?: PendingBuild[] };
+  const body = (await response.json()) as { pending?: PendingBuild[]; remaining?: number };
+  const waiting = body.remaining ?? 0;
+  if (waiting > 0) {
+    console.log(`verify: ${waiting} more build(s) wait for a later run.`);
+  }
   return body.pending ?? [];
 }
 
