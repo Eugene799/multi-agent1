@@ -1470,6 +1470,24 @@ test('Model generation: a broken first plan is asked for once more', async () =>
   assert.equal(project.files.length, 6);
 });
 
+test('Model generation: the prompt asks for a page the preview frame can run', async () => {
+  let sentPrompt = '';
+  const chat = async (request: { prompt: string }) => {
+    sentPrompt = request.prompt;
+    return { ok: true, text: MODEL_GENERATED_REPLY, model: 'test-model', latencyMs: 3 };
+  };
+
+  await createBuildProjectWithModel(modelBuildParams('proj-model-prompt'), { chat });
+
+  // The preview frame provides React only, so a page that imports a database
+  // client or runs as a server component cannot be rendered there.
+  assert.match(sentPrompt, /use client/);
+  assert.match(sentPrompt, /fetch\("\/api\/items"\)/);
+  assert.match(sentPrompt, /may import only react and react-dom/);
+  assert.match(sentPrompt, /Tailwind utility classes/);
+  assert.match(sentPrompt, /min-h-screen bg-slate-950/);
+});
+
 test('Model generation: a failed request is not retried', async () => {
   let calls = 0;
   const chat = async () => {
