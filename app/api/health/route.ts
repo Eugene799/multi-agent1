@@ -1,9 +1,33 @@
 import { NextResponse } from 'next/server';
 import { databaseKind, pingDatabase, sqliteStoreIsScratch } from '@/lib/forgepilot/db';
 import { errorSummary, logError } from '@/lib/forgepilot/logger';
+import { DEFAULT_OLLAMA_CLOUD_MODEL, OLLAMA_CLOUD_HOST } from '@/lib/forgepilot/ollama-client';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
+
+/**
+ * A missing OLLAMA_API_KEY does not stop the app, but every build then falls
+ * back to the deterministic template tree. A Cloudflare build that no longer
+ * carries the key used to show up only as a build note, so this endpoint
+ * reports the key's presence before the first build runs.
+ */
+function modelGenerationStatus() {
+  const key = (process.env.OLLAMA_API_KEY ?? '').trim();
+  const configured = Boolean(key && key !== 'MY_OLLAMA_API_KEY');
+
+  return {
+    modelGeneration: {
+      provider: 'ollama',
+      endpoint: OLLAMA_CLOUD_HOST,
+      defaultModel: DEFAULT_OLLAMA_CLOUD_MODEL,
+      configured,
+    },
+    warnings: configured
+      ? []
+      : ['OLLAMA_API_KEY is not set, so builds fall back to the deterministic template tree.'],
+  };
+}
 
 export async function GET() {
   const started = Date.now();
@@ -13,6 +37,7 @@ export async function GET() {
   // null when the store is Postgres or unconfigured: only a file-backed store
   // can be a scratch SQLite file.
   const sqliteScratch = database === 'sqlite' ? sqliteStoreIsScratch() : null;
+  const model = modelGenerationStatus();
 
   try {
     await pingDatabase();
@@ -22,6 +47,7 @@ export async function GET() {
         database,
         databaseUrlConfigured,
         sqliteScratch,
+        ...model,
         latencyMs: Date.now() - started,
         uptimeSeconds: Math.round(process.uptime()),
         errors: errorSummary(),
@@ -31,7 +57,14 @@ export async function GET() {
   } catch (error) {
     logError('health.database_failed', error);
     return NextResponse.json(
-      { status: 'degraded', database, databaseUrlConfigured, sqliteScratch, errors: errorSummary() },
+      {
+        status: 'degraded',
+        database,
+        databaseUrlConfigured,
+        sqliteScratch,
+        ...model,
+        errors: errorSummary(),
+      },
       { status: 503, headers }
     );
   }
