@@ -1,92 +1,68 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { DEFAULT_OLLAMA_CHAT_TIMEOUT_MS, chatWithOllamaCloud } from './ollama-client';
+import { chatWithOllamaCloud } from './ollama-client';
 
-// No test may reach the network: every call below gets its own transport.
+// No test may reach the network: each call runs against a stub transport.
 delete process.env.OLLAMA_API_KEY;
 
-function hangingFetch(): typeof fetch {
-  return ((_input: RequestInfo | URL, init?: RequestInit) =>
-    new Promise<Response>((_resolve, reject) => {
-      const abort = () => {
-        const error = new Error('The operation was aborted.');
-        error.name = 'AbortError';
-        reject(error);
-      };
-      if (init?.signal?.aborted) abort();
-      else init?.signal?.addEventListener('abort', abort, { once: true });
-    })) as typeof fetch;
+/** Swaps the global transport for one call, then puts the real one back. */
+async function withFetch<T>(stub: typeof fetch, run: () => Promise<T>): Promise<T> {
+  const original = globalThis.fetch;
+  globalThis.fetch = stub;
+  try {
+    return await run();
+  } finally {
+    globalThis.fetch = original;
+  }
 }
 
-test('a model call that outlives its deadline answers with a 504', async () => {
+function replyFetch(body: unknown, onRequest?: (sent: Record<string, unknown>) => void): typeof fetch {
+  return ((_input: RequestInfo | URL, init?: RequestInit) => {
+    onRequest?.(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>);
+    return Promise.resolve(
+      new Response(JSON.stringify(body), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    );
+  }) as typeof fetch;
+}
+
+test('a call that outlives its deadline answers with a 504', async () => {
   const startedAt = Date.now();
-  const output = await chatWithOllamaCloud(
-    { prompt: 'Build a small task app.' },
-    { timeoutMs: 50, fetch: hangingFetch() }
+  const output = await withFetch(
+    ((_input: RequestInfo | URL, init?: RequestInit) =>
+      new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+      })) as typeof fetch,
+    () => chatWithOllamaCloud({ prompt: 'Build a small task app.' }, { timeoutMs: 50 })
   );
-  const elapsedMs = Date.now() - startedAt;
 
   assert.equal(output.connected, false);
   assert.equal(output.statusCode, 504);
-  assert.match(output.errorReason ?? '', /504/);
   assert.match(output.errorReason ?? '', /did not answer/);
-  assert.ok(
-    elapsedMs < DEFAULT_OLLAMA_CHAT_TIMEOUT_MS,
-    `the deadline returned after ${elapsedMs}ms, not the ${DEFAULT_OLLAMA_CHAT_TIMEOUT_MS}ms default`
-  );
+  assert.ok(Date.now() - startedAt < 2_000, 'the deadline, not the transport, ended the call');
 });
 
-test('a JSON-constrained call sends format and think, and counts reasoning', async () => {
+test('a reply inside the deadline carries the JSON and reasoning flags it was given', async () => {
   let sent: Record<string, unknown> = {};
-  const captureFetch = ((_input: RequestInfo | URL, init?: RequestInit) => {
-    sent = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
-    return Promise.resolve(
-      new Response(
-        JSON.stringify({
-          model: 'glm-5.3-flash',
-          message: { role: 'assistant', content: '', thinking: 'weigh the file list' },
-          done: true,
-        }),
-        { status: 200, headers: { 'content-type': 'application/json' } }
+  const output = await withFetch(
+    replyFetch(
+      { model: 'glm-5.3-flash', message: { role: 'assistant', content: '{"files":[]}' }, done: true },
+      (body) => {
+        sent = body;
+      }
+    ),
+    () =>
+      chatWithOllamaCloud(
+        { prompt: 'Plan the app.', format: 'json', think: false },
+        { timeoutMs: 5_000 }
       )
-    );
-  }) as typeof fetch;
-
-  const output = await chatWithOllamaCloud(
-    { prompt: 'Plan the app.', format: 'json', think: false },
-    { timeoutMs: 5_000, fetch: captureFetch }
   );
 
   assert.equal(sent.format, 'json');
   assert.equal(sent.think, false);
   assert.equal(output.connected, true);
-  assert.equal(output.reply, '');
-  assert.equal(output.thinkingCharacters, 'weigh the file list'.length);
-});
-
-test('a reply inside the deadline keeps its content', async () => {
-  let sawSignal = false;
-  const replyFetch = ((_input: RequestInfo | URL, init?: RequestInit) => {
-    sawSignal = init?.signal instanceof AbortSignal;
-    return Promise.resolve(
-      new Response(
-        JSON.stringify({
-          model: 'glm-5.3-flash',
-          message: { role: 'assistant', content: '{"files":[]}' },
-          done: true,
-        }),
-        { status: 200, headers: { 'content-type': 'application/json' } }
-      )
-    );
-  }) as typeof fetch;
-
-  const output = await chatWithOllamaCloud(
-    { prompt: 'Build a small task app.' },
-    { timeoutMs: 5_000, fetch: replyFetch }
-  );
-
-  assert.equal(output.connected, true);
   assert.equal(output.statusCode, 200);
   assert.equal(output.reply, '{"files":[]}');
-  assert.ok(sawSignal, 'the deadline signal reaches the request transport');
 });

@@ -43,18 +43,14 @@ async function ollamaModelChat(request: ModelChatRequest): Promise<ModelChatRepl
   }
 
   const repliedWithText = output.connected && output.reply.trim().length > 0;
-  const emptyReason = output.connected
-    ? output.thinkingCharacters
-      ? `The model returned reasoning but no answer (${output.thinkingCharacters} characters of thinking).`
-      : 'The model returned an empty reply.'
-    : undefined;
 
   return {
     ok: repliedWithText,
     text: output.reply,
     model: output.model,
     latencyMs: output.latencyMs,
-    failureReason: output.errorReason ?? emptyReason,
+    failureReason:
+      output.errorReason ?? (output.connected ? 'The model returned an empty reply.' : undefined),
     retryable: output.connected,
   };
 }

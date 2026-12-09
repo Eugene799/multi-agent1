@@ -36,8 +36,6 @@ export interface OllamaCloudChatInput {
 export interface OllamaCloudCallOptions {
   /** Wall-clock deadline for one request. Defaults to DEFAULT_OLLAMA_CHAT_TIMEOUT_MS. */
   timeoutMs?: number;
-  /** Transport override, so a test can answer without the network. */
-  fetch?: typeof fetch;
 }
 
 export interface OllamaCloudChatOutput {
@@ -49,8 +47,6 @@ export interface OllamaCloudChatOutput {
   latencyMs: number;
   reply: string;
   errorReason?: string;
-  /** Reasoning characters the model returned instead of an answer, when known. */
-  thinkingCharacters?: number;
   usage?: {
     promptTokens: number;
     completionTokens: number;
@@ -63,17 +59,12 @@ export interface OllamaCloudChatOutput {
  * Creates an official Ollama JS client configured for Ollama Cloud (https://ollama.com)
  * with explicit Authorization: Bearer header using process.env.OLLAMA_API_KEY.
  *
- * The SDK accepts a transport, so an abort signal is attached to every request
- * it makes. That cancels the fetch itself when the deadline passes; the client
- * has no `signal` field on its request objects.
+ * The SDK has no `signal` field on its requests, but it accepts a transport, so
+ * the deadline signal is attached to every request it makes. A streamed request
+ * brings its own signal for `abort()`; both are honoured.
  */
-export function createOllamaCloudClient(
-  apiKey?: string,
-  options?: { signal?: AbortSignal; fetch?: typeof fetch }
-): Ollama {
+export function createOllamaCloudClient(apiKey?: string, signal?: AbortSignal): Ollama {
   const key = (apiKey ?? process.env.OLLAMA_API_KEY ?? '').trim();
-  const signal = options?.signal;
-  const transport = options?.fetch ?? fetch;
   return new Ollama({
     host: OLLAMA_CLOUD_HOST,
     headers: {
@@ -81,12 +72,15 @@ export function createOllamaCloudClient(
     },
     ...(signal
       ? {
-          fetch: (input: RequestInfo | URL, init?: RequestInit) =>
-            transport(input, { ...init, signal }),
+          fetch: (input: RequestInfo | URL, init?: RequestInit) => {
+            const callerSignal = init?.signal;
+            return fetch(input, {
+              ...init,
+              signal: callerSignal ? AbortSignal.any([callerSignal, signal]) : signal,
+            });
+          },
         }
-      : options?.fetch
-        ? { fetch: transport }
-        : {}),
+      : {}),
   });
 }
 
@@ -192,10 +186,7 @@ export async function chatWithOllamaCloud(
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
-  const client = createOllamaCloudClient(key, {
-    signal: controller.signal,
-    fetch: options?.fetch,
-  });
+  const client = createOllamaCloudClient(key, controller.signal);
 
   try {
     const response = await client.chat({
@@ -209,7 +200,6 @@ export async function chatWithOllamaCloud(
     const latencyMs = Date.now() - startedAt;
     const promptTokens = response.prompt_eval_count ?? 0;
     const completionTokens = response.eval_count ?? 0;
-    const thinking = (response.message as { thinking?: string } | undefined)?.thinking ?? '';
 
     return {
       connected: true,
@@ -219,7 +209,6 @@ export async function chatWithOllamaCloud(
       statusCode: 200,
       latencyMs,
       reply: response.message?.content ?? '',
-      ...(thinking.length > 0 ? { thinkingCharacters: thinking.length } : {}),
       usage: {
         promptTokens,
         completionTokens,
@@ -228,22 +217,6 @@ export async function chatWithOllamaCloud(
       timestamp: new Date().toISOString(),
     };
   } catch (err: unknown) {
-    const latencyMs = Date.now() - startedAt;
-
-    if (controller.signal.aborted) {
-      return {
-        connected: false,
-        configured: isConfigured,
-        host: OLLAMA_CLOUD_HOST,
-        model,
-        statusCode: 504,
-        latencyMs,
-        reply: '',
-        errorReason: `HTTP 504 Gateway Timeout: ${OLLAMA_CLOUD_HOST} did not answer model "${model}" within ${Math.round(timeoutMs / 1000)}s.`,
-        timestamp: new Date().toISOString(),
-      };
-    }
-
     const rawStatus =
       typeof err === 'object' &&
       err !== null &&
@@ -257,22 +230,29 @@ export async function chatWithOllamaCloud(
         ? err.message
         : 'Failed to connect to Ollama Cloud API at https://ollama.com';
 
-    const { statusCode, reason: friendlyReason } = describeOllamaFailure({
-      statusCode: rawStatus,
-      message: rawMessage,
-      model,
-      configured: isConfigured,
-    });
+    // An aborted request rejects with the transport's own error, which says
+    // nothing useful, so the deadline reports itself.
+    const failure = controller.signal.aborted
+      ? {
+          statusCode: 504,
+          reason: `HTTP 504 Gateway Timeout: ${OLLAMA_CLOUD_HOST} did not answer model "${model}" within ${Math.round(timeoutMs / 1000)}s.`,
+        }
+      : describeOllamaFailure({
+          statusCode: rawStatus,
+          message: rawMessage,
+          model,
+          configured: isConfigured,
+        });
 
     return {
       connected: false,
       configured: isConfigured,
       host: OLLAMA_CLOUD_HOST,
       model,
-      statusCode,
-      latencyMs,
+      statusCode: failure.statusCode,
+      latencyMs: Date.now() - startedAt,
       reply: '',
-      errorReason: friendlyReason,
+      errorReason: failure.reason,
       timestamp: new Date().toISOString(),
     };
   } finally {
