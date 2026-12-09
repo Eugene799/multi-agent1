@@ -1,0 +1,64 @@
+import { logError } from './logger';
+import { sandboxMatchesFiles } from './sandbox-verify';
+import type { BuildProject } from './types';
+
+const DEFAULT_REPO = 'Eugene799/multi-agent1';
+const DEFAULT_WORKFLOW = 'verify-builds.yml';
+const DISPATCH_TIMEOUT_MS = 5_000;
+
+export type DispatchOutcome = 'sent' | 'skipped' | 'failed';
+
+function repo(): string {
+  return process.env.FORGEPILOT_GITHUB_REPO?.trim() || DEFAULT_REPO;
+}
+
+function ref(): string {
+  return process.env.FORGEPILOT_GITHUB_REF?.trim() || 'main';
+}
+
+/**
+ * True when at least one build has files and no real result for those files.
+ * The queue in /api/verify uses the same rule.
+ */
+export function projectsNeedingVerify(projects: BuildProject[]): number {
+  return projects.filter(
+    (project) =>
+      project.files.length > 0 &&
+      (!project.sandboxVerification || !sandboxMatchesFiles(project.files, project.sandboxVerification))
+  ).length;
+}
+
+/**
+ * Asks GitHub to run the verify workflow now, so a saved build gets its real
+ * tsc and build rows in a minute or two instead of at the next 15-minute run.
+ * A missing token or a failed request never fails the save; it only logs.
+ */
+export async function dispatchVerifyRun(): Promise<DispatchOutcome> {
+  const token = process.env.GITHUB_ACTIONS_TOKEN?.trim();
+  if (!token) return 'skipped';
+
+  const workflow = process.env.FORGEPILOT_VERIFY_WORKFLOW?.trim() || DEFAULT_WORKFLOW;
+  const url = `https://api.github.com/repos/${repo()}/actions/workflows/${workflow}/dispatches`;
+
+  try {
+    const response = await fetch(url, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${token}`,
+        accept: 'application/vnd.github+json',
+        'content-type': 'application/json',
+        'user-agent': 'forgepilot-verify-dispatch',
+      },
+      body: JSON.stringify({ ref: ref() }),
+      signal: AbortSignal.timeout(DISPATCH_TIMEOUT_MS),
+    });
+    if (response.status === 204) return 'sent';
+    logError('verify.dispatch_failed', new Error(`GitHub returned ${response.status}`), {
+      status: response.status,
+    });
+    return 'failed';
+  } catch (error) {
+    logError('verify.dispatch_failed', error, {});
+    return 'failed';
+  }
+}

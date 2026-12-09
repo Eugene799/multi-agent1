@@ -3,9 +3,14 @@ name: Verify saved builds
 # Runs the sandbox tsc and next build for every saved build that has no result
 # for its current files, and saved results are kept on the build.
 #
+# The app dispatches this workflow as soon as a build is saved, and the
+# schedule below is the fallback when that call does not arrive.
+#
 # Needs two secrets with the same value:
 #   - Cloudflare Worker secret FORGEPILOT_VERIFY_TOKEN
 #   - GitHub Actions repository secret FORGEPILOT_VERIFY_TOKEN
+# The app also needs a Worker secret GITHUB_ACTIONS_TOKEN: a GitHub token with
+# Actions: write on this repository, which lets it start this workflow.
 # Optional: FORGEPILOT_VERIFY_WORKSPACE, for a workspace other than the seeded one.
 
 on:

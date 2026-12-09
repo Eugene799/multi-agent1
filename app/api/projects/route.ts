@@ -3,6 +3,7 @@ import { readPlatformState, recordAudit, writePlatformState } from '@/lib/forgep
 import { validatePlatformState } from '@/lib/forgepilot/state-validation';
 import { canWrite, readSessionCookie, resolveSession, type SessionUser } from '@/lib/forgepilot/auth';
 import { logError } from '@/lib/forgepilot/logger';
+import { dispatchVerifyRun, projectsNeedingVerify } from '@/lib/forgepilot/verify-dispatch';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -69,7 +70,14 @@ export async function POST(request: Request) {
       'state.saved',
       `${result.state.projects.length} builds, ${result.state.agents.length} agents`
     );
-    return NextResponse.json({ ok: true, updatedAt: saved.updatedAt });
+    // A new or changed build has no real tsc and build rows yet. Ask GitHub to
+    // run the sandbox now; a failure here must not fail the save.
+    const verifyRequested =
+      projectsNeedingVerify(result.state.projects) > 0
+        ? (await dispatchVerifyRun()) === 'sent'
+        : false;
+
+    return NextResponse.json({ ok: true, updatedAt: saved.updatedAt, verifyRequested });
   } catch (error) {
     logError('state.write_failed', error, {
       workspaceId: user.workspaceId,
