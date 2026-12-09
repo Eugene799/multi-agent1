@@ -1294,11 +1294,27 @@ test('Model generation: the parser accepts fenced JSON and rejects unsafe paths 
   assert.equal(accepted.files[2].ownerAgentId, 'frontend-engineer');
   assert.equal(accepted.files[3].ownerAgentId, 'backend-engineer');
 
+  // A configuration file the label table does not name used to discard the
+  // whole plan (observed: next.config.mjs), so these are accepted now.
+  const withConfigFiles = parseModelFilePlan(
+    JSON.stringify({
+      files: [
+        { path: 'package.json', content: '{}' },
+        { path: 'next.config.mjs', content: 'export default {};' },
+        { path: '.gitignore', content: 'node_modules\n' },
+      ],
+    })
+  );
+  assert.equal(withConfigFiles.ok, true);
+  if (withConfigFiles.ok) {
+    assert.equal(withConfigFiles.files[1].language, 'javascript');
+    assert.equal(withConfigFiles.files[2].language, 'config');
+  }
+
   for (const unsafePath of [
     '../secrets.ts',
     '/etc/passwd.ts',
     'node_modules/pkg/index.ts',
-    'src/app/page.jsx',
     '.env.local',
   ]) {
     const rejected = parseModelFilePlan(
@@ -1312,6 +1328,20 @@ test('Model generation: the parser accepts fenced JSON and rejects unsafe paths 
     );
     assert.equal(rejected.ok, false, `expected "${unsafePath}" to be rejected`);
   }
+
+  // A generated README with its own shell examples used to be read as the
+  // reply's wrapper fence, which threw away the JSON around it.
+  const fencedContent = parseModelFilePlan(
+    JSON.stringify({
+      files: [
+        { path: 'package.json', content: '{}' },
+        { path: 'README.md', content: '# App\n\n```bash\nnpm install\n```\n' },
+        { path: 'src/app/page.tsx', content: 'export default function Page() { return null; }' },
+      ],
+    })
+  );
+  assert.equal(fencedContent.ok, true);
+  if (fencedContent.ok) assert.equal(fencedContent.files.length, 3);
 
   const notJson = parseModelFilePlan('Sure, here is the code you asked for.');
   assert.equal(notJson.ok, false);
@@ -1419,4 +1449,45 @@ test('Model generation: failures fall back to the template tree, and a missing k
     if (savedKey === undefined) delete process.env.OLLAMA_API_KEY;
     else process.env.OLLAMA_API_KEY = savedKey;
   }
+});
+
+test('Model generation: a broken first plan is asked for once more', async () => {
+  let calls = 0;
+  const chat = async () => {
+    calls += 1;
+    return calls === 1
+      ? { ok: true, text: 'Here is the plan, in prose only.', model: 'test-model', latencyMs: 4 }
+      : { ok: true, text: MODEL_GENERATED_REPLY, model: 'test-model', latencyMs: 5 };
+  };
+
+  const project = await createBuildProjectWithModel(
+    modelBuildParams('proj-model-retry'),
+    { chat }
+  );
+
+  assert.equal(calls, 2);
+  assert.equal(project.generationSource, 'model');
+  assert.equal(project.files.length, 6);
+});
+
+test('Model generation: a failed request is not retried', async () => {
+  let calls = 0;
+  const chat = async () => {
+    calls += 1;
+    return {
+      ok: false,
+      text: '',
+      model: 'test-model',
+      latencyMs: 5,
+      failureReason: 'HTTP 503 Service Unavailable',
+    };
+  };
+
+  const project = await createBuildProjectWithModel(
+    modelBuildParams('proj-model-no-retry'),
+    { chat }
+  );
+
+  assert.equal(calls, 1);
+  assert.equal(project.generationSource, 'deterministic-fallback');
 });

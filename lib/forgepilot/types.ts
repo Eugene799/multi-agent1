@@ -165,7 +165,16 @@ export interface FilePatchRecord {
 
 export interface GeneratedProjectFile {
   path: string;
-  language: 'typescript' | 'tsx' | 'css' | 'json' | 'sql' | 'markdown' | 'env';
+  language:
+    | 'typescript'
+    | 'tsx'
+    | 'javascript'
+    | 'css'
+    | 'json'
+    | 'sql'
+    | 'markdown'
+    | 'env'
+    | 'config';
   ownerAgentId: AgentId;
   content: string;
   sizeBytes: number;

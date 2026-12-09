@@ -36,6 +36,34 @@ test('a model call that outlives its deadline answers with a 504', async () => {
   );
 });
 
+test('a JSON-constrained call sends format and think, and counts reasoning', async () => {
+  let sent: Record<string, unknown> = {};
+  const captureFetch = ((_input: RequestInfo | URL, init?: RequestInit) => {
+    sent = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+    return Promise.resolve(
+      new Response(
+        JSON.stringify({
+          model: 'glm-5.3-flash',
+          message: { role: 'assistant', content: '', thinking: 'weigh the file list' },
+          done: true,
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      )
+    );
+  }) as typeof fetch;
+
+  const output = await chatWithOllamaCloud(
+    { prompt: 'Plan the app.', format: 'json', think: false },
+    { timeoutMs: 5_000, fetch: captureFetch }
+  );
+
+  assert.equal(sent.format, 'json');
+  assert.equal(sent.think, false);
+  assert.equal(output.connected, true);
+  assert.equal(output.reply, '');
+  assert.equal(output.thinkingCharacters, 'weigh the file list'.length);
+});
+
 test('a reply inside the deadline keeps its content', async () => {
   let sawSignal = false;
   const replyFetch = ((_input: RequestInfo | URL, init?: RequestInit) => {

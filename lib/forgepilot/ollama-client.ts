@@ -24,6 +24,13 @@ export interface OllamaCloudChatInput {
   model?: string;
   prompt: string;
   systemPrompt?: string;
+  /**
+   * Asks Ollama to constrain the reply to one JSON object. Without it a long
+   * planning prompt can come back as prose (or as reasoning with no answer).
+   */
+  format?: 'json';
+  /** Turns a thinking model's reasoning off, so the answer is the reply itself. */
+  think?: boolean;
 }
 
 export interface OllamaCloudCallOptions {
@@ -42,6 +49,8 @@ export interface OllamaCloudChatOutput {
   latencyMs: number;
   reply: string;
   errorReason?: string;
+  /** Reasoning characters the model returned instead of an answer, when known. */
+  thinkingCharacters?: number;
   usage?: {
     promptTokens: number;
     completionTokens: number;
@@ -193,11 +202,14 @@ export async function chatWithOllamaCloud(
       model,
       messages,
       stream: false,
+      ...(input.format ? { format: input.format } : {}),
+      ...(input.think === undefined ? {} : { think: input.think }),
     });
 
     const latencyMs = Date.now() - startedAt;
     const promptTokens = response.prompt_eval_count ?? 0;
     const completionTokens = response.eval_count ?? 0;
+    const thinking = (response.message as { thinking?: string } | undefined)?.thinking ?? '';
 
     return {
       connected: true,
@@ -207,6 +219,7 @@ export async function chatWithOllamaCloud(
       statusCode: 200,
       latencyMs,
       reply: response.message?.content ?? '',
+      ...(thinking.length > 0 ? { thinkingCharacters: thinking.length } : {}),
       usage: {
         promptTokens,
         completionTokens,
