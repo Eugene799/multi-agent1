@@ -207,15 +207,18 @@ export function lintReport(files: GeneratedProjectFile[]): StaticCheckReport {
           if (callee?.type === 'MemberExpression') {
             const object = callee.object as AstNode | undefined;
             const property = callee.property as AstNode | undefined;
+            const method = property?.type === 'Identifier' ? String(property.name) : '';
+            // console.error and console.warn are normal server logging.
             if (
               object?.type === 'Identifier' &&
               object.name === 'console' &&
-              property?.type === 'Identifier'
+              method !== 'error' &&
+              method !== 'warn'
             ) {
               report(
                 node,
                 'no-console',
-                `console.${String(property.name)} is called in a generated file.`
+                `console.${method || 'call'} is debug logging left in a generated file.`
               );
             }
           }

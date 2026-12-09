@@ -1185,11 +1185,11 @@ export function runVerificationPipeline(
       name: '9. Client & Repository Secret Scanner',
       category: 'Security',
       agentId: 'security-agent',
-      status: secretLeakFile ? 'failed' : 'passed',
-      durationMs: 520,
+      status: secretLeakFile ? 'failed' : 'not-run',
+      durationMs: secretLeakFile ? 520 : 0,
       details: secretLeakFile
         ? `Exposed credential pattern detected in ${secretLeakFile.path}`
-        : `${files.length} file(s) matched against 4 credential patterns. This is a pattern match, not a full secret scanner.`,
+        : `Not run: no secret scanner runs here. A match against 4 credential patterns over ${files.length} file(s) found nothing.`,
       diagnostics: secretLeakFile
         ? `SECURITY_BLOCK: Hardcoded secret token found in ${secretLeakFile.path}. Move secret to process.env.`
         : undefined,

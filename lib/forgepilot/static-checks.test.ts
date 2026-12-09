@@ -111,6 +111,19 @@ test('console calls, debugger statements, any types and empty catches are report
   ]);
 });
 
+test('console.error and console.warn are allowed; debug logging is not', () => {
+  const lint = lintReport([
+    file(
+      'src/app/api/items/route.ts',
+      `export async function GET() {\n  try {\n    return new Response('ok');\n  } catch (error) {\n    console.error('load failed', error);\n    console.warn('retrying');\n    console.log('debug');\n    return new Response('bad', { status: 500 });\n  }\n}\n`
+    ),
+  ]);
+
+  assert.equal(lint.issues.length, 1);
+  assert.equal(lint.issues[0]?.rule, 'no-console');
+  assert.match(lint.issues[0]?.message ?? '', /console\.log/);
+});
+
 test('<img> without alt text is reported; one with alt is not', () => {
   const lint = lintReport([
     file(
@@ -168,6 +181,7 @@ test('the rows that run nothing say so and carry no duration', () => {
       'production-build',
       'responsive-layout',
       'route-page-checks',
+      'secret-scanning',
       'security-review',
       'unit-tests',
     ]
@@ -178,7 +192,7 @@ test('the rows that run nothing say so and carry no duration', () => {
   }
 
   const secretScan = checks.find((check) => check.id === 'secret-scanning');
-  assert.match(secretScan?.details ?? '', /pattern match, not a full secret scanner/);
+  assert.match(secretScan?.details ?? '', /Not run: no secret scanner runs here/);
 });
 
 test('the gate opens on the checks that ran and names the ones that did not', () => {
@@ -187,11 +201,11 @@ test('the gate opens on the checks that ran and names the ones that did not', ()
   );
 
   assert.equal(gate.open, true);
-  assert.equal(gate.passed, 3);
-  assert.equal(gate.notRun, 8);
+  assert.equal(gate.passed, 2);
+  assert.equal(gate.notRun, 9);
   assert.equal(gate.blockingChecks.length, 0);
-  assert.match(gate.reason, /3\/3 verification checks that ran passed/);
-  assert.match(gate.reason, /8 check\(s\) did not run/);
+  assert.match(gate.reason, /2\/2 verification checks that ran passed/);
+  assert.match(gate.reason, /9 check\(s\) did not run/);
 });
 
 test('a real failure still blocks the gate while the other rows are not run', () => {

@@ -634,9 +634,9 @@ test('Dashboard Quick Tasks Batch Operations: runAllPendingBuildsBatch and audit
   const auditResult = auditAllProjectsBatch(buildResult.updatedProjects);
   assert.equal(auditResult.report.actionId, 'audit-all-projects');
   assert.equal(auditResult.report.projectsProcessed, 4);
-  // Only the checks that run count: 3 per project, not the 8 rows that do not run.
-  assert.equal(auditResult.report.checksTotalCount, 12);
-  assert.equal(auditResult.report.checksPassedCount, 12);
+  // Only the checks that run count: 2 per project, not the 9 rows that do not run.
+  assert.equal(auditResult.report.checksTotalCount, 8);
+  assert.equal(auditResult.report.checksPassedCount, 8);
 });
 
 test('5 Advanced Autonomous Engineering Suites & 55-Agent Platform Census: verifies Red-Team/Chaos, 3-Model Consensus/Frontier, Visual ER/Reverse-Eng, Time-Travel/Checkpoint Diff, and Server4Agent Self-Healing/A-B Optimizer', async () => {
