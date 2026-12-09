@@ -7,6 +7,7 @@ import {
   parseTscOutput,
   sandboxCheckRows,
   sandboxMatchesFiles,
+  sandboxPendingLabel,
   sandboxRunLabel,
   withSandboxVerification,
 } from './sandbox-verify';
@@ -111,6 +112,29 @@ test('the row label shows when the sandbox ran and on which files', () => {
     files: [...project.files, { path: 'src/app/extra.ts', content: 'export const x = 1;' }],
   } as unknown as BuildProject;
   assert.match(sandboxRunLabel(edited) ?? '', /out of date/);
+});
+
+test('a request newer than the result shows the pending note', () => {
+  const files = [
+    { path: 'src/app/page.tsx', content: 'export default function Page() { return null; }' },
+  ];
+  const base = {
+    files,
+    sandboxVerification: {
+      ranAt: '2026-12-09T07:00:00.000Z',
+      fingerprint: filesFingerprint(files as unknown as GeneratedProjectFile[]),
+      rows: [],
+    },
+    sandboxRunRequestedAt: '2026-12-09T08:20:00.000Z',
+  } as unknown as BuildProject;
+
+  assert.match(sandboxPendingLabel(base) ?? '', /Sandbox run requested at 08:20 UTC/);
+
+  const answered = {
+    ...base,
+    sandboxVerification: { ...base.sandboxVerification, ranAt: '2026-12-09T08:26:00.000Z' },
+  } as unknown as BuildProject;
+  assert.equal(sandboxPendingLabel(answered), null, 'a later result answers the request');
 });
 
 test('a project with no sandbox run has no label', () => {

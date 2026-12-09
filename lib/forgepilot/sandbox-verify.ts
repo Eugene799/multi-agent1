@@ -169,6 +169,29 @@ export function sandboxRunLabel(project: BuildProject): string | null {
 }
 
 /**
+ * The note the tsc and build rows show while a requested run has not landed
+ * yet. It returns null once a result for these files is saved.
+ */
+export function sandboxPendingLabel(project: BuildProject): string | null {
+  const requestedAt = project.sandboxRunRequestedAt;
+  if (!requestedAt) return null;
+  // A result that ran after the request answers it, even on the same files.
+  const ranAt = project.sandboxVerification?.ranAt;
+  if (ranAt) {
+    const ranMs = Date.parse(ranAt);
+    const requestedMs = Date.parse(requestedAt);
+    if (!Number.isFinite(ranMs) || !Number.isFinite(requestedMs) || ranMs >= requestedMs) {
+      return null;
+    }
+  }
+  const when = new Date(requestedAt);
+  const stamp = Number.isNaN(when.getTime())
+    ? requestedAt
+    : `${when.toISOString().slice(11, 16)} UTC`;
+  return `Sandbox run requested at ${stamp}; the real tsc and build result arrives in a minute or two.`;
+}
+
+/**
  * Saves one sandbox run on the build: the two rows, the date and the hash of
  * the files it ran on. The rows are also merged into the table at once.
  */
@@ -185,6 +208,8 @@ export function withSandboxVerification(
       fingerprint: filesFingerprint(project.files),
       rows,
     },
+    // The result is here, so the "run requested" note is no longer true.
+    sandboxRunRequestedAt: undefined,
   };
 }
 

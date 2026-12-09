@@ -11,7 +11,7 @@ import type {
   AgentId,
   BuildProject,
 } from '@/lib/forgepilot/types';
-import { sandboxRunLabel } from '@/lib/forgepilot/sandbox-verify';
+import { sandboxPendingLabel, sandboxRunLabel } from '@/lib/forgepilot/sandbox-verify';
 import { InteractiveProjectPreview } from './InteractiveProjectPreview';
 import {
   AlertTriangle,
@@ -481,6 +481,8 @@ export function TestResultsView({
   const sandboxRowIds = new Set(
     project.sandboxVerification?.rows.map((row) => row.id) ?? []
   );
+  const sandboxPending = sandboxPendingLabel(project);
+  const sandboxRowNames = new Set(['typescript-validation', 'production-build']);
 
   return (
     <div className="space-y-6">
@@ -597,7 +599,12 @@ export function TestResultsView({
                   </td>
                   <td className="py-3 pl-3">
                     <div className="text-text">{check.details}</div>
-                    {sandboxLabel && sandboxRowIds.has(check.id) && (
+                    {sandboxPending && sandboxRowNames.has(check.id) && (
+                      <div className="mt-1 text-[11px] text-amber-800 font-medium">
+                        {sandboxPending}
+                      </div>
+                    )}
+                    {!sandboxPending && sandboxLabel && sandboxRowIds.has(check.id) && (
                       <div className="mt-1 text-[11px] text-muted">{sandboxLabel}</div>
                     )}
                     {check.diagnostics && (

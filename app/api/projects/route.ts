@@ -3,7 +3,7 @@ import { readPlatformState, recordAudit, writePlatformState } from '@/lib/forgep
 import { validatePlatformState } from '@/lib/forgepilot/state-validation';
 import { canWrite, readSessionCookie, resolveSession, type SessionUser } from '@/lib/forgepilot/auth';
 import { logError } from '@/lib/forgepilot/logger';
-import { dispatchVerifyRun, projectsNeedingVerify } from '@/lib/forgepilot/verify-dispatch';
+import { dispatchVerifyRun, projectIdsNeedingVerify } from '@/lib/forgepilot/verify-dispatch';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -72,10 +72,21 @@ export async function POST(request: Request) {
     );
     // A new or changed build has no real tsc and build rows yet. Ask GitHub to
     // run the sandbox now; a failure here must not fail the save.
-    const verifyRequested =
-      projectsNeedingVerify(result.state.projects) > 0
-        ? (await dispatchVerifyRun()) === 'sent'
-        : false;
+    const wanting = projectIdsNeedingVerify(result.state.projects);
+    let verifyRequested = false;
+    if (wanting.length > 0 && (await dispatchVerifyRun()) === 'sent') {
+      verifyRequested = true;
+      // Mark those builds, so the table says a run is coming until it lands.
+      const requestedAt = new Date().toISOString();
+      const ids = new Set(wanting);
+      const marked = {
+        ...saved,
+        projects: saved.projects.map((project) =>
+          ids.has(project.id) ? { ...project, sandboxRunRequestedAt: requestedAt } : project
+        ),
+      };
+      await writePlatformState(user.workspaceId, marked);
+    }
 
     return NextResponse.json({ ok: true, updatedAt: saved.updatedAt, verifyRequested });
   } catch (error) {

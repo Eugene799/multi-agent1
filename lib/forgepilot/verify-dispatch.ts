@@ -20,12 +20,19 @@ function ref(): string {
  * True when at least one build has files and no real result for those files.
  * The queue in /api/verify uses the same rule.
  */
+export function projectIdsNeedingVerify(projects: BuildProject[]): string[] {
+  return projects
+    .filter(
+      (project) =>
+        project.files.length > 0 &&
+        (!project.sandboxVerification ||
+          !sandboxMatchesFiles(project.files, project.sandboxVerification))
+    )
+    .map((project) => project.id);
+}
+
 export function projectsNeedingVerify(projects: BuildProject[]): number {
-  return projects.filter(
-    (project) =>
-      project.files.length > 0 &&
-      (!project.sandboxVerification || !sandboxMatchesFiles(project.files, project.sandboxVerification))
-  ).length;
+  return projectIdsNeedingVerify(projects).length;
 }
 
 /**

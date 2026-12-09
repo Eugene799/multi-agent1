@@ -271,6 +271,11 @@ export interface BuildProject {
    * sandbox. It stays here so re-running the in-app checks keeps these rows.
    */
   sandboxVerification?: SandboxVerification;
+  /**
+   * When the app last asked GitHub for a sandbox run, before its result came
+   * back. The rows show a short note while this is newer than the result.
+   */
+  sandboxRunRequestedAt?: string;
   generationSource?: 'model' | 'deterministic-fallback';
   generationModel?: string;
   generationNote?: string;
