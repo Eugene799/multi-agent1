@@ -100,10 +100,17 @@ async function pendingBuilds(args: Args): Promise<PendingBuild[] | null> {
   if (!response.ok) {
     throw new Error(`GET /api/verify returned ${response.status}.`);
   }
-  const body = (await response.json()) as { pending?: PendingBuild[]; remaining?: number };
+  const body = (await response.json()) as {
+    pending?: PendingBuild[];
+    remaining?: number;
+    empty?: number;
+  };
   const waiting = body.remaining ?? 0;
   if (waiting > 0) {
     console.log(`verify: ${waiting} more build(s) wait for a later run.`);
+  }
+  if ((body.empty ?? 0) > 0) {
+    console.log(`verify: ${body.empty} build(s) have no files, so there is nothing to verify.`);
   }
   return body.pending ?? [];
 }
@@ -156,7 +163,7 @@ function writeProject(files: GeneratedProjectFile[], root: string): void {
 async function verifyOne(args: Args, id: string): Promise<boolean> {
   const files = await buildFiles(args, id);
   if (files.length === 0) {
-    console.log(`verify: ${id} has no files; skipped`);
+    console.log(`verify: ${id} has no files, so there is nothing to verify.`);
     return true;
   }
 

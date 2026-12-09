@@ -27,7 +27,10 @@ export async function GET(request: Request) {
 
   try {
     const state = await readPlatformState(verifyWorkspace(request));
+    // A build with no files has nothing to run, so it never waits in the queue.
+    const empty = state.projects.filter((project) => project.files.length === 0).length;
     const waiting = state.projects
+      .filter((project) => project.files.length > 0)
       .filter(
         (project) =>
           !project.sandboxVerification ||
@@ -45,7 +48,7 @@ export async function GET(request: Request) {
     }));
 
     return NextResponse.json(
-      { pending, limit, remaining: waiting.length - pending.length },
+      { pending, limit, remaining: waiting.length - pending.length, empty },
       { headers: { 'Cache-Control': 'no-store' } }
     );
   } catch (error) {

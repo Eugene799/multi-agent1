@@ -33,6 +33,19 @@ const params = (id: string) => ({ params: Promise.resolve({ id }) });
 
 let saved: BuildProject[] = [];
 
+/** A saved build that never got any files, like the older empty rows. */
+async function saveEmptyProject(id: string): Promise<void> {
+  const [seed] = createInitialProjects(INITIAL_AGENTS);
+  assert.ok(seed, 'seed project should exist');
+  saved = [...saved.filter((entry) => entry.id !== id), { ...seed, id, name: `Empty ${id}`, files: [] }];
+  await writePlatformState(LEGACY_WORKSPACE_ID, {
+    agents: INITIAL_AGENTS,
+    projects: saved,
+    concurrencyLimit: PLATFORM_CONFIG.defaultConcurrency,
+    retentionDays: 90,
+  });
+}
+
 async function saveProject(id: string, updatedAt = '2026-01-01T00:00:00.000Z'): Promise<void> {
   const [seed] = createInitialProjects(INITIAL_AGENTS);
   assert.ok(seed, 'seed project should exist');
@@ -92,6 +105,23 @@ test('the queue lists a build that has no sandbox result yet', async () => {
     body.pending?.some((entry) => entry.id === 'proj-verify-a'),
     'the new build is in the queue'
   );
+});
+
+test('a build with no files is not in the queue', async () => {
+  await saveEmptyProject('proj-verify-empty');
+
+  const response = await queue(request('http://localhost/api/verify?limit=10'));
+  const body = (await response.json()) as {
+    pending?: Array<{ id: string }>;
+    empty?: number;
+  };
+
+  assert.equal(
+    body.pending?.some((entry) => entry.id === 'proj-verify-empty'),
+    false,
+    'nothing to run, so nothing to wait for'
+  );
+  assert.ok((body.empty ?? 0) >= 1, 'the count says how many builds have no files');
 });
 
 test('the runner can read one build and save its real results', async () => {
