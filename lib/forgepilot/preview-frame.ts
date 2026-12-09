@@ -24,6 +24,43 @@ export interface PreviewFailure {
 
 export type PreviewResponse = PreviewDocument | PreviewFailure;
 
+/** How many times a not-saved-yet 404 is retried, and how far apart. */
+export const PREVIEW_NOT_SAVED_RETRIES = 5;
+export const PREVIEW_NOT_SAVED_RETRY_MS = 400;
+
+/**
+ * Asks for the panel's preview document. A finished build is saved just after
+ * it is shown, so the frame can ask for a checkpoint that is not stored yet:
+ * that 404 is retried for two seconds. Every other answer is returned at once,
+ * so a real 404, an error, or a refusal keeps its own message and its own wait.
+ */
+export async function requestPreview(
+  projectId: string,
+  options: {
+    signal: AbortSignal;
+    transport?: typeof fetch;
+    retryDelayMs?: number;
+  }
+): Promise<Response> {
+  const transport = options.transport ?? fetch;
+  const url = `/api/preview/app?project=${encodeURIComponent(projectId)}`;
+  const request = () => transport(url, { signal: options.signal, cache: 'no-store' });
+
+  let response = await request();
+  for (
+    let attempt = 0;
+    attempt < PREVIEW_NOT_SAVED_RETRIES && response.status === 404;
+    attempt += 1
+  ) {
+    await new Promise((resolve) =>
+      setTimeout(resolve, options.retryDelayMs ?? PREVIEW_NOT_SAVED_RETRY_MS)
+    );
+    if (options.signal.aborted) break;
+    response = await request();
+  }
+  return response;
+}
+
 /**
  * Reads a preview response without trusting it: a proxy or an error page in
  * front of the route does not carry this shape, and the panel shows the HTTP

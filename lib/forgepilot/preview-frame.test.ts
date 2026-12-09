@@ -1,10 +1,75 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  PREVIEW_NOT_SAVED_RETRIES,
   PREVIEW_SANDBOX_ATTRS,
   bundlePreviewDocument,
   parsePreviewResponse,
+  requestPreview,
 } from './preview-frame';
+
+/** A transport that answers each call from a list of statuses, then repeats the last. */
+function transportWith(statuses: number[]) {
+  const calls: string[] = [];
+  let index = 0;
+  const transport = (async (input: RequestInfo | URL) => {
+    calls.push(String(input));
+    const status = statuses[Math.min(index, statuses.length - 1)] ?? 200;
+    index += 1;
+    return new Response('{}', { status });
+  }) as typeof fetch;
+  return { transport, calls };
+}
+
+test('a not-saved-yet 404 is retried once the save lands', async () => {
+  const { transport, calls } = transportWith([404, 200]);
+  const response = await requestPreview('proj-1', {
+    signal: new AbortController().signal,
+    transport,
+    retryDelayMs: 0,
+  });
+
+  assert.equal(response.status, 200);
+  assert.equal(calls.length, 2);
+});
+
+test('a real 404 stops after the retry budget instead of looping', async () => {
+  const { transport, calls } = transportWith([404]);
+  const response = await requestPreview('proj-1', {
+    signal: new AbortController().signal,
+    transport,
+    retryDelayMs: 0,
+  });
+
+  assert.equal(response.status, 404);
+  assert.equal(calls.length, PREVIEW_NOT_SAVED_RETRIES + 1);
+});
+
+test('an answer other than 404 is returned at once', async () => {
+  const { transport, calls } = transportWith([500]);
+  const response = await requestPreview('proj-1', {
+    signal: new AbortController().signal,
+    transport,
+    retryDelayMs: 0,
+  });
+
+  assert.equal(response.status, 500);
+  assert.equal(calls.length, 1);
+});
+
+test('an abort ends the retry wait', async () => {
+  const { transport, calls } = transportWith([404]);
+  const controller = new AbortController();
+  controller.abort();
+  const response = await requestPreview('proj-1', {
+    signal: controller.signal,
+    transport,
+    retryDelayMs: 0,
+  });
+
+  assert.equal(response.status, 404);
+  assert.equal(calls.length, 1);
+});
 
 const SHELL = [
   '<!doctype html><html><head><title>Acme</title>',

@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import {
   PREVIEW_SANDBOX_ATTRS,
   parsePreviewResponse,
+  requestPreview,
   type PreviewDocument,
 } from '@/lib/forgepilot/preview-frame';
 import { AlertTriangle, Loader2, RotateCw } from 'lucide-react';
@@ -42,10 +43,9 @@ export function PreviewFrame({
 
     (async () => {
       try {
-        const response = await fetch(
-          `/api/preview/app?project=${encodeURIComponent(projectId)}`,
-          { signal: controller.signal, cache: 'no-store' }
-        );
+        const response = await requestPreview(projectId, {
+          signal: controller.signal,
+        });
         const body = parsePreviewResponse(
           await response.json().catch(() => null)
         );
