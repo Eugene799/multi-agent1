@@ -11,7 +11,12 @@ import type {
   AgentId,
   BuildProject,
 } from '@/lib/forgepilot/types';
-import { sandboxPendingLabel, sandboxRunLabel } from '@/lib/forgepilot/sandbox-verify';
+import {
+  sandboxPendingLabel,
+  sandboxRunLabel,
+  sandboxSetupNote,
+  type SandboxSetup,
+} from '@/lib/forgepilot/sandbox-verify';
 import { InteractiveProjectPreview } from './InteractiveProjectPreview';
 import {
   AlertTriangle,
@@ -460,6 +465,8 @@ interface TestResultsViewProps {
   onInjectControlledError: () => void;
   onRunAutoRepair: () => void;
   onReRunChecks: () => void;
+  /** Which sandbox secrets are set, or null while the panel does not know yet. */
+  sandboxSetup?: SandboxSetup | null;
 }
 
 export function TestResultsView({
@@ -467,6 +474,7 @@ export function TestResultsView({
   onInjectControlledError,
   onRunAutoRepair,
   onReRunChecks,
+  sandboxSetup,
 }: TestResultsViewProps) {
   const passedCount = project.checks.filter(
     (c) => c.status === 'passed' || c.status === 'repaired'
@@ -489,6 +497,8 @@ export function TestResultsView({
   }, []);
   const sandboxPending = sandboxPendingLabel(project, now);
   const sandboxRowNames = new Set(['typescript-validation', 'production-build']);
+  // Why these two rows stay NOT RUN while a secret they need is not set.
+  const setupNote = sandboxSetup ? sandboxSetupNote(sandboxSetup) : null;
 
   return (
     <div className="space-y-6">
@@ -612,6 +622,9 @@ export function TestResultsView({
                     )}
                     {!sandboxPending && sandboxLabel && sandboxRowIds.has(check.id) && (
                       <div className="mt-1 text-[11px] text-muted">{sandboxLabel}</div>
+                    )}
+                    {setupNote && sandboxRowNames.has(check.id) && check.status === 'not-run' && (
+                      <div className="mt-1 text-[11px] text-slate-600">{setupNote}</div>
                     )}
                     {check.diagnostics && (
                       <div className="mt-1 p-2 rounded bg-red-50 border border-red-200 font-mono text-red-800">

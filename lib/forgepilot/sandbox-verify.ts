@@ -193,6 +193,29 @@ export function sandboxPendingLabel(project: BuildProject, now = Date.now()): st
   return `Sandbox run requested at ${stamp}; the real tsc and build result arrives in a minute or two.`;
 }
 
+/** Which of the two secrets a real sandbox run needs are set on the Worker. */
+export interface SandboxSetup {
+  /** FORGEPILOT_VERIFY_TOKEN: the CI runner uses it to read the build queue. */
+  runnerToken: boolean;
+  /** GITHUB_ACTIONS_TOKEN: a save uses it to start a run at once. */
+  dispatchToken: boolean;
+}
+
+/**
+ * The note the tsc and build rows show when a secret they need is not set, so a
+ * reader knows why the rows stay NOT RUN instead of guessing.
+ */
+export function sandboxSetupNote(setup: SandboxSetup): string | null {
+  if (setup.runnerToken && setup.dispatchToken) return null;
+  if (!setup.runnerToken && !setup.dispatchToken) {
+    return 'The real tsc and build checks cannot run: the Worker secrets FORGEPILOT_VERIFY_TOKEN and GITHUB_ACTIONS_TOKEN are not set. These rows stay NOT RUN until they are set.';
+  }
+  if (!setup.runnerToken) {
+    return 'The real tsc and build checks cannot run: the Worker secret FORGEPILOT_VERIFY_TOKEN is not set, so the sandbox cannot read the build queue. These rows stay NOT RUN until it is set.';
+  }
+  return 'A save cannot start a sandbox run at once: the Worker secret GITHUB_ACTIONS_TOKEN is not set. The 15-minute run can still fill these rows.';
+}
+
 /**
  * Saves one sandbox run on the build: the two rows, the date and the hash of
  * the files it ran on. The rows are also merged into the table at once.

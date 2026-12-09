@@ -15,6 +15,7 @@ import {
   runFastBuildBenchmarkSuite,
   runVerificationPipeline,
 } from '@/lib/forgepilot/engine';
+import type { SandboxSetup } from '@/lib/forgepilot/sandbox-verify';
 import type {
   AgentDefinition,
   AgentId,
@@ -109,6 +110,8 @@ export default function ForgePilotPlatformPage() {
     PLATFORM_CONFIG.defaultConcurrency
   );
   const [retentionDays, setRetentionDays] = useState<number>(90);
+  // Read from the server: which sandbox secrets are missing, if any.
+  const [sandboxSetup, setSandboxSetup] = useState<SandboxSetup | null>(null);
   const [benchmarkRuns, setBenchmarkRuns] = useState<FastBuildBenchmarkRun[]>(
     () => runFastBuildBenchmarkSuite(INITIAL_AGENTS)
   );
@@ -205,6 +208,13 @@ export default function ForgePilotPlatformPage() {
           }
           if (typeof data.retentionDays === 'number') {
             setRetentionDays(data.retentionDays);
+          }
+          const setup = data.verifySetup as Partial<SandboxSetup> | undefined;
+          if (typeof setup?.runnerToken === 'boolean' && typeof setup.dispatchToken === 'boolean') {
+            setSandboxSetup({
+              runnerToken: setup.runnerToken,
+              dispatchToken: setup.dispatchToken,
+            });
           }
           setProjects(loadedProjects);
           setActiveProjectId((current) =>
@@ -1073,6 +1083,7 @@ export default function ForgePilotPlatformPage() {
               onInjectControlledError={handleInjectControlledError}
               onRunAutoRepair={handleRunAutoRepair}
               onReRunChecks={handleReRunChecks}
+              sandboxSetup={sandboxSetup}
             />
           )}
 

@@ -34,7 +34,9 @@ const {
   PROJECT_TOMBSTONE_MAX_AGE_DAYS,
 } = await import('./store');
 const { all, run } = await import('./db');
-const { POST: saveWorkspaceState } = await import('@/app/api/projects/route');
+const { GET: readWorkspaceState, POST: saveWorkspaceState } = await import(
+  '@/app/api/projects/route'
+);
 const { createBuildProject, evaluateVerificationGate } = await import('./engine');
 const { BUILD_QUOTA, INITIAL_AGENTS } = await import('./config');
 
@@ -285,6 +287,26 @@ test('POST /api/build enforces the cap when builds start in parallel', async () 
       storedIds.has(project.id),
       `a parallel save dropped the accepted build ${project.id}`
     );
+  }
+});
+
+test('GET /api/projects reports which sandbox secrets are missing', async () => {
+  const previousRunner = process.env.FORGEPILOT_VERIFY_TOKEN;
+  const previousDispatch = process.env.GITHUB_ACTIONS_TOKEN;
+  delete process.env.FORGEPILOT_VERIFY_TOKEN;
+  delete process.env.GITHUB_ACTIONS_TOKEN;
+  try {
+    const response = await readWorkspaceState(
+      new Request('http://localhost/api/projects', { headers: { cookie } })
+    );
+    assert.equal(response.status, 200);
+    const body = (await response.json()) as {
+      verifySetup?: { runnerToken?: boolean; dispatchToken?: boolean };
+    };
+    assert.deepEqual(body.verifySetup, { runnerToken: false, dispatchToken: false });
+  } finally {
+    if (previousRunner !== undefined) process.env.FORGEPILOT_VERIFY_TOKEN = previousRunner;
+    if (previousDispatch !== undefined) process.env.GITHUB_ACTIONS_TOKEN = previousDispatch;
   }
 });
 

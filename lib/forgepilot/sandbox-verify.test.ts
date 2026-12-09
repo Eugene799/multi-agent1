@@ -9,6 +9,7 @@ import {
   sandboxMatchesFiles,
   sandboxPendingLabel,
   sandboxRunLabel,
+  sandboxSetupNote,
   withSandboxVerification,
 } from './sandbox-verify';
 import { evaluateVerificationGate, runVerificationPipeline } from './engine';
@@ -145,6 +146,21 @@ test('a request newer than the result shows the pending note', () => {
     sandboxVerification: { ...base.sandboxVerification, ranAt: '2026-12-09T08:26:00.000Z' },
   } as unknown as BuildProject;
   assert.equal(sandboxPendingLabel(answered), null, 'a later result answers the request');
+});
+
+test('the setup note names the missing secret and goes away when both are set', () => {
+  const both = sandboxSetupNote({ runnerToken: false, dispatchToken: false }) ?? '';
+  assert.match(both, /FORGEPILOT_VERIFY_TOKEN and GITHUB_ACTIONS_TOKEN are not set/);
+
+  const runnerOnly = sandboxSetupNote({ runnerToken: false, dispatchToken: true }) ?? '';
+  assert.match(runnerOnly, /FORGEPILOT_VERIFY_TOKEN is not set/);
+  assert.doesNotMatch(runnerOnly, /GITHUB_ACTIONS_TOKEN/);
+
+  const dispatchOnly = sandboxSetupNote({ runnerToken: true, dispatchToken: false }) ?? '';
+  assert.match(dispatchOnly, /GITHUB_ACTIONS_TOKEN is not set/);
+  assert.doesNotMatch(dispatchOnly, /FORGEPILOT_VERIFY_TOKEN/);
+
+  assert.equal(sandboxSetupNote({ runnerToken: true, dispatchToken: true }), null);
 });
 
 test('a project with no sandbox run has no label', () => {

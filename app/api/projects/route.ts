@@ -7,6 +7,7 @@ import {
   dispatchVerifyRun,
   markVerifyRequested,
   projectIdsNeedingVerify,
+  verifySetup,
 } from '@/lib/forgepilot/verify-dispatch';
 
 export const dynamic = 'force-dynamic';
@@ -29,9 +30,12 @@ export async function GET(request: Request) {
 
   try {
     const state = await readPlatformState(user.workspaceId);
-    return NextResponse.json(state, {
-      headers: { 'Cache-Control': 'no-store' },
-    });
+    // Which sandbox secrets are set, so the tsc and build rows can say why they
+    // stay NOT RUN instead of leaving a reader to guess.
+    return NextResponse.json(
+      { ...state, verifySetup: verifySetup() },
+      { headers: { 'Cache-Control': 'no-store' } }
+    );
   } catch (error) {
     logError('state.read_failed', error, { workspaceId: user.workspaceId });
     return NextResponse.json(

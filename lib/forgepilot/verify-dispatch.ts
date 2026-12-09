@@ -1,5 +1,6 @@
 import { logError } from './logger';
 import { sandboxMatchesFiles } from './sandbox-verify';
+import type { SandboxSetup } from './sandbox-verify';
 import type { BuildProject } from './types';
 
 const DEFAULT_REPO = 'Eugene799/multi-agent1';
@@ -49,6 +50,17 @@ export function markVerifyRequested(
   return projects.map((project) =>
     ids.has(project.id) ? { ...project, sandboxRunRequestedAt: requestedAt } : project
   );
+}
+
+/**
+ * Reads the two Worker secrets a real sandbox run needs, as yes or no. The
+ * panel shows this so a reader knows why the rows stay NOT RUN.
+ */
+export function verifySetup(): SandboxSetup {
+  return {
+    runnerToken: Boolean(process.env.FORGEPILOT_VERIFY_TOKEN?.trim()),
+    dispatchToken: Boolean(process.env.GITHUB_ACTIONS_TOKEN?.trim()),
+  };
 }
 
 /**
