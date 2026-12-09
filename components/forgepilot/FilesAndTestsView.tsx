@@ -11,6 +11,7 @@ import type {
   AgentId,
   BuildProject,
 } from '@/lib/forgepilot/types';
+import { sandboxRunLabel } from '@/lib/forgepilot/sandbox-verify';
 import { InteractiveProjectPreview } from './InteractiveProjectPreview';
 import {
   AlertTriangle,
@@ -475,6 +476,11 @@ export function TestResultsView({
   ).length;
   const ranCount = project.checks.filter((c) => c.status !== 'not-run').length;
   const notRunCount = project.checks.length - ranCount;
+  // The two rows a real sandbox run produced, and when it ran on which files.
+  const sandboxLabel = sandboxRunLabel(project);
+  const sandboxRowIds = new Set(
+    project.sandboxVerification?.rows.map((row) => row.id) ?? []
+  );
 
   return (
     <div className="space-y-6">
@@ -591,6 +597,9 @@ export function TestResultsView({
                   </td>
                   <td className="py-3 pl-3">
                     <div className="text-text">{check.details}</div>
+                    {sandboxLabel && sandboxRowIds.has(check.id) && (
+                      <div className="mt-1 text-[11px] text-muted">{sandboxLabel}</div>
+                    )}
                     {check.diagnostics && (
                       <div className="mt-1 p-2 rounded bg-red-50 border border-red-200 font-mono text-red-800">
                         {check.diagnostics}

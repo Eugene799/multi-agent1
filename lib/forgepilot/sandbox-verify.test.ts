@@ -7,6 +7,7 @@ import {
   parseTscOutput,
   sandboxCheckRows,
   sandboxMatchesFiles,
+  sandboxRunLabel,
   withSandboxVerification,
 } from './sandbox-verify';
 import { evaluateVerificationGate, runVerificationPipeline } from './engine';
@@ -83,6 +84,38 @@ test('a failed run keeps the tool words in the row diagnostics', () => {
   assert.equal(build?.status, 'failed');
   assert.match(build?.details ?? '', /next build failed/);
   assert.match(build?.diagnostics ?? '', /Module not found/);
+});
+
+test('the row label shows when the sandbox ran and on which files', () => {
+  const files = [
+    { path: 'src/app/page.tsx', content: 'export default function Page() { return null; }' },
+  ];
+  const project = {
+    files,
+    sandboxVerification: {
+      ranAt: '2026-12-09T07:34:00.000Z',
+      fingerprint: filesFingerprint(files as unknown as GeneratedProjectFile[]),
+      rows: [],
+    },
+  } as unknown as BuildProject;
+
+  const label = sandboxRunLabel(project);
+  assert.match(
+    label ?? '',
+    /Real sandbox run 2026-12-09 07:34 UTC on files [0-9a-f]{12}\.$/
+  );
+  assert.doesNotMatch(label ?? '', /out of date/);
+
+  const edited = {
+    ...project,
+    files: [...project.files, { path: 'src/app/extra.ts', content: 'export const x = 1;' }],
+  } as unknown as BuildProject;
+  assert.match(sandboxRunLabel(edited) ?? '', /out of date/);
+});
+
+test('a project with no sandbox run has no label', () => {
+  const project = { files: [] } as unknown as BuildProject;
+  assert.equal(sandboxRunLabel(project), null);
 });
 
 test('a tsc that could not run says that, not "0 errors"', () => {

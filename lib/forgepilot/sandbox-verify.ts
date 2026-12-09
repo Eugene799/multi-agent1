@@ -152,6 +152,23 @@ export function sandboxMatchesFiles(
 }
 
 /**
+ * The line the test table puts under the tsc and build rows: when the sandbox
+ * ran and on which files, so a reader can tell it from a fresh in-app check.
+ */
+export function sandboxRunLabel(project: BuildProject): string | null {
+  const sandbox = project.sandboxVerification;
+  if (!sandbox) return null;
+  const when = new Date(sandbox.ranAt);
+  const stamp = Number.isNaN(when.getTime())
+    ? sandbox.ranAt
+    : `${when.toISOString().slice(0, 16).replace('T', ' ')} UTC`;
+  const files = sandbox.fingerprint.slice(0, 12);
+  return sandboxMatchesFiles(project.files, sandbox)
+    ? `Real sandbox run ${stamp} on files ${files}.`
+    : `Real sandbox run ${stamp} on files ${files}; the files changed after it, so this result is out of date.`;
+}
+
+/**
  * Saves one sandbox run on the build: the two rows, the date and the hash of
  * the files it ran on. The rows are also merged into the table at once.
  */
