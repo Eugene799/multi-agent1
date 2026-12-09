@@ -128,7 +128,17 @@ test('a request newer than the result shows the pending note', () => {
     sandboxRunRequestedAt: '2026-12-09T08:20:00.000Z',
   } as unknown as BuildProject;
 
-  assert.match(sandboxPendingLabel(base) ?? '', /Sandbox run requested at 08:20 UTC/);
+  const shortlyAfter = Date.parse('2026-12-09T08:25:00.000Z');
+  assert.match(
+    sandboxPendingLabel(base, shortlyAfter) ?? '',
+    /Sandbox run requested at 08:20 UTC/
+  );
+
+  const muchLater = Date.parse('2026-12-09T08:40:00.000Z');
+  assert.match(
+    sandboxPendingLabel(base, muchLater) ?? '',
+    /The sandbox run requested at 08:20 UTC did not arrive\. Save the build again/
+  );
 
   const answered = {
     ...base,

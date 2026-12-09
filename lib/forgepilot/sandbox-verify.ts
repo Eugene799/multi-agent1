@@ -172,22 +172,24 @@ export function sandboxRunLabel(project: BuildProject): string | null {
  * The note the tsc and build rows show while a requested run has not landed
  * yet. It returns null once a result for these files is saved.
  */
-export function sandboxPendingLabel(project: BuildProject): string | null {
+/** A requested run that has not answered after this long is reported, not shown as pending. */
+export const SANDBOX_PENDING_WINDOW_MS = 15 * 60 * 1000;
+
+export function sandboxPendingLabel(project: BuildProject, now = Date.now()): string | null {
   const requestedAt = project.sandboxRunRequestedAt;
   if (!requestedAt) return null;
+  const requestedMs = Date.parse(requestedAt);
+  if (!Number.isFinite(requestedMs)) return null;
   // A result that ran after the request answers it, even on the same files.
   const ranAt = project.sandboxVerification?.ranAt;
   if (ranAt) {
     const ranMs = Date.parse(ranAt);
-    const requestedMs = Date.parse(requestedAt);
-    if (!Number.isFinite(ranMs) || !Number.isFinite(requestedMs) || ranMs >= requestedMs) {
-      return null;
-    }
+    if (Number.isFinite(ranMs) && ranMs >= requestedMs) return null;
   }
-  const when = new Date(requestedAt);
-  const stamp = Number.isNaN(when.getTime())
-    ? requestedAt
-    : `${when.toISOString().slice(11, 16)} UTC`;
+  const stamp = `${new Date(requestedMs).toISOString().slice(11, 16)} UTC`;
+  if (now - requestedMs > SANDBOX_PENDING_WINDOW_MS) {
+    return `The sandbox run requested at ${stamp} did not arrive. Save the build again to ask for a new run.`;
+  }
   return `Sandbox run requested at ${stamp}; the real tsc and build result arrives in a minute or two.`;
 }
 

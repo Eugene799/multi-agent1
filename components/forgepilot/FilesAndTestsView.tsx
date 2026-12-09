@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { InlineEmptyState } from './StateViews';
 import {
   computeFileDiffSummary,
@@ -481,7 +481,13 @@ export function TestResultsView({
   const sandboxRowIds = new Set(
     project.sandboxVerification?.rows.map((row) => row.id) ?? []
   );
-  const sandboxPending = sandboxPendingLabel(project);
+  // The pending note becomes "did not arrive" after 15 minutes, so tick along.
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 60_000);
+    return () => clearInterval(timer);
+  }, []);
+  const sandboxPending = sandboxPendingLabel(project, now);
   const sandboxRowNames = new Set(['typescript-validation', 'production-build']);
 
   return (
