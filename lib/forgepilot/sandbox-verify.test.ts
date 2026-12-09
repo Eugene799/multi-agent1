@@ -2,9 +2,11 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildFailureSummary,
+  filesFingerprint,
   mergeSandboxRows,
   parseTscOutput,
   sandboxCheckRows,
+  sandboxMatchesFiles,
   withSandboxVerification,
 } from './sandbox-verify';
 import { evaluateVerificationGate, runVerificationPipeline } from './engine';
@@ -182,6 +184,38 @@ test('a re-run of the checks keeps the saved sandbox rows', () => {
   assert.match(tsc?.diagnostics ?? '', /TS2307/);
   assert.equal(build?.status, 'failed');
   assert.equal(evaluateVerificationGate(rerun).open, false);
+});
+
+test('the fingerprint follows the files, not their order', () => {
+  const other: GeneratedProjectFile = { ...PAGE, path: 'src/app/page2.tsx' };
+
+  assert.equal(filesFingerprint([PAGE, other]), filesFingerprint([other, PAGE]));
+  assert.notEqual(filesFingerprint([PAGE]), filesFingerprint([other]));
+  assert.notEqual(
+    filesFingerprint([PAGE]),
+    filesFingerprint([{ ...PAGE, content: `${PAGE.content}\n// edited\n` }])
+  );
+});
+
+test('an edited file drops the saved sandbox rows on the next run', () => {
+  const project = projectWith([PAGE]);
+  const verified = withSandboxVerification(
+    project,
+    sandboxCheckRows({ tsc: FAIL_TSC, build: FAIL_BUILD })
+  );
+
+  assert.ok(sandboxMatchesFiles(verified.files, verified.sandboxVerification));
+
+  const edited = [{ ...PAGE, content: `${PAGE.content}\n// fixed\n` }];
+  assert.equal(sandboxMatchesFiles(edited, verified.sandboxVerification), false);
+
+  const rerun = runVerificationPipeline(edited, false, verified.sandboxVerification);
+  const tsc = rerun.find((check) => check.id === 'typescript-validation');
+  const build = rerun.find((check) => check.id === 'production-build');
+
+  assert.match(tsc?.name ?? '', /real parser/);
+  assert.equal(tsc?.status, 'passed');
+  assert.equal(build?.status, 'not-run');
 });
 
 test('a re-run without a saved result falls back to the parse rows', () => {

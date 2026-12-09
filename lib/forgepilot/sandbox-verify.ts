@@ -1,4 +1,9 @@
-import type { BuildProject, VerificationCheckResult } from './types';
+import type {
+  BuildProject,
+  GeneratedProjectFile,
+  SandboxVerification,
+  VerificationCheckResult,
+} from './types';
 
 export interface TscIssue {
   file: string;
@@ -100,8 +105,38 @@ export function sandboxCheckRows(run: SandboxRunResult): VerificationCheckResult
 }
 
 /**
- * Saves one sandbox run on the build: the two rows and the date. The rows are
- * also merged into the table so the change shows at once.
+ * A short hash of every file path and its text, in path order. It answers one
+ * question: are these the same files the sandbox ran on? It is not a security
+ * hash, and it does not need to be, because a stale row is the only risk.
+ */
+export function filesFingerprint(files: GeneratedProjectFile[]): string {
+  const sorted = [...files].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  // BigInt from strings: the TypeScript target is below ES2020, where the
+  // literal form is not allowed.
+  let hash = BigInt('0xcbf29ce484222325');
+  const prime = BigInt('0x100000001b3');
+  const mask = BigInt('0xffffffffffffffff');
+  for (const file of sorted) {
+    const bytes = new TextEncoder().encode(`${file.path}\0${file.content}\0`);
+    for (const byte of bytes) {
+      hash ^= BigInt(byte);
+      hash = (hash * prime) & mask;
+    }
+  }
+  return hash.toString(16).padStart(16, '0');
+}
+
+/** True when the saved sandbox result describes these exact files. */
+export function sandboxMatchesFiles(
+  files: GeneratedProjectFile[],
+  sandbox?: SandboxVerification
+): boolean {
+  return Boolean(sandbox && sandbox.fingerprint === filesFingerprint(files));
+}
+
+/**
+ * Saves one sandbox run on the build: the two rows, the date and the hash of
+ * the files it ran on. The rows are also merged into the table at once.
  */
 export function withSandboxVerification(
   project: BuildProject,
@@ -111,7 +146,11 @@ export function withSandboxVerification(
   return {
     ...project,
     checks: mergeSandboxRows(project.checks, rows),
-    sandboxVerification: { ranAt, rows },
+    sandboxVerification: {
+      ranAt,
+      fingerprint: filesFingerprint(project.files),
+      rows,
+    },
   };
 }
 

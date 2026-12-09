@@ -30,6 +30,7 @@ import {
 } from './types';
 import type { ModelFilePayload } from './model-generation';
 import { formatIssues, lintReport, typeScriptSyntaxReport } from './static-checks';
+import { sandboxMatchesFiles } from './sandbox-verify';
 
 export function selectAgentGroupForBuild(
   projectType: ProjectType,
@@ -1217,8 +1218,11 @@ export function runVerificationPipeline(
     },
   ];
 
-  // A sandbox run outranks the in-Worker rows it covers: it really ran the tool.
-  if (!sandbox || sandbox.rows.length === 0) return checks;
+  // A sandbox run outranks the in-Worker rows it covers, but only while the
+  // files still match the ones it ran on. An edit makes the result stale.
+  if (!sandbox || sandbox.rows.length === 0 || !sandboxMatchesFiles(files, sandbox)) {
+    return checks;
+  }
   return checks.map((check) => {
     const row = sandbox.rows.find((entry) => entry.id === check.id);
     return row ? { ...row } : check;

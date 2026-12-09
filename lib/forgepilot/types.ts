@@ -278,6 +278,8 @@ export interface BuildProject {
 
 export interface SandboxVerification {
   ranAt: string;
+  /** Hash of the files the sandbox ran on. Rows are reused only on a match. */
+  fingerprint: string;
   rows: VerificationCheckResult[];
 }
 
