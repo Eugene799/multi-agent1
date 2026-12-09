@@ -168,14 +168,16 @@ export function sandboxRunLabel(project: BuildProject): string | null {
     : `Real sandbox run ${stamp} on files ${files}; the files changed after it, so this result is out of date.`;
 }
 
-/**
- * The note the tsc and build rows show while a requested run has not landed
- * yet. It returns null once a result for these files is saved.
- */
 /** A requested run that has not answered after this long is reported, not shown as pending. */
 export const SANDBOX_PENDING_WINDOW_MS = 15 * 60 * 1000;
 
-export function sandboxPendingLabel(project: BuildProject, now = Date.now()): string | null {
+/** A request that is still waiting for a result, and whether it is overdue. */
+interface PendingRequest {
+  stamp: string;
+  expired: boolean;
+}
+
+function pendingRequest(project: BuildProject, now: number): PendingRequest | null {
   const requestedAt = project.sandboxRunRequestedAt;
   if (!requestedAt) return null;
   const requestedMs = Date.parse(requestedAt);
@@ -186,11 +188,23 @@ export function sandboxPendingLabel(project: BuildProject, now = Date.now()): st
     const ranMs = Date.parse(ranAt);
     if (Number.isFinite(ranMs) && ranMs >= requestedMs) return null;
   }
-  const stamp = `${new Date(requestedMs).toISOString().slice(11, 16)} UTC`;
-  if (now - requestedMs > SANDBOX_PENDING_WINDOW_MS) {
-    return `The sandbox run requested at ${stamp} did not arrive. Save the build again to ask for a new run.`;
+  return {
+    stamp: `${new Date(requestedMs).toISOString().slice(11, 16)} UTC`,
+    expired: now - requestedMs > SANDBOX_PENDING_WINDOW_MS,
+  };
+}
+
+/**
+ * The note the tsc and build rows show while a requested run has not landed
+ * yet. It returns null once a result for these files is saved.
+ */
+export function sandboxPendingLabel(project: BuildProject, now = Date.now()): string | null {
+  const pending = pendingRequest(project, now);
+  if (!pending) return null;
+  if (pending.expired) {
+    return `The sandbox run requested at ${pending.stamp} did not arrive. Save the build again to ask for a new run.`;
   }
-  return `Sandbox run requested at ${stamp}; the real tsc and build result arrives in a minute or two.`;
+  return `Sandbox run requested at ${pending.stamp}; the real tsc and build result arrives in a minute or two.`;
 }
 
 /** Which of the two secrets a real sandbox run needs are set on the Worker. */
@@ -214,6 +228,37 @@ export function sandboxSetupNote(setup: SandboxSetup): string | null {
     return 'The real tsc and build checks cannot run: the Worker secret FORGEPILOT_VERIFY_TOKEN is not set, so the sandbox cannot read the build queue. These rows stay NOT RUN until it is set.';
   }
   return 'A save cannot start a sandbox run at once: the Worker secret GITHUB_ACTIONS_TOKEN is not set. The 15-minute run can still fill these rows.';
+}
+
+/** One note for the tsc and build rows, with the tone it should be shown in. */
+export interface SandboxRowsNote {
+  text: string;
+  /** 'waiting' while a run can still arrive, 'blocked' when a secret is missing. */
+  tone: 'waiting' | 'blocked';
+}
+
+/**
+ * The single note the tsc and build rows show, so a reader never sees both
+ * "the result arrives in a minute or two" and "the checks cannot run".
+ * A missing FORGEPILOT_VERIFY_TOKEN wins: the requested run cannot save a
+ * result, so the rows stay NOT RUN until the secret is set.
+ */
+export function sandboxRowsNote(
+  setup: SandboxSetup,
+  project: BuildProject,
+  now = Date.now()
+): SandboxRowsNote | null {
+  if (!setup.runnerToken) {
+    const pending = pendingRequest(project, now);
+    const text = pending
+      ? `A sandbox run was requested at ${pending.stamp}, but it cannot save a result: the Worker secret FORGEPILOT_VERIFY_TOKEN is not set. These rows stay NOT RUN until it is set.`
+      : sandboxSetupNote(setup);
+    return text ? { text, tone: 'blocked' } : null;
+  }
+  const waiting = sandboxPendingLabel(project, now);
+  const text = waiting ?? sandboxSetupNote(setup);
+  if (!text) return null;
+  return { text, tone: waiting ? 'waiting' : 'blocked' };
 }
 
 /**

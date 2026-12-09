@@ -8,6 +8,7 @@ import {
   sandboxCheckRows,
   sandboxMatchesFiles,
   sandboxPendingLabel,
+  sandboxRowsNote,
   sandboxRunLabel,
   sandboxSetupNote,
   withSandboxVerification,
@@ -161,6 +162,43 @@ test('the setup note names the missing secret and goes away when both are set', 
   assert.doesNotMatch(dispatchOnly, /FORGEPILOT_VERIFY_TOKEN/);
 
   assert.equal(sandboxSetupNote({ runnerToken: true, dispatchToken: true }), null);
+});
+
+test('a requested run with no runner secret says one thing, not two', () => {
+  const project = {
+    files: [],
+    sandboxRunRequestedAt: '2026-12-09T08:20:00.000Z',
+  } as unknown as BuildProject;
+  const shortlyAfter = Date.parse('2026-12-09T08:25:00.000Z');
+
+  const note = sandboxRowsNote(
+    { runnerToken: false, dispatchToken: true },
+    project,
+    shortlyAfter
+  );
+  assert.ok(note, 'the rows have a note');
+  assert.equal(note.tone, 'blocked');
+  assert.match(note.text, /requested at 08:20 UTC, but it cannot save a result/);
+  assert.match(note.text, /FORGEPILOT_VERIFY_TOKEN is not set/);
+  assert.doesNotMatch(note.text, /arrives in a minute or two/);
+
+  // The note stays true after the window instead of claiming the run did not arrive.
+  const later = sandboxRowsNote(
+    { runnerToken: false, dispatchToken: true },
+    project,
+    Date.parse('2026-12-09T09:00:00.000Z')
+  );
+  assert.match(later?.text ?? '', /cannot save a result/);
+  assert.doesNotMatch(later?.text ?? '', /did not arrive/);
+
+  // With both secrets set the waiting note is still the only note.
+  const waiting = sandboxRowsNote(
+    { runnerToken: true, dispatchToken: true },
+    project,
+    shortlyAfter
+  );
+  assert.equal(waiting?.tone, 'waiting');
+  assert.match(waiting?.text ?? '', /arrives in a minute or two/);
 });
 
 test('a project with no sandbox run has no label', () => {

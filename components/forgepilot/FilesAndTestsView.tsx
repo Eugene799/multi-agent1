@@ -13,8 +13,9 @@ import type {
 } from '@/lib/forgepilot/types';
 import {
   sandboxPendingLabel,
+  sandboxRowsNote,
   sandboxRunLabel,
-  sandboxSetupNote,
+  type SandboxRowsNote,
   type SandboxSetup,
 } from '@/lib/forgepilot/sandbox-verify';
 import { InteractiveProjectPreview } from './InteractiveProjectPreview';
@@ -495,10 +496,14 @@ export function TestResultsView({
     const timer = setInterval(() => setNow(Date.now()), 60_000);
     return () => clearInterval(timer);
   }, []);
-  const sandboxPending = sandboxPendingLabel(project, now);
   const sandboxRowNames = new Set(['typescript-validation', 'production-build']);
-  // Why these two rows stay NOT RUN while a secret they need is not set.
-  const setupNote = sandboxSetup ? sandboxSetupNote(sandboxSetup) : null;
+  // One note for these two rows: waiting for a run, or why it cannot run.
+  const pendingText = sandboxPendingLabel(project, now);
+  const rowsNote: SandboxRowsNote | null = sandboxSetup
+    ? sandboxRowsNote(sandboxSetup, project, now)
+    : pendingText
+      ? { text: pendingText, tone: 'waiting' }
+      : null;
 
   return (
     <div className="space-y-6">
@@ -615,16 +620,21 @@ export function TestResultsView({
                   </td>
                   <td className="py-3 pl-3">
                     <div className="text-text">{check.details}</div>
-                    {sandboxPending && sandboxRowNames.has(check.id) && (
-                      <div className="mt-1 text-[11px] text-amber-800 font-medium">
-                        {sandboxPending}
-                      </div>
-                    )}
-                    {!sandboxPending && sandboxLabel && sandboxRowIds.has(check.id) && (
+                    {rowsNote &&
+                      sandboxRowNames.has(check.id) &&
+                      (rowsNote.tone === 'waiting' || check.status === 'not-run') && (
+                        <div
+                          className={
+                            rowsNote.tone === 'waiting'
+                              ? 'mt-1 text-[11px] text-amber-800 font-medium'
+                              : 'mt-1 text-[11px] text-slate-600'
+                          }
+                        >
+                          {rowsNote.text}
+                        </div>
+                      )}
+                    {!rowsNote && sandboxLabel && sandboxRowIds.has(check.id) && (
                       <div className="mt-1 text-[11px] text-muted">{sandboxLabel}</div>
-                    )}
-                    {setupNote && sandboxRowNames.has(check.id) && check.status === 'not-run' && (
-                      <div className="mt-1 text-[11px] text-slate-600">{setupNote}</div>
                     )}
                     {check.diagnostics && (
                       <div className="mt-1 p-2 rounded bg-red-50 border border-red-200 font-mono text-red-800">
