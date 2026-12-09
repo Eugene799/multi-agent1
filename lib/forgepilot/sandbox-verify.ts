@@ -230,6 +230,19 @@ export function sandboxSetupNote(setup: SandboxSetup): string | null {
   return 'A save cannot start a sandbox run at once: the Worker secret GITHUB_ACTIONS_TOKEN is not set. The 15-minute run can still fill these rows.';
 }
 
+/**
+ * The note the tsc and build rows show when GitHub refused the last request to
+ * run the sandbox. It carries GitHub's own words, so the cause is visible on
+ * the rows and not only in the log.
+ */
+export function sandboxDispatchNote(project: BuildProject): string | null {
+  const reason = project.sandboxDispatchError?.trim();
+  if (!reason) return null;
+  // A result for these files answers the request, so the refusal is history.
+  if (sandboxMatchesFiles(project.files, project.sandboxVerification)) return null;
+  return `A save asked GitHub to run the sandbox, but no run started: ${reason}. These rows stay NOT RUN until the token can start the workflow.`;
+}
+
 /** One note for the tsc and build rows, with the tone it should be shown in. */
 export interface SandboxRowsNote {
   text: string;
@@ -255,6 +268,10 @@ export function sandboxRowsNote(
       : sandboxSetupNote(setup);
     return text ? { text, tone: 'blocked' } : null;
   }
+  // A refused request is the cause of the empty rows, so it wins over the
+  // general setup note and over the waiting note.
+  const refused = sandboxDispatchNote(project);
+  if (refused) return { text: refused, tone: 'blocked' };
   const waiting = sandboxPendingLabel(project, now);
   const text = waiting ?? sandboxSetupNote(setup);
   if (!text) return null;
@@ -278,8 +295,10 @@ export function withSandboxVerification(
       fingerprint: filesFingerprint(project.files),
       rows,
     },
-    // The result is here, so the "run requested" note is no longer true.
+    // The result is here, so the "run requested" and refusal notes are no
+    // longer true.
     sandboxRunRequestedAt: undefined,
+    sandboxDispatchError: undefined,
   };
 }
 

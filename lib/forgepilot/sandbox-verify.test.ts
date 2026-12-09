@@ -201,6 +201,37 @@ test('a requested run with no runner secret says one thing, not two', () => {
   assert.match(waiting?.text ?? '', /arrives in a minute or two/);
 });
 
+test('a refused dispatch shows GitHub\'s words on the rows, then goes away', () => {
+  const files = [
+    { path: 'src/app/page.tsx', content: 'export default function Page() { return null; }' },
+  ];
+  const refused = {
+    files,
+    checks: [],
+    sandboxDispatchError:
+      'GitHub answered 403 — Resource not accessible by personal access token',
+  } as unknown as BuildProject;
+
+  const note = sandboxRowsNote({ runnerToken: true, dispatchToken: true }, refused);
+  assert.ok(note, 'the rows have a note');
+  assert.equal(note.tone, 'blocked');
+  assert.match(note.text, /no run started/);
+  assert.match(note.text, /403/);
+  assert.match(note.text, /Resource not accessible by personal access token/);
+  assert.match(note.text, /stay NOT RUN/);
+
+  // A result for these files answers the request, so the refusal is not shown.
+  const answered = withSandboxVerification(
+    refused,
+    sandboxCheckRows({
+      tsc: { ok: true, durationMs: 100, output: '' },
+      build: { ok: true, durationMs: 100, output: '' },
+    })
+  );
+  assert.equal(answered.sandboxDispatchError, undefined);
+  assert.equal(sandboxRowsNote({ runnerToken: true, dispatchToken: true }, answered), null);
+});
+
 test('a project with no sandbox run has no label', () => {
   const project = { files: [] } as unknown as BuildProject;
   assert.equal(sandboxRunLabel(project), null);

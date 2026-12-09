@@ -9,6 +9,32 @@ const DISPATCH_TIMEOUT_MS = 5_000;
 
 export type DispatchOutcome = 'sent' | 'skipped' | 'failed';
 
+/** What the save learned from GitHub, and why when no run started. */
+export interface DispatchResult {
+  outcome: DispatchOutcome;
+  /** GitHub's own words when it refused the request, for the log and the rows. */
+  reason?: string;
+}
+
+/**
+ * GitHub's answer as one plain line: the status and its own message. The rows
+ * show it, so a reader sees the cause and not only "it did not work".
+ */
+function refusalReason(status: number, message: string): string {
+  const words = message.trim().replace(/\s+/g, ' ');
+  return words ? `GitHub answered ${status} — ${words}` : `GitHub answered ${status}`;
+}
+
+/** Reads the `message` field of a GitHub error body, if there is one. */
+async function githubMessage(response: Response): Promise<string> {
+  try {
+    const body = (await response.json()) as { message?: unknown };
+    return typeof body.message === 'string' ? body.message : '';
+  } catch {
+    return '';
+  }
+}
+
 function repo(): string {
   return process.env.FORGEPILOT_GITHUB_REPO?.trim() || DEFAULT_REPO;
 }
@@ -44,11 +70,18 @@ export function projectsNeedingVerify(projects: BuildProject[]): number {
 export function markVerifyRequested(
   projects: BuildProject[],
   projectIds: string[],
-  requestedAt: string
+  requestedAt: string | null,
+  dispatchError?: string
 ): BuildProject[] {
   const ids = new Set(projectIds);
   return projects.map((project) =>
-    ids.has(project.id) ? { ...project, sandboxRunRequestedAt: requestedAt } : project
+    ids.has(project.id)
+      ? {
+          ...project,
+          sandboxRunRequestedAt: requestedAt ?? undefined,
+          sandboxDispatchError: dispatchError,
+        }
+      : project
   );
 }
 
@@ -68,14 +101,16 @@ export function verifySetup(): SandboxSetup {
  * the saved builds get their real tsc and build rows in a minute or two
  * instead of at the next 15-minute run. The workspace and the build ids travel
  * as workflow inputs, because the default queue is the seeded workspace.
- * A missing token or a failed request never fails the save; it only logs.
+ * A missing token or a failed request never fails the save. A refusal is
+ * logged with GitHub's own words and returned, so the rows can say why they
+ * stay NOT RUN.
  */
 export async function dispatchVerifyRun(
   workspaceId: string,
   projectIds: string[] = []
-): Promise<DispatchOutcome> {
+): Promise<DispatchResult> {
   const token = process.env.GITHUB_ACTIONS_TOKEN?.trim();
-  if (!token) return 'skipped';
+  if (!token) return { outcome: 'skipped' };
 
   const inputs: Record<string, string> = {};
   if (workspaceId.trim()) inputs.workspace = workspaceId.trim();
@@ -96,13 +131,19 @@ export async function dispatchVerifyRun(
       body: JSON.stringify({ ref: ref(), inputs }),
       signal: AbortSignal.timeout(DISPATCH_TIMEOUT_MS),
     });
-    if (response.status === 204) return 'sent';
-    logError('verify.dispatch_failed', new Error(`GitHub returned ${response.status}`), {
+    if (response.status === 204) return { outcome: 'sent' };
+    const reason = refusalReason(response.status, await githubMessage(response));
+    logError('verify.dispatch_failed', new Error(reason), {
       status: response.status,
+      reason,
+      repo: repo(),
+      workflow,
     });
-    return 'failed';
+    return { outcome: 'failed', reason };
   } catch (error) {
-    logError('verify.dispatch_failed', error, {});
-    return 'failed';
+    const message = error instanceof Error ? error.message : String(error);
+    const reason = `no answer from GitHub — ${message}`;
+    logError('verify.dispatch_failed', new Error(reason), { reason, repo: repo(), workflow });
+    return { outcome: 'failed', reason };
   }
 }

@@ -2,6 +2,7 @@ import { afterEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { dispatchVerifyRun, markVerifyRequested, projectsNeedingVerify } from './verify-dispatch';
+import { errorSummary } from './logger';
 import type { BuildProject } from './types';
 
 const realFetch = globalThis.fetch;
@@ -19,7 +20,7 @@ test('without a GitHub token the app does not call GitHub', async () => {
     return new Response(null, { status: 204 });
   }) as typeof fetch;
 
-  assert.equal(await dispatchVerifyRun('ws-test'), 'skipped');
+  assert.equal((await dispatchVerifyRun('ws-test')).outcome, 'skipped');
   assert.equal(called, false);
 });
 
@@ -32,7 +33,7 @@ test('the app asks GitHub to run the verify workflow on main', async () => {
     return new Response(null, { status: 204 });
   }) as unknown as typeof fetch;
 
-  assert.equal(await dispatchVerifyRun('ws-test', ['proj-one', 'proj-two']), 'sent');
+  assert.equal((await dispatchVerifyRun('ws-test', ['proj-one', 'proj-two'])).outcome, 'sent');
   assert.ok(seen);
   const request = seen as { url: string; init?: RequestInit };
   assert.equal(
@@ -48,11 +49,36 @@ test('the app asks GitHub to run the verify workflow on main', async () => {
   });
 });
 
-test('a refused dispatch is reported and does not throw', async () => {
+test('a refused dispatch keeps GitHub\'s own words and logs them', async () => {
   process.env.GITHUB_ACTIONS_TOKEN = 'ghp_test_value';
-  globalThis.fetch = (async () => new Response('nope', { status: 403 })) as unknown as typeof fetch;
+  globalThis.fetch = (async () =>
+    new Response(JSON.stringify({ message: 'Resource not accessible by personal access token' }), {
+      status: 403,
+    })) as unknown as typeof fetch;
 
-  assert.equal(await dispatchVerifyRun('ws-test'), 'failed');
+  const result = await dispatchVerifyRun('ws-test');
+
+  assert.equal(result.outcome, 'failed');
+  assert.match(result.reason ?? '', /403/);
+  assert.match(result.reason ?? '', /Resource not accessible by personal access token/);
+
+  // The log carries the same words, so the cause is visible without the rows.
+  const logged = errorSummary().recent.filter((entry) => entry.event === 'verify.dispatch_failed');
+  assert.ok(logged.length > 0, 'the refusal is logged');
+  assert.match(logged[logged.length - 1]?.message ?? '', /Resource not accessible/);
+});
+
+test('a dispatch that gets no answer still says why', async () => {
+  process.env.GITHUB_ACTIONS_TOKEN = 'ghp_test_value';
+  globalThis.fetch = (async () => {
+    throw new Error('The operation was aborted due to timeout');
+  }) as unknown as typeof fetch;
+
+  const result = await dispatchVerifyRun('ws-test');
+
+  assert.equal(result.outcome, 'failed');
+  assert.match(result.reason ?? '', /no answer from GitHub/);
+  assert.match(result.reason ?? '', /timeout/);
 });
 
 test('only builds with files and no matching result ask for a run', () => {
@@ -75,6 +101,24 @@ test('the marker is stamped on the requested builds only', () => {
 
   assert.equal(marked[0].sandboxRunRequestedAt, '2026-12-09T08:11:00.000Z');
   assert.equal(marked[1].sandboxRunRequestedAt, undefined);
+  // A sent request clears any older refusal on the same build.
+  assert.equal(marked[0].sandboxDispatchError, undefined);
   // The input list is not changed, so the save keeps the builds it validated.
   assert.equal(wanted.sandboxRunRequestedAt, undefined);
+});
+
+test('a refused request is stamped on the builds with GitHub\'s words', () => {
+  const wanted = { id: 'proj-one', files: [] } as unknown as BuildProject;
+  const other = { id: 'proj-two', files: [] } as unknown as BuildProject;
+
+  const marked = markVerifyRequested(
+    [wanted, other],
+    ['proj-one'],
+    null,
+    'GitHub answered 403 — Resource not accessible by personal access token'
+  );
+
+  assert.equal(marked[0].sandboxRunRequestedAt, undefined, 'no run is pending');
+  assert.match(marked[0].sandboxDispatchError ?? '', /403/);
+  assert.equal(marked[1].sandboxDispatchError, undefined);
 });

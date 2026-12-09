@@ -19,9 +19,8 @@ const { createAccount, createSession, sessionCookieName } = await import('./auth
 const { LEGACY_WORKSPACE_ID, readPlatformState, writePlatformState } = await import('./store');
 const { INITIAL_AGENTS, PLATFORM_CONFIG } = await import('./config');
 const { createInitialProjects } = await import('./engine');
-const { sandboxCheckRows, sandboxPendingLabel, withSandboxVerification } = await import(
-  './sandbox-verify'
-);
+const { sandboxCheckRows, sandboxPendingLabel, sandboxRowsNote, withSandboxVerification } =
+  await import('./sandbox-verify');
 const { cleanUpTestRun, dropTestSchema } = await import('./test-run');
 
 function request(url: string, init: RequestInit = {}, token = TOKEN): Request {
@@ -259,6 +258,54 @@ test('a saved build with no result is marked while a run is requested', async ()
     })
   );
   assert.equal(sandboxPendingLabel(cleared), null, 'the note goes away with the result');
+});
+
+test('a refused dispatch leaves GitHub\'s reason on the build for the rows', async () => {
+  const realFetch = globalThis.fetch;
+  process.env.GITHUB_ACTIONS_TOKEN = 'ghp_verify_route';
+  globalThis.fetch = (async () =>
+    new Response(JSON.stringify({ message: 'Resource not accessible by personal access token' }), {
+      status: 403,
+    })) as unknown as typeof fetch;
+
+  const [seed] = createInitialProjects(INITIAL_AGENTS);
+  assert.ok(seed);
+  const refusedBuild = {
+    ...seed,
+    id: 'proj-verify-refused',
+    updatedAt: '2031-02-01T00:00:00.000Z',
+  };
+  const response = await saveState(
+    new Request('http://localhost/api/projects', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({
+        agents: INITIAL_AGENTS,
+        projects: [...saved, refusedBuild],
+        concurrencyLimit: PLATFORM_CONFIG.defaultConcurrency,
+        retentionDays: 90,
+      }),
+    })
+  );
+  const body = (await response.json()) as { verifyRequested?: boolean };
+  globalThis.fetch = realFetch;
+  delete process.env.GITHUB_ACTIONS_TOKEN;
+
+  assert.equal(response.status, 200);
+  assert.equal(body.verifyRequested, false, 'no run started');
+
+  const stored = (await readPlatformState(LEGACY_WORKSPACE_ID)).projects.find(
+    (entry) => entry.id === 'proj-verify-refused'
+  );
+  assert.ok(stored, 'the build is saved');
+  assert.match(stored.sandboxDispatchError ?? '', /403/);
+  assert.match(stored.sandboxDispatchError ?? '', /Resource not accessible/);
+  assert.equal(stored.sandboxRunRequestedAt, undefined, 'no run is pending');
+
+  const note = sandboxRowsNote({ runnerToken: true, dispatchToken: true }, stored);
+  assert.equal(note?.tone, 'blocked');
+  assert.match(note?.text ?? '', /no run started/);
+  assert.match(note?.text ?? '', /Resource not accessible by personal access token/);
 });
 
 test('a result without command fields is refused', async () => {

@@ -276,6 +276,11 @@ export interface BuildProject {
    * back. The rows show a short note while this is newer than the result.
    */
   sandboxRunRequestedAt?: string;
+  /**
+   * Why GitHub refused the last request to run the sandbox, in its own words.
+   * The tsc and build rows show it while they stay NOT RUN.
+   */
+  sandboxDispatchError?: string;
   generationSource?: 'model' | 'deterministic-fallback';
   generationModel?: string;
   generationNote?: string;

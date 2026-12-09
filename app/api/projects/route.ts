@@ -75,18 +75,19 @@ export async function POST(request: Request) {
     // run the sandbox now, for this workspace and these builds; a failure here
     // must not fail the save.
     const wanting = projectIdsNeedingVerify(result.state.projects);
-    const verifyRequested =
-      wanting.length > 0 &&
-      (await dispatchVerifyRun(user.workspaceId, wanting)) === 'sent';
-    // The marker goes into the same write as the builds, so two saves that
-    // race cannot leave the marker behind or drop the other save's work.
-    const state = verifyRequested
+    const dispatch = wanting.length > 0 ? await dispatchVerifyRun(user.workspaceId, wanting) : null;
+    const verifyRequested = dispatch?.outcome === 'sent';
+    // The marker, or GitHub's reason for refusing, goes into the same write as
+    // the builds, so two saves that race cannot leave it behind or drop the
+    // other save's work.
+    const state = dispatch
       ? {
           ...result.state,
           projects: markVerifyRequested(
             result.state.projects,
             wanting,
-            new Date().toISOString()
+            verifyRequested ? new Date().toISOString() : null,
+            verifyRequested ? undefined : dispatch.reason
           ),
         }
       : result.state;
