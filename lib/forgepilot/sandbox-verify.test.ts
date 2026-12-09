@@ -5,9 +5,14 @@ import {
   mergeSandboxRows,
   parseTscOutput,
   sandboxCheckRows,
+  withSandboxVerification,
 } from './sandbox-verify';
 import { evaluateVerificationGate, runVerificationPipeline } from './engine';
-import type { GeneratedProjectFile, VerificationCheckResult } from './types';
+import type {
+  BuildProject,
+  GeneratedProjectFile,
+  VerificationCheckResult,
+} from './types';
 
 const PAGE: GeneratedProjectFile = {
   path: 'src/app/page.tsx',
@@ -128,6 +133,64 @@ test('a clean sandbox run leaves the gate open on the checks that ran', () => {
   assert.equal(gate.open, true);
   assert.equal(gate.passed, 3);
   assert.equal(gate.notRun, 8);
+});
+
+function projectWith(files: GeneratedProjectFile[]): BuildProject {
+  return {
+    id: 'proj-sandbox-test',
+    name: 'Sandbox Test',
+    prompt: 'A page',
+    projectType: 'fullstack-web-app',
+    profile: 'quick',
+    status: 'completed',
+    createdAt: new Date(0).toISOString(),
+    updatedAt: new Date(0).toISOString(),
+    elapsedSeconds: 45,
+    targetSeconds: 180,
+    metFastBuildTarget: true,
+    concurrencyLimit: 6,
+    selectedAgents: [],
+    tasks: [],
+    files,
+    checks: runVerificationPipeline(files),
+    repairs: [],
+    logs: [],
+    deployments: [],
+    checkpointVersion: 1,
+  };
+}
+
+test('a re-run of the checks keeps the saved sandbox rows', () => {
+  const project = projectWith([PAGE]);
+  const verified = withSandboxVerification(
+    project,
+    sandboxCheckRows({ tsc: FAIL_TSC, build: FAIL_BUILD })
+  );
+
+  assert.ok(verified.sandboxVerification?.rows.length === 2);
+
+  const rerun = runVerificationPipeline(
+    verified.files,
+    false,
+    verified.sandboxVerification
+  );
+  const tsc = rerun.find((check) => check.id === 'typescript-validation');
+  const build = rerun.find((check) => check.id === 'production-build');
+
+  assert.match(tsc?.name ?? '', /tsc --noEmit/);
+  assert.equal(tsc?.status, 'failed');
+  assert.match(tsc?.diagnostics ?? '', /TS2307/);
+  assert.equal(build?.status, 'failed');
+  assert.equal(evaluateVerificationGate(rerun).open, false);
+});
+
+test('a re-run without a saved result falls back to the parse rows', () => {
+  const rerun = runVerificationPipeline([PAGE], false);
+  const tsc = rerun.find((check) => check.id === 'typescript-validation');
+  const build = rerun.find((check) => check.id === 'production-build');
+
+  assert.match(tsc?.name ?? '', /real parser/);
+  assert.equal(build?.status, 'not-run');
 });
 
 test('a build failure summary lists the error lines', () => {

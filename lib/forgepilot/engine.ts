@@ -25,6 +25,7 @@ import {
   ProjectPerformanceMetricRow,
   ProjectType,
   RepairAttemptRecord,
+  SandboxVerification,
   VerificationCheckResult,
 } from './types';
 import type { ModelFilePayload } from './model-generation';
@@ -1069,7 +1070,8 @@ export function evaluateVerificationGate(
 
 export function runVerificationPipeline(
   files: GeneratedProjectFile[],
-  hasControlledSyntaxFault = false
+  hasControlledSyntaxFault = false,
+  sandbox?: SandboxVerification
 ): VerificationCheckResult[] {
   const secretLeakFile = files.find((f) => !f.secretScanClean);
   const syntaxStarted = Date.now();
@@ -1091,7 +1093,7 @@ export function runVerificationPipeline(
         ? `CONTROLLED_FAULT: ${controlledFaultFile.path} was patched on purpose for the repair demo and no longer parses.`
         : undefined;
 
-  return [
+  const checks: VerificationCheckResult[] = [
     {
       id: 'dependency-install',
       name: '1. Dependency Installation & Lockfile Resolution',
@@ -1214,6 +1216,13 @@ export function runVerificationPipeline(
       details: 'Not run: no viewport is rendered and no contrast is measured here.',
     },
   ];
+
+  // A sandbox run outranks the in-Worker rows it covers: it really ran the tool.
+  if (!sandbox || sandbox.rows.length === 0) return checks;
+  return checks.map((check) => {
+    const row = sandbox.rows.find((entry) => entry.id === check.id);
+    return row ? { ...row } : check;
+  });
 }
 
 export function executeAutomaticRepair(
@@ -2568,7 +2577,11 @@ export function auditAllProjectsBatch(projects: BuildProject[]): {
     const hasSyntaxFault = proj.files.some((f) =>
       f.content.includes('__CONTROLLED_SYNTAX_ERROR__')
     );
-    const auditedChecks = runVerificationPipeline(proj.files, hasSyntaxFault);
+    const auditedChecks = runVerificationPipeline(
+      proj.files,
+      hasSyntaxFault,
+      proj.sandboxVerification
+    );
     const ranChecks = auditedChecks.filter((c) => c.status !== 'not-run');
     const passedChecks = ranChecks.filter(
       (c) => c.status === 'passed' || c.status === 'repaired'

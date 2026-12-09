@@ -1,4 +1,4 @@
-import type { VerificationCheckResult } from './types';
+import type { BuildProject, VerificationCheckResult } from './types';
 
 export interface TscIssue {
   file: string;
@@ -97,6 +97,22 @@ export function sandboxCheckRows(run: SandboxRunResult): VerificationCheckResult
       diagnostics: buildFailed ? buildFailureSummary(run.build.output) : undefined,
     },
   ];
+}
+
+/**
+ * Saves one sandbox run on the build: the two rows and the date. The rows are
+ * also merged into the table so the change shows at once.
+ */
+export function withSandboxVerification(
+  project: BuildProject,
+  rows: VerificationCheckResult[],
+  ranAt = new Date().toISOString()
+): BuildProject {
+  return {
+    ...project,
+    checks: mergeSandboxRows(project.checks, rows),
+    sandboxVerification: { ranAt, rows },
+  };
 }
 
 /** Puts the sandbox rows in place of the old ones, keeping every other row. */

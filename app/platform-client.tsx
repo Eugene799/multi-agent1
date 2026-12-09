@@ -611,6 +611,8 @@ export default function ForgePilotPlatformPage() {
       ...activeProject,
       files: patchRes.updatedFiles,
       checks: reVerifiedChecks,
+      // The files changed, so the old sandbox result no longer fits them.
+      sandboxVerification: undefined,
       status: hasFailure ? 'failed' : 'completed',
       checkpointVersion: activeProject.checkpointVersion + 1,
     };
@@ -644,6 +646,7 @@ export default function ForgePilotPlatformPage() {
       status: 'failed',
       files: patchRes.updatedFiles,
       checks: failedChecks,
+      sandboxVerification: undefined,
       logs: [
         ...activeProject.logs,
         {
@@ -677,6 +680,8 @@ export default function ForgePilotPlatformPage() {
       status: repairOutcome.allResolved ? 'repaired' : 'failed',
       files: repairOutcome.repairedFiles,
       checks: repairOutcome.updatedChecks,
+      // The repair patched files, so the old sandbox result no longer fits them.
+      sandboxVerification: undefined,
       repairs: repairOutcome.newRepairs,
       checkpointVersion: activeProject.checkpointVersion + 1,
       logs: [
@@ -702,7 +707,11 @@ export default function ForgePilotPlatformPage() {
 
   const handleReRunChecks = () => {
     if (!activeProject) return;
-    const freshChecks = runVerificationPipeline(activeProject.files, false);
+    const freshChecks = runVerificationPipeline(
+      activeProject.files,
+      false,
+      activeProject.sandboxVerification
+    );
     const hasFailure = freshChecks.some((c) => c.status === 'failed');
     const updatedProject: BuildProject = {
       ...activeProject,

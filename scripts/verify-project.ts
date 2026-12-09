@@ -11,8 +11,8 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  mergeSandboxRows,
   sandboxCheckRows,
+  withSandboxVerification,
   type SandboxCommandResult,
 } from '../lib/forgepilot/sandbox-verify';
 import type { BuildProject } from '../lib/forgepilot/types';
@@ -140,10 +140,7 @@ async function main(): Promise<void> {
   console.log(`sandbox: build ${build.ok ? 'ok' : 'failed'} in ${build.durationMs}ms`);
 
   const rows = sandboxCheckRows({ tsc, build });
-  const updated: BuildProject = {
-    ...project,
-    checks: mergeSandboxRows(project.checks, rows),
-  };
+  const updated: BuildProject = withSandboxVerification(project, rows);
   const payload: PlatformStateInput = {
     ...state,
     projects: state.projects.map((entry) => (entry.id === updated.id ? updated : entry)),

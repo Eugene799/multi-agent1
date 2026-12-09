@@ -266,9 +266,19 @@ export interface BuildProject {
   logs: BuildLogEntry[];
   deployments: DeploymentRecord[];
   checkpointVersion: number;
+  /**
+   * The last real tsc and next build run on this build's files, done in a
+   * sandbox. It stays here so re-running the in-app checks keeps these rows.
+   */
+  sandboxVerification?: SandboxVerification;
   generationSource?: 'model' | 'deterministic-fallback';
   generationModel?: string;
   generationNote?: string;
+}
+
+export interface SandboxVerification {
+  ranAt: string;
+  rows: VerificationCheckResult[];
 }
 
 export interface OllamaConnectionTestResult {
