@@ -473,6 +473,8 @@ export function TestResultsView({
   const failedCount = project.checks.filter(
     (c) => c.status === 'failed'
   ).length;
+  const ranCount = project.checks.filter((c) => c.status !== 'not-run').length;
+  const notRunCount = project.checks.length - ranCount;
 
   return (
     <div className="space-y-6">
@@ -524,7 +526,11 @@ export function TestResultsView({
           <div className="text-sm font-bold">
             {failedCount > 0
               ? `Verification Blocked: ${failedCount} Check(s) Failed — Ready for Automated Repair`
-              : `Build Verified: ${passedCount} / ${project.checks.length} Pipeline Checks Passed`}
+              : `Build Verified: ${passedCount} / ${ranCount} Pipeline Checks Passed${
+                  notRunCount > 0
+                    ? ` · ${notRunCount} did not run in this environment`
+                    : ''
+                }`}
           </div>
           <p className="text-xs mt-1 opacity-90">
             {failedCount > 0
@@ -572,10 +578,12 @@ export function TestResultsView({
                           ? 'text-emerald-700'
                           : check.status === 'repaired'
                             ? 'text-blue-700'
-                            : 'text-red-700'
+                            : check.status === 'not-run'
+                              ? 'text-slate-500'
+                              : 'text-red-700'
                       }
                     >
-                      {check.status.toUpperCase()}
+                      {check.status === 'not-run' ? 'NOT RUN' : check.status.toUpperCase()}
                     </span>
                   </td>
                   <td className="py-3 px-3 text-right font-mono tabular-nums text-muted">

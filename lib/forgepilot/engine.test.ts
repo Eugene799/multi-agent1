@@ -205,7 +205,12 @@ test('Phase 6: runVerificationPipeline and executeAutomaticRepair detect control
 
   const initialChecks = runVerificationPipeline(brokenPatch.updatedFiles, true);
   const failedChecks = initialChecks.filter((c) => c.status === 'failed');
-  assert.ok(failedChecks.length >= 2, 'Should fail TypeScript and Production Build checks');
+  assert.ok(failedChecks.length >= 1, 'Should fail the TypeScript parse check');
+  assert.equal(
+    failedChecks.some((c) => c.id === 'typescript-validation'),
+    true,
+    'The parse check is the one that fails'
+  );
 
   const repairResult = executeAutomaticRepair(
     brokenPatch.updatedFiles,
@@ -574,10 +579,13 @@ test('Full-Stack E2E Build Runner: executeFullStackE2EBuild runs all 5 stages (A
   );
   assert.equal(
     e2e.project.checks.every(
-      (c) => c.status === 'passed' || c.status === 'repaired'
+      (c) =>
+        c.status === 'passed' ||
+        c.status === 'repaired' ||
+        c.status === 'not-run'
     ),
     true,
-    'All 11 verification checks must pass or be repaired after Stage 4 auto-repair'
+    'Every check that runs must pass or be repaired after Stage 4 auto-repair'
   );
   assert.ok(
     e2e.project.repairs.length >= 1,
@@ -626,8 +634,9 @@ test('Dashboard Quick Tasks Batch Operations: runAllPendingBuildsBatch and audit
   const auditResult = auditAllProjectsBatch(buildResult.updatedProjects);
   assert.equal(auditResult.report.actionId, 'audit-all-projects');
   assert.equal(auditResult.report.projectsProcessed, 4);
-  assert.equal(auditResult.report.checksTotalCount, 44);
-  assert.equal(auditResult.report.checksPassedCount, 44);
+  // Only the checks that run count: 3 per project, not the 8 rows that do not run.
+  assert.equal(auditResult.report.checksTotalCount, 12);
+  assert.equal(auditResult.report.checksPassedCount, 12);
 });
 
 test('5 Advanced Autonomous Engineering Suites & 55-Agent Platform Census: verifies Red-Team/Chaos, 3-Model Consensus/Frontier, Visual ER/Reverse-Eng, Time-Travel/Checkpoint Diff, and Server4Agent Self-Healing/A-B Optimizer', async () => {
@@ -840,8 +849,9 @@ test('Verification gate: failing checks refuse promotion and name the blockers',
 
   const gate = evaluateVerificationGate(failing);
 
+  const ranCount = checks.filter((c) => c.status !== 'not-run').length;
   assert.equal(gate.open, false);
-  assert.equal(gate.passed, checks.length - 1);
+  assert.equal(gate.passed, ranCount - 1);
   assert.equal(gate.total, checks.length);
   assert.equal(gate.blockingChecks.length, 1);
   assert.equal(gate.blockingChecks[0].id, checks[1].id);

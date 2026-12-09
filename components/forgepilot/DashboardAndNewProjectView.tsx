@@ -193,7 +193,11 @@ export function DashboardView({
   const completedCount = commandCenterSummary.successfulProjectsCount;
   const failedCount = commandCenterSummary.failedProjectsCount;
   const totalGeneratedFiles = projects.reduce((acc, p) => acc + p.files.length, 0);
-  const totalChecks = projects.reduce((acc, p) => acc + p.checks.length, 0);
+  // Rows that did not run are left out of the rate, so it cannot read as a pass.
+  const totalChecks = projects.reduce(
+    (acc, p) => acc + p.checks.filter((c) => c.status !== 'not-run').length,
+    0
+  );
   const passedChecks = projects.reduce(
     (acc, p) => acc + p.checks.filter((c) => c.status === 'passed' || c.status === 'repaired').length,
     0
@@ -728,17 +732,30 @@ export function DashboardView({
               {recentChecks.length > 0 ? (
                 recentChecks.map((check) => {
                   const ok = check.status === 'passed' || check.status === 'repaired';
+                  const notRun = check.status === 'not-run';
                   return (
                     <li key={check.id} className="flex items-start gap-2 text-xs">
                       <span
                         className={`mt-0.5 inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full ${
-                          ok ? 'bg-success-soft text-success' : 'bg-danger-soft text-danger'
+                          ok
+                            ? 'bg-success-soft text-success'
+                            : notRun
+                              ? 'bg-surface-2 text-muted'
+                              : 'bg-danger-soft text-danger'
                         }`}
                       >
-                        {ok ? <Check className="h-2.5 w-2.5" strokeWidth={3} /> : <X className="h-2.5 w-2.5" strokeWidth={3} />}
+                        {ok ? (
+                          <Check className="h-2.5 w-2.5" strokeWidth={3} />
+                        ) : notRun ? (
+                          <span className="h-0.5 w-2 rounded bg-current" />
+                        ) : (
+                          <X className="h-2.5 w-2.5" strokeWidth={3} />
+                        )}
                       </span>
                       <span className="min-w-0 flex-1 truncate text-text">{check.name}</span>
-                      <span className="font-mono text-[10px] uppercase text-subtle">{check.status}</span>
+                      <span className="font-mono text-[10px] uppercase text-subtle">
+                        {notRun ? 'not run' : check.status}
+                      </span>
                     </li>
                   );
                 })

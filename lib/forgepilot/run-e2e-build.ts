@@ -28,7 +28,7 @@ async function main() {
     `Final Build Quality Score (#60): ${result.qualityScore.overallScore}/100 (${result.qualityScore.grade})`
   );
   console.log(
-    `Generated Artifacts: ${result.project.files.length} files | Verification Checks: ${result.project.checks.filter((c) => c.status === 'passed' || c.status === 'repaired').length}/${result.project.checks.length} passed`
+    `Generated Artifacts: ${result.project.files.length} files | Verification Checks: ${result.project.checks.filter((c) => c.status === 'passed' || c.status === 'repaired').length}/${result.project.checks.filter((c) => c.status !== 'not-run').length} passed (${result.project.checks.filter((c) => c.status === 'not-run').length} did not run)`
   );
   console.log(`Total E2E Execution Time: ${result.totalElapsedMs}ms`);
   console.log('================================================================');

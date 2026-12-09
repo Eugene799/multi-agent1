@@ -687,7 +687,7 @@ export default function ForgePilotPlatformPage() {
           level: repairOutcome.allResolved ? 'success' : 'warn',
           agentId: 'review-repair-agent',
           message: repairOutcome.allResolved
-            ? 'Review & Repair Agent synthesized targeted patch and verified 11/11 checks pass.'
+            ? 'Review & Repair Agent synthesized a targeted patch; every check that ran passes.'
             : 'Repair limit reached; manual inspection required.',
         },
       ],

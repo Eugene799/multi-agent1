@@ -296,7 +296,7 @@ export async function executeFullStackE2EBuild(params?: {
     timestamp: new Date().toISOString(),
     level: 'success',
     agentId: 'review-repair-agent',
-    message: `E2E Auto-Repair Gate: Detected ${failedCountBeforeRepair} controlled check failures, applied surgical patch, and verified 11/11 checks passing (Quality Score ${qualityScore.overallScore}/100 ${qualityScore.grade}).`,
+    message: `E2E Auto-Repair Gate: Detected ${failedCountBeforeRepair} controlled check failures, applied surgical patch, and every check that ran passes (Quality Score ${qualityScore.overallScore}/100 ${qualityScore.grade}).`,
   });
 
   const stages: FullStackE2EStageReport[] = [
@@ -345,7 +345,7 @@ export async function executeFullStackE2EBuild(params?: {
       title: '4. 11-Point Verification, Fault Injection & Autonomous Repair',
       status: 'repaired',
       durationMs: stage4Duration,
-      summary: `Detected ${failedCountBeforeRepair} controlled fault failures, synthesized repair patch, and verified 11/11 checks passing.`,
+      summary: `Detected ${failedCountBeforeRepair} controlled fault failures, synthesized repair patch, and every check that ran passes.`,
       details: [
         `Repair attempts used: ${project.repairs.length}/${PLATFORM_CONFIG.maxRepairAttempts}`,
         `Secret scan clean across all ${project.files.length} files (0 exposed client secrets).`,

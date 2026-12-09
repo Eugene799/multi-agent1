@@ -5,7 +5,11 @@ import {
   lintReport,
   typeScriptSyntaxReport,
 } from './static-checks';
-import { generateProjectFileTree, runVerificationPipeline } from './engine';
+import {
+  evaluateVerificationGate,
+  generateProjectFileTree,
+  runVerificationPipeline,
+} from './engine';
 import { PROJECT_TYPE_CATALOG } from './config';
 import type { GeneratedProjectFile, ProjectType } from './types';
 
@@ -73,7 +77,8 @@ test('the pipeline fails the TypeScript check on a file that does not parse', ()
   assert.equal(typescript?.status, 'failed');
   assert.match(typescript?.details ?? '', /1 syntax error/);
   assert.match(typescript?.diagnostics ?? '', /src\/app\/page\.tsx:\d+:\d+/);
-  assert.equal(build?.status, 'failed');
+  assert.equal(build?.status, 'not-run');
+  assert.match(build?.details ?? '', /parse check above failed/);
 });
 
 test('unused imports are found by name, not by a matching property name', () => {
@@ -148,6 +153,57 @@ test('every generated template passes both real checks', () => {
     assert.deepEqual(syntax.issues, [], `${projectType} parses cleanly`);
     assert.deepEqual(lint.issues, [], `${projectType} passes the design rules`);
   }
+});
+
+test('the rows that run nothing say so and carry no duration', () => {
+  const checks = runVerificationPipeline([file('src/app/page.tsx', CLEAN_PAGE)]);
+  const notRun = checks.filter((check) => check.status === 'not-run');
+
+  assert.deepEqual(
+    notRun.map((check) => check.id).sort(),
+    [
+      'api-endpoint-checks',
+      'database-schema-checks',
+      'dependency-install',
+      'production-build',
+      'responsive-layout',
+      'route-page-checks',
+      'security-review',
+      'unit-tests',
+    ]
+  );
+  for (const check of notRun) {
+    assert.match(check.details, /^Not run:/, check.id);
+    assert.equal(check.durationMs, 0, check.id);
+  }
+
+  const secretScan = checks.find((check) => check.id === 'secret-scanning');
+  assert.match(secretScan?.details ?? '', /pattern match, not a full secret scanner/);
+});
+
+test('the gate opens on the checks that ran and names the ones that did not', () => {
+  const gate = evaluateVerificationGate(
+    runVerificationPipeline([file('src/app/page.tsx', CLEAN_PAGE)])
+  );
+
+  assert.equal(gate.open, true);
+  assert.equal(gate.passed, 3);
+  assert.equal(gate.notRun, 8);
+  assert.equal(gate.blockingChecks.length, 0);
+  assert.match(gate.reason, /3\/3 verification checks that ran passed/);
+  assert.match(gate.reason, /8 check\(s\) did not run/);
+});
+
+test('a real failure still blocks the gate while the other rows are not run', () => {
+  const gate = evaluateVerificationGate(
+    runVerificationPipeline([
+      file('src/app/page.tsx', 'export default function Page() { return (<main>;'),
+    ])
+  );
+
+  assert.equal(gate.open, false);
+  assert.equal(gate.blockingChecks.length, 1);
+  assert.equal(gate.blockingChecks[0]?.id, 'typescript-validation');
 });
 
 test('diagnostics name the file, the line and the rule', () => {

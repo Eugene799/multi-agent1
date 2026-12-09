@@ -175,6 +175,7 @@ export function BuildHistoryView({
           const passedChecks = proj.checks.filter(
             (c) => c.status === 'passed' || c.status === 'repaired'
           ).length;
+          const ranChecks = proj.checks.filter((c) => c.status !== 'not-run').length;
 
           return (
             <div
@@ -267,7 +268,7 @@ export function BuildHistoryView({
                 <div>
                   <span className="text-subtle block">Verification</span>
                   <strong className="text-emerald-700">
-                    {passedChecks}/{proj.checks.length} passed
+                    {passedChecks}/{ranChecks} passed
                   </strong>
                 </div>
                 <div>
@@ -459,14 +460,18 @@ export function DeploymentSettingsView({
   const passedChecks = project.checks.filter(
     (check) => check.status === 'passed' || check.status === 'repaired'
   ).length;
-  const totalChecks = project.checks.length;
+  const ranChecks = project.checks.filter((check) => check.status !== 'not-run');
+  const totalChecks = ranChecks.length;
+  const notRunChecks = project.checks.length - totalChecks;
   const allChecksPass = totalChecks > 0 && passedChecks === totalChecks;
   const verificationGate = evaluateVerificationGate(project.checks);
+  const notRunNote =
+    notRunChecks > 0 ? ` · ${notRunChecks} did not run in this environment` : '';
   const verificationSummary = allChecksPass
-    ? `${passedChecks}/${totalChecks} verification checks passed · Isolated in-app sandbox ready`
+    ? `${passedChecks}/${totalChecks} verification checks passed${notRunNote} · Isolated in-app sandbox ready`
     : totalChecks === 0
-      ? 'No verification checks recorded · Preview is staged, not verified'
-      : `${passedChecks}/${totalChecks} verification checks passed · ${totalChecks - passedChecks} check(s) need repair before promotion`;
+      ? 'No verification checks ran · Preview is staged, not verified'
+      : `${passedChecks}/${totalChecks} verification checks passed · ${totalChecks - passedChecks} check(s) need repair before promotion${notRunNote}`;
 
   // A recorded publish that reached Cloudflare outweighs the configuration
   // probe: the ledger proves the token when the server-side env is unreadable.
@@ -950,6 +955,8 @@ export function AccountSettingsView({
   // Every checklist row below is derived from stored build, agent and server
   // state; claims this component cannot check are not shown.
   const allChecks = projects.flatMap((project) => project.checks);
+  const ranChecks = allChecks.filter((check) => check.status !== 'not-run');
+  const notRunCheckCount = allChecks.length - ranChecks.length;
   const passedCheckCount = allChecks.filter(
     (check) => check.status === 'passed' || check.status === 'repaired'
   ).length;
@@ -1013,10 +1020,10 @@ export function AccountSettingsView({
       status:
         allChecks.length === 0
           ? 'No checks recorded'
-          : `${passedCheckCount}/${allChecks.length} passed${
+          : `${passedCheckCount}/${ranChecks.length} passed${
               failedCheckCount > 0 ? ` · ${failedCheckCount} failed` : ''
-            }`,
-      tone: toneFor(passedCheckCount, allChecks.length, failedCheckCount),
+            }${notRunCheckCount > 0 ? ` · ${notRunCheckCount} did not run` : ''}`,
+      tone: toneFor(passedCheckCount, ranChecks.length, failedCheckCount),
     },
     {
       item: 'Secret scan of generated files',

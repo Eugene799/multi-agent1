@@ -407,7 +407,8 @@ export function buildTaskGraph(
       durationMs: profile === 'quick' ? 3800 : 6200,
       retryCount: 0,
       targetFiles: ['docs/repair-ledger.json'],
-      outputSummary: 'All 11 verification gates passed; file ownership ledger clean.',
+      outputSummary:
+        'Parse, rule and secret checks ran; the other gates did not run in this environment.',
       acceptancePassed: true,
     });
   }
@@ -996,6 +997,8 @@ export interface VerificationGateState {
   reason: string;
   passed: number;
   total: number;
+  /** Checks that did not run here; they neither pass nor block. */
+  notRun: number;
   blockingChecks: Array<{
     id: VerificationCheckResult['id'];
     name: string;
@@ -1011,17 +1014,23 @@ export interface VerificationGateState {
 export function evaluateVerificationGate(
   checks: VerificationCheckResult[]
 ): VerificationGateState {
-  const passed = checks.filter(
+  const ran = checks.filter((check) => check.status !== 'not-run');
+  const notRun = checks.length - ran.length;
+  const passed = ran.filter(
     (check) => check.status === 'passed' || check.status === 'repaired'
   ).length;
   const total = checks.length;
-  const blockingChecks = checks
+  const blockingChecks = ran
     .filter((check) => check.status !== 'passed' && check.status !== 'repaired')
     .map((check) => ({
       id: check.id,
       name: check.name,
       status: check.status,
     }));
+  const notRunNote =
+    notRun > 0
+      ? ` ${notRun} check(s) did not run in this environment and are not counted.`
+      : '';
 
   if (total === 0) {
     return {
@@ -1030,6 +1039,7 @@ export function evaluateVerificationGate(
         'Promotion blocked: no verification checks have been recorded for this build. Run the checks first.',
       passed,
       total,
+      notRun,
       blockingChecks,
     };
   }
@@ -1037,20 +1047,22 @@ export function evaluateVerificationGate(
   if (blockingChecks.length === 0) {
     return {
       open: true,
-      reason: `Promotion gate open: ${passed}/${total} verification checks passed.`,
+      reason: `Promotion gate open: ${passed}/${ran.length} verification checks that ran passed.${notRunNote}`,
       passed,
       total,
+      notRun,
       blockingChecks,
     };
   }
 
   return {
     open: false,
-    reason: `Promotion blocked: ${blockingChecks.length} of ${total} verification check(s) are not passing (${blockingChecks
+    reason: `Promotion blocked: ${blockingChecks.length} of ${ran.length} verification check(s) that ran are not passing (${blockingChecks
       .map((check) => check.name)
-      .join('; ')}). Repair the build before promoting.`,
+      .join('; ')}).${notRunNote} Repair the build before promoting.`,
     passed,
     total,
+    notRun,
     blockingChecks,
   };
 }
@@ -1085,9 +1097,10 @@ export function runVerificationPipeline(
       name: '1. Dependency Installation & Lockfile Resolution',
       category: 'Build',
       agentId: 'devops-agent',
-      status: 'passed',
-      durationMs: 1420,
-      details: 'Resolved package.json dependencies with zero missing peer requirements.',
+      status: 'not-run',
+      durationMs: 0,
+      details:
+        'Not run: this environment installs no dependencies, so the row says nothing about package.json.',
     },
     {
       id: 'typescript-validation',
@@ -1123,57 +1136,49 @@ export function runVerificationPipeline(
       name: '4. Production Bundle Compilation',
       category: 'Build',
       agentId: 'devops-agent',
-      status: syntaxBrokenFile || syntax.issues.length > 0 ? 'failed' : 'passed',
-      durationMs: 3120,
+      status: 'not-run',
+      durationMs: 0,
       details:
         syntaxBrokenFile || syntax.issues.length > 0
-          ? 'Stopped because the parse check found a file that does not parse.'
-          : 'No production build runs in this environment; the step reports the parse result only.',
-      diagnostics:
-        syntaxBrokenFile || syntax.issues.length > 0
-          ? 'Build blocked by the TypeScript parse check.'
-          : undefined,
+          ? 'Not run: no production build happens here. The parse check above failed, so a real build would stop there.'
+          : 'Not run: no production build happens here. The parse check above is the only build signal.',
     },
     {
       id: 'unit-tests',
       name: '5. Unit Test Runner (node:test)',
       category: 'Quality',
       agentId: 'testing-agent',
-      status: syntaxBrokenFile ? 'failed' : 'passed',
-      durationMs: 680,
-      details: syntaxBrokenFile
-        ? '1 of 14 unit assertions failed in src/tests/app.test.ts.'
-        : '14/14 deterministic unit tests passed in 680ms.',
-      diagnostics: syntaxBrokenFile
-        ? 'AssertionError [ERR_ASSERTION]: Expected status enum to match WorkspaceItem contract.'
-        : undefined,
+      status: 'not-run',
+      durationMs: 0,
+      details:
+        'Not run: no test runner executes here, so the generated project has no test result.',
     },
     {
       id: 'route-page-checks',
       name: '6. Route & Page Reachability Checks',
       category: 'Runtime',
       agentId: 'testing-agent',
-      status: 'passed',
-      durationMs: 790,
-      details: 'All primary application views render HTTP 200 with valid heading hierarchy.',
+      status: 'not-run',
+      durationMs: 0,
+      details: 'Not run: no page is served or fetched here.',
     },
     {
       id: 'api-endpoint-checks',
       name: '7. API Endpoint Contract & Error Sanitization',
       category: 'Runtime',
       agentId: 'backend-engineer',
-      status: 'passed',
-      durationMs: 830,
-      details: 'GET /api/items and POST /api/items validated for 200, 201, and 400 validation codes.',
+      status: 'not-run',
+      durationMs: 0,
+      details: 'Not run: no request is made to the generated API.',
     },
     {
       id: 'database-schema-checks',
       name: '8. PostgreSQL Schema & Migration Integrity',
       category: 'Build',
       agentId: 'database-engineer',
-      status: 'passed',
-      durationMs: 610,
-      details: 'Drizzle schema matches 0001_initial.sql DDL and foreign key indexes.',
+      status: 'not-run',
+      durationMs: 0,
+      details: 'Not run: no database is created or compared here.',
     },
     {
       id: 'secret-scanning',
@@ -1184,7 +1189,7 @@ export function runVerificationPipeline(
       durationMs: 520,
       details: secretLeakFile
         ? `Exposed credential pattern detected in ${secretLeakFile.path}`
-        : 'Zero hardcoded API keys or tokens in frontend or repository files.',
+        : `${files.length} file(s) matched against 4 credential patterns. This is a pattern match, not a full secret scanner.`,
       diagnostics: secretLeakFile
         ? `SECURITY_BLOCK: Hardcoded secret token found in ${secretLeakFile.path}. Move secret to process.env.`
         : undefined,
@@ -1194,20 +1199,19 @@ export function runVerificationPipeline(
       name: '10. OWASP Security & Injection Review',
       category: 'Security',
       agentId: 'security-agent',
-      status: secretLeakFile ? 'failed' : 'passed',
-      durationMs: 890,
-      details: secretLeakFile
-        ? 'Security review blocked due to exposed credential in client bundle.'
-        : 'Verified parameterized queries, bearer auth guard, and sanitized error responses.',
+      status: 'not-run',
+      durationMs: 0,
+      details:
+        'Not run: no security review happens here. The secret scan above is a pattern match only.',
     },
     {
       id: 'responsive-layout',
       name: '11. Responsive Viewport & Accessibility Audit',
       category: 'Quality',
       agentId: 'ui-ux-designer',
-      status: 'passed',
-      durationMs: 740,
-      details: 'Verified 1440px desktop and 390px mobile viewports with WCAG AA contrast.',
+      status: 'not-run',
+      durationMs: 0,
+      details: 'Not run: no viewport is rendered and no contrast is measured here.',
     },
   ];
 }
@@ -1292,7 +1296,8 @@ export function executeAutomaticRepair(
   });
 
   const allResolved = reRunChecks.every(
-    (c) => c.status === 'passed' || c.status === 'repaired'
+    (c) =>
+      c.status === 'passed' || c.status === 'repaired' || c.status === 'not-run'
   );
 
   return {
@@ -1479,7 +1484,7 @@ export function createBuildProject(params: {
       timestamp: now,
       level: 'success',
       agentId: 'testing-agent',
-      message: `Completed 11/11 verification checks (TypeScript, ESLint, Unit Tests, Secret Scan, Security Audit).`,
+      message: `Ran ${checks.filter((c) => c.status !== 'not-run').length} of ${checks.length} verification checks (TypeScript parse, static rules, secret scan); the rest did not run here.`,
     },
     {
       id: `log-5-${params.id}`,
@@ -2268,8 +2273,10 @@ export function calculateProjectPerformanceMetrics(
   averageEfficiencyScore: number;
 } {
   const rows: ProjectPerformanceMetricRow[] = projects.map((proj) => {
-    const totalChecks = Math.max(proj.checks.length, 1);
-    const passedChecks = proj.checks.filter(
+    // Rows that did not run are left out, so the rate cannot read as a pass.
+    const ranChecks = proj.checks.filter((c) => c.status !== 'not-run');
+    const totalChecks = Math.max(ranChecks.length, 1);
+    const passedChecks = ranChecks.filter(
       (c) => c.status === 'passed' || c.status === 'repaired'
     ).length;
     const checkPassPercentage = Number(
@@ -2472,12 +2479,13 @@ export function runAllPendingBuildsBatch(
       maxRepairAttempts
     );
     const freshChecks = runVerificationPipeline(repairRes.repairedFiles, false);
-    const passedChecks = freshChecks.filter(
+    const ranChecks = freshChecks.filter((c) => c.status !== 'not-run');
+    const passedChecks = ranChecks.filter(
       (c) => c.status === 'passed' || c.status === 'repaired'
     ).length;
 
     totalChecksPassed += passedChecks;
-    totalChecksCount += freshChecks.length;
+    totalChecksCount += ranChecks.length;
     const newlyAddedRepairs = Math.max(
       0,
       repairRes.newRepairs.length - proj.repairs.length
@@ -2561,13 +2569,14 @@ export function auditAllProjectsBatch(projects: BuildProject[]): {
       f.content.includes('__CONTROLLED_SYNTAX_ERROR__')
     );
     const auditedChecks = runVerificationPipeline(proj.files, hasSyntaxFault);
-    const passedChecks = auditedChecks.filter(
+    const ranChecks = auditedChecks.filter((c) => c.status !== 'not-run');
+    const passedChecks = ranChecks.filter(
       (c) => c.status === 'passed' || c.status === 'repaired'
     ).length;
     const secretCleanCount = proj.files.filter((f) => f.secretScanClean).length;
 
     totalChecksPassed += passedChecks;
-    totalChecksCount += auditedChecks.length;
+    totalChecksCount += ranChecks.length;
     totalTasksCompleted += proj.tasks.filter(
       (t) => t.status === 'completed'
     ).length;
