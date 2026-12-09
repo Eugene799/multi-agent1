@@ -14,7 +14,35 @@ export interface CompiledPreviewStyles {
 
 const SHADES = ['50', '100', '200', '300', '400', '500', '600', '700', '800', '900'];
 
-// Tailwind 4’s default palette, shades 50–900, copied value for value from
+// The 950 shade sits in its own table so the rows above stay lined up with
+// SHADES. Generated dark-theme pages write it (`bg-slate-950`), and without it
+// the page kept the white reset background.
+const SHADES_950: Record<string, string> = {
+  slate: 'oklch(12.9% 0.042 264.695)',
+  gray: 'oklch(13% 0.028 261.692)',
+  zinc: 'oklch(14.1% 0.005 285.823)',
+  neutral: 'oklch(14.5% 0 0)',
+  stone: 'oklch(14.7% 0.004 49.25)',
+  red: 'oklch(25.8% 0.092 26.042)',
+  orange: 'oklch(26.6% 0.079 36.259)',
+  amber: 'oklch(27.9% 0.077 45.635)',
+  yellow: 'oklch(28.6% 0.066 53.813)',
+  lime: 'oklch(27.4% 0.072 132.109)',
+  green: 'oklch(26.6% 0.065 152.934)',
+  emerald: 'oklch(26.2% 0.051 172.552)',
+  teal: 'oklch(27.7% 0.046 192.524)',
+  cyan: 'oklch(30.2% 0.056 229.695)',
+  sky: 'oklch(29.3% 0.066 243.157)',
+  blue: 'oklch(28.2% 0.091 267.935)',
+  indigo: 'oklch(25.7% 0.09 281.288)',
+  violet: 'oklch(28.3% 0.141 291.089)',
+  purple: 'oklch(29.1% 0.149 302.717)',
+  fuchsia: 'oklch(29.3% 0.136 325.661)',
+  pink: 'oklch(28.4% 0.109 3.907)',
+  rose: 'oklch(27.1% 0.105 12.094)',
+};
+
+// Tailwind 4’s default palette, shades 50–950, copied value for value from
 // the `--color-*` entries in tailwindcss/theme.css. Tailwind 4 states them in
 // oklch, so they are emitted as written: a hex conversion would clip the shades
 // outside the sRGB gamut and would fall back to Tailwind 3’s other values.
@@ -476,6 +504,29 @@ const CURSORS: Record<string, string> = {
   wait: 'wait',
 };
 
+const TRANSITION_PROPERTIES: Record<string, string> = {
+  colors: 'color, background-color, border-color, text-decoration-color, fill, stroke, outline-color',
+  opacity: 'opacity',
+  shadow: 'box-shadow',
+  transform: 'transform, translate, scale, rotate',
+  all: 'color, background-color, border-color, text-decoration-color, fill, stroke, outline-color, opacity, box-shadow, transform, translate, scale, rotate, filter, backdrop-filter',
+  none: 'none',
+};
+
+const TRANSITION_TIMING = 'cubic-bezier(0.4, 0, 0.2, 1)';
+
+const EASE: Record<string, string> = {
+  linear: 'linear',
+  in: 'cubic-bezier(0.4, 0, 1, 1)',
+  out: 'cubic-bezier(0, 0, 0.2, 1)',
+  'in-out': TRANSITION_TIMING,
+};
+
+/** The shadow a ring class paints; the width is its only argument. */
+function ringShadow(width: string): string {
+  return `--tw-ring-width: ${width}; box-shadow: var(--tw-shadow, 0 0 #0000), var(--tw-ring-inset,) 0 0 0 var(--tw-ring-width) var(--tw-ring-color, currentColor);`;
+}
+
 const MEDIA: Record<string, string> = {
   sm: '640px',
   md: '768px',
@@ -485,6 +536,7 @@ const MEDIA: Record<string, string> = {
 };
 
 const STATES: Record<string, string> = {
+  placeholder: '::placeholder',
   hover: ':hover',
   focus: ':focus',
   'focus-visible': ':focus-visible',
@@ -498,15 +550,33 @@ export function escapeClass(name: string): string {
   return name.replace(/[^a-zA-Z0-9_-]/g, (character) => `\\${character}`);
 }
 
-function color(value: string): string | null {
+/** One opacity step, as Tailwind writes it: `50`, or `[0.35]` for any value. */
+function mixOver(paint: string, alpha: string | undefined): string | null {
+  if (alpha === undefined) return paint;
+  const percent = /^\[(.+)\]$/.test(alpha)
+    ? Number.parseFloat(alpha.slice(1, -1)) * 100
+    : Number(alpha);
+  if (!Number.isFinite(percent) || percent < 0 || percent > 100) return null;
+  return `color-mix(in oklab, ${paint} ${percent}%, transparent)`;
+}
+
+function solidColor(value: string): string | null {
   if (value === 'white') return '#ffffff';
   if (value === 'black') return '#000000';
   if (value === 'transparent') return 'transparent';
   if (value === 'current' || value === 'currentColor') return 'currentColor';
-  const match = /^([a-z]+)-(50|[1-9]00)$/.exec(value);
+  const match = /^([a-z]+)-(50|950|[1-9]00)$/.exec(value);
   if (!match) return null;
   const family = PALETTE[match[1] ?? ''];
+  if (match[2] === '950') return SHADES_950[match[1] ?? ''] ?? null;
   return family?.[SHADES.indexOf(match[2] ?? '')] ?? null;
+}
+
+/** A colour name with an optional alpha suffix: `red-900/50`. */
+function color(value: string): string | null {
+  const [name, alpha] = value.split('/');
+  const paint = solidColor(name ?? '');
+  return paint ? mixOver(paint, alpha) : null;
 }
 
 function lengthValue(name: string, value: string): string | null {
@@ -610,6 +680,38 @@ function declarationsFor(base: string): string | null {
     if (paint) return `background-color: ${paint};`;
   }
 
+  // Ring shares Tailwind's own custom properties, so a colour class and a width
+  // class on the same element compose whichever order the page writes them in.
+  if (base === 'ring-inset') return '--tw-ring-inset: inset;';
+  const ringWidth = /^ring-(0|1|2|4|8)$/.exec(base);
+  if (ringWidth) return ringShadow(`${ringWidth[1]}px`);
+  if (base === 'ring') return ringShadow('1px');
+  if (base.startsWith('ring-')) {
+    const paint = color(base.slice(5));
+    if (paint) return `--tw-ring-color: ${paint};`;
+  }
+
+  if (base === 'transition' || /^transition-(colors|opacity|shadow|transform|all|none)$/.test(base)) {
+    const named = base === 'transition' ? 'all' : base.slice(11);
+    return `transition-property: ${TRANSITION_PROPERTIES[named]}; transition-duration: 150ms; transition-timing-function: ${TRANSITION_TIMING};`;
+  }
+  const duration = /^duration-(75|100|150|200|300|500|700|1000)$/.exec(base);
+  if (duration) return `transition-duration: ${duration[1]}ms;`;
+  const easing = /^ease-(linear|in|out|in-out)$/.exec(base);
+  if (easing) return `transition-timing-function: ${EASE[easing[1] ?? ''] ?? TRANSITION_TIMING};`;
+
+  const underlineOffset = /^underline-offset-(0|1|2|4|8)$/.exec(base);
+  if (underlineOffset) return `text-underline-offset: ${underlineOffset[1]}px;`;
+
+  if (base === 'outline-none') return 'outline-style: none;';
+  if (base === 'outline') return 'outline-style: solid; outline-width: 1px;';
+  const outlineWidth = /^outline-(0|1|2|4|8)$/.exec(base);
+  if (outlineWidth) return `outline-width: ${outlineWidth[1]}px;`;
+  if (base.startsWith('outline-')) {
+    const paint = color(base.slice(8));
+    if (paint) return `outline-color: ${paint};`;
+  }
+
   if (base === 'border') {
     // The colour comes from the preview's reset, the way Tailwind's preflight
     // supplied it, so a page that also names a border colour wins on specificity.
@@ -642,7 +744,11 @@ function declarationsFor(base: string): string | null {
   if (base === 'shadow' || base.startsWith('shadow-')) {
     const key = base === 'shadow' ? '' : base.slice(7);
     const shadow = SHADOWS[key];
-    if (shadow) return `box-shadow: ${shadow};`;
+    if (shadow) {
+      // The ring rule reads the same variables, so a page with both a shadow
+      // and a ring keeps the two effects whichever class comes last.
+      return `--tw-shadow: ${shadow}; box-shadow: var(--tw-shadow), var(--tw-ring-inset,) 0 0 0 var(--tw-ring-width, 0px) var(--tw-ring-color, transparent);`;
+    }
   }
 
   const flex = FLEX[base];
@@ -742,6 +848,14 @@ function ruleFor(token: string): string | null {
   const variant = parts.length === 2 ? parts[0] : null;
   const base = parts.length === 2 ? parts[1] : token;
   if (!base) return null;
+
+  // Tailwind also writes a placeholder colour without a variant prefix.
+  const placeholderColor = !variant && base.startsWith('placeholder-')
+    ? color(base.slice(12))
+    : null;
+  if (placeholderColor) {
+    return `.${escapeClass(token)}::placeholder { color: ${placeholderColor}; }`;
+  }
 
   const space = /^space-([xy])-(.+)$/.exec(base);
   const divideWidth = /^divide-([xy])$/.exec(base);

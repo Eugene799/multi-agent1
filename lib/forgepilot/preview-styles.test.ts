@@ -94,15 +94,14 @@ test("the palette is Tailwind's own, colour for colour", () => {
   for (const match of theme.matchAll(
     /--color-([a-z]+)-(\d+):\s*(oklch\([^)]*\))/g
   )) {
-    if (Number(match[2]) > 900) continue;
     const name = `bg-${match[1]}-${match[2]}`;
     expected.set(name, `.${name} { background-color: ${match[3]}; }`);
   }
 
   assert.equal(
     expected.size,
-    220,
-    'the installed Tailwind still ships 22 families in shades 50-900; update the palette when it changes'
+    242,
+    'the installed Tailwind still ships 22 families in shades 50-950; update the palette when it changes'
   );
 
   const { css, gaps } = compilePreviewStyles(expected.keys());
@@ -110,6 +109,110 @@ test("the palette is Tailwind's own, colour for colour", () => {
   for (const [name, rule] of expected) {
     assert.ok(css.includes(rule), `expected ${name} to be ${rule}`);
   }
+});
+
+test('the 950 shade and the opacity suffix resolve to Tailwind colours', () => {
+  const { css, gaps } = compilePreviewStyles([
+    'bg-slate-950',
+    'bg-red-900/50',
+    'text-white/70',
+    'bg-black/50',
+    'border-slate-200/[0.35]',
+  ]);
+
+  assert.deepEqual(gaps, []);
+  assert.ok(
+    css.includes('.bg-slate-950 { background-color: oklch(12.9% 0.042 264.695); }')
+  );
+  assert.ok(
+    css.includes(
+      '.bg-red-900\\/50 { background-color: color-mix(in oklab, oklch(39.6% 0.141 25.723) 50%, transparent); }'
+    )
+  );
+  assert.ok(
+    css.includes(
+      '.text-white\\/70 { color: color-mix(in oklab, #ffffff 70%, transparent); }'
+    )
+  );
+  assert.ok(
+    css.includes(
+      '.bg-black\\/50 { background-color: color-mix(in oklab, #000000 50%, transparent); }'
+    )
+  );
+  assert.ok(
+    css.includes(
+      'border-color: color-mix(in oklab, oklch(92.9% 0.013 255.508) 35%, transparent);'
+    )
+  );
+});
+
+test('outline and placeholder colours compile', () => {
+  const { css, gaps } = compilePreviewStyles([
+    'outline-none',
+    'focus:outline-none',
+    'outline-2',
+    'outline-slate-400',
+    'placeholder-slate-500',
+    'placeholder:text-slate-400',
+    'placeholder-slate-999',
+  ]);
+
+  assert.ok(css.includes('.outline-none { outline-style: none; }'));
+  assert.ok(css.includes('.focus\\:outline-none:focus { outline-style: none; }'));
+  assert.ok(css.includes('.outline-2 { outline-width: 2px; }'));
+  assert.ok(css.includes('.outline-slate-400 { outline-color: oklch(70.4% 0.04 256.788); }'));
+  assert.ok(
+    css.includes(
+      '.placeholder-slate-500::placeholder { color: oklch(55.4% 0.046 257.417); }'
+    )
+  );
+  assert.ok(
+    css.includes(
+      '.placeholder\\:text-slate-400::placeholder { color: oklch(70.4% 0.04 256.788); }'
+    )
+  );
+  assert.deepEqual(gaps, ['placeholder-slate-999'], 'a shade Tailwind does not ship is a gap');
+});
+
+test('ring width, colour and inset compose through Tailwind variables', () => {
+  const { css, gaps } = compilePreviewStyles([
+    'ring-1',
+    'ring-slate-800',
+    'ring-inset',
+    'ring',
+    'shadow-sm',
+  ]);
+
+  assert.deepEqual(gaps, []);
+  assert.ok(css.includes('--tw-ring-width: 1px;'));
+  assert.ok(css.includes('--tw-ring-color: oklch(27.9% 0.041 260.031);'));
+  assert.ok(css.includes('.ring-inset { --tw-ring-inset: inset; }'));
+  assert.ok(
+    css.includes('var(--tw-ring-inset,) 0 0 0 var(--tw-ring-width) var(--tw-ring-color, currentColor)'),
+    'a ring paints a shadow ring that a shadow class can share'
+  );
+  assert.ok(css.includes('--tw-shadow: 0 1px 2px 0 rgb(0 0 0 / 0.05);'));
+});
+
+test('transitions, easing and underline offsets compile', () => {
+  const { css, gaps } = compilePreviewStyles([
+    'transition',
+    'transition-colors',
+    'duration-200',
+    'ease-in-out',
+    'underline-offset-4',
+    'focus:transition-colors',
+  ]);
+
+  assert.deepEqual(gaps, []);
+  assert.ok(css.includes('.transition { transition-property:'));
+  assert.ok(css.includes('.transition-colors { transition-property: color, background-color'));
+  assert.ok(css.includes('.duration-200 { transition-duration: 200ms; }'));
+  assert.ok(
+    css.includes('.ease-in-out { transition-timing-function: cubic-bezier(0.4, 0, 0.2, 1); }')
+  );
+  assert.ok(css.includes('.underline-offset-4 { text-underline-offset: 4px; }'));
+  assert.ok(css.includes('.focus\\:transition-colors:focus { transition-property:'));
 });
 
 test('what the compiler cannot express is reported, not dropped', () => {
