@@ -35,13 +35,20 @@ const BLOCKED_SEGMENTS = new Set([
 ]);
 const BLOCKED_FILE_NAMES = new Set(['.env', '.env.local', '.env.production']);
 
-const EXTENSION_LANGUAGES: Record<string, GeneratedProjectFile['language'] | undefined> = {
+const EXTENSION_LANGUAGES: Record<string, GeneratedProjectFile['language']> = {
   ts: 'typescript',
   tsx: 'tsx',
+  js: 'javascript',
+  jsx: 'javascript',
+  mjs: 'javascript',
+  cjs: 'javascript',
   css: 'css',
   json: 'json',
   sql: 'sql',
   md: 'markdown',
+  yml: 'config',
+  yaml: 'config',
+  toml: 'config',
 };
 
 const MODEL_OWNER_AGENTS: AgentId[] = [
@@ -79,6 +86,8 @@ export interface ModelChatReply {
   model: string;
   latencyMs: number;
   failureReason?: string;
+  /** True when the provider answered but the answer was unusable (e.g. empty). */
+  retryable?: boolean;
 }
 
 export type ModelChatFn = (request: ModelChatRequest) => Promise<ModelChatReply>;
@@ -95,6 +104,12 @@ export interface ModelGenerationOutcome {
   model: string;
   latencyMs: number;
   failureReason?: string;
+  /**
+   * True when the model answered but its plan was unusable (broken JSON, an
+   * unsafe path, an unsafe plan). A second generation usually succeeds, so a
+   * caller may ask once more; a transport failure is not retryable.
+   */
+  retryable?: boolean;
 }
 
 export type ParseModelFilePlanResult =
@@ -118,14 +133,25 @@ export function buildModelGenerationPrompt(input: ModelGenerationInput): string 
     '- Include package.json, .env.example (variable names with empty values only), README.md, src/app/page.tsx, src/app/api/items/route.ts and a database schema file.',
     '- Every "content" is the complete file body, never a description, diff, or placeholder comment.',
     '- "path" is relative, uses forward slashes, and never starts with "/" or contains "..".',
+    '- Use these file types only: .ts, .tsx, .js, .jsx, .mjs, .json, .css, .sql, .md, .yml, .yaml, plus .env.example. Never return images or binary files.',
     `- "ownerAgentId" is one of: ${MODEL_OWNER_AGENTS.join(', ')}.`,
     '- Never include real secrets or API keys; read them from process.env instead.',
   ].join('\n');
 }
 
+/**
+ * Unwraps a fence only when it encloses the whole reply. A reply is valid JSON
+ * whose generated files contain their own markdown fences (a README with shell
+ * examples), and matching the first pair inside the JSON used to cut the reply
+ * down to that inner block: the parser then saw no `{` and reported that the
+ * model sent no JSON object.
+ */
 function stripCodeFences(raw: string): string {
-  const fenced = raw.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  return (fenced ? fenced[1] : raw).trim();
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith('```')) return trimmed;
+
+  const fenced = trimmed.match(/^```[A-Za-z0-9_-]*[^\S\r\n]*\r?\n?([\s\S]*?)\r?\n?```$/);
+  return (fenced ? fenced[1] : trimmed).trim();
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -150,14 +176,21 @@ export function normalizeProjectPath(raw: unknown): string | null {
   return trimmed;
 }
 
-export function languageForPath(path: string): GeneratedProjectFile['language'] | null {
+/**
+ * Every safe path gets a language label. A plan is refused for unsafe paths,
+ * oversized or empty content and duplicates, not for a configuration file the
+ * label table does not name, because one unfamiliar extension used to discard
+ * a whole usable plan (observed: `next.config.mjs`) and send the build back to
+ * the template.
+ */
+export function languageForPath(path: string): GeneratedProjectFile['language'] {
   const fileName = path.split('/').pop() ?? '';
   if (fileName.startsWith('.env')) return 'env';
 
   const dot = fileName.lastIndexOf('.');
-  if (dot <= 0) return null;
+  if (dot <= 0) return 'config';
   const extension = fileName.slice(dot + 1).toLowerCase();
-  return EXTENSION_LANGUAGES[extension] ?? null;
+  return EXTENSION_LANGUAGES[extension] ?? 'config';
 }
 
 export function inferOwnerForPath(path: string): AgentId {
@@ -243,9 +276,6 @@ export function parseModelFilePlan(raw: string): ParseModelFilePlanResult {
     }
 
     const language = languageForPath(path);
-    if (!language) {
-      return { ok: false, reason: `${label}.path "${path}" has an unsupported file type.` };
-    }
 
     if (typeof entry.content !== 'string' || entry.content.trim().length === 0) {
       return { ok: false, reason: `${label}.content must be a non-empty string.` };
@@ -338,6 +368,7 @@ export async function generateProjectFilePlanWithModel(
       model: reply.model || model,
       latencyMs: reply.latencyMs,
       failureReason: reply.failureReason || 'The model did not return a usable reply.',
+      retryable: reply.retryable === true,
     };
   }
 
@@ -349,6 +380,7 @@ export async function generateProjectFilePlanWithModel(
       model: reply.model || model,
       latencyMs: reply.latencyMs,
       failureReason: parsedPlan.reason,
+      retryable: true,
     };
   }
 

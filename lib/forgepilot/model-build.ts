@@ -16,19 +16,46 @@ import type { BuildProject } from './types';
  * server code (API routes, the E2E runner) only.
  */
 
+/**
+ * One file plan is 10,000-20,000 output tokens (observed: 26-45s), so the
+ * generation call gets a longer deadline than the interactive 45s default.
+ */
+const MODEL_GENERATION_TIMEOUT_MS = 90_000;
+
 async function ollamaModelChat(request: ModelChatRequest): Promise<ModelChatReply> {
-  const output = await chatWithOllamaCloud({
-    model: request.model,
-    systemPrompt: request.systemPrompt,
-    prompt: request.prompt,
-  });
+  const call = (strict: boolean) =>
+    chatWithOllamaCloud(
+      {
+        model: request.model,
+        systemPrompt: request.systemPrompt,
+        prompt: request.prompt,
+        // Constrained JSON and no reasoning are what the parser can read. A
+        // provider that rejects either field answers 400 without generating,
+        // so the retry below costs little.
+        ...(strict ? { format: 'json' as const, think: false } : {}),
+      },
+      { timeoutMs: MODEL_GENERATION_TIMEOUT_MS }
+    );
+
+  let output = await call(true);
+  if (!output.connected && output.statusCode === 400) {
+    output = await call(false);
+  }
+
+  const repliedWithText = output.connected && output.reply.trim().length > 0;
+  const emptyReason = output.connected
+    ? output.thinkingCharacters
+      ? `The model returned reasoning but no answer (${output.thinkingCharacters} characters of thinking).`
+      : 'The model returned an empty reply.'
+    : undefined;
 
   return {
-    ok: output.connected,
+    ok: repliedWithText,
     text: output.reply,
     model: output.model,
     latencyMs: output.latencyMs,
-    failureReason: output.errorReason,
+    failureReason: output.errorReason ?? emptyReason,
+    retryable: output.connected,
   };
 }
 
@@ -45,14 +72,23 @@ export async function createBuildProjectWithModel(
   const key = (process.env.OLLAMA_API_KEY ?? '').trim();
   const hasOllamaKey = Boolean(key && key !== 'MY_OLLAMA_API_KEY');
 
-  const outcome = await generateProjectFilePlanWithModel(
-    {
-      projectName: params.name,
-      prompt: params.prompt,
-      projectType: params.projectType,
-    },
-    { chat: options?.chat ?? (hasOllamaKey ? ollamaModelChat : undefined), model: options?.model }
-  );
+  const generate = () =>
+    generateProjectFilePlanWithModel(
+      {
+        projectName: params.name,
+        prompt: params.prompt,
+        projectType: params.projectType,
+      },
+      { chat: options?.chat ?? (hasOllamaKey ? ollamaModelChat : undefined), model: options?.model }
+    );
+
+  let outcome = await generate();
+  // A provider that answers with a broken file list usually answers a second
+  // request correctly, and the deadline bounds that retry. A missing key or a
+  // failed request is not retried: it would fail the same way.
+  if (outcome.source !== 'model' && outcome.retryable) {
+    outcome = await generate();
+  }
 
   const project = createBuildProject({
     ...params,

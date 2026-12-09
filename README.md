@@ -94,13 +94,15 @@ Power the 5 Advanced Autonomous Engineering Suites:
    - **Suite 04 · Time-Travel Debugger & Side-by-Side Checkpoint Diff**: Step-by-step Wave 1–5 DAG scrubber, forensic prompt/response inspector, intermediate wave branch forking, and side-by-side checkpoint diff matrix.
    - **Suite 05 · Server4Agent MCP Self-Healing Loop & Autonomous A/B Optimizer**: Post-deploy runtime exception interceptor (`https://mcp.server4agent.com`) with automated hotfix branch patching and 3-stage canary rollouts (`10% -> 50% -> 100%`), plus a 10,000-visitor cohort A/B experiment simulator with 1-click promotion into `src/app/page.tsx`.
 4. **2. New Project (`03 Build Studio`)**: Prompt planner, project type selector, and Quick (`<180s`) vs Standard vs Advanced profile selector.
-5. **3. Build Workspace (`04 Workflow & DAG`)**: Interactive **D3.js Force-Directed DAG Task Graph** with zoom/pan/drag, critical-path highlighting, live file lock matrix, and embedded **Interactive Runtime Sandbox Preview**.
+5. **3. Build Workspace (`04 Workflow & DAG`)**: Interactive **D3.js Force-Directed DAG Task Graph** with zoom/pan/drag, critical-path highlighting, live file lock matrix, and an embedded **sandboxed preview of the generated app**.
 6. **4. Agent Control Center (`02 Agent Intelligence`)**: Per-agent model routing, system prompt editor, timeout controls, session task telemetry, and the interactive **Auto (`auto`) Meta-Router Workbench**.
 7. **5. Model Settings (`Ollama Cloud Models`)**: Live connection tester and multi-model benchmark runner against `https://ollama.com` (`glm-5.3-flash`, `kimi-k2.7-code`, `qwen3-coder-next`, `deepseek-v4.1-flash`, `gemma4:31b`, `deepseek-r1:32b`, `qwen2.5-coder:32b`).
 8. **6. Build History (`Checkpoints`)**: Checkpoint creation, retention controls, and rollback recovery.
-9. **7. Project Files (`05 Code Editor`)**: Single-owner file lock inspector, AST diff summary, controlled patch simulator, JSON bundle export, and split-pane **Interactive Runtime Sandbox Preview**.
+9. **7. Project Files (`05 Code Editor`)**: Single-owner file lock inspector, AST diff summary, controlled patch simulator, JSON bundle export, and a split-pane **sandboxed preview of the generated app**.
 10. **8. Test Results (`05 Verification Lab`)**: 11-point verification gate runner, controlled fault injector, and automated repair loop (`review-repair-agent`).
 11. **9. Deployment Settings (`06 Deployment Center`)**: Gated preview publication of a finished build to its own **Cloudflare Worker** via `POST /api/deploy`, returning the live `*.workers.dev` URL, using the server-side `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`. Cloudflare Workers is the only wired target; every other provider path has been removed. The publish builds the checkpoint's `src/app/page.tsx` into a browser app (`lib/forgepilot/preview-build.ts`: TypeScript/JSX transpiled to CommonJS modules, inlined React runtime, fixed utility stylesheet), so the preview URL runs the product instead of listing its source. The React runtime is bundled offline by `scripts/build-preview-runtime.mjs` into `lib/forgepilot/preview-runtime.generated.ts`; rerun it after upgrading React.
+
+   **Interactive preview.** The panel (`components/forgepilot/InteractiveProjectPreview.tsx` → `PreviewFrame.tsx`) no longer draws stand-in records: it fetches `GET /api/preview/app?project=<id>`, which compiles the saved checkpoint into one self-contained document, and mounts it with `srcDoc` in a frame carrying `sandbox="allow-scripts allow-forms allow-modals"` and **no** `allow-same-origin`. Because the stylesheet and script are inlined the frame requests nothing, and its origin is opaque: the generated app cannot read this workspace's session cookie, storage or page. No second site is involved, so there is no sandbox host to configure or deploy.
 12. **10. Account Settings (`08 Admin & Readiness`)**: 10-phase architectural readiness report and workspace isolation boundaries.
 
 ---
@@ -125,7 +127,8 @@ Power the 5 Advanced Autonomous Engineering Suites:
 │   ├── DashboardAndNewProjectView.tsx  # Views 1 & 2: 01 Command Center, Recharts Trends, Performance Table, Quick Tasks FAB
 │   ├── FilesAndTestsView.tsx           # Views 7 & 8: Live Code Editor, Ownership Locks & 11-Gate Verification Lab
 │   ├── HistoryDeployAccountView.tsx    # Views 6, 9 & 10: Checkpoints, Cloudflare Workers Deploy & Readiness Report
-│   ├── InteractiveProjectPreview.tsx   # Multi-route interactive runtime sandbox (/app, /api/items, /db-studio, /openapi)
+│   ├── InteractiveProjectPreview.tsx   # Preview panel: the saved checkpoint, sandboxed, with viewport sizes
+│   ├── PreviewFrame.tsx                # Cross-site sandboxed iframe that runs the generated app
 │   └── SoftwareFactoryView.tsx         # View 11: 60 Features, 8 Modules, 8 Factories & 11-Stage Self-Directed Builder
 ├── lib/forgepilot/
 │   ├── advanced-labs.ts          # Pure logic for 55-Agent Census & all 5 Advanced Engineering Suites
