@@ -1,83 +1,116 @@
 /**
- * Runs a saved build in a sandbox: writes its files to a temp folder, installs
- * the dependencies, runs `tsc --noEmit` and `npm run build`, then saves the two
- * real results into the build's verification rows.
+ * Runs every saved build that needs it in a sandbox: writes its files to a temp
+ * folder, installs the dependencies, runs `tsc --noEmit` and `npm run build`,
+ * and posts both real results back. The app saves them on the build with the
+ * hash of the files they describe.
  *
  * Usage:
- *   bun scripts/verify-project.ts --project proj-abc123 [--base https://...]
- *     [--cookie /tmp/prod.jar] [--dir /tmp/forgepilot-sandbox] [--reuse]
+ *   bun scripts/verify-project.ts --all [--base https://...]
+ *   bun scripts/verify-project.ts --project proj-abc123
+ * Options: --dir <path>  sandbox root (default /tmp/forgepilot-sandbox)
+ *          --reuse       keep node_modules from the last run
+ *          --token <v>   default FORGEPILOT_VERIFY_TOKEN
+ *          --workspace <v> default FORGEPILOT_VERIFY_WORKSPACE
  */
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import {
-  sandboxCheckRows,
-  withSandboxVerification,
-  type SandboxCommandResult,
-} from '../lib/forgepilot/sandbox-verify';
-import type { BuildProject } from '../lib/forgepilot/types';
-import type { PlatformStateInput } from '../lib/forgepilot/store';
+import type { GeneratedProjectFile } from '../lib/forgepilot/types';
+import type { SandboxCommandResult } from '../lib/forgepilot/sandbox-verify';
 
 interface Args {
   project: string;
+  all: boolean;
   base: string;
-  cookie: string;
   dir: string;
   reuse: boolean;
+  token: string;
+  workspace: string;
 }
 
 function parseArgs(argv: string[]): Args {
   const args: Args = {
     project: '',
+    all: false,
     base: 'https://multi-agent1.eugenemcmillian26.workers.dev',
-    cookie: '/tmp/prod.jar',
     dir: '/tmp/forgepilot-sandbox',
     reuse: false,
+    token: process.env.FORGEPILOT_VERIFY_TOKEN?.trim() ?? '',
+    workspace: process.env.FORGEPILOT_VERIFY_WORKSPACE?.trim() ?? '',
   };
   for (let i = 0; i < argv.length; i += 1) {
     const flag = argv[i];
     const next = argv[i + 1];
-    if (flag === '--project' && next) args.project = next, (i += 1);
-    else if (flag === '--base' && next) args.base = next, (i += 1);
-    else if (flag === '--cookie' && next) args.cookie = next, (i += 1);
-    else if (flag === '--dir' && next) args.dir = next, (i += 1);
-    else if (flag === '--reuse') args.reuse = true;
+    if (flag === '--project' && next) {
+      args.project = next;
+      i += 1;
+    } else if (flag === '--base' && next) {
+      args.base = next;
+      i += 1;
+    } else if (flag === '--dir' && next) {
+      args.dir = next;
+      i += 1;
+    } else if (flag === '--token' && next) {
+      args.token = next;
+      i += 1;
+    } else if (flag === '--workspace' && next) {
+      args.workspace = next;
+      i += 1;
+    } else if (flag === '--reuse') {
+      args.reuse = true;
+    } else if (flag === '--all') {
+      args.all = true;
+    }
   }
-  if (!args.project) {
-    throw new Error(
-      'Pass --project <id>. The id is in the build URL and in the build history list.'
-    );
+  if (!args.all && !args.project) {
+    throw new Error('Pass --all, or --project <id> for one build.');
   }
   return args;
 }
 
-/** Netscape cookie files keep the name in field 6 and the value in field 7. */
-function readCookieHeader(file: string): string {
-  if (!existsSync(file)) {
-    throw new Error(`No cookie file at ${file}. Sign in and save a cookie jar there.`);
-  }
-  const pairs = readFileSync(file, 'utf8')
-    .split('\n')
-    .map((line) => line.replace(/^#HttpOnly_/, ''))
-    .filter((line) => line.trim() && !line.startsWith('#'))
-    .map((line) => line.split('\t'))
-    .filter((fields) => fields.length >= 7)
-    .map((fields) => `${fields[5]}=${fields[6]}`);
-  if (pairs.length === 0) throw new Error(`${file} holds no cookies.`);
-  return pairs.join('; ');
+function headers(args: Args): Record<string, string> {
+  return {
+    authorization: `Bearer ${args.token}`,
+    ...(args.workspace ? { 'x-forgepilot-workspace': args.workspace } : {}),
+  };
 }
 
-async function loadState(args: Args, cookie: string): Promise<PlatformStateInput> {
-  const response = await fetch(`${args.base}/api/projects`, {
-    headers: { cookie },
-  });
+interface PendingBuild {
+  id: string;
+  name: string;
+  files: number;
+}
+
+async function pendingBuilds(args: Args): Promise<PendingBuild[] | null> {
+  const response = await fetch(`${args.base}/api/verify`, { headers: headers(args) });
+  if (response.status === 503) {
+    console.log(
+      'verify: no FORGEPILOT_VERIFY_TOKEN on the server, so the queue cannot be read.'
+    );
+    return null;
+  }
   if (!response.ok) {
-    throw new Error(`GET /api/projects returned ${response.status}.`);
+    throw new Error(`GET /api/verify returned ${response.status}.`);
   }
-  return (await response.json()) as PlatformStateInput;
+  const body = (await response.json()) as { pending?: PendingBuild[] };
+  return body.pending ?? [];
 }
 
-function run(command: string, commandArgs: string[], cwd: string, timeout: number): SandboxCommandResult {
+async function buildFiles(args: Args, id: string): Promise<GeneratedProjectFile[]> {
+  const response = await fetch(`${args.base}/api/verify/${id}`, { headers: headers(args) });
+  if (!response.ok) {
+    throw new Error(`GET /api/verify/${id} returned ${response.status}.`);
+  }
+  const body = (await response.json()) as { project?: { files?: GeneratedProjectFile[] } };
+  return body.project?.files ?? [];
+}
+
+function run(
+  command: string,
+  commandArgs: string[],
+  cwd: string,
+  timeout: number
+): SandboxCommandResult {
   const started = Date.now();
   const result = spawnSync(command, commandArgs, {
     cwd,
@@ -94,73 +127,95 @@ function run(command: string, commandArgs: string[], cwd: string, timeout: numbe
     ok: result.status === 0,
     durationMs: Date.now() - started,
     output: `${result.stdout ?? ''}${result.stderr ?? ''}`,
+    code: result.status,
   };
 }
 
-function writeProject(project: BuildProject, root: string): void {
+function writeProject(files: GeneratedProjectFile[], root: string): void {
   rmSync(root, { recursive: true, force: true });
   mkdirSync(root, { recursive: true });
-  for (const file of project.files) {
+  for (const file of files) {
     const target = join(root, file.path);
     mkdirSync(join(target, '..'), { recursive: true });
     writeFileSync(target, file.content);
   }
 }
 
-async function main(): Promise<void> {
-  const args = parseArgs(process.argv.slice(2));
-  const cookie = readCookieHeader(args.cookie);
-  const state = await loadState(args, cookie);
-  const project = state.projects.find((entry) => entry.id === args.project);
-  if (!project) {
-    throw new Error(`No build ${args.project} in this workspace.`);
+async function verifyOne(args: Args, id: string): Promise<boolean> {
+  const files = await buildFiles(args, id);
+  if (files.length === 0) {
+    console.log(`verify: ${id} has no files; skipped`);
+    return true;
   }
 
-  const root = join(args.dir, project.id);
-  writeProject(project, root);
-  console.log(`sandbox: ${root} (${project.files.length} files)`);
+  const root = join(args.dir, id);
+  writeProject(files, root);
+  console.log(`verify: ${id} (${files.length} files) in ${root}`);
 
   if (!args.reuse || !existsSync(join(root, 'node_modules'))) {
-    console.log('sandbox: npm install');
     const install = run('npm', ['install', '--no-audit', '--no-fund', '--loglevel=error'], root, 420_000);
-    console.log(`sandbox: install ${install.ok ? 'ok' : 'failed'} in ${install.durationMs}ms`);
+    console.log(`verify: install ${install.ok ? 'ok' : 'failed'} in ${install.durationMs}ms`);
     if (!install.ok) {
-      console.log(install.output.slice(-2000));
-      process.exitCode = 1;
-      return;
+      console.log(install.output.slice(-1500));
+      return false;
     }
   }
 
-  console.log('sandbox: tsc --noEmit');
-  const tsc = run(join(root, 'node_modules', '.bin', 'tsc'), ['--noEmit'], root, 240_000);
-  console.log(`sandbox: tsc ${tsc.ok ? 'ok' : 'errors'} in ${tsc.durationMs}ms`);
-
-  console.log('sandbox: npm run build');
+  const tscCommand = join(root, 'node_modules', '.bin', 'tsc');
+  const tsc = existsSync(tscCommand)
+    ? run(tscCommand, ['--noEmit'], root, 240_000)
+    : {
+        ok: false,
+        durationMs: 0,
+        output:
+          'tsc is not installed in the generated project: package.json has no typescript dependency.',
+        code: null,
+      };
   const build = run('npm', ['run', 'build'], root, 600_000);
-  console.log(`sandbox: build ${build.ok ? 'ok' : 'failed'} in ${build.durationMs}ms`);
 
-  const rows = sandboxCheckRows({ tsc, build });
-  const updated: BuildProject = withSandboxVerification(project, rows);
-  const payload: PlatformStateInput = {
-    ...state,
-    projects: state.projects.map((entry) => (entry.id === updated.id ? updated : entry)),
-  };
-
-  const save = await fetch(`${args.base}/api/projects`, {
+  const response = await fetch(`${args.base}/api/verify/${id}`, {
     method: 'POST',
-    headers: { cookie, 'content-type': 'application/json' },
-    body: JSON.stringify(payload),
+    headers: { ...headers(args), 'content-type': 'application/json' },
+    body: JSON.stringify({ tsc, build }),
   });
-  if (!save.ok) {
-    throw new Error(`POST /api/projects returned ${save.status}: ${(await save.text()).slice(0, 400)}`);
+  if (!response.ok) {
+    throw new Error(`POST /api/verify/${id} returned ${response.status}.`);
+  }
+  const saved = (await response.json()) as {
+    rows?: Array<{ id: string; status: string; details: string }>;
+  };
+  for (const row of saved.rows ?? []) {
+    console.log(`verify: ${row.status.toUpperCase()} ${row.id} — ${row.details}`);
+  }
+  return true;
+}
+
+async function main(): Promise<void> {
+  const args = parseArgs(process.argv.slice(2));
+
+  if (!args.token) {
+    console.log('::warning::FORGEPILOT_VERIFY_TOKEN is not set; no build was verified.');
+    return;
   }
 
-  for (const row of rows) {
-    console.log(`${row.status.toUpperCase()} ${row.name} — ${row.details}`);
-    if (row.diagnostics) console.log(row.diagnostics.split('\n').slice(0, 4).join('\n'));
+  const targets = args.all
+    ? await pendingBuilds(args)
+    : [args.project];
+  if (targets === null) return;
+  if (targets.length === 0) {
+    console.log('verify: every saved build already has a result for its files.');
+    return;
   }
-  console.log(`saved: ${args.base} build ${updated.id}`);
-  if (rows.some((row) => row.status === 'failed')) process.exitCode = 1;
+
+  let failures = 0;
+  for (const target of targets) {
+    const id = typeof target === 'string' ? target : target.id;
+    if (!(await verifyOne(args, id))) failures += 1;
+  }
+
+  if (failures > 0) {
+    process.exitCode = 1;
+  }
 }
 
 main().catch((error: unknown) => {

@@ -85,6 +85,23 @@ test('a failed run keeps the tool words in the row diagnostics', () => {
   assert.match(build?.diagnostics ?? '', /Module not found/);
 });
 
+test('a tsc that could not run says that, not "0 errors"', () => {
+  const [tsc] = sandboxCheckRows({
+    tsc: {
+      ok: false,
+      durationMs: 0,
+      output: 'tsc is not installed in the generated project: package.json has no typescript dependency.',
+      code: null,
+    },
+    build: PASS,
+  });
+
+  assert.equal(tsc?.status, 'failed');
+  assert.match(tsc?.details ?? '', /did not finish cleanly/);
+  assert.doesNotMatch(tsc?.details ?? '', /0 type error/);
+  assert.match(tsc?.diagnostics ?? '', /tsc is not installed/);
+});
+
 test('a tsc that fails without printable errors still fails the row', () => {
   const [tsc] = sandboxCheckRows({
     tsc: { ok: false, durationMs: 500, output: 'error TS5042: Option build must be the first argument.' },

@@ -1,0 +1,150 @@
+import { after, before, test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+let dbDir = '';
+const TOKEN = 'verify-route-test-token';
+
+if (!process.env.FORGEPILOT_TEST_DATABASE_URL) {
+  delete process.env.DATABASE_URL;
+}
+
+const { GET: queue } = await import('@/app/api/verify/route');
+const { GET: readBuild, POST: saveResult } = await import('@/app/api/verify/[id]/route');
+const { LEGACY_WORKSPACE_ID, readPlatformState, writePlatformState } = await import('./store');
+const { INITIAL_AGENTS, PLATFORM_CONFIG } = await import('./config');
+const { createInitialProjects } = await import('./engine');
+const { cleanUpTestRun, dropTestSchema } = await import('./test-run');
+
+function request(url: string, init: RequestInit = {}, token = TOKEN): Request {
+  return new Request(url, {
+    ...init,
+    headers: {
+      ...(init.headers as Record<string, string> | undefined),
+      ...(token ? { authorization: `Bearer ${token}` } : {}),
+    },
+  });
+}
+
+const params = (id: string) => ({ params: Promise.resolve({ id }) });
+
+async function saveProject(id: string): Promise<void> {
+  const [seed] = createInitialProjects(INITIAL_AGENTS);
+  assert.ok(seed, 'seed project should exist');
+  await writePlatformState(LEGACY_WORKSPACE_ID, {
+    agents: INITIAL_AGENTS,
+    projects: [{ ...seed, id, name: `Verified ${id}` }],
+    concurrencyLimit: PLATFORM_CONFIG.defaultConcurrency,
+    retentionDays: 90,
+  });
+}
+
+before(async () => {
+  dbDir = fs.mkdtempSync(path.join(os.tmpdir(), 'forgepilot-verify-'));
+  process.env.FORGEPILOT_DB_PATH = path.join(dbDir, 'test.db');
+  process.env.FORGEPILOT_VERIFY_TOKEN = TOKEN;
+  await cleanUpTestRun();
+});
+
+after(async () => {
+  delete process.env.FORGEPILOT_VERIFY_TOKEN;
+  await dropTestSchema();
+  fs.rmSync(dbDir, { recursive: true, force: true });
+});
+
+test('the queue needs the runner token', async () => {
+  const response = await queue(request('http://localhost/api/verify', {}, 'wrong-token'));
+
+  assert.equal(response.status, 401);
+  const body = (await response.json()) as { code?: string };
+  assert.equal(body.code, 'unauthorized');
+});
+
+test('a missing server token says so instead of reading the queue', async () => {
+  const saved = process.env.FORGEPILOT_VERIFY_TOKEN;
+  delete process.env.FORGEPILOT_VERIFY_TOKEN;
+  try {
+    const response = await queue(request('http://localhost/api/verify'));
+    assert.equal(response.status, 503);
+    const body = (await response.json()) as { code?: string };
+    assert.equal(body.code, 'verify_token_missing');
+  } finally {
+    process.env.FORGEPILOT_VERIFY_TOKEN = saved;
+  }
+});
+
+test('the queue lists a build that has no sandbox result yet', async () => {
+  await saveProject('proj-verify-a');
+
+  const response = await queue(request('http://localhost/api/verify'));
+  const body = (await response.json()) as { pending?: Array<{ id: string }> };
+
+  assert.equal(response.status, 200);
+  assert.ok(
+    body.pending?.some((entry) => entry.id === 'proj-verify-a'),
+    'the new build is in the queue'
+  );
+});
+
+test('the runner can read one build and save its real results', async () => {
+  const read = await readBuild(
+    request('http://localhost/api/verify/proj-verify-a'),
+    params('proj-verify-a')
+  );
+  assert.equal(read.status, 200);
+  const build = (await read.json()) as { project?: { files?: unknown[] } };
+  assert.ok((build.project?.files?.length ?? 0) > 0);
+
+  const save = await saveResult(
+    request('http://localhost/api/verify/proj-verify-a', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        tsc: {
+          ok: false,
+          durationMs: 1200,
+          output: "src/app/page.tsx(3,5): error TS2322: Type 'string' is not assignable to type 'number'.",
+        },
+        build: { ok: false, durationMs: 4000, output: "Module not found: Can't resolve 'pg'" },
+      }),
+    }),
+    params('proj-verify-a')
+  );
+
+  assert.equal(save.status, 200);
+  const saved = (await save.json()) as { saved?: boolean; fingerprint?: string };
+  assert.equal(saved.saved, true);
+  assert.match(saved.fingerprint ?? '', /^[0-9a-f]{16}$/);
+
+  const project = (await readPlatformState(LEGACY_WORKSPACE_ID)).projects.find(
+    (entry) => entry.id === 'proj-verify-a'
+  );
+  const tsc = project?.checks.find((check) => check.id === 'typescript-validation');
+  const buildRow = project?.checks.find((check) => check.id === 'production-build');
+  assert.equal(tsc?.status, 'failed');
+  assert.match(tsc?.diagnostics ?? '', /TS2322/);
+  assert.equal(buildRow?.status, 'failed');
+
+  const again = await queue(request('http://localhost/api/verify'));
+  const body = (await again.json()) as { pending?: Array<{ id: string }> };
+  assert.equal(
+    body.pending?.some((entry) => entry.id === 'proj-verify-a'),
+    false,
+    'a saved result clears the build from the queue'
+  );
+});
+
+test('a result without command fields is refused', async () => {
+  const response = await saveResult(
+    request('http://localhost/api/verify/proj-verify-a', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ tsc: { ok: true } }),
+    }),
+    params('proj-verify-a')
+  );
+
+  assert.equal(response.status, 400);
+});

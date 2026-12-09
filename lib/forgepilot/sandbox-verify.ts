@@ -17,6 +17,8 @@ export interface SandboxCommandResult {
   ok: boolean;
   durationMs: number;
   output: string;
+  /** Exit status, when the command ran at all. */
+  code?: number | null;
 }
 
 export interface SandboxRunResult {
@@ -57,6 +59,15 @@ function seconds(ms: number): string {
   return `${(ms / 1000).toFixed(1)}s`;
 }
 
+function tailLines(output: string, limit = 4): string {
+  return output
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .slice(-limit)
+    .join('\n');
+}
+
 /**
  * Turns one sandbox run into the two gate rows it covers. The rows carry the
  * real command, its real duration and, on failure, the tool's own words.
@@ -77,17 +88,23 @@ export function sandboxCheckRows(run: SandboxRunResult): VerificationCheckResult
       details:
         typeErrors === 0 && run.tsc.ok
           ? `tsc --noEmit finished with 0 type errors in ${seconds(run.tsc.durationMs)}.`
-          : `${typeErrors} type error(s) from tsc --noEmit in ${seconds(run.tsc.durationMs)}.`,
+          : typeErrors > 0
+            ? `${typeErrors} type error(s) from tsc --noEmit in ${seconds(run.tsc.durationMs)}.`
+            : `tsc --noEmit did not finish cleanly${
+                typeof run.tsc.code === 'number' ? ` (exit code ${run.tsc.code})` : ''
+              } in ${seconds(run.tsc.durationMs)}.`,
       diagnostics:
         typeErrors === 0 && run.tsc.ok
           ? undefined
-          : issues
-              .slice(0, 5)
-              .map(
-                (issue) =>
-                  `${issue.code} at ${issue.file}:${issue.line}:${issue.column} — ${issue.message}`
-              )
-              .join('\n'),
+          : typeErrors > 0
+            ? issues
+                .slice(0, 5)
+                .map(
+                  (issue) =>
+                    `${issue.code} at ${issue.file}:${issue.line}:${issue.column} — ${issue.message}`
+                )
+                .join('\n')
+            : tailLines(run.tsc.output) || undefined,
     },
     {
       id: 'production-build',

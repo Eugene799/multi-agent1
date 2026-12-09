@@ -1,0 +1,56 @@
+name: Verify saved builds
+
+# Runs the sandbox tsc and next build for every saved build that has no result
+# for its current files, and saved results are kept on the build.
+#
+# Needs two secrets with the same value:
+#   - Cloudflare Worker secret FORGEPILOT_VERIFY_TOKEN
+#   - GitHub Actions repository secret FORGEPILOT_VERIFY_TOKEN
+# Optional: FORGEPILOT_VERIFY_WORKSPACE, for a workspace other than the seeded one.
+
+on:
+  schedule:
+    # Every 15 minutes. GitHub may delay a scheduled run under load.
+    - cron: '*/15 * * * *'
+  workflow_dispatch:
+    inputs:
+      project:
+        description: 'One build id to verify (leave empty for every pending build)'
+        required: false
+
+concurrency:
+  group: verify-builds
+  cancel-in-progress: false
+
+jobs:
+  sandbox:
+    name: Sandbox tsc and build
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      # The runner needs the sandbox helpers from the repo, nothing else.
+      - run: bun install --frozen-lockfile
+
+      - name: Verify pending builds
+        shell: bash
+        env:
+          FORGEPILOT_VERIFY_TOKEN: ${{ secrets.FORGEPILOT_VERIFY_TOKEN }}
+          FORGEPILOT_VERIFY_WORKSPACE: ${{ secrets.FORGEPILOT_VERIFY_WORKSPACE }}
+          FORGEPILOT_BASE_URL: ${{ vars.FORGEPILOT_BASE_URL }}
+        run: |
+          if [ -n "${{ inputs.project }}" ]; then
+            bun scripts/verify-project.ts --project "${{ inputs.project }}" --base "${FORGEPILOT_BASE_URL:-https://multi-agent1.eugenemcmillian26.workers.dev}"
+          else
+            bun scripts/verify-project.ts --all --base "${FORGEPILOT_BASE_URL:-https://multi-agent1.eugenemcmillian26.workers.dev}"
+          fi
