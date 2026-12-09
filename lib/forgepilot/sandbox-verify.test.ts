@@ -1,0 +1,138 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  buildFailureSummary,
+  mergeSandboxRows,
+  parseTscOutput,
+  sandboxCheckRows,
+} from './sandbox-verify';
+import { evaluateVerificationGate, runVerificationPipeline } from './engine';
+import type { GeneratedProjectFile, VerificationCheckResult } from './types';
+
+const PAGE: GeneratedProjectFile = {
+  path: 'src/app/page.tsx',
+  language: 'tsx',
+  ownerAgentId: 'frontend-engineer',
+  content: `import { useState } from 'react';\n\nexport default function Page() {\n  const [count] = useState(0);\n  return <main>{count}</main>;\n}\n`,
+  sizeBytes: 1,
+  version: 1,
+  lastModifiedAt: new Date(0).toISOString(),
+  secretScanClean: true,
+  patches: [],
+};
+
+const PASS = { ok: true, durationMs: 2100, output: '' };
+const FAIL_TSC = {
+  ok: false,
+  durationMs: 3200,
+  output:
+    "src/app/page.tsx(12,5): error TS2322: Type 'string' is not assignable to type 'number'.\n" +
+    "src/app/api/items/route.ts(3,25): error TS2307: Cannot find module 'pg' or its corresponding type declarations.\n",
+};
+const FAIL_BUILD = {
+  ok: false,
+  durationMs: 9000,
+  output: 'Failed to compile.\n\nModule not found: Can\'t resolve \'pg\'\n> Build failed because of webpack errors\n',
+};
+
+test('tsc output is read line by line with the code and the place', () => {
+  const issues = parseTscOutput(FAIL_TSC.output);
+
+  assert.equal(issues.length, 2);
+  assert.equal(issues[0]?.file, 'src/app/page.tsx');
+  assert.equal(issues[0]?.line, 12);
+  assert.equal(issues[0]?.column, 5);
+  assert.equal(issues[0]?.code, 'TS2322');
+  assert.match(issues[0]?.message ?? '', /not assignable/);
+});
+
+test('a clean run reports both rows as passed with the real durations', () => {
+  const [tsc, build] = sandboxCheckRows({
+    tsc: PASS,
+    build: { ok: true, durationMs: 45_000, output: 'Compiled successfully' },
+  });
+
+  assert.equal(tsc?.id, 'typescript-validation');
+  assert.equal(tsc?.status, 'passed');
+  assert.equal(tsc?.durationMs, 2100);
+  assert.match(tsc?.name ?? '', /tsc --noEmit/);
+  assert.match(tsc?.details ?? '', /0 type errors/);
+  assert.equal(tsc?.diagnostics, undefined);
+
+  assert.equal(build?.id, 'production-build');
+  assert.equal(build?.status, 'passed');
+  assert.equal(build?.durationMs, 45_000);
+  assert.match(build?.details ?? '', /next build finished/);
+  assert.equal(build?.diagnostics, undefined);
+});
+
+test('a failed run keeps the tool words in the row diagnostics', () => {
+  const [tsc, build] = sandboxCheckRows({ tsc: FAIL_TSC, build: FAIL_BUILD });
+
+  assert.equal(tsc?.status, 'failed');
+  assert.match(tsc?.details ?? '', /2 type error\(s\)/);
+  assert.match(tsc?.diagnostics ?? '', /TS2307 at src\/app\/api\/items\/route\.ts:3:25/);
+
+  assert.equal(build?.status, 'failed');
+  assert.match(build?.details ?? '', /next build failed/);
+  assert.match(build?.diagnostics ?? '', /Module not found/);
+});
+
+test('a tsc that fails without printable errors still fails the row', () => {
+  const [tsc] = sandboxCheckRows({
+    tsc: { ok: false, durationMs: 500, output: 'error TS5042: Option build must be the first argument.' },
+    build: PASS,
+  });
+
+  assert.equal(tsc?.status, 'failed');
+});
+
+test('the sandbox rows replace the old rows and leave the rest alone', () => {
+  const old: VerificationCheckResult[] = [
+    { id: 'dependency-install', name: '1. Dependency Installation', category: 'Build', agentId: 'devops-agent', status: 'not-run', durationMs: 0, details: 'Not run: ...' },
+    { id: 'typescript-validation', name: '2. TypeScript Syntax Check (real parser)', category: 'Build', agentId: 'testing-agent', status: 'passed', durationMs: 1, details: '5 files parsed' },
+  ];
+  const rows = sandboxCheckRows({ tsc: FAIL_TSC, build: FAIL_BUILD });
+  const merged = mergeSandboxRows(old, rows);
+
+  assert.equal(merged.length, 3);
+  assert.equal(merged[0]?.status, 'not-run');
+  assert.equal(merged[1]?.status, 'failed');
+  assert.match(merged[1]?.name ?? '', /tsc --noEmit/);
+  assert.equal(merged[2]?.id, 'production-build');
+  assert.equal(merged[2]?.status, 'failed');
+});
+
+test('a failed sandbox run blocks the gate through the same rows', () => {
+  const pipelineRows = runVerificationPipeline([PAGE]);
+  const rows = sandboxCheckRows({ tsc: FAIL_TSC, build: FAIL_BUILD });
+  const gate = evaluateVerificationGate(mergeSandboxRows(pipelineRows, rows));
+
+  assert.equal(gate.open, false);
+  assert.deepEqual(
+    gate.blockingChecks.map((check) => check.id),
+    ['typescript-validation', 'production-build']
+  );
+  assert.match(gate.reason, /tsc --noEmit/);
+  assert.match(gate.reason, /Production Bundle Compilation/);
+});
+
+test('a clean sandbox run leaves the gate open on the checks that ran', () => {
+  const pipelineRows = runVerificationPipeline([PAGE]);
+  const rows = sandboxCheckRows({
+    tsc: PASS,
+    build: { ok: true, durationMs: 30_000, output: 'Compiled successfully' },
+  });
+  const gate = evaluateVerificationGate(mergeSandboxRows(pipelineRows, rows));
+
+  assert.equal(gate.open, true);
+  assert.equal(gate.passed, 3);
+  assert.equal(gate.notRun, 8);
+});
+
+test('a build failure summary lists the error lines', () => {
+  const summary = buildFailureSummary(FAIL_BUILD.output);
+
+  assert.match(summary, /Failed to compile/);
+  assert.match(summary, /Module not found/);
+});
