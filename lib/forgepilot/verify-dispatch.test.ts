@@ -1,7 +1,7 @@
 import { afterEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { dispatchVerifyRun, projectsNeedingVerify } from './verify-dispatch';
+import { dispatchVerifyRun, markVerifyRequested, projectsNeedingVerify } from './verify-dispatch';
 import type { BuildProject } from './types';
 
 const realFetch = globalThis.fetch;
@@ -62,4 +62,16 @@ test('only builds with files and no matching result ask for a run', () => {
   assert.equal(projectsNeedingVerify([base]), 1);
   assert.equal(projectsNeedingVerify([empty]), 0);
   assert.equal(projectsNeedingVerify([base, empty]), 1);
+});
+
+test('the marker is stamped on the requested builds only', () => {
+  const wanted = { id: 'proj-one', files: [] } as unknown as BuildProject;
+  const other = { id: 'proj-two', files: [] } as unknown as BuildProject;
+
+  const marked = markVerifyRequested([wanted, other], ['proj-one'], '2026-12-09T08:11:00.000Z');
+
+  assert.equal(marked[0].sandboxRunRequestedAt, '2026-12-09T08:11:00.000Z');
+  assert.equal(marked[1].sandboxRunRequestedAt, undefined);
+  // The input list is not changed, so the save keeps the builds it validated.
+  assert.equal(wanted.sandboxRunRequestedAt, undefined);
 });

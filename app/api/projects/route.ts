@@ -3,7 +3,11 @@ import { readPlatformState, recordAudit, writePlatformState } from '@/lib/forgep
 import { validatePlatformState } from '@/lib/forgepilot/state-validation';
 import { canWrite, readSessionCookie, resolveSession, type SessionUser } from '@/lib/forgepilot/auth';
 import { logError } from '@/lib/forgepilot/logger';
-import { dispatchVerifyRun, projectIdsNeedingVerify } from '@/lib/forgepilot/verify-dispatch';
+import {
+  dispatchVerifyRun,
+  markVerifyRequested,
+  projectIdsNeedingVerify,
+} from '@/lib/forgepilot/verify-dispatch';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -63,30 +67,30 @@ export async function POST(request: Request) {
   }
 
   try {
-    const saved = await writePlatformState(user.workspaceId, result.state);
+    // A new or changed build has no real tsc and build rows yet. Ask GitHub to
+    // run the sandbox now; a failure here must not fail the save.
+    const wanting = projectIdsNeedingVerify(result.state.projects);
+    const verifyRequested = wanting.length > 0 && (await dispatchVerifyRun()) === 'sent';
+    // The marker goes into the same write as the builds, so two saves that
+    // race cannot leave the marker behind or drop the other save's work.
+    const state = verifyRequested
+      ? {
+          ...result.state,
+          projects: markVerifyRequested(
+            result.state.projects,
+            wanting,
+            new Date().toISOString()
+          ),
+        }
+      : result.state;
+
+    const saved = await writePlatformState(user.workspaceId, state);
     await recordAudit(
       user.workspaceId,
       user.id,
       'state.saved',
       `${result.state.projects.length} builds, ${result.state.agents.length} agents`
     );
-    // A new or changed build has no real tsc and build rows yet. Ask GitHub to
-    // run the sandbox now; a failure here must not fail the save.
-    const wanting = projectIdsNeedingVerify(result.state.projects);
-    let verifyRequested = false;
-    if (wanting.length > 0 && (await dispatchVerifyRun()) === 'sent') {
-      verifyRequested = true;
-      // Mark those builds, so the table says a run is coming until it lands.
-      const requestedAt = new Date().toISOString();
-      const ids = new Set(wanting);
-      const marked = {
-        ...saved,
-        projects: saved.projects.map((project) =>
-          ids.has(project.id) ? { ...project, sandboxRunRequestedAt: requestedAt } : project
-        ),
-      };
-      await writePlatformState(user.workspaceId, marked);
-    }
 
     return NextResponse.json({ ok: true, updatedAt: saved.updatedAt, verifyRequested });
   } catch (error) {

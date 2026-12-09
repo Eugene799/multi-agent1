@@ -36,6 +36,22 @@ export function projectsNeedingVerify(projects: BuildProject[]): number {
 }
 
 /**
+ * Stamps the given builds as waiting for a sandbox run. The caller puts this
+ * list into the save's own write, so the marker lands with the build instead of
+ * in a later write that a parallel save could overwrite.
+ */
+export function markVerifyRequested(
+  projects: BuildProject[],
+  projectIds: string[],
+  requestedAt: string
+): BuildProject[] {
+  const ids = new Set(projectIds);
+  return projects.map((project) =>
+    ids.has(project.id) ? { ...project, sandboxRunRequestedAt: requestedAt } : project
+  );
+}
+
+/**
  * Asks GitHub to run the verify workflow now, so a saved build gets its real
  * tsc and build rows in a minute or two instead of at the next 15-minute run.
  * A missing token or a failed request never fails the save; it only logs.
