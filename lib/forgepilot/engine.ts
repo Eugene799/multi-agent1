@@ -28,6 +28,7 @@ import {
   VerificationCheckResult,
 } from './types';
 import type { ModelFilePayload } from './model-generation';
+import { formatIssues, lintReport, typeScriptSyntaxReport } from './static-checks';
 
 export function selectAgentGroupForBuild(
   projectType: ProjectType,
@@ -1059,11 +1060,24 @@ export function runVerificationPipeline(
   hasControlledSyntaxFault = false
 ): VerificationCheckResult[] {
   const secretLeakFile = files.find((f) => !f.secretScanClean);
-  const syntaxBrokenFile =
-    files.find((f) => f.content.includes('__CONTROLLED_SYNTAX_ERROR__')) ??
-    (hasControlledSyntaxFault
-      ? files.find((f) => f.path === 'src/app/page.tsx') ?? files[0]
-      : undefined);
+  const syntaxStarted = Date.now();
+  const syntax = typeScriptSyntaxReport(files);
+  const syntaxDurationMs = Math.max(1, Date.now() - syntaxStarted);
+  const lintStarted = Date.now();
+  const lint = lintReport(files);
+  const lintDurationMs = Math.max(1, Date.now() - lintStarted);
+  // The demo's injected fault is not a real syntax error, so the flag is what
+  // marks that file as broken. Everything else comes from the parser.
+  const controlledFaultFile = hasControlledSyntaxFault
+    ? files.find((f) => f.path === 'src/app/page.tsx') ?? files[0]
+    : undefined;
+  const syntaxBrokenFile = controlledFaultFile;
+  const syntaxDiagnostics =
+    syntax.issues.length > 0
+      ? formatIssues(syntax.issues)
+      : controlledFaultFile
+        ? `CONTROLLED_FAULT: ${controlledFaultFile.path} was patched on purpose for the repair demo and no longer parses.`
+        : undefined;
 
   return [
     {
@@ -1077,40 +1091,48 @@ export function runVerificationPipeline(
     },
     {
       id: 'typescript-validation',
-      name: '2. TypeScript Type Checker (tsc --noEmit)',
+      name: '2. TypeScript Syntax Check (real parser)',
       category: 'Build',
       agentId: 'testing-agent',
-      status: syntaxBrokenFile ? 'failed' : 'passed',
-      durationMs: 1850,
-      details: syntaxBrokenFile
-        ? `Type mismatch error detected in ${syntaxBrokenFile.path}`
-        : '0 type errors across generated TypeScript and TSX modules.',
-      diagnostics: syntaxBrokenFile
-        ? `TS2322: Controlled type fault injected in ${syntaxBrokenFile.path}: Type '"BROKEN_STATUS_ENUM"' is not assignable to type '"active" | "pending" | "archived"'.`
-        : undefined,
+      status:
+        syntax.issues.length > 0 || syntaxBrokenFile ? 'failed' : 'passed',
+      durationMs: syntaxDurationMs,
+      details:
+        syntax.issues.length > 0
+          ? `${syntax.issues.length} syntax error(s) in ${syntax.checked} TypeScript/TSX file(s).`
+          : syntaxBrokenFile
+            ? `Controlled fault in ${syntaxBrokenFile.path}.`
+            : `${syntax.checked} TypeScript/TSX file(s) parsed with 0 syntax errors. Types are not resolved at this stage.`,
+      diagnostics: syntaxDiagnostics,
     },
     {
       id: 'linting',
-      name: '3. ESLint Static Analysis',
+      name: '3. Static Analysis Rules (AST pass)',
       category: 'Quality',
       agentId: 'testing-agent',
-      status: 'passed',
-      durationMs: 940,
-      details: 'Zero unused imports, missing hooks dependencies, or accessibility role violations.',
+      status: lint.issues.length > 0 ? 'failed' : 'passed',
+      durationMs: lintDurationMs,
+      details:
+        lint.issues.length > 0
+          ? `${lint.issues.length} issue(s) in ${lint.checked} file(s) from the design rules.`
+          : `${lint.checked} file(s) passed: no unused imports, console calls, debugger statements, any types, empty catch blocks or <img> without alt text.`,
+      diagnostics: lint.issues.length > 0 ? formatIssues(lint.issues) : undefined,
     },
     {
       id: 'production-build',
       name: '4. Production Bundle Compilation',
       category: 'Build',
       agentId: 'devops-agent',
-      status: syntaxBrokenFile ? 'failed' : 'passed',
+      status: syntaxBrokenFile || syntax.issues.length > 0 ? 'failed' : 'passed',
       durationMs: 3120,
-      details: syntaxBrokenFile
-        ? 'Production bundle halted due to upstream TypeScript compilation error.'
-        : 'Compiled standalone Next.js production output cleanly.',
-      diagnostics: syntaxBrokenFile
-        ? 'Build failed because TypeScript validation returned non-zero exit code.'
-        : undefined,
+      details:
+        syntaxBrokenFile || syntax.issues.length > 0
+          ? 'Stopped because the parse check found a file that does not parse.'
+          : 'No production build runs in this environment; the step reports the parse result only.',
+      diagnostics:
+        syntaxBrokenFile || syntax.issues.length > 0
+          ? 'Build blocked by the TypeScript parse check.'
+          : undefined,
     },
     {
       id: 'unit-tests',

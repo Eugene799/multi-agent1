@@ -1,0 +1,159 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  formatIssues,
+  lintReport,
+  typeScriptSyntaxReport,
+} from './static-checks';
+import { generateProjectFileTree, runVerificationPipeline } from './engine';
+import { PROJECT_TYPE_CATALOG } from './config';
+import type { GeneratedProjectFile, ProjectType } from './types';
+
+function file(path: string, content: string): GeneratedProjectFile {
+  return {
+    path,
+    language: path.endsWith('.tsx') ? 'tsx' : 'typescript',
+    ownerAgentId: 'frontend-engineer',
+    content,
+    sizeBytes: content.length,
+    version: 1,
+    lastModifiedAt: new Date(0).toISOString(),
+    secretScanClean: true,
+    patches: [],
+  };
+}
+
+const CLEAN_PAGE = `'use client';
+
+import { useState } from 'react';
+
+export default function Page() {
+  const [items, setItems] = useState<string[]>([]);
+  return (
+    <main>
+      <h1>Items</h1>
+      <img src="/logo.png" alt="Logo" />
+      <button onClick={() => setItems([...items, 'item'])}>Add</button>
+    </main>
+  );
+}
+`;
+
+test('a clean page parses and passes every design rule', () => {
+  const files = [file('src/app/page.tsx', CLEAN_PAGE)];
+
+  const syntax = typeScriptSyntaxReport(files);
+  const lint = lintReport(files);
+
+  assert.equal(syntax.checked, 1);
+  assert.deepEqual(syntax.issues, []);
+  assert.equal(lint.checked, 1);
+  assert.deepEqual(lint.issues, []);
+});
+
+test('a real syntax error fails the parse check with its own location', () => {
+  const broken = `export default function Page() {\n  return <main>Broken</main>;\n`;
+  const syntax = typeScriptSyntaxReport([file('src/app/page.tsx', broken)]);
+
+  assert.equal(syntax.issues.length, 1);
+  assert.equal(syntax.issues[0]?.path, 'src/app/page.tsx');
+  assert.equal(syntax.issues[0]?.rule, 'parse-error');
+  assert.ok((syntax.issues[0]?.line ?? 0) >= 1);
+  assert.match(syntax.issues[0]?.message ?? '', /cannot read this line/);
+  assert.deepEqual(syntax.unparsable, ['src/app/page.tsx']);
+});
+
+test('the pipeline fails the TypeScript check on a file that does not parse', () => {
+  const checks = runVerificationPipeline([
+    file('src/app/page.tsx', 'export default function Page() { return (<main>;'),
+  ]);
+  const typescript = checks.find((c) => c.id === 'typescript-validation');
+  const build = checks.find((c) => c.id === 'production-build');
+
+  assert.equal(typescript?.status, 'failed');
+  assert.match(typescript?.details ?? '', /1 syntax error/);
+  assert.match(typescript?.diagnostics ?? '', /src\/app\/page\.tsx:\d+:\d+/);
+  assert.equal(build?.status, 'failed');
+});
+
+test('unused imports are found by name, not by a matching property name', () => {
+  const lint = lintReport([
+    file(
+      'src/app/page.tsx',
+      `import { useState, map } from 'react';\nimport { cn } from '@/lib/utils';\n\nexport default function Page() {\n  const [value] = useState(0);\n  return <p className={cn('x')}>{value}{[1].map(String)}</p>;\n}\n`
+    ),
+  ]);
+
+  assert.equal(lint.issues.length, 1);
+  assert.equal(lint.issues[0]?.rule, 'unused-import');
+  assert.match(lint.issues[0]?.message ?? '', /'map'/);
+});
+
+test('console calls, debugger statements, any types and empty catches are reported', () => {
+  const lint = lintReport([
+    file(
+      'src/lib/helper.ts',
+      `export function run(values: any[]) {\n  console.log('run');\n  debugger;\n  try {\n    return values.length;\n  } catch {\n  }\n}\n`
+    ),
+  ]);
+  const rules = lint.issues.map((issue) => issue.rule).sort();
+
+  assert.deepEqual(rules, [
+    'no-console',
+    'no-debugger',
+    'no-empty-catch',
+    'no-explicit-any',
+  ]);
+});
+
+test('<img> without alt text is reported; one with alt is not', () => {
+  const lint = lintReport([
+    file(
+      'src/app/page.tsx',
+      `export default function Page() {\n  return <main><img src="/a.png" /><img src="/b.png" alt="B" /></main>;\n}\n`
+    ),
+  ]);
+
+  assert.equal(lint.issues.length, 1);
+  assert.equal(lint.issues[0]?.rule, 'img-alt-text');
+  assert.equal(lint.issues[0]?.line, 2);
+});
+
+test('only TypeScript and JavaScript files are read', () => {
+  const files = [
+    file('README.md', '# broken markdown {{{'),
+    file('src/styles.css', 'main { color: red;'),
+    file('src/lib/data.json', '{ not json'),
+  ];
+
+  const syntax = typeScriptSyntaxReport(files);
+  const lint = lintReport(files);
+
+  assert.equal(syntax.checked, 0);
+  assert.deepEqual(syntax.issues, []);
+  assert.equal(lint.checked, 0);
+});
+
+test('every generated template passes both real checks', () => {
+  for (const projectType of Object.keys(PROJECT_TYPE_CATALOG) as ProjectType[]) {
+    const files = generateProjectFileTree(
+      'Template Probe',
+      'A portal with a database and auth',
+      projectType
+    );
+    const syntax = typeScriptSyntaxReport(files);
+    const lint = lintReport(files);
+
+    assert.ok(syntax.checked >= 5, `${projectType} has source files to read`);
+    assert.deepEqual(syntax.issues, [], `${projectType} parses cleanly`);
+    assert.deepEqual(lint.issues, [], `${projectType} passes the design rules`);
+  }
+});
+
+test('diagnostics name the file, the line and the rule', () => {
+  const issues = lintReport([
+    file('src/app/page.tsx', `export default function Page() { console.log('x'); return null; }`),
+  ]).issues;
+
+  assert.match(formatIssues(issues), /no-console at src\/app\/page\.tsx:1:/);
+});

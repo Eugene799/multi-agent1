@@ -192,11 +192,14 @@ test('Phase 6: runVerificationPipeline and executeAutomaticRepair detect control
     'fullstack-web-app'
   );
 
+  const pageFile = files.find((f) => f.path === 'src/app/page.tsx');
+  assert.ok(pageFile, 'the generated tree has the page the fault is injected into');
+
   const brokenPatch = applyControlledFilePatch(
     files,
     'src/app/page.tsx',
     'frontend-engineer',
-    files[0].content + '\nconst fault = "__CONTROLLED_SYNTAX_ERROR__";',
+    pageFile.content + '\nconst fault = "__CONTROLLED_SYNTAX_ERROR__";',
     'Inject controlled syntax error'
   );
 
