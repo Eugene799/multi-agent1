@@ -3,8 +3,10 @@ name: Verify saved builds
 # Runs the sandbox tsc and next build for every saved build that has no result
 # for its current files, and saved results are kept on the build.
 #
-# The app dispatches this workflow as soon as a build is saved, and the
-# schedule below is the fallback when that call does not arrive.
+# The app dispatches this workflow as soon as a build is saved, and it names
+# the workspace and the build ids it saved, so the run verifies those builds
+# instead of the seeded workspace. The schedule below is the fallback when that
+# call does not arrive, and it reads the seeded workspace.
 #
 # Needs two secrets with the same value:
 #   - Cloudflare Worker secret FORGEPILOT_VERIFY_TOKEN
@@ -21,6 +23,12 @@ on:
     inputs:
       project:
         description: 'One build id to verify (leave empty for every pending build)'
+        required: false
+      projects:
+        description: 'Comma-separated build ids the app named on a save'
+        required: false
+      workspace:
+        description: 'Workspace id to verify (leave empty for the seeded workspace)'
         required: false
 
 concurrency:
@@ -54,10 +62,28 @@ jobs:
           FORGEPILOT_VERIFY_WORKSPACE: ${{ secrets.FORGEPILOT_VERIFY_WORKSPACE }}
           FORGEPILOT_BASE_URL: ${{ vars.FORGEPILOT_BASE_URL }}
         run: |
+          # A save passes the workspace and the build ids it changed, so the run
+          # verifies those builds and not the seeded workspace. A run with no
+          # workspace reads the seeded workspace, and a run with no ids takes
+          # three builds from its queue.
+          ARGS=(--base "${FORGEPILOT_BASE_URL:-https://multi-agent1.eugenemcmillian26.workers.dev}")
+          if [ -n "${{ inputs.workspace }}" ]; then
+            ARGS+=(--workspace "${{ inputs.workspace }}")
+          fi
+          IDS="${{ inputs.projects }}"
+          if [ -z "$IDS" ]; then
+            IDS="${{ inputs.project }}"
+          fi
+          if [ -n "$IDS" ]; then
+            status=0
+            IFS=',' read -ra LIST <<< "$IDS"
+            for id in "${LIST[@]}"; do
+              id="$(echo "$id" | xargs)"
+              [ -z "$id" ] && continue
+              bun scripts/verify-project.ts --project "$id" "${ARGS[@]}" || status=1
+            done
+            exit "$status"
+          fi
           # Three builds per run: an install plus a next build can take minutes,
           # and the rest wait for the next run instead of passing 45 minutes.
-          if [ -n "${{ inputs.project }}" ]; then
-            bun scripts/verify-project.ts --project "${{ inputs.project }}" --base "${FORGEPILOT_BASE_URL:-https://multi-agent1.eugenemcmillian26.workers.dev}"
-          else
-            bun scripts/verify-project.ts --all --limit 3 --base "${FORGEPILOT_BASE_URL:-https://multi-agent1.eugenemcmillian26.workers.dev}"
-          fi
+          bun scripts/verify-project.ts --all --limit 3 "${ARGS[@]}"

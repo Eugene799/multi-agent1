@@ -19,7 +19,7 @@ test('without a GitHub token the app does not call GitHub', async () => {
     return new Response(null, { status: 204 });
   }) as typeof fetch;
 
-  assert.equal(await dispatchVerifyRun(), 'skipped');
+  assert.equal(await dispatchVerifyRun('ws-test'), 'skipped');
   assert.equal(called, false);
 });
 
@@ -32,7 +32,7 @@ test('the app asks GitHub to run the verify workflow on main', async () => {
     return new Response(null, { status: 204 });
   }) as unknown as typeof fetch;
 
-  assert.equal(await dispatchVerifyRun(), 'sent');
+  assert.equal(await dispatchVerifyRun('ws-test', ['proj-one', 'proj-two']), 'sent');
   assert.ok(seen);
   const request = seen as { url: string; init?: RequestInit };
   assert.equal(
@@ -42,14 +42,17 @@ test('the app asks GitHub to run the verify workflow on main', async () => {
   assert.equal(request.init?.method, 'POST');
   const headers = request.init?.headers as Record<string, string>;
   assert.equal(headers.authorization, 'Bearer ghp_test_value');
-  assert.deepEqual(JSON.parse(String(request.init?.body)), { ref: 'main' });
+  assert.deepEqual(JSON.parse(String(request.init?.body)), {
+    ref: 'main',
+    inputs: { workspace: 'ws-test', projects: 'proj-one,proj-two' },
+  });
 });
 
 test('a refused dispatch is reported and does not throw', async () => {
   process.env.GITHUB_ACTIONS_TOKEN = 'ghp_test_value';
   globalThis.fetch = (async () => new Response('nope', { status: 403 })) as unknown as typeof fetch;
 
-  assert.equal(await dispatchVerifyRun(), 'failed');
+  assert.equal(await dispatchVerifyRun('ws-test'), 'failed');
 });
 
 test('only builds with files and no matching result ask for a run', () => {

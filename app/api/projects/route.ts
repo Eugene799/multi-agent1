@@ -72,9 +72,12 @@ export async function POST(request: Request) {
 
   try {
     // A new or changed build has no real tsc and build rows yet. Ask GitHub to
-    // run the sandbox now; a failure here must not fail the save.
+    // run the sandbox now, for this workspace and these builds; a failure here
+    // must not fail the save.
     const wanting = projectIdsNeedingVerify(result.state.projects);
-    const verifyRequested = wanting.length > 0 && (await dispatchVerifyRun()) === 'sent';
+    const verifyRequested =
+      wanting.length > 0 &&
+      (await dispatchVerifyRun(user.workspaceId, wanting)) === 'sent';
     // The marker goes into the same write as the builds, so two saves that
     // race cannot leave the marker behind or drop the other save's work.
     const state = verifyRequested

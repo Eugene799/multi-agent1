@@ -64,13 +64,22 @@ export function verifySetup(): SandboxSetup {
 }
 
 /**
- * Asks GitHub to run the verify workflow now, so a saved build gets its real
- * tsc and build rows in a minute or two instead of at the next 15-minute run.
+ * Asks GitHub to run the verify workflow now for the workspace that saved, so
+ * the saved builds get their real tsc and build rows in a minute or two
+ * instead of at the next 15-minute run. The workspace and the build ids travel
+ * as workflow inputs, because the default queue is the seeded workspace.
  * A missing token or a failed request never fails the save; it only logs.
  */
-export async function dispatchVerifyRun(): Promise<DispatchOutcome> {
+export async function dispatchVerifyRun(
+  workspaceId: string,
+  projectIds: string[] = []
+): Promise<DispatchOutcome> {
   const token = process.env.GITHUB_ACTIONS_TOKEN?.trim();
   if (!token) return 'skipped';
+
+  const inputs: Record<string, string> = {};
+  if (workspaceId.trim()) inputs.workspace = workspaceId.trim();
+  if (projectIds.length > 0) inputs.projects = projectIds.join(',');
 
   const workflow = process.env.FORGEPILOT_VERIFY_WORKFLOW?.trim() || DEFAULT_WORKFLOW;
   const url = `https://api.github.com/repos/${repo()}/actions/workflows/${workflow}/dispatches`;
@@ -84,7 +93,7 @@ export async function dispatchVerifyRun(): Promise<DispatchOutcome> {
         'content-type': 'application/json',
         'user-agent': 'forgepilot-verify-dispatch',
       },
-      body: JSON.stringify({ ref: ref() }),
+      body: JSON.stringify({ ref: ref(), inputs }),
       signal: AbortSignal.timeout(DISPATCH_TIMEOUT_MS),
     });
     if (response.status === 204) return 'sent';
