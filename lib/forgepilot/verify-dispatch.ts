@@ -17,6 +17,26 @@ export interface DispatchResult {
 }
 
 /**
+ * Where the request goes and which token signs it. A save reads these from
+ * `process.env`; a Cron Trigger has no request, so it passes its bindings in.
+ */
+export interface DispatchConfig {
+  token?: string;
+  repo?: string;
+  ref?: string;
+  workflow?: string;
+}
+
+function envConfig(): DispatchConfig {
+  return {
+    token: process.env.GITHUB_ACTIONS_TOKEN?.trim(),
+    repo: process.env.FORGEPILOT_GITHUB_REPO?.trim(),
+    ref: process.env.FORGEPILOT_GITHUB_REF?.trim(),
+    workflow: process.env.FORGEPILOT_VERIFY_WORKFLOW?.trim(),
+  };
+}
+
+/**
  * GitHub's answer as one plain line: the status and its own message. The rows
  * show it, so a reader sees the cause and not only "it did not work".
  */
@@ -35,12 +55,12 @@ async function githubMessage(response: Response): Promise<string> {
   }
 }
 
-function repo(): string {
-  return process.env.FORGEPILOT_GITHUB_REPO?.trim() || DEFAULT_REPO;
+function repo(config: DispatchConfig): string {
+  return config.repo?.trim() || DEFAULT_REPO;
 }
 
-function ref(): string {
-  return process.env.FORGEPILOT_GITHUB_REF?.trim() || 'main';
+function ref(config: DispatchConfig): string {
+  return config.ref?.trim() || 'main';
 }
 
 /**
@@ -107,17 +127,19 @@ export function verifySetup(): SandboxSetup {
  */
 export async function dispatchVerifyRun(
   workspaceId: string,
-  projectIds: string[] = []
+  projectIds: string[] = [],
+  config: DispatchConfig = envConfig()
 ): Promise<DispatchResult> {
-  const token = process.env.GITHUB_ACTIONS_TOKEN?.trim();
+  const token = config.token?.trim();
   if (!token) return { outcome: 'skipped' };
 
   const inputs: Record<string, string> = {};
   if (workspaceId.trim()) inputs.workspace = workspaceId.trim();
   if (projectIds.length > 0) inputs.projects = projectIds.join(',');
 
-  const workflow = process.env.FORGEPILOT_VERIFY_WORKFLOW?.trim() || DEFAULT_WORKFLOW;
-  const url = `https://api.github.com/repos/${repo()}/actions/workflows/${workflow}/dispatches`;
+  const repoName = repo(config);
+  const workflow = config.workflow?.trim() || DEFAULT_WORKFLOW;
+  const url = `https://api.github.com/repos/${repoName}/actions/workflows/${workflow}/dispatches`;
 
   try {
     const response = await fetch(url, {
@@ -128,7 +150,7 @@ export async function dispatchVerifyRun(
         'content-type': 'application/json',
         'user-agent': 'forgepilot-verify-dispatch',
       },
-      body: JSON.stringify({ ref: ref(), inputs }),
+      body: JSON.stringify({ ref: ref(config), inputs }),
       signal: AbortSignal.timeout(DISPATCH_TIMEOUT_MS),
     });
     if (response.status === 204) return { outcome: 'sent' };
@@ -136,14 +158,14 @@ export async function dispatchVerifyRun(
     logError('verify.dispatch_failed', new Error(reason), {
       status: response.status,
       reason,
-      repo: repo(),
+      repo: repoName,
       workflow,
     });
     return { outcome: 'failed', reason };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     const reason = `no answer from GitHub — ${message}`;
-    logError('verify.dispatch_failed', new Error(reason), { reason, repo: repo(), workflow });
+    logError('verify.dispatch_failed', new Error(reason), { reason, repo: repoName, workflow });
     return { outcome: 'failed', reason };
   }
 }

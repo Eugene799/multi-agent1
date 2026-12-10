@@ -1,10 +1,15 @@
 {
 	"$schema": "./node_modules/wrangler/config-schema.json",
 	"name": "multi-agent1",
-	"main": ".open-next/worker.js",
+	// The wrapper keeps the OpenNext fetch handler and adds the scheduled handler
+	// the Cron Trigger below calls. `.open-next/worker.js` exports only `fetch`.
+	"main": "worker.ts",
 	"compatibility_date": "2026-12-01",
 	"compatibility_flags": ["nodejs_compat"],
 	"assets": { "directory": ".open-next/assets", "binding": "ASSETS" },
+	// The periodic sandbox refresh starts here and not in GitHub: GitHub drops
+	// scheduled runs under load, while this Worker's cron is delivered.
+	"triggers": { "crons": ["*/15 * * * *"] },
 	// Set DATABASE_URL with `npx wrangler secret put DATABASE_URL`; never store credentials in vars.
 	"services": [
 		{ "binding": "WORKER_SELF_REFERENCE", "service": "multi-agent1" }

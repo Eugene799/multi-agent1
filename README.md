@@ -208,6 +208,11 @@ Set it as a **Worker runtime secret** for the `multi-agent1` production Worker, 
 
 After deploying a code change, check `https://<worker-host>/api/health`. `databaseUrlConfigured: false` means the runtime binding is missing; `databaseUrlConfigured: true` and `database: "postgres"` means the binding is visible and a degraded status indicates a database connection issue. The current health diagnostic is only present in deployments containing the latest database-binding fix.
 
+The deployed Worker also runs a Cron Trigger every 15 minutes (`triggers.crons` in
+`wrangler.jsonc`). It dispatches the verify workflow, so the periodic sandbox refresh does
+not depend on GitHub's scheduler, which drops scheduled runs under load. Keep
+`GITHUB_ACTIONS_TOKEN` set as a Worker secret: the cron and the save path both use it.
+
 Locally, `npm run preview` reads `.dev.vars` (gitignored; template in `.dev.vars.example`).
 The database layer opens one Postgres connection per query or transaction because Workers forbid
 reusing I/O across requests; moving to Hyperdrive later only changes the connection string.

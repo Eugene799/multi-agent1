@@ -3,10 +3,13 @@ name: Verify saved builds
 # Runs the sandbox tsc and next build for every saved build that has no result
 # for its current files, and saved results are kept on the build.
 #
-# The app dispatches this workflow as soon as a build is saved, and it names
-# the workspace and the build ids it saved, so the run verifies those builds
-# instead of the seeded workspace. The schedule below is the fallback when that
-# call does not arrive, and it reads the seeded workspace.
+# The app dispatches this workflow as soon as a build is saved, and it names the
+# workspace and the build ids it saved, so the run verifies those builds instead
+# of the seeded workspace. The Worker's Cron Trigger (wrangler.jsonc: triggers)
+# dispatches it every 15 minutes as the periodic refresh, and that run reads the
+# seeded workspace. The slow GitHub schedule below is only a backstop for the day
+# the Worker cron stops; GitHub drops scheduled runs under load, so it is not the
+# main trigger and it is kept off the busy top of the hour.
 #
 # Needs two secrets with the same value:
 #   - Cloudflare Worker secret FORGEPILOT_VERIFY_TOKEN
@@ -16,9 +19,10 @@ name: Verify saved builds
 # Optional: FORGEPILOT_VERIFY_WORKSPACE, for a workspace other than the seeded one.
 
 on:
+  # A backstop only: every 6 hours at minute 7. The Worker cron is the real
+  # refresh, so this run is allowed to be late or dropped.
   schedule:
-    # Every 15 minutes. GitHub may delay a scheduled run under load.
-    - cron: '*/15 * * * *'
+    - cron: '7 */6 * * *'
   workflow_dispatch:
     inputs:
       project:
