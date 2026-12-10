@@ -1,7 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { describeCronStatus, VERIFY_CRON_STALE_MS } from './verify-cron-status';
+import {
+  checkCronHealth,
+  cronCheckMessage,
+  describeCronStatus,
+  VERIFY_CRON_STALE_MS,
+} from './verify-cron-status';
 
 const NOW = Date.parse('2026-12-10T06:00:00.000Z');
 const at = (msAgo: number) => new Date(NOW - msAgo).toISOString();
@@ -48,4 +53,55 @@ test('an unreadable timestamp is stale instead of fresh', () => {
 
   assert.equal(health.ageSeconds, null);
   assert.equal(health.stale, true);
+});
+
+// The watch fails on these, so a stopped or skipped cron is a notification
+// and not something to discover by opening /api/health.
+
+test('a fresh sent run passes the watch', () => {
+  const health = describeCronStatus({ at: at(60_000), outcome: 'sent' }, NOW);
+
+  assert.deepEqual(checkCronHealth(health), { ok: true });
+  assert.match(cronCheckMessage(health, checkCronHealth(health)), /healthy/);
+});
+
+test('a skipped run fails the watch with its reason', () => {
+  const health = describeCronStatus(
+    {
+      at: at(60_000),
+      outcome: 'skipped',
+      reason: 'GITHUB_ACTIONS_TOKEN is not set, so the cron cannot start a run',
+    },
+    NOW
+  );
+
+  assert.deepEqual(checkCronHealth(health), { ok: false, reason: 'skipped' });
+  assert.match(cronCheckMessage(health, checkCronHealth(health)), /GITHUB_ACTIONS_TOKEN/);
+});
+
+test('a stale run fails the watch even when it was sent', () => {
+  const health = describeCronStatus(
+    { at: at(VERIFY_CRON_STALE_MS + 1000), outcome: 'sent' },
+    NOW
+  );
+
+  assert.deepEqual(checkCronHealth(health), { ok: false, reason: 'stale' });
+  assert.match(cronCheckMessage(health, checkCronHealth(health)), /stale/);
+});
+
+test('a run that never happened fails the watch', () => {
+  const health = describeCronStatus(null, NOW);
+
+  assert.deepEqual(checkCronHealth(health), { ok: false, reason: 'never' });
+  assert.match(cronCheckMessage(health, checkCronHealth(health)), /never/);
+});
+
+test('a failed dispatch fails the watch with GitHub\'s reason', () => {
+  const health = describeCronStatus(
+    { at: at(60_000), outcome: 'failed', reason: 'GitHub answered 403 — forbidden' },
+    NOW
+  );
+
+  assert.deepEqual(checkCronHealth(health), { ok: false, reason: 'failed' });
+  assert.match(cronCheckMessage(health, checkCronHealth(health)), /403/);
 });

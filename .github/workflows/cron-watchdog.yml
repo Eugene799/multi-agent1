@@ -1,0 +1,37 @@
+name: Watch the verify cron
+
+# This is a watch, not the refresh. The Worker's Cron Trigger runs the refresh
+# every 15 minutes (wrangler.jsonc: triggers). This workflow reads /api/health
+# and fails when that cron is stale, skipped, failed or has never run, so the
+# failure notification is the alert and nobody has to poll the endpoint.
+#
+# GitHub may delay or drop a scheduled run under load. A late check still
+# catches a stopped cron; the next run is the retry.
+on:
+  schedule:
+    # Every 30 minutes, off the top of the hour, where GitHub is busiest.
+    - cron: '11,41 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Check the verify cron status
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+
+      # The script imports one pure local module and calls fetch, so it needs
+      # no dependency install.
+      - name: Check the cron status
+        env:
+          FORGEPILOT_BASE_URL: ${{ vars.FORGEPILOT_BASE_URL }}
+        run: bun scripts/check-cron.ts
