@@ -450,6 +450,121 @@ export function calculateCriticalPathSeconds(
   return Math.max(18, Math.round(totalMs / 1000) + 14);
 }
 
+/**
+ * Every build needs a root layout and a tsconfig that `next build` accepts.
+ * Both files are the same for every project, so they live here once. The model
+ * path re-applies them, because a model-written tsconfig used to list
+ * `next-env.d.ts` and drop the flags Next expects.
+ */
+const TEMPLATE_TSCONFIG_CONTENT = `{
+  "compilerOptions": {
+    "target": "ES2017",
+    "lib": ["dom", "dom.iterable", "esnext"],
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "allowJs": true,
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "resolveJsonModule": true,
+    "isolatedModules": true,
+    "esModuleInterop": true,
+    "jsx": "preserve",
+    "incremental": true,
+    "plugins": [{ "name": "next" }]
+  },
+  "include": ["**/*.ts", "**/*.tsx", ".next/types/**/*.ts"],
+  "exclude": ["node_modules"]
+}
+`;
+
+const TEMPLATE_LAYOUT_CONTENT = `import type { ReactNode } from 'react';
+
+export default function RootLayout({ children }: { children: ReactNode }) {
+  return (
+    <html lang="en">
+      <body>{children}</body>
+    </html>
+  );
+}
+`;
+
+const RELATIVE_CSS_IMPORT = /^import\s+['"](\.[^'"]+\.css)['"];?/gm;
+
+function resolveRelativePath(baseDir: string, specifier: string): string {
+  const parts = baseDir.split('/');
+  for (const segment of specifier.split('/')) {
+    if (segment === '.' || segment === '') continue;
+    if (segment === '..') parts.pop();
+    else parts.push(segment);
+  }
+  return parts.join('/');
+}
+
+/**
+ * The template layout is smaller than a model layout, but a model layout often
+ * imports its own stylesheet. Keep those imports while the file they point at
+ * still exists in the plan, so a replaced layout does not drop the CSS.
+ */
+function templateLayoutFor(files: GeneratedProjectFile[]): string {
+  const modelLayout = files.find((file) => file.path === 'src/app/layout.tsx');
+  if (!modelLayout) return TEMPLATE_LAYOUT_CONTENT;
+
+  const present = new Set(files.map((file) => file.path));
+  const imports = [
+    ...new Set(
+      [...modelLayout.content.matchAll(RELATIVE_CSS_IMPORT)]
+        .map((match) => match[1])
+        .filter((specifier) => present.has(resolveRelativePath('src/app', specifier)))
+    ),
+  ];
+  if (imports.length === 0) return TEMPLATE_LAYOUT_CONTENT;
+
+  const importLines = imports.map((specifier) => `import '${specifier}';`).join('\n');
+  return TEMPLATE_LAYOUT_CONTENT.replace(
+    "import type { ReactNode } from 'react';",
+    `import type { ReactNode } from 'react';\n${importLines}`
+  );
+}
+
+const TEMPLATE_SCAFFOLD_FILES: ModelFilePayload[] = [
+  {
+    path: 'tsconfig.json',
+    language: 'json',
+    ownerAgentId: 'software-architect',
+    summary: 'Let the sandbox type check the App Router code with no output',
+    content: TEMPLATE_TSCONFIG_CONTENT,
+  },
+  {
+    path: 'src/app/layout.tsx',
+    language: 'tsx',
+    ownerAgentId: 'frontend-engineer',
+    summary: 'Provide the root layout every App Router page needs',
+    content: TEMPLATE_LAYOUT_CONTENT,
+  },
+];
+
+/**
+ * Puts the template `tsconfig.json` and `src/app/layout.tsx` on a generated
+ * file list, replacing a model-written copy and adding a missing one. Every
+ * build then starts from the layout and type settings the sandbox verifies.
+ */
+export function applyTemplateScaffolding(
+  files: GeneratedProjectFile[]
+): GeneratedProjectFile[] {
+  const scaffold = materializeProjectFiles(
+    TEMPLATE_SCAFFOLD_FILES.map((entry) =>
+      entry.path === 'src/app/layout.tsx'
+        ? { ...entry, content: templateLayoutFor(files) }
+        : entry
+    )
+  );
+  const byPath = new Map(scaffold.map((file) => [file.path, file]));
+  const merged = files.map((file) => byPath.get(file.path) ?? file);
+  const present = new Set(merged.map((file) => file.path));
+  return [...merged, ...scaffold.filter((file) => !present.has(file.path))];
+}
+
 export function materializeProjectFiles(entries: ModelFilePayload[]): GeneratedProjectFile[] {
   const now = new Date().toISOString();
 
@@ -537,27 +652,7 @@ export function generateProjectFileTree(
       summary: 'Let the sandbox type check the App Router code with no output',
       // These are the values Next writes into its own tsconfig, so `next build`
       // leaves this file alone instead of rewriting it on the first run.
-      content: `{
-  "compilerOptions": {
-    "target": "ES2017",
-    "lib": ["dom", "dom.iterable", "esnext"],
-    "strict": true,
-    "noEmit": true,
-    "skipLibCheck": true,
-    "allowJs": true,
-    "module": "esnext",
-    "moduleResolution": "bundler",
-    "resolveJsonModule": true,
-    "isolatedModules": true,
-    "esModuleInterop": true,
-    "jsx": "preserve",
-    "incremental": true,
-    "plugins": [{ "name": "next" }]
-  },
-  "include": ["**/*.ts", "**/*.tsx", ".next/types/**/*.ts"],
-  "exclude": ["node_modules"]
-}
-`,
+      content: TEMPLATE_TSCONFIG_CONTENT,
     },
     {
       path: '.env.example',
@@ -773,16 +868,7 @@ export async function POST(request: Request) {
       language: 'tsx',
       ownerAgentId: 'frontend-engineer',
       summary: 'Provide the root layout every App Router page needs',
-      content: `import type { ReactNode } from 'react';
-
-export default function RootLayout({ children }: { children: ReactNode }) {
-  return (
-    <html lang="en">
-      <body>{children}</body>
-    </html>
-  );
-}
-`,
+      content: TEMPLATE_LAYOUT_CONTENT,
     },
     {
       path: 'src/app/page.tsx',

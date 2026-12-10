@@ -1375,7 +1375,26 @@ test('Model generation: createBuildProjectWithModel ships the model file plan th
 
   assert.equal(project.generationSource, 'model');
   assert.equal(project.generationModel, 'test-model');
-  assert.equal(project.files.length, 6);
+  // The 6 model files plus the two template scaffold files the model may skip.
+  assert.equal(project.files.length, 8);
+  const templateLayout = generateProjectFileTree(
+    'Template',
+    'A project used only to read the template layout.',
+    'fullstack-web-app'
+  ).find((file) => file.path === 'src/app/layout.tsx');
+  const templateTsconfig = generateProjectFileTree(
+    'Template',
+    'A project used only to read the template tsconfig.',
+    'fullstack-web-app'
+  ).find((file) => file.path === 'tsconfig.json');
+  assert.equal(
+    project.files.find((file) => file.path === 'src/app/layout.tsx')?.content,
+    templateLayout?.content
+  );
+  assert.equal(
+    project.files.find((file) => file.path === 'tsconfig.json')?.content,
+    templateTsconfig?.content
+  );
   assert.ok(
     project.files.some(
       (file) =>
@@ -1388,6 +1407,37 @@ test('Model generation: createBuildProjectWithModel ships the model file plan th
   assert.equal(project.checks.length, 11);
   assert.equal(evaluateVerificationGate(project.checks).open, true);
   assert.match(project.logs[0].message, /test-model/);
+});
+
+test('Model generation: the template layout keeps the model CSS import', async () => {
+  const reply = (cssFile: boolean) =>
+    JSON.stringify({
+      files: [
+        { path: 'package.json', content: '{}' },
+        {
+          path: 'src/app/layout.tsx',
+          content:
+            "import type { ReactNode } from 'react';\nimport './globals.css';\n\nexport default function RootLayout({ children }: { children: ReactNode }) {\n  return (\n    <html lang=\"en\" className=\"dark\">\n      <body>{children}</body>\n    </html>\n  );\n}\n",
+        },
+        { path: 'src/app/page.tsx', content: 'export default function Page() { return null; }' },
+        ...(cssFile ? [{ path: 'src/app/globals.css', content: 'body { margin: 0; }' }] : []),
+        { path: 'README.md', content: '# hi\n' },
+      ],
+    });
+
+  const withCss = await createBuildProjectWithModel(modelBuildParams('proj-model-css'), {
+    chat: async () => ({ ok: true, text: reply(true), model: 'test-model', latencyMs: 3 }),
+  });
+  const keptLayout = withCss.files.find((file) => file.path === 'src/app/layout.tsx');
+  assert.ok(keptLayout?.content.startsWith("import type { ReactNode } from 'react';\nimport './globals.css';"));
+  // The model's own layout body does not survive; only its CSS import does.
+  assert.equal(keptLayout?.content.includes('className="dark"'), false);
+
+  const withoutCss = await createBuildProjectWithModel(modelBuildParams('proj-model-nocss'), {
+    chat: async () => ({ ok: true, text: reply(false), model: 'test-model', latencyMs: 3 }),
+  });
+  const plainLayout = withoutCss.files.find((file) => file.path === 'src/app/layout.tsx');
+  assert.equal(plainLayout?.content.includes('globals.css'), false);
 });
 
 test('Model generation: a model-proposed secret closes the gate instead of shipping', async () => {
@@ -1480,7 +1530,7 @@ test('Model generation: a broken first plan is asked for once more', async () =>
 
   assert.equal(calls, 2);
   assert.equal(project.generationSource, 'model');
-  assert.equal(project.files.length, 6);
+  assert.equal(project.files.length, 8);
 });
 
 test('Model generation: the prompt asks for a page the preview frame can run', async () => {

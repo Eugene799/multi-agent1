@@ -1,4 +1,4 @@
-import { createBuildProject, materializeProjectFiles } from './engine';
+import { applyTemplateScaffolding, createBuildProject, materializeProjectFiles } from './engine';
 import { chatWithOllamaCloud } from './ollama-client';
 import {
   generateProjectFilePlanWithModel,
@@ -88,7 +88,13 @@ export async function createBuildProjectWithModel(
 
   const project = createBuildProject({
     ...params,
-    generatedFiles: outcome.source === 'model' ? materializeProjectFiles(outcome.files) : undefined,
+    // The model may write its own root layout and tsconfig. The template copies
+    // replace them so every build uses the layout and type settings the
+    // sandbox verifies.
+    generatedFiles:
+      outcome.source === 'model'
+        ? applyTemplateScaffolding(materializeProjectFiles(outcome.files))
+        : undefined,
   });
 
   project.generationSource = outcome.source;
