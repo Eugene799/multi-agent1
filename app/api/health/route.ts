@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { databaseKind, pingDatabase, sqliteStoreIsScratch } from '@/lib/forgepilot/db';
 import { errorSummary, logError } from '@/lib/forgepilot/logger';
+import { describeCronStatus, readCronStatus } from '@/lib/forgepilot/verify-cron-status';
 import { DEFAULT_OLLAMA_CLOUD_MODEL, OLLAMA_CLOUD_HOST } from '@/lib/forgepilot/ollama-client';
 
 export const dynamic = 'force-dynamic';
@@ -41,12 +42,16 @@ export async function GET() {
 
   try {
     await pingDatabase();
+    // When the Worker cron last asked GitHub for a run, so a stopped or skipped
+    // cron shows here without opening GitHub.
+    const verifyCron = describeCronStatus(await readCronStatus());
     return NextResponse.json(
       {
         status: 'ok',
         database,
         databaseUrlConfigured,
         sqliteScratch,
+        verifyCron,
         ...model,
         latencyMs: Date.now() - started,
         uptimeSeconds: Math.round(process.uptime()),

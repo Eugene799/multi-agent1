@@ -73,3 +73,47 @@ test('the placeholder key counts as missing, as it does for the build', async ()
   assert.equal(body.modelGeneration.configured, false);
   assert.equal(body.warnings.length, 1);
 });
+
+// The health output must show a cron that stopped or was skipped, so a reader
+// does not need to watch GitHub.
+
+test('health shows a cron that never recorded a run as stale', async () => {
+  const { run } = await import('./db');
+  const { VERIFY_CRON_STATUS_KEY } = await import('./verify-cron-status');
+  await run('DELETE FROM meta WHERE key = ?', [VERIFY_CRON_STATUS_KEY]);
+
+  const { body } = await health();
+
+  assert.equal(body.verifyCron.lastDispatchAt, null);
+  assert.equal(body.verifyCron.ageSeconds, null);
+  assert.equal(body.verifyCron.stale, true);
+});
+
+test('health reports the last cron dispatch and its outcome', async () => {
+  const { recordCronStatus } = await import('./verify-cron-status');
+  const sentAt = new Date().toISOString();
+  await recordCronStatus({ at: sentAt, outcome: 'sent', cron: '*/15 * * * *' });
+
+  const { body } = await health();
+
+  assert.equal(body.verifyCron.lastDispatchAt, sentAt);
+  assert.equal(body.verifyCron.outcome, 'sent');
+  assert.equal(body.verifyCron.cron, '*/15 * * * *');
+  assert.equal(body.verifyCron.stale, false);
+  assert.equal(typeof body.verifyCron.ageSeconds, 'number');
+});
+
+test('health shows a skipped cron with the reason it could not dispatch', async () => {
+  const { recordCronStatus } = await import('./verify-cron-status');
+  await recordCronStatus({
+    at: new Date().toISOString(),
+    outcome: 'skipped',
+    cron: '*/15 * * * *',
+    reason: 'GITHUB_ACTIONS_TOKEN is not set, so the cron cannot start a run',
+  });
+
+  const { body } = await health();
+
+  assert.equal(body.verifyCron.outcome, 'skipped');
+  assert.match(body.verifyCron.reason ?? '', /GITHUB_ACTIONS_TOKEN/);
+});

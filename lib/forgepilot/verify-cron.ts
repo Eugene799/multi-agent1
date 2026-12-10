@@ -1,4 +1,5 @@
-import { logInfo, logWarn } from './logger';
+import { logError, logInfo, logWarn } from './logger';
+import { recordCronStatus, type VerifyCronStatus } from './verify-cron-status';
 import {
   dispatchVerifyRun,
   type DispatchConfig,
@@ -45,9 +46,13 @@ export function dispatchConfigFromBindings(env: VerifyCronEnv): DispatchConfig {
  * newest builds from the seeded workspace's queue. A refused or unanswered
  * request is already logged with GitHub's own words by `dispatchVerifyRun`.
  */
+export const CRON_SKIPPED_REASON =
+  'GITHUB_ACTIONS_TOKEN is not set, so the cron cannot start a run';
+
 export async function runScheduledVerifyDispatch(
   env: VerifyCronEnv,
-  cron = ''
+  cron = '',
+  recordStatus: (status: VerifyCronStatus) => Promise<void> = recordCronStatus
 ): Promise<DispatchResult> {
   const result = await dispatchVerifyRun(
     VERIFY_CRON_WORKSPACE,
@@ -55,13 +60,28 @@ export async function runScheduledVerifyDispatch(
     dispatchConfigFromBindings(env)
   );
 
+  // The health output reports this row, so a reader sees the last try even when
+  // no run started. A store failure is logged and never hides the dispatch.
+  const status: VerifyCronStatus = {
+    at: new Date().toISOString(),
+    outcome: result.outcome,
+    cron,
+    ...(result.outcome === 'skipped'
+      ? { reason: CRON_SKIPPED_REASON }
+      : result.reason
+        ? { reason: result.reason }
+        : {}),
+  };
+  try {
+    await recordStatus(status);
+  } catch (error) {
+    logError('verify.cron_status_failed', error, { cron });
+  }
+
   if (result.outcome === 'sent') {
     logInfo('verify.cron_dispatch', { cron, workspace: VERIFY_CRON_WORKSPACE });
   } else if (result.outcome === 'skipped') {
-    logWarn('verify.cron_dispatch_skipped', {
-      cron,
-      reason: 'GITHUB_ACTIONS_TOKEN is not set, so the cron cannot start a run',
-    });
+    logWarn('verify.cron_dispatch_skipped', { cron, reason: CRON_SKIPPED_REASON });
   }
 
   return result;

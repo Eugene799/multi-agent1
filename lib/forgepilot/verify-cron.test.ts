@@ -1,7 +1,12 @@
 import { afterEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { runScheduledVerifyDispatch, VERIFY_CRON_WORKSPACE } from './verify-cron';
+import {
+  CRON_SKIPPED_REASON,
+  runScheduledVerifyDispatch,
+  VERIFY_CRON_WORKSPACE,
+} from './verify-cron';
+import type { VerifyCronStatus } from './verify-cron-status';
 import { LEGACY_WORKSPACE_ID } from './db';
 
 const realFetch = globalThis.fetch;
@@ -11,6 +16,17 @@ afterEach(() => {
   delete process.env.GITHUB_ACTIONS_TOKEN;
   delete process.env.FORGEPILOT_GITHUB_REPO;
 });
+
+/** Keeps what the cron would have saved, so the tests never touch a database. */
+function recorder() {
+  const seen: VerifyCronStatus[] = [];
+  return {
+    seen,
+    record: async (status: VerifyCronStatus) => {
+      seen.push(status);
+    },
+  };
+}
 
 test('the cron reads the same workspace a save fallback reads', () => {
   assert.equal(VERIFY_CRON_WORKSPACE, LEGACY_WORKSPACE_ID);
@@ -23,9 +39,11 @@ test('the Worker cron asks GitHub to run the verify workflow', async () => {
     return new Response(null, { status: 204 });
   }) as unknown as typeof fetch;
 
+  const log = recorder();
   const result = await runScheduledVerifyDispatch(
     { GITHUB_ACTIONS_TOKEN: 'ghp_cron_value', FORGEPILOT_GITHUB_REPO: 'owner/repo' },
-    '*/15 * * * *'
+    '*/15 * * * *',
+    log.record
   );
 
   assert.equal(result.outcome, 'sent');
@@ -41,6 +59,13 @@ test('the Worker cron asks GitHub to run the verify workflow', async () => {
     ref: 'main',
     inputs: { workspace: VERIFY_CRON_WORKSPACE },
   });
+
+  // The health output reads this row, so a sent run is saved with its cron.
+  assert.equal(log.seen.length, 1);
+  assert.equal(log.seen[0].outcome, 'sent');
+  assert.equal(log.seen[0].cron, '*/15 * * * *');
+  assert.match(log.seen[0].at, /^\d{4}-\d{2}-\d{2}T/);
+  assert.equal(log.seen[0].reason, undefined);
 });
 
 test('a cron without the dispatch token calls nothing and says why', async () => {
@@ -50,24 +75,47 @@ test('a cron without the dispatch token calls nothing and says why', async () =>
     return new Response(null, { status: 204 });
   }) as unknown as typeof fetch;
 
-  const result = await runScheduledVerifyDispatch({}, '*/15 * * * *');
+  const log = recorder();
+  const result = await runScheduledVerifyDispatch({}, '*/15 * * * *', log.record);
 
   assert.equal(result.outcome, 'skipped');
   assert.equal(called, false);
+  // A skipped run is saved too, so health shows why nothing was dispatched.
+  assert.equal(log.seen.length, 1);
+  assert.equal(log.seen[0].outcome, 'skipped');
+  assert.equal(log.seen[0].reason, CRON_SKIPPED_REASON);
 });
 
-test('a refused cron dispatch keeps GitHub\'s reason on the result', async () => {
+test("a refused cron dispatch keeps GitHub's reason on the result and the status", async () => {
   globalThis.fetch = (async () =>
     new Response(JSON.stringify({ message: 'Resource not accessible by integration' }), {
       status: 403,
     })) as unknown as typeof fetch;
 
-  const result = await runScheduledVerifyDispatch({
-    GITHUB_ACTIONS_TOKEN: 'ghp_cron_value',
-    FORGEPILOT_GITHUB_REPO: 'owner/repo',
-  });
+  const log = recorder();
+  const result = await runScheduledVerifyDispatch(
+    { GITHUB_ACTIONS_TOKEN: 'ghp_cron_value', FORGEPILOT_GITHUB_REPO: 'owner/repo' },
+    '*/15 * * * *',
+    log.record
+  );
 
   assert.equal(result.outcome, 'failed');
   assert.match(result.reason ?? '', /403/);
   assert.match(result.reason ?? '', /Resource not accessible by integration/);
+  assert.equal(log.seen[0].outcome, 'failed');
+  assert.match(log.seen[0].reason ?? '', /403/);
+});
+
+test('a failed status write does not change the dispatch result', async () => {
+  globalThis.fetch = (async () => new Response(null, { status: 204 })) as unknown as typeof fetch;
+
+  const result = await runScheduledVerifyDispatch(
+    { GITHUB_ACTIONS_TOKEN: 'ghp_cron_value', FORGEPILOT_GITHUB_REPO: 'owner/repo' },
+    '*/15 * * * *',
+    async () => {
+      throw new Error('the store is down');
+    }
+  );
+
+  assert.equal(result.outcome, 'sent');
 });
