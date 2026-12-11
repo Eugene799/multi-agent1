@@ -68,6 +68,40 @@ function renderedAs(
   );
 }
 
+test('a preview the platform cannot fetch is verified in Cloudflare\'s browser', async () => {
+  const fetchImpl = (async (input: string | URL | Request) => {
+    const url = String(input);
+    if (url.includes('/browser-run/script')) return renderedAs(4, 5, 3);
+    return new Response('Not found', {
+      status: 404,
+      headers: { 'content-type': 'text/plain; charset=utf-8' },
+    });
+  }) as typeof fetch;
+
+  const verification = await verifyPublishedPreview(BASE, fetchImpl, CREDENTIALS);
+
+  assert.equal(verification.verified, true);
+  assert.match(
+    verification.detail,
+    /a Worker's fetch to a workers.dev preview does not reach it/,
+    'the record names why the platform read nothing'
+  );
+  assert.match(verification.detail, /rendered 4 element\(s\) inside #root/);
+});
+
+test('without a browser, a preview the platform cannot fetch stays unverified', async () => {
+  const fetchImpl = (async () =>
+    new Response('Not found', {
+      status: 404,
+      headers: { 'content-type': 'text/plain; charset=utf-8' },
+    })) as typeof fetch;
+
+  const verification = await verifyPublishedPreview(BASE, fetchImpl);
+
+  assert.equal(verification.verified, false);
+  assert.match(verification.detail, /does not reach it/);
+});
+
 test('a page a browser rendered is verified with what the browser saw', async () => {
   const calls: string[] = [];
   const verification = await verifyPublishedPreview(

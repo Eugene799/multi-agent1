@@ -233,9 +233,39 @@ export async function verifyPublishedPreview(
   const verifiedAt = new Date().toISOString();
   const shell = await probe(fetchImpl, `${baseUrl}/`);
   if (!shell.response || shell.response.status !== 200) {
+    // A Worker's fetch to a workers.dev preview does not reach that Worker, so
+    // the platform reads nothing: a preview that answers an outside client is
+    // still 404 here. Cloudflare's browser is outside this Worker, so it is the
+    // one check that can see the page; a retry only repeats the same 404.
+    const unreachable = `The platform's own request to ${baseUrl}/ got ${
+      shell.response ? `HTTP ${shell.response.status}` : 'no response'
+    }, because a Worker's fetch to a workers.dev preview does not reach it.`;
+    if (!browser) {
+      return { verified: false, detail: unreachable, verifiedAt };
+    }
+
+    const rendered = await verifyRenderedPreview(baseUrl, browser, fetchImpl);
+    if (!rendered.ran) {
+      return {
+        verified: false,
+        detail: `${unreachable} Cloudflare's browser could not check it either: ${rendered.reason}`,
+        verifiedAt,
+      };
+    }
+    if (rendered.rootElements === 0) {
+      return {
+        verified: false,
+        detail: `A headless browser loaded ${baseUrl}/ but the app mounted nothing inside #root${
+          rendered.rootText ? ` ("${rendered.rootText}")` : ''
+        }, so the page is blank.`,
+        verifiedAt,
+      };
+    }
     return {
-      verified: false,
-      detail: `The published URL did not answer at ${baseUrl}/ (${shell.response ? `HTTP ${shell.response.status}` : 'no response'}).`,
+      verified: true,
+      detail: `Cloudflare's browser loaded ${baseUrl}/ and rendered ${
+        rendered.rootElements
+      } element(s) inside #root. ${unreachable}`,
       verifiedAt,
     };
   }

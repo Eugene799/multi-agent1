@@ -461,8 +461,8 @@ export async function POST(request: Request) {
         notes: appVerified
           ? `${verification.detail} Checkpoint v${project.checkpointVersion} (${project.files.length} files) is live on the Worker "${preview.workerName}" behind the verification gate. ${preview.detail}${styleNote}`
           : preview.published
-            ? `${verification.detail} The build reached Cloudflare, but it is not a working preview: ${preview.verification?.detail ?? 'the published URL was not verified.'} ${preview.detail}`
-            : `${verification.detail} ${preview.detail}`,
+            ? `${verification.detail} The build reached Cloudflare, but it is not a working preview: ${preview.verification?.detail ?? 'the published URL was not verified.'} ${preview.detail}${styleNote}`
+            : `${verification.detail} ${preview.detail}${styleNote}`,
       };
 
       const saved = await persistOutcome(

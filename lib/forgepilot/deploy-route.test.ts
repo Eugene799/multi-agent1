@@ -1053,6 +1053,58 @@ test('an upload whose URL does not answer is not recorded as deployed', async ()
   assert.equal(stored?.deployments[0]?.status, 'failed');
 });
 
+test('a failed publish still names the class the page chooses at runtime', async () => {
+  const savedPassing = await savePassingProject('preview-dead-url-runtime-test');
+  const page = savedPassing.files.find((file) => file.path === 'src/app/page.tsx');
+  assert.ok(page, 'the generated tree carries a page');
+  const withRuntimeClass: BuildProject = {
+    ...savedPassing,
+    files: savedPassing.files.map((file) =>
+      file.path === 'src/app/page.tsx'
+        ? {
+            ...file,
+            content: page.content.replace(
+              'className="max-w-5xl mx-auto p-8 space-y-6"',
+              'className={`max-w-5xl mx-auto p-8 space-y-6 ${\["animate-pulse"\][0]}`}'
+            ),
+          }
+        : file
+    ),
+  };
+  await writePlatformState(LEGACY_WORKSPACE_ID, {
+    agents: INITIAL_AGENTS,
+    projects: [withRuntimeClass],
+    concurrencyLimit: PLATFORM_CONFIG.defaultConcurrency,
+    retentionDays: 90,
+  });
+
+  const { response } = await withCloudflareStub(
+    (url, init) => {
+      if (url.includes('.workers.dev/')) {
+        return new Response('not found', {
+          status: 404,
+          headers: { 'content-type': 'text/plain; charset=utf-8' },
+        });
+      }
+      return publishStub(url, init);
+    },
+    () => POST(deployRequest(withRuntimeClass))
+  );
+
+  const body = (await response.json()) as {
+    deployed?: boolean;
+    record?: { status?: string; notes?: string };
+  };
+  assert.equal(body.deployed, false);
+  assert.equal(body.record?.status, 'failed');
+  assert.match(body.record?.notes ?? '', /not a working preview/);
+  assert.match(
+    body.record?.notes ?? '',
+    /chosen at runtime/,
+    'a failed record still says why a part of the page is plain'
+  );
+});
+
 test('an edited build at the same checkpoint still publishes', async () => {
   const savedPassing = await savePassingProject('preview-edited-test');
 
