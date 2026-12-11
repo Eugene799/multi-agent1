@@ -561,12 +561,20 @@ const PG_TYPES_VERSION = '^8.11.10';
 /**
  * The manifest a build starts from when the model package.json cannot be read:
  * `npm install` stops on such a file, so the repair writes this one instead.
+ * The build name replaces `app`, which is only the last resort.
  */
 const FALLBACK_MANIFEST = {
   name: 'app',
   private: true,
   scripts: { dev: 'next dev', build: 'next build', start: 'next start' },
 };
+
+function slugForProjectName(name: string): string {
+  return name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/(^-|-$)/g, '');
+}
 
 const IMPORT_SPECIFIER = /\b(?:from|import|require)\s*(?:\(\s*)?['"]([^'"]+)['"]/g;
 
@@ -671,7 +679,10 @@ function packageNameForSpecifier(specifier: string): string | null {
  * install, a package the plan imports but never declares, and the `@/` alias.
  * Other model problems stay for the sandbox rows, which report them.
  */
-export function repairModelBuildFiles(files: GeneratedProjectFile[]): {
+export function repairModelBuildFiles(
+  files: GeneratedProjectFile[],
+  projectName = ''
+): {
   files: GeneratedProjectFile[];
   changes: string[];
 } {
@@ -684,7 +695,11 @@ export function repairModelBuildFiles(files: GeneratedProjectFile[]): {
   if (packageFile && !parsed) {
     changes.push('package.json rebuilt: the model file is not valid JSON');
   }
-  const manifest: Record<string, unknown> | null = parsed ?? (packageFile ? { ...FALLBACK_MANIFEST } : null);
+  const manifest: Record<string, unknown> | null =
+    parsed ??
+    (packageFile
+      ? { ...FALLBACK_MANIFEST, name: slugForProjectName(projectName) || FALLBACK_MANIFEST.name }
+      : null);
 
   if (manifest) {
     const dependencies = isRecordLike(manifest.dependencies) ? { ...manifest.dependencies } : {};
@@ -816,10 +831,7 @@ export function generateProjectFileTree(
   prompt: string,
   projectType: ProjectType
 ): GeneratedProjectFile[] {
-  const slug = projectName
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/(^-|-$)/g, '');
+  const slug = slugForProjectName(projectName);
 
   const files: Array<{
     path: string;

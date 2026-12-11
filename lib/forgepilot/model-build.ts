@@ -97,7 +97,10 @@ export async function createBuildProjectWithModel(
   // not declare, and the `@/` alias.
   const repaired =
     outcome.source === 'model'
-      ? repairModelBuildFiles(applyTemplateScaffolding(materializeProjectFiles(outcome.files)))
+      ? repairModelBuildFiles(
+          applyTemplateScaffolding(materializeProjectFiles(outcome.files)),
+          params.name
+        )
       : null;
 
   const project = createBuildProject({

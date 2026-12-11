@@ -1686,6 +1686,34 @@ test('Model generation: an old @types/pg version is pinned, and an unreadable pa
   assert.match(rebuilt.logs[0].message, /package\.json rebuilt/);
 });
 
+test('Model generation: the rebuilt package.json keeps the project name', async () => {
+  const chat = async () => ({
+    ok: true,
+    model: 'test-model',
+    latencyMs: 4,
+    text: JSON.stringify({
+      files: [
+        {
+          path: 'package.json',
+          // A trailing comma, so the file cannot be parsed.
+          content: '{\n  "name": "ledger-watch-3",\n  "dependencies": { "next": "^15.4.9", },\n}\n',
+        },
+        { path: 'src/app/page.tsx', content: 'export default function Page() { return null; }' },
+        { path: 'README.md', content: '# hi\n' },
+      ],
+    }),
+  });
+
+  const params = { ...modelBuildParams('proj-model-rebuild-name'), name: 'Ledger Watch 3' };
+  const project = await createBuildProjectWithModel(params, { chat });
+  const manifest = JSON.parse(
+    project.files.find((file) => file.path === 'package.json')?.content ?? '{}'
+  ) as { name: string };
+
+  assert.equal(manifest.name, 'ledger-watch-3');
+  assert.match(project.logs[0].message, /package\.json rebuilt/);
+});
+
 test('Model generation: Tailwind 4.0.0 is moved to the build the sandbox can compile', async () => {
   const chat = async () => ({
     ok: true,
