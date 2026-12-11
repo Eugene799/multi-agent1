@@ -2154,6 +2154,9 @@ test('Model generation: the prompt asks for a page the preview frame can run', a
   assert.match(sentPrompt, /may import only react and react-dom/);
   assert.match(sentPrompt, /Tailwind utility classes/);
   assert.match(sentPrompt, /min-h-screen bg-slate-950/);
+  // A class chosen at runtime is invisible to the preview compiler, so the
+  // prompt asks for the full class name in the markup.
+  assert.match(sentPrompt, /Never pick a class from a map or a template string/);
   // The frame has no API server, so the page must not wait for the fetch to
   // paint. The prompt asks for real content on the first paint, and keeps the
   // sample in the page itself, which is all the frame can bundle.

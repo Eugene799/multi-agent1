@@ -4,6 +4,7 @@ import { readSessionCookie, resolveSession } from '@/lib/forgepilot/auth';
 import { logError } from '@/lib/forgepilot/logger';
 import {
   compilePreviewApp,
+  describeRuntimeClasses,
   describeStyleGaps,
 } from '@/lib/forgepilot/preview-build';
 import {
@@ -67,7 +68,9 @@ export async function GET(request: Request) {
     const body: PreviewDocument = {
       document,
       // Built here so the panel never imports the compiler into its bundle.
-      styleNote: describeStyleGaps(built.app.styleGaps),
+      styleNote: `${describeStyleGaps(built.app.styleGaps)}${describeRuntimeClasses(
+        built.app.runtimeClassNames
+      )}`.trim(),
     };
     return NextResponse.json(body, {
       headers: { 'Cache-Control': 'private, no-store' },

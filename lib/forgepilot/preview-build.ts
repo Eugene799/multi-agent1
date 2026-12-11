@@ -22,6 +22,12 @@ export interface CompiledPreviewApp {
    * a reviewer guess.
    */
   styleGaps: string[];
+  /**
+   * Class names the page chooses at runtime, as `file: expression`. The whole
+   * name is never in the file, so the compiler cannot style it and the preview
+   * says so instead of leaving the part plain without a reason.
+   */
+  runtimeClassNames: string[];
 }
 
 export type PreviewBuild =
@@ -132,13 +138,74 @@ function literalClasses(moduleSources: string[]): string[] {
   return tokens;
 }
 
+/**
+ * A class name the page chooses at runtime (`"text-" + tone`, a map lookup) is
+ * not written in the file as a whole name, so the compiler cannot style it.
+ */
+const CLASS_PROPERTY = /className:\s*/g;
+
+/** Reads one JSX prop value, which ends at a `,` or `}` outside brackets. */
+function classExpressionAt(code: string, start: number): string | null {
+  let depth = 0;
+  let quote = '';
+  for (let index = start; index < code.length; index += 1) {
+    const char = code[index];
+    if (quote) {
+      if (char === '\\') index += 1;
+      else if (char === quote) quote = '';
+      continue;
+    }
+    if (char === '"' || char === "'" || char === '`') {
+      quote = char;
+      continue;
+    }
+    if (char === '(' || char === '[' || char === '{') depth += 1;
+    else if (char === ')' || char === ']') depth -= 1;
+    else if (char === '}') {
+      if (depth === 0) return code.slice(start, index).trim();
+      depth -= 1;
+    } else if (char === ',' && depth === 0) {
+      return code.slice(start, index).trim();
+    }
+  }
+  return null;
+}
+
+function runtimeClassExpressions(modules: Record<string, string>): string[] {
+  const found: string[] = [];
+
+  for (const [path, code] of Object.entries(modules)) {
+    for (const match of code.matchAll(CLASS_PROPERTY)) {
+      const expression = classExpressionAt(code, (match.index ?? 0) + match[0].length);
+      if (!expression) continue;
+      // A single quoted string is a whole class name, which the compiler reads.
+      if (/^(['"])(?:\\.|(?!\1)[\s\S])*\1$/.test(expression)) continue;
+      // A long expression is cut at the front, not the back: the lookup that
+      // chose the class is at the end, and that is what the reader needs.
+      const shown = expression.length > 80 ? `…${expression.slice(-77)}` : expression;
+      const label = `${path.replace(/^\//, '')}: ${shown}`;
+      if (!found.includes(label)) found.push(label);
+    }
+  }
+
+  return found.slice(0, 3);
+}
+
+/** The sentence a preview carries when a class name is chosen at runtime. */
+export function describeRuntimeClasses(entries: string[]): string {
+  if (entries.length === 0) return '';
+  return ` ${entries.length} class name(s) are chosen at runtime (${entries.join(
+    '; '
+  )}), so the preview cannot style them; write the full class name in the markup.`;
+}
+
 /** The sentence a publish record carries when some classes will not be styled. */
 export function describeStyleGaps(gaps: string[]): string {
   if (gaps.length === 0) return '';
   const shown = gaps.slice(0, 4).join(', ');
   return ` ${gaps.length} class name(s) the page writes literally could not be compiled for the preview (${shown}${
     gaps.length > 4 ? ', …' : ''
-  }), so those parts render unstyled; a class computed at runtime is not checked.`;
+  }), so those parts render unstyled.`;
 }
 
 /**
@@ -338,6 +405,7 @@ ${factories}
   // every utility the page writes has to come from here.
   const styles = compilePreviewStyles(literalClasses(Object.values(modules)));
   const styleGaps = styles.gaps;
+  const runtimeClassNames = runtimeClassExpressions(modules);
 
   return {
     ok: true,
@@ -348,6 +416,7 @@ ${factories}
       css: `${PREVIEW_STYLES}\n${styles.css}`,
       modules,
       styleGaps,
+      runtimeClassNames,
     },
   };
 }

@@ -7,6 +7,7 @@ import { PREVIEW_REACT_RUNTIME } from './preview-runtime.generated';
 import { buildPreviewWorker } from './deploy-publish';
 import {
   compilePreviewApp,
+  describeRuntimeClasses,
   describeStyleGaps,
   type CompiledPreviewApp,
 } from './preview-build';
@@ -180,6 +181,76 @@ test('a class computed at runtime is not claimed to be unstyled', () => {
 
   if (!built.ok) throw new Error(built.error);
   assert.deepEqual(built.app.styleGaps, []);
+  // The whole name is not in the file, so the preview names the expression.
+  assert.equal(built.app.runtimeClassNames.length, 1);
+  assert.match(built.app.runtimeClassNames[0], /^src\/app\/page\.tsx: .*tone/);
+});
+
+test('a class chosen at runtime from a map is reported with its expression', () => {
+  const built = compilePreviewApp({
+    name: 'Map class',
+    files: [
+      {
+        path: 'src/app/page.tsx',
+        content:
+          'const TONES: Record<string, string> = { ok: "text-emerald-300" };\n' +
+          'export default function Page({ tone }: { tone: string }) {\n' +
+          '  return <span className={`rounded px-2 ${TONES[tone]}`}>ok</span>;\n' +
+          '}\n',
+      },
+    ],
+  });
+
+  if (!built.ok) throw new Error(built.error);
+  assert.match(built.app.runtimeClassNames[0], /TONES\[tone\]/);
+  assert.match(
+    describeRuntimeClasses(built.app.runtimeClassNames),
+    /chosen at runtime \(src\/app\/page\.tsx: .*TONES\[tone\].*\), so the preview cannot style them/
+  );
+});
+
+test('a long runtime expression keeps its end, where the lookup is', () => {
+  const built = compilePreviewApp({
+    name: 'Long class',
+    files: [
+      {
+        path: 'src/app/page.tsx',
+        content:
+          'const STATUS_STYLES: Record<string, string> = { ok: "text-emerald-300" };\n' +
+          'export default function Page({ status }: { status: string }) {\n' +
+          '  return (\n' +
+          '    <span className={`inline-block rounded-full px-2 py-0.5 text-[10px] font-semibold ${STATUS_STYLES[status]}`}>\n' +
+          '      {status}\n' +
+          '    </span>\n' +
+          '  );\n' +
+          '}\n',
+      },
+    ],
+  });
+
+  if (!built.ok) throw new Error(built.error);
+  const note = describeRuntimeClasses(built.app.runtimeClassNames);
+  assert.match(note, /STATUS_STYLES\[status\]/);
+  assert.match(note, /…/);
+});
+
+test('a class written whole in the markup is not reported as runtime', () => {
+  const built = compilePreviewApp({
+    name: 'Literal class',
+    files: [
+      {
+        path: 'src/app/page.tsx',
+        content:
+          'export default function Page() {\n' +
+          '  return <main className="p-8 text-emerald-300">hi</main>;\n' +
+          '}\n',
+      },
+    ],
+  });
+
+  if (!built.ok) throw new Error(built.error);
+  assert.deepEqual(built.app.runtimeClassNames, []);
+  assert.equal(describeRuntimeClasses([]), '');
 });
 
 test('the style note describes the gaps, or stays empty without any', () => {
@@ -187,7 +258,7 @@ test('the style note describes the gaps, or stays empty without any', () => {
   const note = describeStyleGaps(['grid', 'gap-4', 'a', 'b', 'c']);
   assert.match(note, /^ 5 class name\(s\)/);
   assert.match(note, /grid, gap-4, a, b, …/);
-  assert.match(note, /runtime is not checked/);
+  assert.match(note, /so those parts render unstyled\.$/);
 });
 
 test('an import the preview cannot provide fails the build with its reason', () => {
