@@ -19,6 +19,7 @@ const { createInitialProjects } = await import('./engine');
 const { cleanUpTestRun, dropTestSchema } = await import('./test-run');
 const { createAccount } = await import('./auth');
 const { run } = await import('./db');
+const { errorSummary } = await import('./logger');
 
 /** The second workspace, so a sweep is tested beyond the seeded one. */
 let otherWorkspace = '';
@@ -186,6 +187,26 @@ test('a sweep finds a pending record however the stored JSON is written', async 
   };
   const found = (body.pending ?? []).find((entry) => entry.deploymentId === 'dep-spaced');
   assert.equal(found?.projectId, 'proj-preview-check', 'the reworded JSON is still found');
+});
+
+test('a stored project that cannot be read is logged, not skipped in silence', async () => {
+  await saveProject(pendingRecord({ id: 'dep-broken' }));
+  await run('UPDATE projects SET data = ? WHERE workspace_id = ? AND id = ?', [
+    '{"id":"proj-preview-check","deployments":[{"status":"pending"}',
+    LEGACY_WORKSPACE_ID,
+    'proj-preview-check',
+  ]);
+
+  const before = errorSummary().byEvent['preview_sweep.project_unreadable'] ?? 0;
+  const response = await pendingQueue(getRequest());
+
+  assert.equal(response.status, 200, 'one unreadable row does not fail the sweep');
+  const after = errorSummary().byEvent['preview_sweep.project_unreadable'] ?? 0;
+  assert.ok(after > before, 'the unreadable row is reported');
+  const sample = errorSummary().recent.at(-1);
+  assert.equal(sample?.event, 'preview_sweep.project_unreadable');
+  assert.equal(sample?.fields.projectId, 'proj-preview-check', 'the log names the project');
+  assert.equal(sample?.fields.workspaceId, LEGACY_WORKSPACE_ID);
 });
 
 test('a check settles the record in the workspace the entry came from', async () => {

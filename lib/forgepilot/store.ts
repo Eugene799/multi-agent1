@@ -7,6 +7,7 @@ import {
   LEGACY_WORKSPACE_ID,
   resetStoreForTests,
 } from './db';
+import { logError } from './logger';
 import type { AgentDefinition, BuildProject, DeploymentRecord } from './types';
 
 export interface PlatformState {
@@ -115,19 +116,26 @@ export async function readPlatformState(workspaceId: string): Promise<PlatformSt
 export async function findProjectsWithPendingRecord(): Promise<
   Array<{ workspaceId: string; project: BuildProject }>
 > {
-  const rows = await all<{ workspace_id: string; data: string }>(
-    'SELECT workspace_id, data FROM projects WHERE deleted_at IS NULL'
+  const rows = await all<{ id: string; workspace_id: string; data: string }>(
+    'SELECT id, workspace_id, data FROM projects WHERE deleted_at IS NULL'
   );
   const found: Array<{ workspaceId: string; project: BuildProject }> = [];
   for (const row of rows) {
+    let project: BuildProject;
     try {
-      const project = JSON.parse(row.data) as BuildProject;
-      const pending = (project.deployments ?? []).some((entry) => entry?.status === 'pending');
-      if (!pending) continue;
-      found.push({ workspaceId: String(row.workspace_id), project });
-    } catch {
-      // A row that is not readable JSON holds no publish to check.
+      project = JSON.parse(row.data) as BuildProject;
+    } catch (error) {
+      // A row that cannot be read may hold a pending publish, so the sweep
+      // reports it. Skipping it in silence would hide the publish for good.
+      logError('preview_sweep.project_unreadable', error, {
+        projectId: String(row.id),
+        workspaceId: String(row.workspace_id),
+      });
+      continue;
     }
+    const pending = (project.deployments ?? []).some((entry) => entry?.status === 'pending');
+    if (!pending) continue;
+    found.push({ workspaceId: String(row.workspace_id), project });
   }
   return found;
 }
