@@ -68,10 +68,10 @@ function renderedAs(
   );
 }
 
-test('a preview the platform cannot fetch is verified in Cloudflare\'s browser', async () => {
+test('a preview the platform cannot read is pending, with no browser render', async () => {
+  const calls: string[] = [];
   const fetchImpl = (async (input: string | URL | Request) => {
-    const url = String(input);
-    if (url.includes('/browser-run/script')) return renderedAs(4, 5, 3);
+    calls.push(String(input));
     return new Response('Not found', {
       status: 404,
       headers: { 'content-type': 'text/plain; charset=utf-8' },
@@ -80,16 +80,21 @@ test('a preview the platform cannot fetch is verified in Cloudflare\'s browser',
 
   const verification = await verifyPublishedPreview(BASE, fetchImpl, CREDENTIALS);
 
-  assert.equal(verification.verified, true);
+  assert.equal(verification.verified, false, 'an unread page is not a verified page');
+  assert.equal(verification.pending, true, 'the upload is waiting, not failed');
   assert.match(
     verification.detail,
     /a Worker's fetch to a workers.dev preview does not reach it/,
     'the record names why the platform read nothing'
   );
-  assert.match(verification.detail, /rendered 4 element\(s\) inside #root/);
+  assert.equal(
+    calls.some((url) => url.includes('/browser-run')),
+    false,
+    'no billed browser render is started on a publish'
+  );
 });
 
-test('without a browser, a preview the platform cannot fetch stays unverified', async () => {
+test('without browser credentials an unread preview is pending too', async () => {
   const fetchImpl = (async () =>
     new Response('Not found', {
       status: 404,
@@ -99,6 +104,7 @@ test('without a browser, a preview the platform cannot fetch stays unverified', 
   const verification = await verifyPublishedPreview(BASE, fetchImpl);
 
   assert.equal(verification.verified, false);
+  assert.equal(verification.pending, true);
   assert.match(verification.detail, /does not reach it/);
 });
 

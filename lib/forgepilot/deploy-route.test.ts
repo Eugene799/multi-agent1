@@ -1044,16 +1044,59 @@ test('an upload whose URL does not answer is not recorded as deployed', async ()
     };
   };
   assert.equal(body.deployed, false, 'an upload is not a deployed preview');
-  assert.equal(body.record?.status, 'failed');
+  assert.equal(
+    body.record?.status,
+    'pending',
+    'the platform cannot read the preview, so it waits for an outside check'
+  );
   assert.equal(body.record?.verifiedAt, undefined);
-  assert.match(body.record?.notes ?? '', /not a working preview/);
+  assert.match(body.record?.notes ?? '', /pending/);
   assert.match(body.record?.notes ?? '', /HTTP 404/);
 
   const stored = await getProjectById(savedPassing.id, LEGACY_WORKSPACE_ID);
-  assert.equal(stored?.deployments[0]?.status, 'failed');
+  assert.equal(stored?.deployments[0]?.status, 'pending');
 });
 
-test('a failed publish still names the class the page chooses at runtime', async () => {
+test('the record note starts the style note as a new sentence', async () => {
+  const savedPassing = await savePassingProject('preview-note-space-test');
+  const page = savedPassing.files.find((file) => file.path === 'src/app/page.tsx');
+  assert.ok(page, 'the generated tree carries a page');
+  const withRuntimeClass: BuildProject = {
+    ...savedPassing,
+    files: savedPassing.files.map((file) =>
+      file.path === 'src/app/page.tsx'
+        ? {
+            ...file,
+            content: page.content.replace(
+              'className="max-w-5xl mx-auto p-8 space-y-6"',
+              'className={`max-w-5xl mx-auto p-8 space-y-6 ${\["animate-pulse"\][0]}`}'
+            ),
+          }
+        : file
+    ),
+  };
+  await writePlatformState(LEGACY_WORKSPACE_ID, {
+    agents: INITIAL_AGENTS,
+    projects: [withRuntimeClass],
+    concurrencyLimit: PLATFORM_CONFIG.defaultConcurrency,
+    retentionDays: 90,
+  });
+
+  const { response } = await withCloudflareStub(publishStub, () =>
+    POST(deployRequest(withRuntimeClass))
+  );
+
+  const body = (await response.json()) as { record?: { notes?: string } };
+  const notes = body.record?.notes ?? '';
+  assert.match(notes, /\S\. \d+ class name\(s\)/, 'the style note follows a full stop and a space');
+  assert.doesNotMatch(
+    notes,
+    /\S\.\d+ class name/,
+    'the style note never runs into the sentence before it'
+  );
+});
+
+test('a pending publish still names the class the page chooses at runtime', async () => {
   const savedPassing = await savePassingProject('preview-dead-url-runtime-test');
   const page = savedPassing.files.find((file) => file.path === 'src/app/page.tsx');
   assert.ok(page, 'the generated tree carries a page');
@@ -1096,12 +1139,11 @@ test('a failed publish still names the class the page chooses at runtime', async
     record?: { status?: string; notes?: string };
   };
   assert.equal(body.deployed, false);
-  assert.equal(body.record?.status, 'failed');
-  assert.match(body.record?.notes ?? '', /not a working preview/);
+  assert.equal(body.record?.status, 'pending');
   assert.match(
     body.record?.notes ?? '',
     /chosen at runtime/,
-    'a failed record still says why a part of the page is plain'
+    'a pending record still says why a part of the page is plain'
   );
 });
 

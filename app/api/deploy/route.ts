@@ -438,31 +438,44 @@ export async function POST(request: Request) {
       // A model-generated page can use classes the preview's fixed stylesheet
       // does not define, and can choose a class at runtime, so the record says
       // what will look plain and why.
-      const styleNote = `${describeStyleGaps(preview.styleGaps ?? [])}${describeRuntimeClasses(
-        preview.runtimeClassNames ?? []
-      )}`.trim();
+      const styleNote = [
+        describeStyleGaps(preview.styleGaps ?? []),
+        describeRuntimeClasses(preview.runtimeClassNames ?? []),
+      ]
+        .map((part) => part.trim())
+        .filter((part) => part.length > 0)
+        .join(' ');
+      // The note is a sentence, so it starts after a space and never runs into
+      // the sentence before it.
+      const styleTail = styleNote ? ` ${styleNote}` : '';
 
       // A deployed record means the URL answered with the app, not just that
       // Cloudflare accepted an upload: an upload with a dead or broken URL is
       // recorded as a failure.
       const appVerified =
         preview.published && preview.verification?.verified === true;
+      // The upload happened but only a check from outside this Worker can read
+      // the preview, so the record waits for one instead of calling it failed.
+      const appPending =
+        preview.published && preview.verification?.pending === true;
 
       const previewRecord: DeploymentRecord = {
         id: `dep-${Date.now()}`,
         environment: 'preview',
         provider,
-        status: appVerified ? 'deployed' : 'failed',
+        status: appVerified ? 'deployed' : appPending ? 'pending' : 'failed',
         url: preview.published ? preview.url : undefined,
         verifiedAt: appVerified ? preview.verification?.verifiedAt : undefined,
         timestamp: new Date().toISOString(),
         userAuthorized: true,
         credentialsConfigured: true,
         notes: appVerified
-          ? `${verification.detail} Checkpoint v${project.checkpointVersion} (${project.files.length} files) is live on the Worker "${preview.workerName}" behind the verification gate. ${preview.detail}${styleNote}`
-          : preview.published
-            ? `${verification.detail} The build reached Cloudflare, but it is not a working preview: ${preview.verification?.detail ?? 'the published URL was not verified.'} ${preview.detail}${styleNote}`
-            : `${verification.detail} ${preview.detail}${styleNote}`,
+          ? `${verification.detail} Checkpoint v${project.checkpointVersion} (${project.files.length} files) is live on the Worker "${preview.workerName}" behind the verification gate. ${preview.detail}${styleTail}`
+          : appPending
+            ? `${verification.detail} Checkpoint v${project.checkpointVersion} (${project.files.length} files) is on the Worker "${preview.workerName}". ${preview.verification?.detail ?? 'The published URL was not read.'} Only a check from outside this Worker can confirm it, so this publish is pending.${styleTail}`
+            : preview.published
+              ? `${verification.detail} The build reached Cloudflare, but it is not a working preview: ${preview.verification?.detail ?? 'the published URL was not verified.'} ${preview.detail}${styleTail}`
+              : `${verification.detail} ${preview.detail}${styleTail}`,
       };
 
       const saved = await persistOutcome(

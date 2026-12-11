@@ -160,6 +160,11 @@ export function deployFingerprint(project: BuildProject): string {
 
 export interface PreviewVerification {
   verified: boolean;
+  /**
+   * The upload happened, but the platform cannot read a workers.dev preview, so
+   * only a check from outside this Worker can confirm the page.
+   */
+  pending?: boolean;
   detail: string;
   verifiedAt: string;
 }
@@ -235,37 +240,15 @@ export async function verifyPublishedPreview(
   if (!shell.response || shell.response.status !== 200) {
     // A Worker's fetch to a workers.dev preview does not reach that Worker, so
     // the platform reads nothing: a preview that answers an outside client is
-    // still 404 here. Cloudflare's browser is outside this Worker, so it is the
-    // one check that can see the page; a retry only repeats the same 404.
-    const unreachable = `The platform's own request to ${baseUrl}/ got ${
-      shell.response ? `HTTP ${shell.response.status}` : 'no response'
-    }, because a Worker's fetch to a workers.dev preview does not reach it.`;
-    if (!browser) {
-      return { verified: false, detail: unreachable, verifiedAt };
-    }
-
-    const rendered = await verifyRenderedPreview(baseUrl, browser, fetchImpl);
-    if (!rendered.ran) {
-      return {
-        verified: false,
-        detail: `${unreachable} Cloudflare's browser could not check it either: ${rendered.reason}`,
-        verifiedAt,
-      };
-    }
-    if (rendered.rootElements === 0) {
-      return {
-        verified: false,
-        detail: `A headless browser loaded ${baseUrl}/ but the app mounted nothing inside #root${
-          rendered.rootText ? ` ("${rendered.rootText}")` : ''
-        }, so the page is blank.`,
-        verifiedAt,
-      };
-    }
+    // still 404 here. A browser render would see it, but that is billed usage on
+    // every publish, so the publish is left pending for an outside check
+    // instead; a retry would only repeat the same 404.
     return {
-      verified: true,
-      detail: `Cloudflare's browser loaded ${baseUrl}/ and rendered ${
-        rendered.rootElements
-      } element(s) inside #root. ${unreachable}`,
+      verified: false,
+      pending: true,
+      detail: `The platform's own request to ${baseUrl}/ got ${
+        shell.response ? `HTTP ${shell.response.status}` : 'no response'
+      }, because a Worker's fetch to a workers.dev preview does not reach it.`,
       verifiedAt,
     };
   }

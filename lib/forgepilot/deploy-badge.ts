@@ -28,6 +28,7 @@ export function latestTokenDeployment(
     deployments.filter(
       (deployment) =>
         deployment.status === 'deployed' ||
+        deployment.status === 'pending' ||
         deployment.status === 'ready-for-preview' ||
         deployment.status === 'failed'
     )
@@ -52,7 +53,11 @@ export function resolveTokenBadge(
 ): TokenBadgeState {
   const latest = latestTokenDeployment(deployments);
 
-  if (latest?.status === 'ready-for-preview' || latest?.status === 'deployed') {
+  if (
+    latest?.status === 'ready-for-preview' ||
+    latest?.status === 'deployed' ||
+    latest?.status === 'pending'
+  ) {
     return { label: 'Token Verified', tone: 'verified', detail: latest.notes };
   }
   if (latest?.status === 'failed') {
@@ -115,6 +120,9 @@ export function resolveGateStatus(
   }
   if (latest?.status === 'ready-for-preview') {
     return { status: 'Token verified · release staged', tone: 'ok' };
+  }
+  if (latest?.status === 'pending') {
+    return { status: 'Token verified · preview check pending', tone: 'pending' };
   }
   if (latest?.status === 'failed') {
     return { status: 'Gate rejected the token', tone: 'bad' };
