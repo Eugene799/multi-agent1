@@ -18,6 +18,7 @@ const { INITIAL_AGENTS, PLATFORM_CONFIG } = await import('./config');
 const { createInitialProjects } = await import('./engine');
 const { cleanUpTestRun, dropTestSchema } = await import('./test-run');
 const { createAccount } = await import('./auth');
+const { run } = await import('./db');
 
 /** The second workspace, so a sweep is tested beyond the seeded one. */
 let otherWorkspace = '';
@@ -159,6 +160,32 @@ test('a sweep with no workspace named reads every workspace', async () => {
     'dep-other',
     'a publish outside the seeded workspace is swept too'
   );
+});
+
+test('a sweep finds a pending record however the stored JSON is written', async () => {
+  const project = await saveProject(pendingRecord({ id: 'dep-spaced' }));
+  // The same data, written with tabs, so a colon is followed by a tab and not
+  // by the key of the next value. A text match for "status":"pending" or
+  // "status": "pending" would find nothing and report no error.
+  const reworded = JSON.stringify(project, null, 2)
+    .split('"status": "pending"')
+    .join('"status":\n\t"pending"');
+  assert.ok(reworded.includes('"status":\n\t"pending"'), 'the tab is in place');
+  assert.equal(reworded.includes('"status":"pending"'), false, 'no compact match is left');
+  assert.equal(reworded.includes('"status": "pending"'), false, 'no spaced match is left');
+  await run('UPDATE projects SET data = ? WHERE workspace_id = ? AND id = ?', [
+    reworded,
+    LEGACY_WORKSPACE_ID,
+    'proj-preview-check',
+  ]);
+
+  const response = await pendingQueue(getRequest());
+  assert.equal(response.status, 200);
+  const body = (await response.json()) as {
+    pending?: Array<{ projectId: string; deploymentId: string }>;
+  };
+  const found = (body.pending ?? []).find((entry) => entry.deploymentId === 'dep-spaced');
+  assert.equal(found?.projectId, 'proj-preview-check', 'the reworded JSON is still found');
 });
 
 test('a check settles the record in the workspace the entry came from', async () => {

@@ -104,25 +104,27 @@ export async function readPlatformState(workspaceId: string): Promise<PlatformSt
  * owned by the workspace that can clean it up.
  */
 /**
- * Builds whose stored record names a pending status, read in one query.
+ * Builds whose stored record names a pending deployment, read in one query.
  *
- * A sweep cannot read every workspace one by one: with 70 workspaces that took
- * 21 seconds here, and a Worker request runs out of time long before that. The
- * stored JSON is matched as text, which both SQLite and Postgres understand,
- * and the caller still reads each deployment properly after parsing.
+ * The stored JSON is parsed, never matched as text: a match would stop finding
+ * every publish the day the JSON is written with different whitespace, and
+ * nothing would report it. Reading every workspace one by one took 21 seconds
+ * with 70 workspaces, so the rows come back in one query; all 56 of them, with
+ * 1.5 MB of JSON, parsed in 109 ms.
  */
 export async function findProjectsWithPendingRecord(): Promise<
   Array<{ workspaceId: string; project: BuildProject }>
 > {
   const rows = await all<{ workspace_id: string; data: string }>(
-    `SELECT workspace_id, data FROM projects
-     WHERE deleted_at IS NULL AND (data LIKE ? OR data LIKE ?)`,
-    ['%"status":"pending"%', '%"status": "pending"%']
+    'SELECT workspace_id, data FROM projects WHERE deleted_at IS NULL'
   );
   const found: Array<{ workspaceId: string; project: BuildProject }> = [];
   for (const row of rows) {
     try {
-      found.push({ workspaceId: String(row.workspace_id), project: JSON.parse(row.data) });
+      const project = JSON.parse(row.data) as BuildProject;
+      const pending = (project.deployments ?? []).some((entry) => entry?.status === 'pending');
+      if (!pending) continue;
+      found.push({ workspaceId: String(row.workspace_id), project });
     } catch {
       // A row that is not readable JSON holds no publish to check.
     }
