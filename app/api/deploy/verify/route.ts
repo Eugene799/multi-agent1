@@ -6,7 +6,7 @@ import {
   withPreviewCheck,
   type PreviewEvidence,
 } from '@/lib/forgepilot/preview-verify';
-import { readPlatformState, writePlatformState } from '@/lib/forgepilot/store';
+import { listWorkspaceIds, readPlatformState, writePlatformState } from '@/lib/forgepilot/store';
 import { verifyAuth, verifyWorkspace } from '@/lib/forgepilot/verify-api';
 
 export const dynamic = 'force-dynamic';
@@ -51,14 +51,30 @@ function isEvidence(value: unknown): value is PreviewEvidence {
   );
 }
 
-/** The publishes that wait for a check, so the runner knows what to fetch. */
+/**
+ * The publishes that wait for a check. A caller that names a workspace gets
+ * that one; a scheduled run names none, so it gets every workspace. A pending
+ * publish in another workspace must not wait for anyone to save again.
+ */
 export async function GET(request: Request) {
   const noAccess = denied(request);
   if (noAccess) return noAccess;
 
   try {
-    const state = await readPlatformState(verifyWorkspace(request));
-    const pending = pendingPreviews(state.projects);
+    const named = request.headers.get('x-forgepilot-workspace')?.trim();
+    const workspaces = named ? [named] : await listWorkspaceIds();
+    const pending: Array<{
+      projectId: string;
+      deploymentId: string;
+      url: string;
+      workspaceId: string;
+    }> = [];
+    for (const workspaceId of workspaces) {
+      const state = await readPlatformState(workspaceId);
+      for (const entry of pendingPreviews(state.projects)) {
+        pending.push({ ...entry, workspaceId });
+      }
+    }
     return NextResponse.json(
       { pending },
       { headers: { 'Cache-Control': 'no-store' } }
@@ -83,6 +99,11 @@ export async function POST(request: Request) {
   const record = (body ?? {}) as Record<string, unknown>;
   const projectId = typeof record.projectId === 'string' ? record.projectId.trim() : '';
   const deploymentId = typeof record.deploymentId === 'string' ? record.deploymentId.trim() : '';
+  // A sweep across every workspace has no header to say which one, so the
+  // entry the runner read carries its own workspace id.
+  const workspaceId =
+    (typeof record.workspaceId === 'string' ? record.workspaceId.trim() : '') ||
+    verifyWorkspace(request);
   if (!projectId || !deploymentId || !isEvidence(record.evidence)) {
     return NextResponse.json(
       {
@@ -94,7 +115,6 @@ export async function POST(request: Request) {
   }
 
   try {
-    const workspaceId = verifyWorkspace(request);
     const state = await readPlatformState(workspaceId);
     const project = state.projects.find((entry) => entry.id === projectId);
     if (!project) {

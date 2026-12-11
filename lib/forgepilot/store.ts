@@ -103,6 +103,15 @@ export async function readPlatformState(workspaceId: string): Promise<PlatformSt
  * tombstone keeps its id, so the preview a deleted build published is still
  * owned by the workspace that can clean it up.
  */
+/**
+ * Every workspace id. A platform-wide sweep uses it to read each workspace's
+ * builds, because a cron run has no request to name one.
+ */
+export async function listWorkspaceIds(): Promise<string[]> {
+  const rows = await all<{ id: string }>('SELECT id FROM workspaces ORDER BY created_at ASC');
+  return rows.map((row) => String(row.id));
+}
+
 export async function listWorkspaceProjectStates(
   workspaceId: string
 ): Promise<Array<{ id: string; deleted: boolean }>> {

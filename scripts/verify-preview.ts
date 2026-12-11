@@ -53,6 +53,7 @@ interface PendingPreview {
   projectId: string;
   deploymentId: string;
   url: string;
+  workspaceId: string;
 }
 
 async function readText(url: string): Promise<{ status: number | null; contentType: string; body: string }> {
@@ -122,6 +123,7 @@ async function main(): Promise<void> {
       body: JSON.stringify({
         projectId: entry.projectId,
         deploymentId: entry.deploymentId,
+        workspaceId: entry.workspaceId,
         evidence,
       }),
     });

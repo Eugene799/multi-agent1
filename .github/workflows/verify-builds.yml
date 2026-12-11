@@ -70,13 +70,10 @@ jobs:
           FORGEPILOT_VERIFY_WORKSPACE: ${{ secrets.FORGEPILOT_VERIFY_WORKSPACE }}
           FORGEPILOT_BASE_URL: ${{ vars.FORGEPILOT_BASE_URL }}
         run: |
-          # A save names its workspace, and a publish in that workspace is the
-          # one this run has to read, so the check follows the same input.
-          PREVIEW_ARGS=(--base "${FORGEPILOT_BASE_URL:-https://multi-agent1.eugenemcmillian26.workers.dev}")
-          if [ -n "${{ inputs.workspace }}" ]; then
-            PREVIEW_ARGS+=(--workspace "${{ inputs.workspace }}")
-          fi
-          bun scripts/verify-preview.ts "${PREVIEW_ARGS[@]}"
+          # No workspace is named here on purpose: a scheduled run must read
+          # every workspace, or a publish outside the seeded one waits forever
+          # when the immediate dispatch was skipped.
+          bun scripts/verify-preview.ts --base "${FORGEPILOT_BASE_URL:-https://multi-agent1.eugenemcmillian26.workers.dev}"
 
       - name: Verify pending builds
         shell: bash

@@ -17,6 +17,10 @@ const { LEGACY_WORKSPACE_ID, readPlatformState, writePlatformState } = await imp
 const { INITIAL_AGENTS, PLATFORM_CONFIG } = await import('./config');
 const { createInitialProjects } = await import('./engine');
 const { cleanUpTestRun, dropTestSchema } = await import('./test-run');
+const { createAccount } = await import('./auth');
+
+/** The second workspace, so a sweep is tested beyond the seeded one. */
+let otherWorkspace = '';
 
 function pendingRecord(overrides: Partial<DeploymentRecord> = {}): DeploymentRecord {
   return {
@@ -33,16 +37,20 @@ function pendingRecord(overrides: Partial<DeploymentRecord> = {}): DeploymentRec
   };
 }
 
-async function saveProject(record: DeploymentRecord): Promise<BuildProject> {
+async function saveProject(
+  record: DeploymentRecord,
+  workspaceId: string = LEGACY_WORKSPACE_ID,
+  projectId: string = 'proj-preview-check'
+): Promise<BuildProject> {
   const [seed] = createInitialProjects(INITIAL_AGENTS);
   assert.ok(seed, 'seed project should exist');
   const project = {
     ...seed,
-    id: 'proj-preview-check',
+    id: projectId,
     name: 'Pending publish',
     deployments: [record],
   } as BuildProject;
-  await writePlatformState(LEGACY_WORKSPACE_ID, {
+  await writePlatformState(workspaceId, {
     agents: INITIAL_AGENTS,
     projects: [project],
     concurrencyLimit: PLATFORM_CONFIG.defaultConcurrency,
@@ -83,6 +91,20 @@ before(async () => {
   process.env.FORGEPILOT_DB_PATH = path.join(dbDir, 'test.db');
   process.env.FORGEPILOT_VERIFY_TOKEN = TOKEN;
   await cleanUpTestRun();
+  // The first account adopts the seeded workspace; the second gets its own, so
+  // a sweep can be shown to read more than one.
+  await createAccount({
+    email: 'preview-verify@example.com',
+    password: 'correct-horse-battery-staple',
+    name: 'Preview Verify',
+  });
+  const second = await createAccount({
+    email: 'preview-verify-2@example.com',
+    password: 'correct-horse-battery-staple',
+    name: 'Preview Verify Two',
+  });
+  otherWorkspace = second.workspaceId;
+  assert.notEqual(otherWorkspace, LEGACY_WORKSPACE_ID, 'the second account has its own workspace');
 });
 
 after(async () => {
@@ -111,8 +133,62 @@ test('the queue names the publishes that wait for a check', async () => {
       projectId: 'proj-preview-check',
       deploymentId: 'dep-pending',
       url: 'https://preview.example.workers.dev',
+      workspaceId: LEGACY_WORKSPACE_ID,
     },
   ]);
+});
+
+test('a sweep with no workspace named reads every workspace', async () => {
+  await saveProject(pendingRecord());
+  // A build id belongs to one workspace, so the second workspace needs its own.
+  await saveProject(pendingRecord({ id: 'dep-other' }), otherWorkspace, 'proj-preview-other');
+
+  const response = await pendingQueue(getRequest());
+  assert.equal(response.status, 200);
+  const body = (await response.json()) as {
+    pending?: Array<{ deploymentId: string; workspaceId: string }>;
+  };
+  const byWorkspace = new Map((body.pending ?? []).map((entry) => [entry.workspaceId, entry]));
+  assert.equal(
+    byWorkspace.get(LEGACY_WORKSPACE_ID)?.deploymentId,
+    'dep-pending',
+    'the seeded workspace is still read'
+  );
+  assert.equal(
+    byWorkspace.get(otherWorkspace)?.deploymentId,
+    'dep-other',
+    'a publish outside the seeded workspace is swept too'
+  );
+});
+
+test('a check settles the record in the workspace the entry came from', async () => {
+  await saveProject(pendingRecord());
+  await saveProject(pendingRecord({ id: 'dep-other' }), otherWorkspace, 'proj-preview-other');
+
+  const response = await saveCheck(
+    postRequest({
+      projectId: 'proj-preview-other',
+      deploymentId: 'dep-other',
+      workspaceId: otherWorkspace,
+      evidence: evidence(),
+    })
+  );
+
+  assert.equal(response.status, 200);
+  const body = (await response.json()) as { status?: string };
+  assert.equal(body.status, 'deployed');
+
+  const other = await readPlatformState(otherWorkspace);
+  const otherRecord = other.projects
+    .find((entry) => entry.id === 'proj-preview-other')
+    ?.deployments?.find((entry) => entry.id === 'dep-other');
+  assert.equal(otherRecord?.status, 'deployed');
+
+  const seeded = await readPlatformState(LEGACY_WORKSPACE_ID);
+  const seededRecord = seeded.projects
+    .find((entry) => entry.id === 'proj-preview-check')
+    ?.deployments?.find((entry) => entry.id === 'dep-pending');
+  assert.equal(seededRecord?.status, 'pending', 'the other workspace is left alone');
 });
 
 test('a check from outside settles the publish in the ledger', async () => {
