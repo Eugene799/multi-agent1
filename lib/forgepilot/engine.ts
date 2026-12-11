@@ -583,6 +583,57 @@ function parseJsonObject(content: string): Record<string, unknown> | null {
   }
 }
 
+const RELATIVE_IMPORT = /(\bfrom\s+|\bimport\s*(?:\(\s*)?|\brequire\s*\(\s*)(['"])(\.[^'"]*)\2/g;
+
+const CODE_SUFFIXES = ['', '.ts', '.tsx', '.js', '.jsx', '/index.ts', '/index.tsx'];
+
+function resolvesInPlan(present: Set<string>, path: string): boolean {
+  return CODE_SUFFIXES.some((suffix) => present.has(`${path}${suffix}`));
+}
+
+/**
+ * A model writes `../../lib/data` from `src/app/api/x/route.ts`, which points at
+ * `src/app/lib/data` and does not exist. When the plan has `src/<tail>` instead,
+ * the import moves to the `@/` alias, which the tsconfig then maps onto `src/`.
+ */
+function repairRelativeImports(
+  files: GeneratedProjectFile[],
+  changes: string[]
+): { files: GeneratedProjectFile[]; count: number } {
+  const present = new Set(files.map((file) => file.path));
+  let updated = files;
+  let count = 0;
+
+  for (const file of files) {
+    if (!/\.tsx?$/.test(file.path)) continue;
+    const dir = file.path.split('/').slice(0, -1).join('/');
+    const next = file.content.replace(
+      RELATIVE_IMPORT,
+      (match: string, prefix: string, quote: string, specifier: string) => {
+        if (resolvesInPlan(present, resolveRelativePath(dir, specifier))) return match;
+        const tail = specifier
+          .split('/')
+          .filter((part) => part !== '.' && part !== '..')
+          .join('/');
+        if (!tail || !resolvesInPlan(present, `src/${tail}`)) return match;
+        count += 1;
+        changes.push(`${file.path}: '${specifier}' -> '@/${tail}'`);
+        return `${prefix}${quote}@/${tail}${quote}`;
+      }
+    );
+    if (next === file.content) continue;
+    updated = applyControlledFilePatch(
+      updated,
+      file.path,
+      'review-repair-agent',
+      next,
+      'Point the import at the file the plan has.'
+    ).updatedFiles;
+  }
+
+  return { files: updated, count };
+}
+
 /** The repair only needs the package names and whether a file uses `@/`. */
 function collectImports(files: GeneratedProjectFile[]): {
   packages: Set<string>;
@@ -681,15 +732,18 @@ export function repairModelBuildFiles(files: GeneratedProjectFile[]): {
     }
   }
 
+  const relative = repairRelativeImports(updated, changes);
+  updated = relative.files;
+
   // The template tsconfig has no `paths` entry, so tsc and `next build` cannot
-  // resolve the `@/` imports a model writes. Add the mapping only when the plan
-  // uses that alias.
+  // resolve the `@/` imports a model writes or the repair moves to the alias.
+  const needsAlias = usesAlias || relative.count > 0;
   const tsconfigFile = updated.find((file) => file.path === 'tsconfig.json');
   const withPaths = tsconfigFile?.content.replace(
     '"plugins"',
     '"paths": { "@/*": ["./src/*"] },\n    "plugins"'
   );
-  if (usesAlias && tsconfigFile && withPaths && withPaths !== tsconfigFile.content) {
+  if (needsAlias && tsconfigFile && withPaths && withPaths !== tsconfigFile.content) {
     updated = applyControlledFilePatch(
       updated,
       'tsconfig.json',

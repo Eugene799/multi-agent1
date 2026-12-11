@@ -1721,6 +1721,43 @@ test('Model generation: Tailwind 4.0.0 is moved to the build the sandbox can com
   assert.match(project.logs[0].message, /tailwindcss 4\.0\.0 -> 4\.1\.11/);
 });
 
+test('Model generation: a relative import that misses the plan moves to the @/ alias', async () => {
+  const chat = async () => ({
+    ok: true,
+    model: 'test-model',
+    latencyMs: 5,
+    text: JSON.stringify({
+      files: [
+        { path: 'package.json', content: '{}' },
+        {
+          path: 'src/app/api/items/route.ts',
+          content:
+            "import { topics } from '../../lib/data';\nexport function GET() {\n  return Response.json(topics);\n}\n",
+        },
+        // This one resolves, so it has to stay as it is.
+        {
+          path: 'src/lib/format.ts',
+          content: "import { topics } from './data';\nexport const count = topics.length;\n",
+        },
+        { path: 'src/lib/data.ts', content: 'export const topics = [];\n' },
+        { path: 'src/app/page.tsx', content: 'export default function Page() { return null; }' },
+        { path: 'README.md', content: '# hi\n' },
+      ],
+    }),
+  });
+
+  const project = await createBuildProjectWithModel(modelBuildParams('proj-model-relative'), { chat });
+  const route = project.files.find((file) => file.path === 'src/app/api/items/route.ts')?.content ?? '';
+  const format = project.files.find((file) => file.path === 'src/lib/format.ts')?.content ?? '';
+  const tsconfig = project.files.find((file) => file.path === 'tsconfig.json')?.content ?? '';
+
+  assert.match(route, /from '@\/lib\/data'/);
+  assert.match(format, /from '\.\/data'/);
+  // The rewrite needs the alias, even though the model wrote no `@/` import.
+  assert.match(tsconfig, /"@\/\*"/);
+  assert.match(project.logs[0].message, /src\/app\/api\/items\/route\.ts: '\.\.\/\.\.\/lib\/data' -> '@\/lib\/data'/);
+});
+
 test('Model generation: the tsconfig stays unchanged when the plan uses relative imports', async () => {
   const chat = async () => ({
     ok: true,
