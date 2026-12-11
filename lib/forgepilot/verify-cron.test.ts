@@ -89,6 +89,46 @@ test('the cron says nothing about a publish inside the window', async () => {
   assert.equal(lines.filter((entry) => entry.includes('preview_check.overdue')).length, 0);
 });
 
+test('a late publish reaches the mail notifier with its details', async () => {
+  globalThis.fetch = (async () => new Response(null, { status: 204 })) as unknown as typeof fetch;
+
+  const sent: Array<Array<{ deploymentId: string; waitedMinutes: number }>> = [];
+  await warningsWhile(() =>
+    runScheduledVerifyDispatch(
+      { GITHUB_ACTIONS_TOKEN: 'ghp_cron_value', FORGEPILOT_GITHUB_REPO: 'owner/repo' },
+      '*/15 * * * *',
+      recorder().record,
+      async () => latePublish('2026-12-11T08:00:00.000Z'),
+      async (notices) => {
+        sent.push(notices.map(({ deploymentId, waitedMinutes }) => ({ deploymentId, waitedMinutes })));
+      }
+    )
+  );
+
+  assert.equal(sent.length, 1, 'one mail for the whole run');
+  assert.equal(sent[0]?.[0]?.deploymentId, 'dep-late');
+  assert.ok((sent[0]?.[0]?.waitedMinutes ?? 0) > 30, 'the mail says how long it waited');
+});
+
+test('a run with nothing late sends no mail', async () => {
+  globalThis.fetch = (async () => new Response(null, { status: 204 })) as unknown as typeof fetch;
+
+  const sent: unknown[] = [];
+  await warningsWhile(() =>
+    runScheduledVerifyDispatch(
+      { GITHUB_ACTIONS_TOKEN: 'ghp_cron_value', FORGEPILOT_GITHUB_REPO: 'owner/repo' },
+      '*/15 * * * *',
+      recorder().record,
+      async () => latePublish(new Date().toISOString()),
+      async (notices) => {
+        sent.push(notices);
+      }
+    )
+  );
+
+  assert.deepEqual(sent, [], 'a healthy run stays quiet');
+});
+
 test('the cron saves how many publishes waited too long', async () => {
   globalThis.fetch = (async () => new Response(null, { status: 204 })) as unknown as typeof fetch;
 

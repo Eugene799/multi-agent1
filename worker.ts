@@ -1,6 +1,7 @@
 // @ts-ignore `.open-next/worker.js` exists only after `bun run build`.
 import worker from './.open-next/worker.js';
 import { runScheduledVerifyDispatch } from './lib/forgepilot/verify-cron';
+import { notifyOverduePreviews } from './lib/forgepilot/alerts-store';
 import { findProjectsWithPendingRecord } from './lib/forgepilot/store';
 import type { VerifyCronEnv } from './lib/forgepilot/verify-cron';
 
@@ -15,6 +16,18 @@ export default {
   async scheduled(controller: { cron: string }, env: VerifyCronEnv): Promise<void> {
     // The store is passed in, so the cron module itself stays free of the
     // database layer and its tests need no database.
-    await runScheduledVerifyDispatch(env, controller.cron, undefined, findProjectsWithPendingRecord);
+    await runScheduledVerifyDispatch(
+      env,
+      controller.cron,
+      undefined,
+      findProjectsWithPendingRecord,
+      // A cron has no request, so the bindings are the only source here.
+      (notices) =>
+        notifyOverduePreviews(notices, Date.now(), {
+          apiKey: env.RESEND_API_KEY,
+          to: env.ALERT_EMAIL_TO,
+          from: env.ALERT_EMAIL_FROM,
+        })
+    );
   },
 };

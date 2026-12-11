@@ -1,0 +1,176 @@
+import { logError, logInfo, logWarn } from './logger';
+
+/**
+ * One alert email. Two things are worth an email: a build that failed, and a
+ * publish that no outside check answered. Both are rare, so one mail each is
+ * enough and nothing here sends on a normal build.
+ */
+export type AlertKind = 'build_failed' | 'preview_overdue';
+
+export interface AlertMessage {
+  kind: AlertKind;
+  subject: string;
+  text: string;
+}
+
+/** What the mail sender needs. Every value comes from a secret or a variable. */
+export interface AlertConfig {
+  apiKey?: string;
+  to?: string;
+  from?: string;
+}
+
+/** Resend's shared sender works before a domain is verified. */
+export const ALERT_FROM_DEFAULT = 'onboarding@resend.dev';
+export const RESEND_ENDPOINT = 'https://api.resend.com/emails';
+
+function value(raw: unknown): string | undefined {
+  return typeof raw === 'string' && raw.trim() ? raw.trim() : undefined;
+}
+
+/** Reads the three settings, and leaves any unset one undefined. */
+export function alertConfig(
+  env: Record<string, string | undefined> = process.env as Record<string, string | undefined>
+): AlertConfig {
+  return {
+    apiKey: value(env.RESEND_API_KEY),
+    to: value(env.ALERT_EMAIL_TO),
+    from: value(env.ALERT_EMAIL_FROM),
+  };
+}
+
+/** A build that ended with no project. */
+export interface FailedBuildNotice {
+  projectId: string;
+  projectName: string;
+  workspaceId: string;
+  reason: string;
+  at: string;
+}
+
+export function buildFailedAlert(notice: FailedBuildNotice): AlertMessage {
+  return {
+    kind: 'build_failed',
+    subject: `Build failed: ${notice.projectName}`,
+    text: [
+      `The build "${notice.projectName}" failed at ${notice.at}.`,
+      `Workspace: ${notice.workspaceId}`,
+      `Build: ${notice.projectId}`,
+      `Reason: ${notice.reason}`,
+      '',
+      'Open the app to start the build again.',
+    ].join('\n'),
+  };
+}
+
+/** One publish that waited longer than the check window. */
+export interface OverdueNotice {
+  projectId: string;
+  deploymentId: string;
+  url: string;
+  workspaceId: string;
+  waitedMinutes: number;
+}
+
+export function previewOverdueAlert(notices: OverdueNotice[], at: string): AlertMessage {
+  const count = notices.length;
+  const lines = [
+    `${count} publish${count === 1 ? '' : 'es'} waited too long for a check from outside the Worker at ${at}.`,
+    'No runner answered, so the preview sweep may be broken.',
+    '',
+    ...notices.map(
+      (notice) =>
+        `- ${notice.projectId} (${notice.deploymentId}) in ${notice.workspaceId}: ${notice.url}, waited ${notice.waitedMinutes} min`
+    ),
+  ];
+  return {
+    kind: 'preview_overdue',
+    subject: `${count} publish${count === 1 ? '' : 'es'} waited too long for an outside check`,
+    text: lines.join('\n'),
+  };
+}
+
+/**
+ * The cron runs every 15 minutes, so a broken sweep would send four mails an
+ * hour for the same wait. One mail per six hours is enough to wake someone.
+ */
+export const OVERDUE_ALERT_COOLDOWN_MS = 6 * 60 * 60 * 1000;
+
+/** Whether a stored send time is old enough to allow another mail. */
+export function alertIsDue(
+  last: string | undefined,
+  now: number,
+  cooldownMs: number = OVERDUE_ALERT_COOLDOWN_MS
+): boolean {
+  const lastMs = last ? Date.parse(String(last)) : Number.NaN;
+  if (!Number.isFinite(lastMs)) return true;
+  return now - lastMs >= cooldownMs;
+}
+
+export type AlertOutcome = 'sent' | 'skipped' | 'failed';
+
+export interface AlertResult {
+  outcome: AlertOutcome;
+  id?: string;
+  reason?: string;
+}
+
+function sentId(body: string): string | undefined {
+  try {
+    const parsed = JSON.parse(body) as { id?: unknown };
+    return typeof parsed.id === 'string' ? parsed.id : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Posts one message to the mail sender. A missing key or recipient is not an
+ * error: the app keeps working and only says so in the log. This function never
+ * throws, so an alert can never break the build or the cron that raised it.
+ */
+export async function sendAlert(
+  message: AlertMessage,
+  config: AlertConfig = alertConfig(),
+  send: typeof fetch = fetch
+): Promise<AlertResult> {
+  if (!config.apiKey || !config.to) {
+    const reason = 'RESEND_API_KEY or ALERT_EMAIL_TO is not set';
+    logWarn('alert.skipped', { kind: message.kind, reason });
+    return { outcome: 'skipped', reason };
+  }
+
+  try {
+    const response = await send(RESEND_ENDPOINT, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${config.apiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        from: config.from ?? ALERT_FROM_DEFAULT,
+        to: [config.to],
+        subject: message.subject,
+        text: message.text,
+      }),
+    });
+
+    const body = await response.text();
+    if (!response.ok) {
+      const reason = `the mail sender answered ${response.status}`;
+      logError('alert.failed', new Error(reason), {
+        kind: message.kind,
+        status: response.status,
+        body: body.slice(0, 300),
+      });
+      return { outcome: 'failed', reason };
+    }
+
+    const id = sentId(body);
+    logInfo('alert.sent', { kind: message.kind, id });
+    return { outcome: 'sent', id };
+  } catch (error) {
+    logError('alert.failed', error, { kind: message.kind });
+    return { outcome: 'failed', reason: 'the request did not finish' };
+  }
+}

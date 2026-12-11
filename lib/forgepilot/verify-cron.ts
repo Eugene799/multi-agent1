@@ -1,3 +1,4 @@
+import type { OverdueNotice } from './alerts';
 import { logError, logInfo, logWarn } from './logger';
 import { overduePreviews, pendingPreviews } from './preview-verify';
 import type { BuildProject } from './types';
@@ -21,6 +22,10 @@ export interface VerifyCronEnv {
   FORGEPILOT_GITHUB_REPO?: string;
   FORGEPILOT_GITHUB_REF?: string;
   FORGEPILOT_VERIFY_WORKFLOW?: string;
+  /** Mail sender, so a late publish can reach a person and not only a log. */
+  RESEND_API_KEY?: string;
+  ALERT_EMAIL_TO?: string;
+  ALERT_EMAIL_FROM?: string;
 }
 
 function binding(value: unknown): string | undefined {
@@ -64,30 +69,38 @@ export type PendingReader = () => Promise<Array<{ workspaceId: string; project: 
 export async function warnOverduePreviews(
   readPending: PendingReader,
   now: number = Date.now()
-): Promise<number> {
+): Promise<OverdueNotice[]> {
   const rows = await readPending();
-  let warned = 0;
+  const late: OverdueNotice[] = [];
   for (const { workspaceId, project } of rows) {
     for (const entry of overduePreviews(pendingPreviews([project]), now)) {
+      const waitedMinutes = Math.round((now - Date.parse(entry.queuedAt ?? '')) / 60_000);
       logWarn('preview_check.overdue', {
         projectId: entry.projectId,
         deploymentId: entry.deploymentId,
         workspaceId,
         queuedAt: entry.queuedAt,
-        waitedMinutes: Math.round((now - Date.parse(entry.queuedAt ?? '')) / 60_000),
+        waitedMinutes,
         source: 'cron',
       });
-      warned += 1;
+      late.push({
+        projectId: entry.projectId,
+        deploymentId: entry.deploymentId,
+        url: entry.url,
+        workspaceId,
+        waitedMinutes,
+      });
     }
   }
-  return warned;
+  return late;
 }
 
 export async function runScheduledVerifyDispatch(
   env: VerifyCronEnv,
   cron = '',
   recordStatus: (status: VerifyCronStatus) => Promise<void> = recordCronStatus,
-  readPending?: PendingReader
+  readPending?: PendingReader,
+  notifyOverdue?: (notices: OverdueNotice[]) => Promise<void>
 ): Promise<DispatchResult> {
   const result = await dispatchVerifyRun(
     VERIFY_CRON_WORKSPACE,
@@ -97,10 +110,10 @@ export async function runScheduledVerifyDispatch(
 
   // A publish no runner answers has no other voice, so the heartbeat reports
   // it. A read failure is logged and never hides the dispatch result.
-  let lateCount = 0;
+  let late: OverdueNotice[] = [];
   if (readPending) {
     try {
-      lateCount = await warnOverduePreviews(readPending);
+      late = await warnOverduePreviews(readPending);
     } catch (error) {
       logError('preview_check.overdue_failed', error, { cron });
     }
@@ -113,7 +126,7 @@ export async function runScheduledVerifyDispatch(
     at: new Date().toISOString(),
     outcome: result.outcome,
     cron,
-    overduePreviews: lateCount,
+    overduePreviews: late.length,
     ...(result.outcome === 'skipped'
       ? { reason: CRON_SKIPPED_REASON }
       : result.reason
@@ -124,6 +137,15 @@ export async function runScheduledVerifyDispatch(
     await recordStatus(status);
   } catch (error) {
     logError('verify.cron_status_failed', error, { cron });
+  }
+
+  // The log line needs someone reading it. A mail reaches a person.
+  if (late.length > 0 && notifyOverdue) {
+    try {
+      await notifyOverdue(late);
+    } catch (error) {
+      logError('alert.overdue_failed', error, { cron });
+    }
   }
 
   if (result.outcome === 'sent') {

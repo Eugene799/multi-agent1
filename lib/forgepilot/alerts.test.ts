@@ -1,0 +1,135 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import {
+  ALERT_FROM_DEFAULT,
+  OVERDUE_ALERT_COOLDOWN_MS,
+  RESEND_ENDPOINT,
+  alertConfig,
+  alertIsDue,
+  buildFailedAlert,
+  previewOverdueAlert,
+  sendAlert,
+  type OverdueNotice,
+} from './alerts';
+
+const CONFIG = { apiKey: 're_test_key', to: 'owner@example.test', from: undefined };
+
+function fakeFetch(status: number, body: string) {
+  const calls: Array<{ url: string; init?: RequestInit }> = [];
+  const send = (async (url: string | URL | Request, init?: RequestInit) => {
+    calls.push({ url: String(url), init });
+    return new Response(body, { status });
+  }) as unknown as typeof fetch;
+  return { calls, send };
+}
+
+const NOTICE: OverdueNotice = {
+  projectId: 'proj-late',
+  deploymentId: 'dep-1',
+  url: 'https://proj-late.example.workers.dev',
+  workspaceId: 'ws-default',
+  waitedMinutes: 45,
+};
+
+test('a build failure mail names the build, the workspace and the reason', () => {
+  const message = buildFailedAlert({
+    projectId: 'proj-1',
+    projectName: 'Billing portal',
+    workspaceId: 'ws-default',
+    reason: 'the model answered 500',
+    at: '2026-12-11T09:00:00.000Z',
+  });
+
+  assert.equal(message.kind, 'build_failed');
+  assert.match(message.subject, /Billing portal/);
+  assert.match(message.text, /ws-default/);
+  assert.match(message.text, /proj-1/);
+  assert.match(message.text, /the model answered 500/);
+});
+
+test('a late publish mail counts the publishes and lists each one', () => {
+  const one = previewOverdueAlert([NOTICE], '2026-12-11T09:00:00.000Z');
+  assert.match(one.subject, /^1 publish waited too long/);
+  assert.match(one.text, /proj-late/);
+  assert.match(one.text, /45 min/);
+
+  const two = previewOverdueAlert([NOTICE, { ...NOTICE, projectId: 'proj-two' }], '2026-12-11T09:00:00.000Z');
+  assert.match(two.subject, /^2 publishes waited too long/);
+  assert.match(two.text, /proj-two/);
+});
+
+test('no key or recipient means no mail and no error', async () => {
+  const { calls, send } = fakeFetch(200, '{"id":"mail-1"}');
+  const result = await sendAlert(
+    previewOverdueAlert([NOTICE], '2026-12-11T09:00:00.000Z'),
+    { apiKey: undefined, to: undefined },
+    send
+  );
+
+  assert.equal(result.outcome, 'skipped');
+  assert.equal(calls.length, 0, 'nothing left the app without a key');
+});
+
+test('a configured sender posts one message to the mail sender', async () => {
+  const { calls, send } = fakeFetch(200, '{"id":"mail-1"}');
+  const result = await sendAlert(
+    previewOverdueAlert([NOTICE], '2026-12-11T09:00:00.000Z'),
+    CONFIG,
+    send
+  );
+
+  assert.equal(result.outcome, 'sent');
+  assert.equal(result.id, 'mail-1');
+  assert.equal(calls[0]?.url, RESEND_ENDPOINT);
+
+  const body = JSON.parse(String(calls[0]?.init?.body)) as {
+    from: string;
+    to: string[];
+    subject: string;
+    text: string;
+  };
+  assert.equal(body.from, ALERT_FROM_DEFAULT, 'the shared sender needs no verified domain');
+  assert.deepEqual(body.to, ['owner@example.test']);
+  assert.match(body.text, /proj-late/);
+  const headers = calls[0]?.init?.headers as Record<string, string>;
+  assert.equal(headers.Authorization, 'Bearer re_test_key');
+});
+
+test('a refused send reports the status instead of throwing', async () => {
+  const { send } = fakeFetch(422, '{"message":"domain is not verified"}');
+  const result = await sendAlert(
+    buildFailedAlert({
+      projectId: 'proj-1',
+      projectName: 'Billing portal',
+      workspaceId: 'ws-default',
+      reason: 'nope',
+      at: '2026-12-11T09:00:00.000Z',
+    }),
+    CONFIG,
+    send
+  );
+
+  assert.equal(result.outcome, 'failed');
+  assert.match(result.reason ?? '', /422/);
+});
+
+test('the settings read from the environment and stay undefined when unset', () => {
+  assert.deepEqual(alertConfig({}), { apiKey: undefined, to: undefined, from: undefined });
+  assert.deepEqual(
+    alertConfig({ RESEND_API_KEY: ' re_key ', ALERT_EMAIL_TO: 'a@b.test', ALERT_EMAIL_FROM: '' }),
+    { apiKey: 're_key', to: 'a@b.test', from: undefined }
+  );
+});
+
+test('the cooldown allows one mail per window', () => {
+  const now = Date.parse('2026-12-11T09:00:00.000Z');
+
+  assert.equal(alertIsDue(undefined, now), true, 'a wait with no record sends');
+  assert.equal(alertIsDue(new Date(now - 60_000).toISOString(), now), false);
+  assert.equal(
+    alertIsDue(new Date(now - OVERDUE_ALERT_COOLDOWN_MS).toISOString(), now),
+    true,
+    'the window is open again at exactly six hours'
+  );
+});

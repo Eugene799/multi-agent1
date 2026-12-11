@@ -130,10 +130,12 @@ Goal: state survives deploys and scales beyond one instance.
   Re-verified in the Workers runtime (`wrangler dev`, workerd): health 200 against Postgres in
   59 ms, signup 201, session 200, workspace write 200, state re-read shows the saved build, audit
   row `state.saved`, unauthenticated reads 401.
-- [ ] Hosted release live on Cloudflare Workers. Not started from this workspace: `wrangler deploy`
-  is refused by repository policy and the shell has no Cloudflare credential, and the Deploys
-  panel still lists Render. Needs the panel switched to Cloudflare Workers plus a fresh API token
-  (the earlier pasted key is exposed and must be rotated).
+- [x] Hosted release live on Cloudflare Workers. The Worker `multi-agent1` serves
+  `https://multi-agent1.eugenemcmillian26.workers.dev` from `main`, and `bun run deploy` publishes a
+  change; `GET /api/health` answers `ok` there against Supabase Postgres. Live version
+  `27e8207d-93af-4eb0-8056-cb853cce96fc` on 2026-12-11 (same commit as `main`, `61990fb`). The older
+  note about a Render deploy panel is out of date: the app, the store and the release approval all
+  point at Cloudflare Workers.
 - Acceptance: data written in production preview persists across a redeploy.
 
 Completed 2026-12-01: `lib/forgepilot/db.ts` selects Postgres when `DATABASE_URL` is set and SQLite

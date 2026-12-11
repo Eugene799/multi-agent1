@@ -7,6 +7,7 @@ import {
   PLATFORM_CONFIG,
   PROJECT_TYPE_CATALOG,
 } from '@/lib/forgepilot/config';
+import { buildFailedAlert, sendAlert } from '@/lib/forgepilot/alerts';
 import { canWrite, readSessionCookie, resolveSession } from '@/lib/forgepilot/auth';
 import { logError, logWarn } from '@/lib/forgepilot/logger';
 import { createBuildProjectWithModel } from '@/lib/forgepilot/model-build';
@@ -227,6 +228,17 @@ export async function POST(request: Request) {
     );
   } catch (error) {
     logError('build.failed', error, { workspaceId: user.workspaceId, userId: user.id });
+    // A failed build is rare and the person waits for it, so it is worth a
+    // mail. With no mail key set this line does nothing but log.
+    await sendAlert(
+      buildFailedAlert({
+        projectId: id,
+        projectName: name,
+        workspaceId: user.workspaceId,
+        reason: error instanceof Error ? error.message : String(error),
+        at: new Date().toISOString(),
+      })
+    );
     return NextResponse.json(
       { error: { code: 'build_failed', message: 'Could not build the project. Please retry.' } },
       { status: 503 }
