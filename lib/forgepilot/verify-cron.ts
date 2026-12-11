@@ -1,4 +1,6 @@
 import { logError, logInfo, logWarn } from './logger';
+import { overduePreviews, pendingPreviews } from './preview-verify';
+import type { BuildProject } from './types';
 import { recordCronStatus, type VerifyCronStatus } from './verify-cron-status';
 import {
   dispatchVerifyRun,
@@ -49,10 +51,43 @@ export function dispatchConfigFromBindings(env: VerifyCronEnv): DispatchConfig {
 export const CRON_SKIPPED_REASON =
   'GITHUB_ACTIONS_TOKEN is not set, so the cron cannot start a run';
 
+/** Reads every stored build that names a pending publish. */
+export type PendingReader = () => Promise<Array<{ workspaceId: string; project: BuildProject }>>;
+
+/**
+ * Reports every publish that has waited more than two check windows.
+ *
+ * The queue route says the same thing, but it only speaks when a runner asks.
+ * A sweep that never answers asks nothing, so the cron speaks instead: the
+ * heartbeat runs every 15 minutes whatever GitHub does.
+ */
+export async function warnOverduePreviews(
+  readPending: PendingReader,
+  now: number = Date.now()
+): Promise<number> {
+  const rows = await readPending();
+  let warned = 0;
+  for (const { workspaceId, project } of rows) {
+    for (const entry of overduePreviews(pendingPreviews([project]), now)) {
+      logWarn('preview_check.overdue', {
+        projectId: entry.projectId,
+        deploymentId: entry.deploymentId,
+        workspaceId,
+        queuedAt: entry.queuedAt,
+        waitedMinutes: Math.round((now - Date.parse(entry.queuedAt ?? '')) / 60_000),
+        source: 'cron',
+      });
+      warned += 1;
+    }
+  }
+  return warned;
+}
+
 export async function runScheduledVerifyDispatch(
   env: VerifyCronEnv,
   cron = '',
-  recordStatus: (status: VerifyCronStatus) => Promise<void> = recordCronStatus
+  recordStatus: (status: VerifyCronStatus) => Promise<void> = recordCronStatus,
+  readPending?: PendingReader
 ): Promise<DispatchResult> {
   const result = await dispatchVerifyRun(
     VERIFY_CRON_WORKSPACE,
@@ -76,6 +111,16 @@ export async function runScheduledVerifyDispatch(
     await recordStatus(status);
   } catch (error) {
     logError('verify.cron_status_failed', error, { cron });
+  }
+
+  // A publish no runner answers has no other voice, so the heartbeat reports
+  // it. A read failure is logged and never hides the dispatch result.
+  if (readPending) {
+    try {
+      await warnOverduePreviews(readPending);
+    } catch (error) {
+      logError('preview_check.overdue_failed', error, { cron });
+    }
   }
 
   if (result.outcome === 'sent') {

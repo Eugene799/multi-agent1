@@ -4,8 +4,10 @@ import assert from 'node:assert/strict';
 import {
   CRON_SKIPPED_REASON,
   runScheduledVerifyDispatch,
+  warnOverduePreviews,
   VERIFY_CRON_WORKSPACE,
 } from './verify-cron';
+import type { BuildProject } from './types';
 import type { VerifyCronStatus } from './verify-cron-status';
 import { LEGACY_WORKSPACE_ID } from './db';
 
@@ -27,6 +29,80 @@ function recorder() {
     },
   };
 }
+
+function latePublish(queuedAt: string): Array<{ workspaceId: string; project: BuildProject }> {
+  return [
+    {
+      workspaceId: 'ws_other',
+      project: {
+        id: 'proj-late',
+        name: 'Late publish',
+        deployments: [
+          {
+            id: 'dep-late',
+            environment: 'preview',
+            provider: 'Cloudflare Workers',
+            status: 'pending',
+            url: 'https://late.example.workers.dev',
+            timestamp: queuedAt,
+            userAuthorized: true,
+            credentialsConfigured: true,
+            notes: 'Waiting for an outside check.',
+          },
+        ],
+      } as BuildProject,
+    },
+  ];
+}
+
+/** Keeps the warning lines the cron printed. */
+async function warningsWhile(body: () => Promise<unknown>): Promise<string[]> {
+  const lines: string[] = [];
+  const original = console.warn;
+  console.warn = (...args: unknown[]) => {
+    lines.push(args.map((arg) => String(arg)).join(' '));
+  };
+  try {
+    await body();
+  } finally {
+    console.warn = original;
+  }
+  return lines;
+}
+
+test('the cron warns about a publish no runner answered', async () => {
+  const lines = await warningsWhile(() =>
+    warnOverduePreviews(async () => latePublish('2026-12-11T08:00:00.000Z'), Date.now())
+  );
+
+  const line = lines.find((entry) => entry.includes('preview_check.overdue'));
+  assert.ok(line, 'the cron raises the warning');
+  assert.match(line ?? '', /"deploymentId":"dep-late"/);
+  assert.match(line ?? '', /"workspaceId":"ws_other"/);
+  assert.match(line ?? '', /"source":"cron"/);
+});
+
+test('the cron says nothing about a publish inside the window', async () => {
+  const lines = await warningsWhile(() =>
+    warnOverduePreviews(async () => latePublish(new Date().toISOString()), Date.now())
+  );
+  assert.equal(lines.filter((entry) => entry.includes('preview_check.overdue')).length, 0);
+});
+
+test('a failed reading of late publishes does not change the dispatch result', async () => {
+  globalThis.fetch = (async () => new Response(null, { status: 204 })) as unknown as typeof fetch;
+
+  const result = await runScheduledVerifyDispatch(
+    { GITHUB_ACTIONS_TOKEN: 'ghp_cron_value', FORGEPILOT_GITHUB_REPO: 'owner/repo' },
+    '*/15 * * * *',
+    async () => undefined,
+    async () => {
+      throw new Error('the store is down');
+    }
+  );
+
+  assert.equal(result.outcome, 'sent');
+});
 
 test('the cron reads the same workspace a save fallback reads', () => {
   assert.equal(VERIFY_CRON_WORKSPACE, LEGACY_WORKSPACE_ID);
