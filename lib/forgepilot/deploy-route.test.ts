@@ -1050,7 +1050,12 @@ test('an upload whose URL does not answer is not recorded as deployed', async ()
     'the platform cannot read the preview, so it waits for an outside check'
   );
   assert.equal(body.record?.verifiedAt, undefined);
-  assert.match(body.record?.notes ?? '', /pending/);
+  assert.match(
+    body.record?.notes ?? '',
+    /Only a check from outside this Worker can confirm the page/,
+    'the note says what settles the record, in words that still read once it is settled'
+  );
+  assert.doesNotMatch(body.record?.notes ?? '', /this publish is pending/);
   assert.match(body.record?.notes ?? '', /HTTP 404/);
 
   const stored = await getProjectById(savedPassing.id, LEGACY_WORKSPACE_ID);

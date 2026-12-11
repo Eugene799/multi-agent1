@@ -473,7 +473,7 @@ export async function POST(request: Request) {
         notes: appVerified
           ? `${verification.detail} Checkpoint v${project.checkpointVersion} (${project.files.length} files) is live on the Worker "${preview.workerName}" behind the verification gate. ${preview.detail}${styleTail}`
           : appPending
-            ? `${verification.detail} Checkpoint v${project.checkpointVersion} (${project.files.length} files) is on the Worker "${preview.workerName}". ${preview.verification?.detail ?? 'The published URL was not read.'} Only a check from outside this Worker can confirm it, so this publish is pending.${styleTail}`
+            ? `${verification.detail} Checkpoint v${project.checkpointVersion} (${project.files.length} files) is on the Worker "${preview.workerName}". ${preview.verification?.detail ?? 'The published URL was not read.'} Only a check from outside this Worker can confirm the page.${styleTail}`
             : preview.published
               ? `${verification.detail} The build reached Cloudflare, but it is not a working preview: ${preview.verification?.detail ?? 'the published URL was not verified.'} ${preview.detail}${styleTail}`
               : `${verification.detail} ${preview.detail}${styleTail}`,
