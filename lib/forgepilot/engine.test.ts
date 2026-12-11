@@ -2161,6 +2161,9 @@ test('Model generation: the prompt asks for a page the preview frame can run', a
   assert.match(sentPrompt, /sample records as a plain array inside page\.tsx/);
   assert.doesNotMatch(sentPrompt, /imported from src\/lib\/data\.ts/);
   assert.doesNotMatch(sentPrompt, /show an empty state/);
+  // The frame is narrow, so a wide table loses its last column.
+  assert.match(sentPrompt, /preview frame is about 320px wide/);
+  assert.match(sentPrompt, /Keep a table to three columns/);
 });
 
 test('Model generation: a failed request is not retried', async () => {
