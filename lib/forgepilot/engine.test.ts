@@ -1680,8 +1680,8 @@ test('Model generation: an old @types/pg version is pinned, and an unreadable pa
     '@types/react-dom': '^19',
     typescript: '^5.9.3',
     '@types/pg': '^8.11.10',
-    tailwindcss: '^4.1.11',
-    '@tailwindcss/postcss': '^4.1.11',
+    tailwindcss: '4.1.11',
+    '@tailwindcss/postcss': '4.1.11',
   });
   assert.match(rebuilt.logs[0].message, /package\.json rebuilt/);
 });
@@ -1716,9 +1716,9 @@ test('Model generation: Tailwind 4.0.0 is moved to the build the sandbox can com
     project.files.find((file) => file.path === 'package.json')?.content ?? '{}'
   ) as { devDependencies: Record<string, string> };
 
-  assert.equal(manifest.devDependencies.tailwindcss, '^4.1.11');
-  assert.equal(manifest.devDependencies['@tailwindcss/postcss'], '^4.1.11');
-  assert.match(project.logs[0].message, /tailwindcss 4\.0\.0 -> \^4\.1\.11/);
+  assert.equal(manifest.devDependencies.tailwindcss, '4.1.11');
+  assert.equal(manifest.devDependencies['@tailwindcss/postcss'], '4.1.11');
+  assert.match(project.logs[0].message, /tailwindcss 4\.0\.0 -> 4\.1\.11/);
 });
 
 test('Model generation: the tsconfig stays unchanged when the plan uses relative imports', async () => {

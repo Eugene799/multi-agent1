@@ -451,9 +451,8 @@ export function calculateCriticalPathSeconds(
 }
 
 /**
- * Every build needs a root layout and a tsconfig that `next build` accepts.
- * Both are the same for every project, so they live here once, and the model
- * path re-applies them to the model plan.
+ * Every build needs a root layout and a tsconfig `next build` accepts. Both live
+ * here once, and the model path re-applies them to the model plan.
  */
 const TEMPLATE_TSCONFIG_CONTENT = `{
   "compilerOptions": {
@@ -540,17 +539,15 @@ const SANDBOX_DEPENDENCY_VERSIONS: Record<'dependencies' | 'devDependencies', Re
     '@types/react-dom': '^19',
     typescript: '^5.9.3',
     // 4.0.0 fails `next build` with "Missing field `negated` on
-    // ScannerOptions.sources", so the sandbox installs a 4.1 build instead.
-    tailwindcss: '^4.1.11',
-    '@tailwindcss/postcss': '^4.1.11',
+    // ScannerOptions.sources", and a newer 4.x may move again, so both are exact.
+    tailwindcss: '4.1.11',
+    '@tailwindcss/postcss': '4.1.11',
   },
 };
 
 /**
- * Packages a model plan may import without declaring them. The sandbox installs
- * these at a known version, so a plan that imports `pg` still type checks and
- * builds. The list stays short: an unknown package fails the install for the
- * whole build.
+ * Packages a model plan may import without declaring them. The list stays
+ * short: an unknown package fails the install for the whole build.
  */
 const SANDBOX_IMPORTABLE_DEPENDENCIES: Record<string, string> = {
   'drizzle-orm': '^0.41.0',
@@ -562,9 +559,8 @@ const SANDBOX_IMPORTABLE_DEPENDENCIES: Record<string, string> = {
 const PG_TYPES_VERSION = '^8.11.10';
 
 /**
- * The manifest a build starts from when the model package.json cannot be read.
- * `npm install` stops on an unreadable file, so the repair writes these values
- * and the pinned dependencies in their place.
+ * The manifest a build starts from when the model package.json cannot be read:
+ * `npm install` stops on such a file, so the repair writes this one instead.
  */
 const FALLBACK_MANIFEST = {
   name: 'app',
@@ -587,10 +583,7 @@ function parseJsonObject(content: string): Record<string, unknown> | null {
   }
 }
 
-/**
- * Reads the imports of the plan's TypeScript files: the repair only needs the
- * package names and whether any file uses the `@/` alias.
- */
+/** The repair only needs the package names and whether a file uses `@/`. */
 function collectImports(files: GeneratedProjectFile[]): {
   packages: Set<string>;
   usesAlias: boolean;
@@ -623,11 +616,9 @@ function packageNameForSpecifier(specifier: string): string | null {
 }
 
 /**
- * Repairs the model plan problems a machine can decide without reading the
- * code: the versions npm has to install, a package the plan imports but never
- * declares, and the `@/` alias that Next reads from the tsconfig. Other model
- * problems (a wrong import path, an untyped parameter) need the type checker,
- * so they stay for the sandbox rows.
+ * Repairs the plan problems a machine can decide: the versions npm has to
+ * install, a package the plan imports but never declares, and the `@/` alias.
+ * Other model problems stay for the sandbox rows, which report them.
  */
 export function repairModelBuildFiles(files: GeneratedProjectFile[]): {
   files: GeneratedProjectFile[];
@@ -642,27 +633,21 @@ export function repairModelBuildFiles(files: GeneratedProjectFile[]): {
   if (packageFile && !parsed) {
     changes.push('package.json rebuilt: the model file is not valid JSON');
   }
-  const manifest: Record<string, unknown> | null =
-    parsed ?? (packageFile ? { ...FALLBACK_MANIFEST, scripts: { ...FALLBACK_MANIFEST.scripts } } : null);
+  const manifest: Record<string, unknown> | null = parsed ?? (packageFile ? { ...FALLBACK_MANIFEST } : null);
 
   if (manifest) {
     const dependencies = isRecordLike(manifest.dependencies) ? { ...manifest.dependencies } : {};
     const devDependencies = isRecordLike(manifest.devDependencies) ? { ...manifest.devDependencies } : {};
     const before = JSON.stringify([dependencies, devDependencies]);
 
-    const pin = (
-      section: 'dependencies' | 'devDependencies',
-      name: string,
-      version: string,
-      reason = ''
-    ) => {
+    const pin = (section: 'dependencies' | 'devDependencies', name: string, version: string) => {
       const block = section === 'dependencies' ? dependencies : devDependencies;
       const current = block[name];
       if (current === version) return;
       block[name] = version;
       changes.push(
         current === undefined
-          ? `${section}.${name} added as ${version}${reason}`
+          ? `${section}.${name} added as ${version}`
           : `${section}.${name} ${String(current)} -> ${version}`
       );
     };
@@ -670,11 +655,11 @@ export function repairModelBuildFiles(files: GeneratedProjectFile[]): {
     const declared = new Set([...Object.keys(dependencies), ...Object.keys(devDependencies)]);
     for (const [name, version] of Object.entries(SANDBOX_IMPORTABLE_DEPENDENCIES)) {
       if (declared.has(name) || !packages.has(name)) continue;
-      pin('dependencies', name, version, ' (imported by the plan)');
+      pin('dependencies', name, version);
     }
     // An old `@types/pg` lacks the types tsc reads, so pin it whenever the plan
     // uses `pg`, whether the model declared the package or the repair added it.
-    if (packages.has('pg')) pin('devDependencies', '@types/pg', PG_TYPES_VERSION, ' (pg types)');
+    if (packages.has('pg')) pin('devDependencies', '@types/pg', PG_TYPES_VERSION);
 
     for (const [name, version] of Object.entries(SANDBOX_DEPENDENCY_VERSIONS.dependencies)) {
       pin('dependencies', name, version);
@@ -700,21 +685,19 @@ export function repairModelBuildFiles(files: GeneratedProjectFile[]): {
   // resolve the `@/` imports a model writes. Add the mapping only when the plan
   // uses that alias.
   const tsconfigFile = updated.find((file) => file.path === 'tsconfig.json');
-  if (usesAlias && tsconfigFile && !tsconfigFile.content.includes('"@/*"')) {
-    const withPaths = tsconfigFile.content.replace(
-      '"plugins"',
-      '"paths": { "@/*": ["./src/*"] },\n    "plugins"'
-    );
-    if (withPaths !== tsconfigFile.content) {
-      updated = applyControlledFilePatch(
-        updated,
-        'tsconfig.json',
-        'software-architect',
-        withPaths,
-        'Map the @/ alias the plan imports onto src/.'
-      ).updatedFiles;
-      changes.push('tsconfig.json compilerOptions.paths["@/*"] added for the @/ imports');
-    }
+  const withPaths = tsconfigFile?.content.replace(
+    '"plugins"',
+    '"paths": { "@/*": ["./src/*"] },\n    "plugins"'
+  );
+  if (usesAlias && tsconfigFile && withPaths && withPaths !== tsconfigFile.content) {
+    updated = applyControlledFilePatch(
+      updated,
+      'tsconfig.json',
+      'software-architect',
+      withPaths,
+      'Map the @/ alias the plan imports onto src/.'
+    ).updatedFiles;
+    changes.push('tsconfig.json compilerOptions.paths["@/*"] added for the @/ imports');
   }
 
   return { files: updated, changes };
