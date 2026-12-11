@@ -49,6 +49,8 @@ export async function readCronStatus(): Promise<VerifyCronStatus | null> {
       outcome: parsed.outcome,
       cron: typeof parsed.cron === 'string' ? parsed.cron : undefined,
       reason: typeof parsed.reason === 'string' ? parsed.reason : undefined,
+      overduePreviews:
+        typeof parsed.overduePreviews === 'number' ? parsed.overduePreviews : undefined,
     };
   } catch {
     return null;

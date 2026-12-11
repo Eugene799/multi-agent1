@@ -89,6 +89,25 @@ test('the cron says nothing about a publish inside the window', async () => {
   assert.equal(lines.filter((entry) => entry.includes('preview_check.overdue')).length, 0);
 });
 
+test('the cron saves how many publishes waited too long', async () => {
+  globalThis.fetch = (async () => new Response(null, { status: 204 })) as unknown as typeof fetch;
+
+  const log = recorder();
+  await runScheduledVerifyDispatch(
+    { GITHUB_ACTIONS_TOKEN: 'ghp_cron_value', FORGEPILOT_GITHUB_REPO: 'owner/repo' },
+    '*/15 * * * *',
+    log.record,
+    async () => latePublish('2026-12-11T08:00:00.000Z')
+  );
+
+  assert.equal(log.seen[0]?.outcome, 'sent');
+  assert.equal(
+    log.seen[0]?.overduePreviews,
+    1,
+    'the health output reads this count, so a broken sweep cannot look healthy'
+  );
+});
+
 test('a failed reading of late publishes does not change the dispatch result', async () => {
   globalThis.fetch = (async () => new Response(null, { status: 204 })) as unknown as typeof fetch;
 

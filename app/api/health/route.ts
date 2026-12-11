@@ -45,6 +45,17 @@ export async function GET() {
     // When the Worker cron last asked GitHub for a run, so a stopped or skipped
     // cron shows here without opening GitHub.
     const verifyCron = describeCronStatus(await readCronStatus());
+    // A broken sweep keeps a publish pending and nothing else notices, so the
+    // count sits in the same output a reader already checks.
+    const late = verifyCron.overduePreviews;
+    const warnings = [
+      ...model.warnings,
+      ...(late > 0
+        ? [
+            `${late} publish${late === 1 ? '' : 'es'} waited too long for an outside check. The preview sweep may be broken.`,
+          ]
+        : []),
+    ];
     return NextResponse.json(
       {
         status: 'ok',
@@ -53,6 +64,7 @@ export async function GET() {
         sqliteScratch,
         verifyCron,
         ...model,
+        warnings,
         latencyMs: Date.now() - started,
         uptimeSeconds: Math.round(process.uptime()),
         errors: errorSummary(),

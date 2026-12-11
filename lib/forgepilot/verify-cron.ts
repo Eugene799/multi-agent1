@@ -95,12 +95,25 @@ export async function runScheduledVerifyDispatch(
     dispatchConfigFromBindings(env)
   );
 
+  // A publish no runner answers has no other voice, so the heartbeat reports
+  // it. A read failure is logged and never hides the dispatch result.
+  let lateCount = 0;
+  if (readPending) {
+    try {
+      lateCount = await warnOverduePreviews(readPending);
+    } catch (error) {
+      logError('preview_check.overdue_failed', error, { cron });
+    }
+  }
+
   // The health output reports this row, so a reader sees the last try even when
-  // no run started. A store failure is logged and never hides the dispatch.
+  // no run started, and the late count with it. A store failure is logged and
+  // never hides the dispatch.
   const status: VerifyCronStatus = {
     at: new Date().toISOString(),
     outcome: result.outcome,
     cron,
+    overduePreviews: lateCount,
     ...(result.outcome === 'skipped'
       ? { reason: CRON_SKIPPED_REASON }
       : result.reason
@@ -111,16 +124,6 @@ export async function runScheduledVerifyDispatch(
     await recordStatus(status);
   } catch (error) {
     logError('verify.cron_status_failed', error, { cron });
-  }
-
-  // A publish no runner answers has no other voice, so the heartbeat reports
-  // it. A read failure is logged and never hides the dispatch result.
-  if (readPending) {
-    try {
-      await warnOverduePreviews(readPending);
-    } catch (error) {
-      logError('preview_check.overdue_failed', error, { cron });
-    }
   }
 
   if (result.outcome === 'sent') {

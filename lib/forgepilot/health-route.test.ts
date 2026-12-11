@@ -103,6 +103,25 @@ test('health reports the last cron dispatch and its outcome', async () => {
   assert.equal(typeof body.verifyCron.ageSeconds, 'number');
 });
 
+test('health shows a publish that waited too long for its outside check', async () => {
+  const { recordCronStatus } = await import('./verify-cron-status');
+  await recordCronStatus({
+    at: new Date().toISOString(),
+    outcome: 'sent',
+    cron: '*/15 * * * *',
+    overduePreviews: 1,
+  });
+
+  const { body } = await withKey('test-key-not-a-real-secret', health);
+
+  assert.equal(body.verifyCron.overduePreviews, 1);
+  assert.match(
+    body.warnings.join(' '),
+    /1 publish waited too long for an outside check/,
+    'a reader sees the broken sweep without opening the log'
+  );
+});
+
 test('health shows a skipped cron with the reason it could not dispatch', async () => {
   const { recordCronStatus } = await import('./verify-cron-status');
   await recordCronStatus({

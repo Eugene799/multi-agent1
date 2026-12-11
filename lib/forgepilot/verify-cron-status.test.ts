@@ -16,6 +16,7 @@ test('a cron that never recorded a run is stale', () => {
     lastDispatchAt: null,
     ageSeconds: null,
     stale: true,
+    overduePreviews: 0,
   });
 });
 
@@ -53,6 +54,26 @@ test('an unreadable timestamp is stale instead of fresh', () => {
 
   assert.equal(health.ageSeconds, null);
   assert.equal(health.stale, true);
+});
+
+test('a run that found late publishes carries their count', () => {
+  const health = describeCronStatus(
+    { at: at(60_000), outcome: 'sent', overduePreviews: 2 },
+    NOW
+  );
+
+  assert.equal(health.overduePreviews, 2);
+  assert.equal(health.stale, false);
+});
+
+test('a run with a late publish is unhealthy, and says how many', () => {
+  const health = describeCronStatus(
+    { at: at(60_000), outcome: 'sent', cron: '*/15 * * * *', overduePreviews: 2 },
+    NOW
+  );
+
+  assert.deepEqual(checkCronHealth(health), { ok: false, reason: 'overdue' });
+  assert.match(cronCheckMessage(health, checkCronHealth(health)), /2 publishes waited too long/);
 });
 
 // The watch fails on these, so a stopped or skipped cron is a notification
