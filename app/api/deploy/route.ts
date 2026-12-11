@@ -31,6 +31,7 @@ import {
   type DeployClaim,
 } from '@/lib/forgepilot/store';
 import { logError } from '@/lib/forgepilot/logger';
+import { dispatchVerifyRun } from '@/lib/forgepilot/verify-dispatch';
 
 /**
  * Persists the record the route itself just produced and audits it. The client
@@ -484,6 +485,13 @@ export async function POST(request: Request) {
         project.id,
         previewRecord
       );
+
+      if (appPending) {
+        // Only a runner outside Cloudflare can read the preview, so ask for a
+        // run now instead of leaving the publish pending until the 15-minute
+        // cron. A refused or skipped dispatch never fails the publish.
+        await dispatchVerifyRun(user.workspaceId, [project.id]).catch(() => undefined);
+      }
 
       if (preview.published) {
         // Recorded before the reply, so a second click that lands right after

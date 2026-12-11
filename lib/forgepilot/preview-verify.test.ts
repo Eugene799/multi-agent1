@@ -1,0 +1,137 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import type { BuildProject, DeploymentRecord } from './types';
+import {
+  describePreviewCheck,
+  pendingPreviews,
+  withPreviewCheck,
+  type PreviewEvidence,
+} from './preview-verify';
+
+const GOOD: PreviewEvidence = {
+  httpStatus: 200,
+  contentType: 'text/html; charset=utf-8',
+  hasMountPoint: true,
+  appScriptStatus: 200,
+  appScriptBoots: true,
+  stylesheetStatus: 200,
+  stylesheetHasRules: true,
+};
+
+function record(overrides: Partial<DeploymentRecord> = {}): DeploymentRecord {
+  return {
+    id: 'dep-1',
+    environment: 'preview',
+    provider: 'Cloudflare Workers',
+    status: 'pending',
+    url: 'https://preview.example.workers.dev',
+    timestamp: '2026-12-11T10:00:00.000Z',
+    userAuthorized: true,
+    credentialsConfigured: true,
+    notes: 'The build is on the Worker. 2 class name(s) could not be compiled.',
+    ...overrides,
+  };
+}
+
+function project(deployments: DeploymentRecord[]): BuildProject {
+  return {
+    id: 'proj-1',
+    name: 'Paint Watch',
+    deployments,
+  } as BuildProject;
+}
+
+test('only a pending latest publish waits for a check', () => {
+  assert.deepEqual(pendingPreviews([project([record()])]), [
+    { projectId: 'proj-1', deploymentId: 'dep-1', url: 'https://preview.example.workers.dev' },
+  ]);
+
+  assert.deepEqual(
+    pendingPreviews([project([record({ status: 'deployed' })])]),
+    [],
+    'a settled publish is not checked again'
+  );
+  assert.deepEqual(
+    pendingPreviews([
+      project([
+        record(),
+        record({ id: 'dep-2', status: 'deployed', timestamp: '2026-12-11T11:00:00.000Z' }),
+      ]),
+    ]),
+    [],
+    'an older pending record under a newer publish is not checked'
+  );
+  assert.deepEqual(
+    pendingPreviews([project([record({ url: undefined })])]),
+    [],
+    'a record without a URL has nothing to fetch'
+  );
+});
+
+test('a page with its shell, script and rules is verified', () => {
+  const check = describePreviewCheck(GOOD, '2026-12-11T12:00:00.000Z');
+  assert.equal(check.verified, true);
+  assert.match(check.reason, /stylesheet with rules answered at 2026-12-11T12:00:00.000Z/);
+});
+
+test('each missing part of a page fails the check with its own reason', () => {
+  const cases: Array<[Partial<PreviewEvidence>, RegExp]> = [
+    [{ httpStatus: 404 }, /answered 404/],
+    [{ httpStatus: null }, /answered nothing/],
+    [{ contentType: 'application/json' }, /not HTML/],
+    [{ hasMountPoint: false }, /no #root mount point/],
+    [{ appScriptStatus: 500 }, /app script did not boot React/],
+    [{ appScriptBoots: false }, /app script did not boot React/],
+    [{ stylesheetStatus: 404 }, /stylesheet was not served/],
+    [{ stylesheetHasRules: false }, /served without a rule/],
+  ];
+
+  for (const [change, reason] of cases) {
+    const check = describePreviewCheck({ ...GOOD, ...change }, '2026-12-11T12:00:00.000Z');
+    assert.equal(check.verified, false, `expected ${JSON.stringify(change)} to fail`);
+    assert.match(check.reason, reason);
+  }
+});
+
+test('a check settles the publish and keeps the note it had', () => {
+  const updated = withPreviewCheck(
+    project([record()]),
+    'dep-1',
+    GOOD,
+    '2026-12-11T12:00:00.000Z'
+  );
+
+  const saved = updated?.deployments?.[0];
+  assert.equal(saved?.status, 'deployed');
+  assert.equal(saved?.verifiedAt, '2026-12-11T12:00:00.000Z');
+  assert.match(saved?.notes ?? '', /class name\(s\) could not be compiled/, 'the style note stays');
+  assert.match(saved?.notes ?? '', /Outside check from GitHub Actions: the page, its app script/);
+});
+
+test('a failed check records why, and no verify time', () => {
+  const updated = withPreviewCheck(
+    project([record()]),
+    'dep-1',
+    { ...GOOD, httpStatus: 404 },
+    '2026-12-11T12:00:00.000Z'
+  );
+
+  const saved = updated?.deployments?.[0];
+  assert.equal(saved?.status, 'failed');
+  assert.equal(saved?.verifiedAt, undefined);
+  assert.match(saved?.notes ?? '', /answered 404/);
+});
+
+test('a publish that is no longer pending is not rewritten', () => {
+  assert.equal(
+    withPreviewCheck(
+      project([record({ status: 'deployed' })]),
+      'dep-1',
+      GOOD,
+      '2026-12-11T12:00:00.000Z'
+    ),
+    null,
+    'a repeated answer cannot rewrite a settled publish'
+  );
+  assert.equal(withPreviewCheck(project([record()]), 'dep-other', GOOD, 'now'), null);
+});
