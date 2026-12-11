@@ -810,6 +810,37 @@ function recordResponseFieldMismatches(
 }
 
 /**
+ * The spans of every `catch` branch: a `catch (...) { ... }` block and the
+ * argument of a `.catch(...)` call. A setter called only inside one of them runs
+ * only when the fetch fails, so it cannot paint the first frame.
+ */
+function catchBranchRanges(content: string): Array<{ start: number; end: number }> {
+  const ranges: Array<{ start: number; end: number }> = [];
+  const span = (openIndex: number, open: string, close: string) => {
+    let depth = 0;
+    for (let index = openIndex; index < content.length; index += 1) {
+      const char = content[index];
+      if (char === open) depth += 1;
+      else if (char === close) {
+        depth -= 1;
+        if (depth === 0) {
+          ranges.push({ start: openIndex, end: index });
+          return;
+        }
+      }
+    }
+  };
+
+  for (const match of content.matchAll(/\bcatch\s*(?:\([^)]*\))?\s*\{/g)) {
+    span(match.index + match[0].length - 1, '{', '}');
+  }
+  for (const match of content.matchAll(/\.catch\s*\(/g)) {
+    span(match.index + match[0].length - 1, '(', ')');
+  }
+  return ranges;
+}
+
+/**
  * The preview frame renders the page and nothing else: it has no API server, so a
  * fetch to `/api/*` never answers there. A page that paints empty until that
  * answer arrives shows an empty page, which is what Future Signals shipped. The
@@ -825,11 +856,19 @@ function recordPreviewFetchDependency(
     const fetches = [...content.matchAll(API_FETCH)].map((match) => apiPathOf(match[2]));
     if (fetches.length === 0 || !jsonBinding(content)) continue;
 
+    const catchRanges = catchBranchRanges(content);
     const empty = [
       ...content.matchAll(
         /const\s*\[\s*([A-Za-z_$][\w$]*)\s*,\s*(set[A-Za-z_$][\w$]*)\s*\]\s*=\s*useState(?:<[^>]*>)?\(\s*(?:null|\[\])\s*\)/g
       ),
-    ].filter((match) => new RegExp(`\\b${match[2]}\\(`).test(content));
+    ].filter((match) => {
+      const calls = [...content.matchAll(new RegExp(`\\b${match[2]}\\s*\\(`, 'g'))];
+      // A setter called only from a catch branch runs only when the fetch
+      // fails, so the page still paints empty until the answer arrives.
+      return calls.some(
+        (call) => !catchRanges.some((range) => call.index > range.start && call.index < range.end)
+      );
+    });
     if (empty.length === 0) continue;
 
     changes.push(

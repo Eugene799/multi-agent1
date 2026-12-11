@@ -1998,6 +1998,102 @@ test('Model generation: a page that paints empty until an API answer is flagged'
   );
 });
 
+test('Model generation: a state set only in the catch branch is not flagged', async () => {
+  const chat = async () => ({
+    ok: true,
+    model: 'test-model',
+    latencyMs: 5,
+    text: JSON.stringify({
+      files: [
+        { path: 'package.json', content: '{}' },
+        {
+          path: 'src/app/page.tsx',
+          content: [
+            '"use client";',
+            'import { useEffect, useState } from "react";',
+            'export default function Page() {',
+            '  const [rows, setRows] = useState<unknown[]>([]);',
+            '  const [error, setError] = useState<string | null>(null);',
+            '  useEffect(() => {',
+            '    const load = async () => {',
+            '      try {',
+            '        const res = await fetch("/api/items");',
+            '        const data = await res.json();',
+            '        setRows(data.rows ?? []);',
+            '      } catch (err) {',
+            '        setError(String(err));',
+            '      }',
+            '    };',
+            '    void load();',
+            '  }, []);',
+            '  return <p>{error ?? rows.length}</p>;',
+            '}',
+            '',
+          ].join('\n'),
+        },
+        {
+          path: 'src/app/api/items/route.ts',
+          content: 'export function GET() {\n  return Response.json({ rows: [] });\n}\n',
+        },
+        { path: 'README.md', content: '# hi\n' },
+      ],
+    }),
+  });
+
+  const project = await createBuildProjectWithModel(modelBuildParams('proj-model-preview-catch'), {
+    chat,
+  });
+
+  assert.match(project.logs[0].message, /paints 'rows' empty/);
+  assert.doesNotMatch(project.logs[0].message, /'error'/);
+});
+
+test('Model generation: a state set only in a .catch callback is not flagged', async () => {
+  const chat = async () => ({
+    ok: true,
+    model: 'test-model',
+    latencyMs: 5,
+    text: JSON.stringify({
+      files: [
+        { path: 'package.json', content: '{}' },
+        {
+          path: 'src/app/page.tsx',
+          content: [
+            '"use client";',
+            'import { useEffect, useState } from "react";',
+            'export default function Page() {',
+            '  const [rows, setRows] = useState<unknown[]>([]);',
+            '  const [error, setError] = useState<string | null>(null);',
+            '  useEffect(() => {',
+            '    const load = async () => {',
+            '      const res = await fetch("/api/items");',
+            '      const data = await res.json();',
+            '      setRows(data.rows ?? []);',
+            '    };',
+            '    load().catch((err) => setError(String(err)));',
+            '  }, []);',
+            '  return <p>{error ?? rows.length}</p>;',
+            '}',
+            '',
+          ].join('\n'),
+        },
+        {
+          path: 'src/app/api/items/route.ts',
+          content: 'export function GET() {\n  return Response.json({ rows: [] });\n}\n',
+        },
+        { path: 'README.md', content: '# hi\n' },
+      ],
+    }),
+  });
+
+  const project = await createBuildProjectWithModel(modelBuildParams('proj-model-preview-dot-catch'), {
+    chat,
+  });
+
+  assert.match(project.logs[0].message, /paints 'rows' empty/);
+  assert.doesNotMatch(project.logs[0].message, /'error'/);
+});
+
 test('Model generation: a page that reads only fields the route sends is left quiet', async () => {
   const chat = async () => ({
     ok: true,
