@@ -704,6 +704,81 @@ function repairApiFetches(
   return { files: updated, count };
 }
 
+/** The keys a route answers with, or null when the object is not decidable. */
+function routeResponseKeys(content: string): string[] | null {
+  const body = /(?:NextResponse|Response)\.json\(\s*\{([^{}]*)\}/.exec(content);
+  if (!body) return null;
+  const keys: string[] = [];
+  for (const part of body[1].split(',')) {
+    const entry = part.trim();
+    if (!entry) continue;
+    // A spread brings keys the repair cannot see, so the whole answer is unsure.
+    if (entry.startsWith('...')) return null;
+    const key = entry.split(':')[0].trim();
+    if (!/^[A-Za-z_$][\w$]*$/.test(key)) return null;
+    keys.push(key);
+  }
+  return keys;
+}
+
+/** The variable a page binds `await res.json()` to, if it binds exactly one. */
+function jsonBinding(content: string): string | null {
+  const found = [
+    ...content.matchAll(/(?:const|let)\s+([A-Za-z_$][\w$]*)\s*(?::[^=\n]+)?=\s*await\s+[\w.$]+\.json\(\s*\)/g),
+  ];
+  return found.length === 1 ? found[0][1] : null;
+}
+
+/**
+ * A page can read fields the route it fetches never sends, and the build then
+ * ships a page that loads nothing. The keys on both sides are plain text, so the
+ * repair compares them and records a mismatch. It changes no file, because the
+ * right key is a guess only the model can make.
+ */
+function recordResponseFieldMismatches(
+  files: GeneratedProjectFile[],
+  changes: string[]
+): void {
+  const answers = new Map<string, string[]>();
+  for (const file of files) {
+    const match = API_ROUTE_FILE.exec(file.path);
+    if (!match) continue;
+    const segments = (match[1] ?? '').split('/').filter(Boolean);
+    const keys = routeResponseKeys(file.content);
+    if (keys) answers.set(`/api/${segments.join('/')}`, keys);
+  }
+  if (answers.size === 0) return;
+
+  for (const file of files) {
+    if (!/\.[jt]sx?$/.test(file.path)) continue;
+    if (!/(^|\/)(app|components)\//.test(file.path)) continue;
+    const bound = jsonBinding(file.content);
+    if (!bound) continue;
+
+    const paths = [
+      ...new Set(
+        [...file.content.matchAll(API_FETCH)].map((match) => match[2].split(/[?#]/)[0].replace(/\/$/, ''))
+      ),
+    ];
+    if (paths.length !== 1) continue;
+    const keys = answers.get(paths[0]);
+    if (!keys) continue;
+
+    const reads = [
+      ...new Set(
+        [...file.content.matchAll(new RegExp(`\\b${bound}\\.([A-Za-z_$][\\w$]*)\\b(?!\\s*\\()`, 'g'))].map(
+          (match) => match[1]
+        )
+      ),
+    ].filter((key) => !keys.includes(key));
+    if (reads.length === 0) continue;
+
+    changes.push(
+      `${file.path}: reads '${reads.join(", ")}' from ${paths[0]}, which returns '${keys.join(', ')}'`
+    );
+  }
+}
+
 /** The repair only needs the package names and whether a file uses `@/`. */
 function collectImports(files: GeneratedProjectFile[]): {
   packages: Set<string>;
@@ -814,6 +889,8 @@ export function repairModelBuildFiles(
 
   const fetches = repairApiFetches(updated, changes);
   updated = fetches.files;
+
+  recordResponseFieldMismatches(updated, changes);
 
   // The template tsconfig has no `paths` entry, so tsc and `next build` cannot
   // resolve the `@/` imports a model writes or the repair moves to the alias.

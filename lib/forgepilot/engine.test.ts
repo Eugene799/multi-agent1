@@ -1860,6 +1860,73 @@ test('Model generation: several API routes leave the page fetch alone', async ()
   );
 });
 
+test('Model generation: a page that reads a field the route does not return is reported', async () => {
+  const chat = async () => ({
+    ok: true,
+    model: 'test-model',
+    latencyMs: 5,
+    text: JSON.stringify({
+      files: [
+        { path: 'package.json', content: '{}' },
+        {
+          path: 'src/app/page.tsx',
+          content:
+            '"use client";\nimport { useEffect, useState } from "react";\nexport default function Page() {\n  const [rows, setRows] = useState<unknown[]>([]);\n  useEffect(() => {\n    const load = async () => {\n      const res = await fetch("/api/items");\n      const data = await res.json();\n      setRows(data.items ?? []);\n    };\n    void load();\n  }, []);\n  return <p>{rows.length}</p>;\n}\n',
+        },
+        {
+          // The route answers with id and name, but the page reads items.
+          path: 'src/app/api/items/route.ts',
+          content:
+            'export function GET() {\n  return Response.json({ id: 1, name: "one" });\n}\n',
+        },
+        { path: 'README.md', content: '# hi\n' },
+      ],
+    }),
+  });
+
+  const project = await createBuildProjectWithModel(modelBuildParams('proj-model-fields'), {
+    chat,
+  });
+  const page = project.files.find((file) => file.path === 'src/app/page.tsx')?.content ?? '';
+
+  assert.match(
+    project.logs[0].message,
+    /src\/app\/page\.tsx: reads 'items' from \/api\/items, which returns 'id, name'/
+  );
+  // The mismatch is a guess only the model can make, so the page stays as written.
+  assert.match(page, /setRows\(data\.items \?\? \[\]\)/);
+});
+
+test('Model generation: a page that reads only fields the route sends is left quiet', async () => {
+  const chat = async () => ({
+    ok: true,
+    model: 'test-model',
+    latencyMs: 5,
+    text: JSON.stringify({
+      files: [
+        { path: 'package.json', content: '{}' },
+        {
+          path: 'src/app/page.tsx',
+          content:
+            '"use client";\nimport { useEffect, useState } from "react";\nexport default function Page() {\n  const [id, setId] = useState<number | null>(null);\n  useEffect(() => {\n    const load = async () => {\n      const res = await fetch("/api/items");\n      const data = await res.json();\n      setId(data.id ?? null);\n    };\n    void load();\n  }, []);\n  return <p>{id}</p>;\n}\n',
+        },
+        {
+          path: 'src/app/api/items/route.ts',
+          content:
+            'export function GET() {\n  return Response.json({ id: 1, name: "one" });\n}\n',
+        },
+        { path: 'README.md', content: '# hi\n' },
+      ],
+    }),
+  });
+
+  const project = await createBuildProjectWithModel(modelBuildParams('proj-model-fields-ok'), {
+    chat,
+  });
+
+  assert.doesNotMatch(project.logs[0].message, /reads '/);
+});
+
 test('Model generation: the tsconfig stays unchanged when the plan uses relative imports', async () => {
   const chat = async () => ({
     ok: true,
