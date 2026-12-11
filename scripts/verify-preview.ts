@@ -100,12 +100,13 @@ async function main(): Promise<void> {
   }
 
   const queueResponse = await fetch(`${args.base}/api/deploy/verify`, { headers: headers(args) });
-  if (queueResponse.status === 503) {
-    console.log('preview-check: no FORGEPILOT_VERIFY_TOKEN on the server, so nothing was checked.');
-    return;
-  }
   if (!queueResponse.ok) {
-    throw new Error(`GET /api/deploy/verify returned ${queueResponse.status}.`);
+    // Report what the server said: a 503 is either a missing token or a failed
+    // read, and guessing the wrong one hides the real cause.
+    const detail = await queueResponse.text().catch(() => '');
+    throw new Error(
+      `GET /api/deploy/verify returned ${queueResponse.status}: ${detail.slice(0, 200)}`
+    );
   }
   const queue = (await queueResponse.json()) as { pending?: PendingPreview[] };
   const pending = queue.pending ?? [];

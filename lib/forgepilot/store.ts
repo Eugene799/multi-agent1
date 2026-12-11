@@ -104,12 +104,30 @@ export async function readPlatformState(workspaceId: string): Promise<PlatformSt
  * owned by the workspace that can clean it up.
  */
 /**
- * Every workspace id. A platform-wide sweep uses it to read each workspace's
- * builds, because a cron run has no request to name one.
+ * Builds whose stored record names a pending status, read in one query.
+ *
+ * A sweep cannot read every workspace one by one: with 70 workspaces that took
+ * 21 seconds here, and a Worker request runs out of time long before that. The
+ * stored JSON is matched as text, which both SQLite and Postgres understand,
+ * and the caller still reads each deployment properly after parsing.
  */
-export async function listWorkspaceIds(): Promise<string[]> {
-  const rows = await all<{ id: string }>('SELECT id FROM workspaces ORDER BY created_at ASC');
-  return rows.map((row) => String(row.id));
+export async function findProjectsWithPendingRecord(): Promise<
+  Array<{ workspaceId: string; project: BuildProject }>
+> {
+  const rows = await all<{ workspace_id: string; data: string }>(
+    `SELECT workspace_id, data FROM projects
+     WHERE deleted_at IS NULL AND (data LIKE ? OR data LIKE ?)`,
+    ['%"status":"pending"%', '%"status": "pending"%']
+  );
+  const found: Array<{ workspaceId: string; project: BuildProject }> = [];
+  for (const row of rows) {
+    try {
+      found.push({ workspaceId: String(row.workspace_id), project: JSON.parse(row.data) });
+    } catch {
+      // A row that is not readable JSON holds no publish to check.
+    }
+  }
+  return found;
 }
 
 export async function listWorkspaceProjectStates(

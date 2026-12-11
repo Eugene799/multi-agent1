@@ -6,7 +6,11 @@ import {
   withPreviewCheck,
   type PreviewEvidence,
 } from '@/lib/forgepilot/preview-verify';
-import { listWorkspaceIds, readPlatformState, writePlatformState } from '@/lib/forgepilot/store';
+import {
+  findProjectsWithPendingRecord,
+  readPlatformState,
+  writePlatformState,
+} from '@/lib/forgepilot/store';
 import { verifyAuth, verifyWorkspace } from '@/lib/forgepilot/verify-api';
 
 export const dynamic = 'force-dynamic';
@@ -62,16 +66,17 @@ export async function GET(request: Request) {
 
   try {
     const named = request.headers.get('x-forgepilot-workspace')?.trim();
-    const workspaces = named ? [named] : await listWorkspaceIds();
+    const candidates = named
+      ? (await readPlatformState(named)).projects.map((project) => ({ workspaceId: named, project }))
+      : await findProjectsWithPendingRecord();
     const pending: Array<{
       projectId: string;
       deploymentId: string;
       url: string;
       workspaceId: string;
     }> = [];
-    for (const workspaceId of workspaces) {
-      const state = await readPlatformState(workspaceId);
-      for (const entry of pendingPreviews(state.projects)) {
+    for (const { workspaceId, project } of candidates) {
+      for (const entry of pendingPreviews([project])) {
         pending.push({ ...entry, workspaceId });
       }
     }
