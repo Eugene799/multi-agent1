@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 
 import {
   ALERT_FROM_DEFAULT,
+  ALERT_TIMEOUT_MS,
   OVERDUE_ALERT_COOLDOWN_MS,
   RESEND_ENDPOINT,
   alertConfig,
@@ -12,6 +13,7 @@ import {
   sendAlert,
   type OverdueNotice,
 } from './alerts';
+import { errorSummary } from './logger';
 
 const CONFIG = { apiKey: 're_test_key', to: 'owner@example.test', from: undefined };
 
@@ -112,6 +114,37 @@ test('a refused send reports the status instead of throwing', async () => {
 
   assert.equal(result.outcome, 'failed');
   assert.match(result.reason ?? '', /422/);
+});
+
+test('a sender that never answers is cut off at the timeout', async () => {
+  const hanging = (async () => new Promise<Response>(() => undefined)) as unknown as typeof fetch;
+  const started = Date.now();
+
+  const result = await sendAlert(
+    previewOverdueAlert([NOTICE], '2026-12-11T09:00:00.000Z'),
+    CONFIG,
+    hanging,
+    20
+  );
+
+  const took = Date.now() - started;
+  assert.equal(result.outcome, 'failed');
+  assert.match(result.reason ?? '', /did not answer in 0\.02 s/);
+  assert.ok(took < 1_000, `the caller is not held by the sender (waited ${took} ms)`);
+});
+
+test('the timeout is logged as a failed send', async () => {
+  const hanging = (async () => new Promise<Response>(() => undefined)) as unknown as typeof fetch;
+  const before = errorSummary().byEvent['alert.failed'] ?? 0;
+
+  await sendAlert(previewOverdueAlert([NOTICE], '2026-12-11T09:00:00.000Z'), CONFIG, hanging, 20);
+
+  const after = errorSummary().byEvent['alert.failed'] ?? 0;
+  assert.ok(after > before, 'the timeout reaches the error count');
+});
+
+test('the default timeout is short enough to keep a reply quick', () => {
+  assert.ok(ALERT_TIMEOUT_MS <= 5_000, 'five seconds or less');
 });
 
 test('the settings read from the environment and stay undefined when unset', () => {

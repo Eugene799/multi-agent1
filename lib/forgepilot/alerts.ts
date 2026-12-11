@@ -24,6 +24,13 @@ export interface AlertConfig {
 export const ALERT_FROM_DEFAULT = 'onboarding@resend.dev';
 export const RESEND_ENDPOINT = 'https://api.resend.com/emails';
 
+/**
+ * A mail is a courtesy, never a gate. Five seconds is long enough for a normal
+ * send and short enough that a hung sender cannot hold the queue sweep or the
+ * build error reply.
+ */
+export const ALERT_TIMEOUT_MS = 5_000;
+
 function value(raw: unknown): string | undefined {
   return typeof raw === 'string' && raw.trim() ? raw.trim() : undefined;
 }
@@ -132,7 +139,8 @@ function sentId(body: string): string | undefined {
 export async function sendAlert(
   message: AlertMessage,
   config: AlertConfig = alertConfig(),
-  send: typeof fetch = fetch
+  send: typeof fetch = fetch,
+  timeoutMs: number = ALERT_TIMEOUT_MS
 ): Promise<AlertResult> {
   if (!config.apiKey || !config.to) {
     const reason = 'RESEND_API_KEY or ALERT_EMAIL_TO is not set';
@@ -140,20 +148,37 @@ export async function sendAlert(
     return { outcome: 'skipped', reason };
   }
 
+  // The signal stops a real fetch. The race stops a sender that ignores the
+  // signal, so the caller waits at most the timeout whatever the sender does.
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timedOut = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      controller.abort();
+      reject(new Error(`the mail sender did not answer in ${timeoutMs / 1000} s`));
+    }, timeoutMs);
+    // A pending timer must not keep a short-lived process alive.
+    (timer as unknown as { unref?: () => void }).unref?.();
+  });
+
   try {
-    const response = await send(RESEND_ENDPOINT, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${config.apiKey}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        from: config.from ?? ALERT_FROM_DEFAULT,
-        to: [config.to],
-        subject: message.subject,
-        text: message.text,
+    const response = await Promise.race([
+      send(RESEND_ENDPOINT, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${config.apiKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          from: config.from ?? ALERT_FROM_DEFAULT,
+          to: [config.to],
+          subject: message.subject,
+          text: message.text,
+        }),
+        signal: controller.signal,
       }),
-    });
+      timedOut,
+    ]);
 
     const body = await response.text();
     if (!response.ok) {
@@ -170,7 +195,15 @@ export async function sendAlert(
     logInfo('alert.sent', { kind: message.kind, id });
     return { outcome: 'sent', id };
   } catch (error) {
+    if (controller.signal.aborted) {
+      const reason = `the mail sender did not answer in ${timeoutMs / 1000} s`;
+      // A timeout is logged like any other failed send, with its own flag.
+      logError('alert.failed', new Error(reason), { kind: message.kind, timeout: true });
+      return { outcome: 'failed', reason };
+    }
     logError('alert.failed', error, { kind: message.kind });
     return { outcome: 'failed', reason: 'the request did not finish' };
+  } finally {
+    if (timer) clearTimeout(timer);
   }
 }
