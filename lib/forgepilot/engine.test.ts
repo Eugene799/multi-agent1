@@ -1897,6 +1897,107 @@ test('Model generation: a page that reads a field the route does not return is r
   assert.match(page, /setRows\(data\.items \?\? \[\]\)/);
 });
 
+test('Model generation: a cast to a declared type drives the field check', async () => {
+  const chat = async () => ({
+    ok: true,
+    model: 'test-model',
+    latencyMs: 5,
+    text: JSON.stringify({
+      files: [
+        { path: 'package.json', content: '{}' },
+        {
+          path: 'src/app/page.tsx',
+          content: [
+            '"use client";',
+            'import { useEffect, useState } from "react";',
+            'import type { SignalsPayload } from "@/lib/types";',
+            'export default function Page() {',
+            '  const [signals, setSignals] = useState<SignalsPayload | null>(null);',
+            '  useEffect(() => {',
+            '    const load = async () => {',
+            '      const res = await fetch("/api/items");',
+            '      const data: unknown = await res.json();',
+            '      setSignals(data as SignalsPayload);',
+            '    };',
+            '    void load();',
+            '  }, []);',
+            '  return <p>{signals?.trends.length ?? 0}</p>;',
+            '}',
+            '',
+          ].join('\n'),
+        },
+        {
+          path: 'src/lib/types.ts',
+          content:
+            'export interface SignalsPayload {\n  weeklyScore: number;\n  trends: string[];\n}\n',
+        },
+        {
+          path: 'src/app/api/items/route.ts',
+          content: 'export function GET() {\n  return Response.json({ id: 1 });\n}\n',
+        },
+        { path: 'README.md', content: '# hi\n' },
+      ],
+    }),
+  });
+
+  const project = await createBuildProjectWithModel(modelBuildParams('proj-model-cast'), { chat });
+  const page = project.files.find((file) => file.path === 'src/app/page.tsx')?.content ?? '';
+
+  assert.match(
+    project.logs[0].message,
+    /src\/app\/page\.tsx: reads 'weeklyScore, trends' from \/api\/items via SignalsPayload, which returns 'id'/
+  );
+  // Log only: the cast and the page stay as the model wrote them.
+  assert.match(page, /setSignals\(data as SignalsPayload\)/);
+});
+
+test('Model generation: a page that paints empty until an API answer is flagged', async () => {
+  const chat = async () => ({
+    ok: true,
+    model: 'test-model',
+    latencyMs: 5,
+    text: JSON.stringify({
+      files: [
+        { path: 'package.json', content: '{}' },
+        {
+          path: 'src/app/page.tsx',
+          content: [
+            '"use client";',
+            'import { useEffect, useState } from "react";',
+            'export default function Page() {',
+            '  const [rows, setRows] = useState<unknown[]>([]);',
+            '  useEffect(() => {',
+            '    const load = async () => {',
+            '      const res = await fetch("/api/items");',
+            '      const data = await res.json();',
+            '      setRows(data.rows ?? []);',
+            '    };',
+            '    void load();',
+            '  }, []);',
+            '  return <p>{rows.length}</p>;',
+            '}',
+            '',
+          ].join('\n'),
+        },
+        {
+          path: 'src/app/api/items/route.ts',
+          content: 'export function GET() {\n  return Response.json({ rows: [] });\n}\n',
+        },
+        { path: 'README.md', content: '# hi\n' },
+      ],
+    }),
+  });
+
+  const project = await createBuildProjectWithModel(modelBuildParams('proj-model-preview-fetch'), {
+    chat,
+  });
+
+  assert.match(
+    project.logs[0].message,
+    /warning: src\/app\/page\.tsx paints 'rows' empty until fetch '\/api\/items' answers, and the preview frame has no API server/
+  );
+});
+
 test('Model generation: a page that reads only fields the route sends is left quiet', async () => {
   const chat = async () => ({
     ok: true,

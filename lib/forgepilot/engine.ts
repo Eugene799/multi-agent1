@@ -642,21 +642,25 @@ function repairRelativeImports(
   return { files: updated, count };
 }
 
-/** `src/app/api/x/route.ts` serves `/api/x`. */
-const API_ROUTE_FILE = /^(?:src\/)?app\/api\/(.*\/)?route\.ts$/;
+/** `/api/x` for `src/app/api/x/route.ts`, or null for any other file. */
+function apiRoutePath(path: string): string | null {
+  const match = /^(?:src\/)?app\/api\/(.*\/)?route\.ts$/.exec(path);
+  if (!match) return null;
+  const segments = (match[1] ?? '').split('/').filter(Boolean);
+  return `/api/${segments.join('/')}`;
+}
 
 /** A page fetch with no options: a plain GET that names one URL. */
 const API_FETCH = /fetch\(\s*(['"])(\/api\/[^'"]*)\1\s*\)/g;
 
-function routePathsInPlan(files: GeneratedProjectFile[]): Set<string> {
-  const routes = new Set<string>();
-  for (const file of files) {
-    const match = API_ROUTE_FILE.exec(file.path);
-    if (!match) continue;
-    const segments = (match[1] ?? '').split('/').filter(Boolean);
-    routes.add(`/api/${segments.join('/')}`.replace(/\/$/, ''));
-  }
-  return routes;
+/** The URL a fetch names, without a query or a trailing slash. */
+function apiPathOf(url: string): string {
+  return url.split(/[?#]/)[0].replace(/\/$/, '');
+}
+
+/** Page and component files: the only files that render and fetch. */
+function isUiFile(path: string): boolean {
+  return /\.[jt]sx?$/.test(path) && /(^|\/)(app|components)\//.test(path);
 }
 
 /**
@@ -665,28 +669,24 @@ function routePathsInPlan(files: GeneratedProjectFile[]): Set<string> {
  * moves to it. With no route or several, the repair cannot choose a target: it
  * records the mismatch and leaves the file as the model wrote it.
  */
-function repairApiFetches(
-  files: GeneratedProjectFile[],
-  changes: string[]
-): { files: GeneratedProjectFile[]; count: number } {
-  const routes = routePathsInPlan(files);
+function repairApiFetches(files: GeneratedProjectFile[], changes: string[]): GeneratedProjectFile[] {
+  const routes = new Set(
+    files.map((file) => apiRoutePath(file.path)).filter((path): path is string => path !== null)
+  );
   const only = routes.size === 1 ? [...routes][0] : null;
   let updated = files;
-  let count = 0;
 
   for (const file of files) {
-    if (!/\.[jt]sx?$/.test(file.path)) continue;
-    if (!/(^|\/)(app|components)\//.test(file.path)) continue;
+    if (!isUiFile(file.path)) continue;
     const next = file.content.replace(
       API_FETCH,
       (match: string, quote: string, specifier: string) => {
-        const path = specifier.split(/[?#]/)[0].replace(/\/$/, '');
+        const path = apiPathOf(specifier);
         if (routes.has(path)) return match;
         if (!only) {
           changes.push(`${file.path}: fetch '${specifier}' is not an API route the plan creates`);
           return match;
         }
-        count += 1;
         changes.push(`${file.path}: fetch '${specifier}' -> '${only}'`);
         return `fetch(${quote}${only}${quote})`;
       }
@@ -701,7 +701,7 @@ function repairApiFetches(
     ).updatedFiles;
   }
 
-  return { files: updated, count };
+  return updated;
 }
 
 /** The keys a route answers with, or null when the object is not decidable. */
@@ -729,11 +729,42 @@ function jsonBinding(content: string): string | null {
   return found.length === 1 ? found[0][1] : null;
 }
 
+/** The fields of every declared `interface` and object `type` in the plan. */
+function declaredFields(files: GeneratedProjectFile[]): Map<string, string[]> {
+  const types = new Map<string, string[]>();
+  for (const file of files) {
+    if (!/\.[jt]sx?$/.test(file.path)) continue;
+    for (const match of file.content.matchAll(
+      /(?:interface|type)\s+([A-Za-z_$][\w$]*)\s*(?:=\s*)?\{([^}]*)\}/g
+    )) {
+      if (types.has(match[1])) continue;
+      const fields = [...match[2].matchAll(/(?:^|[;\n])\s*([A-Za-z_$][\w$]*)\??\s*:/g)].map(
+        (field) => field[1]
+      );
+      types.set(match[1], fields);
+    }
+  }
+  return types;
+}
+
+/** The field names a piece of code reads off a variable, ignoring calls. */
+function readFields(content: string, name: string): string[] {
+  return [
+    ...new Set(
+      [...content.matchAll(new RegExp(`\\b${name}\\.([A-Za-z_$][\\w$]*)\\b(?!\\s*\\()`, 'g'))].map(
+        (match) => match[1]
+      )
+    ),
+  ];
+}
+
 /**
  * A page can read fields the route it fetches never sends, and the build then
  * ships a page that loads nothing. The keys on both sides are plain text, so the
- * repair compares them and records a mismatch. It changes no file, because the
- * right key is a guess only the model can make.
+ * repair compares them and records a mismatch. What the page expects is the type
+ * it casts the answer to, else the type of its one `useState`, else the fields it
+ * reads off the answer itself. It changes no file, because the right key is a
+ * guess only the model can make.
  */
 function recordResponseFieldMismatches(
   files: GeneratedProjectFile[],
@@ -741,40 +772,70 @@ function recordResponseFieldMismatches(
 ): void {
   const answers = new Map<string, string[]>();
   for (const file of files) {
-    const match = API_ROUTE_FILE.exec(file.path);
-    if (!match) continue;
-    const segments = (match[1] ?? '').split('/').filter(Boolean);
-    const keys = routeResponseKeys(file.content);
-    if (keys) answers.set(`/api/${segments.join('/')}`, keys);
+    const route = apiRoutePath(file.path);
+    const keys = route ? routeResponseKeys(file.content) : null;
+    if (route && keys) answers.set(route, keys);
   }
   if (answers.size === 0) return;
+  const types = declaredFields(files);
 
   for (const file of files) {
-    if (!/\.[jt]sx?$/.test(file.path)) continue;
-    if (!/(^|\/)(app|components)\//.test(file.path)) continue;
-    const bound = jsonBinding(file.content);
+    if (!isUiFile(file.path)) continue;
+    const content = file.content;
+    const bound = jsonBinding(content);
     if (!bound) continue;
 
     const paths = [
-      ...new Set(
-        [...file.content.matchAll(API_FETCH)].map((match) => match[2].split(/[?#]/)[0].replace(/\/$/, ''))
-      ),
+      ...new Set([...content.matchAll(API_FETCH)].map((match) => apiPathOf(match[2]))),
     ];
     if (paths.length !== 1) continue;
     const keys = answers.get(paths[0]);
     if (!keys) continue;
 
-    const reads = [
-      ...new Set(
-        [...file.content.matchAll(new RegExp(`\\b${bound}\\.([A-Za-z_$][\\w$]*)\\b(?!\\s*\\()`, 'g'))].map(
-          (match) => match[1]
-        )
-      ),
-    ].filter((key) => !keys.includes(key));
-    if (reads.length === 0) continue;
+    const cast = new RegExp(`\\b${bound}\\s+as\\s+([A-Za-z_$][\\w$]*)`).exec(content)?.[1];
+    // One `useState<Type>` names the payload type; several leave it unclear.
+    const state = content.match(/useState<\s*([A-Za-z_$][\w$]*)/g);
+    const stateType = state?.length === 1 ? /useState<\s*([A-Za-z_$][\w$]*)/.exec(content)?.[1] : undefined;
+    const declared = types.get(cast ?? stateType ?? '');
+    const reads = declared ?? readFields(content, bound);
+    const missing = reads.filter((key) => !keys.includes(key));
+    if (missing.length === 0) continue;
 
     changes.push(
-      `${file.path}: reads '${reads.join(", ")}' from ${paths[0]}, which returns '${keys.join(', ')}'`
+      `${file.path}: reads '${missing.join(', ')}' from ${paths[0]}${
+        declared ? ` via ${cast ?? stateType}` : ''
+      }, which returns '${keys.join(', ')}'`
+    );
+  }
+}
+
+/**
+ * The preview frame renders the page and nothing else: it has no API server, so a
+ * fetch to `/api/*` never answers there. A page that paints empty until that
+ * answer arrives shows an empty page, which is what Future Signals shipped. The
+ * repair warns and leaves the page to the model.
+ */
+function recordPreviewFetchDependency(
+  files: GeneratedProjectFile[],
+  changes: string[]
+): void {
+  for (const file of files) {
+    if (!isUiFile(file.path)) continue;
+    const content = file.content;
+    const fetches = [...content.matchAll(API_FETCH)].map((match) => apiPathOf(match[2]));
+    if (fetches.length === 0 || !jsonBinding(content)) continue;
+
+    const empty = [
+      ...content.matchAll(
+        /const\s*\[\s*([A-Za-z_$][\w$]*)\s*,\s*(set[A-Za-z_$][\w$]*)\s*\]\s*=\s*useState(?:<[^>]*>)?\(\s*(?:null|\[\])\s*\)/g
+      ),
+    ].filter((match) => new RegExp(`\\b${match[2]}\\(`).test(content));
+    if (empty.length === 0) continue;
+
+    changes.push(
+      `warning: ${file.path} paints '${empty.map((match) => match[1]).join(', ')}' empty until fetch '${
+        fetches[0]
+      }' answers, and the preview frame has no API server`
     );
   }
 }
@@ -887,10 +948,10 @@ export function repairModelBuildFiles(
   const relative = repairRelativeImports(updated, changes);
   updated = relative.files;
 
-  const fetches = repairApiFetches(updated, changes);
-  updated = fetches.files;
+  updated = repairApiFetches(updated, changes);
 
   recordResponseFieldMismatches(updated, changes);
+  recordPreviewFetchDependency(updated, changes);
 
   // The template tsconfig has no `paths` entry, so tsc and `next build` cannot
   // resolve the `@/` imports a model writes or the repair moves to the alias.
