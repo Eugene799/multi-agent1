@@ -91,11 +91,10 @@ export async function createBuildProjectWithModel(
     outcome = await generate();
   }
 
-  // The model may write its own root layout and tsconfig. The template copies
-  // replace them so every build uses the layout and type settings the sandbox
-  // verifies. The repair then pins the package versions npm has to install, adds
-  // a package the plan imports but does not declare, and maps `@/` onto `src/`,
-  // so a fixable plan problem does not fail the run before tsc can pass.
+  // The model may write its own root layout and tsconfig, so the template copies
+  // replace them. The repair then fixes the plan problems a machine can decide:
+  // a package version npm cannot install, a package the plan imports but does
+  // not declare, and the `@/` alias.
   const repaired =
     outcome.source === 'model'
       ? repairModelBuildFiles(applyTemplateScaffolding(materializeProjectFiles(outcome.files)))

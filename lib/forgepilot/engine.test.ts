@@ -1621,6 +1621,56 @@ test('Model generation: an undeclared package and the @/ alias are repaired befo
   assert.match(project.logs[0].message, /Repaired the model plan/);
 });
 
+test('Model generation: an old @types/pg version is pinned, and a package.json that does not parse is left alone', async () => {
+  const reply = (packageJson: string) =>
+    JSON.stringify({
+      files: [
+        { path: 'package.json', content: packageJson },
+        {
+          path: 'src/db/client.ts',
+          content: "import { Pool } from 'pg';\nexport const pool = new Pool();\n",
+        },
+        { path: 'src/app/page.tsx', content: 'export default function Page() { return null; }' },
+        { path: 'README.md', content: '# hi\n' },
+      ],
+    });
+
+  const withTypes = await createBuildProjectWithModel(modelBuildParams('proj-model-pg-types'), {
+    chat: async () => ({
+      ok: true,
+      model: 'test-model',
+      latencyMs: 4,
+      text: reply(
+        JSON.stringify({
+          name: 'model-app',
+          dependencies: { next: '^15.4.9', react: '^19.2.1', 'react-dom': '^19.2.1', pg: '^8.14.0' },
+          devDependencies: { '@types/pg': '^8.0.0' },
+        })
+      ),
+    }),
+  });
+  const manifest = JSON.parse(
+    withTypes.files.find((file) => file.path === 'package.json')?.content ?? '{}'
+  ) as { dependencies: Record<string, string>; devDependencies: Record<string, string> };
+  // The model declared `pg` itself, so the allowlist did not add it.
+  assert.equal(manifest.dependencies.pg, '^8.14.0');
+  assert.equal(manifest.devDependencies['@types/pg'], '^8.11.10');
+
+  // A package.json the parser cannot read is left as it is, and the build still runs.
+  const broken = '{\n  "name": "model-app",\n  "scripts": { "db": "psql "$DATABASE_URL"" }\n}\n';
+  const unreadable = await createBuildProjectWithModel(modelBuildParams('proj-model-bad-json'), {
+    chat: async () => ({ ok: true, text: reply(broken), model: 'test-model', latencyMs: 4 }),
+  });
+
+  assert.equal(unreadable.generationSource, 'model');
+  assert.equal(unreadable.files.find((file) => file.path === 'package.json')?.content, broken);
+  // Nothing was added, so the repair logged no change at all.
+  assert.equal(
+    unreadable.logs.some((log) => log.message.includes('Repaired the model plan')),
+    false
+  );
+});
+
 test('Model generation: the tsconfig stays unchanged when the plan uses relative imports', async () => {
   const chat = async () => ({
     ok: true,

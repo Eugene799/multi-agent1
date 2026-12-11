@@ -452,9 +452,8 @@ export function calculateCriticalPathSeconds(
 
 /**
  * Every build needs a root layout and a tsconfig that `next build` accepts.
- * Both files are the same for every project, so they live here once. The model
- * path re-applies them, because a model-written tsconfig used to list
- * `next-env.d.ts` and drop the flags Next expects.
+ * Both are the same for every project, so they live here once, and the model
+ * path re-applies them to the model plan.
  */
 const TEMPLATE_TSCONFIG_CONTENT = `{
   "compilerOptions": {
@@ -489,7 +488,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
 }
 `;
 
-const RELATIVE_CSS_IMPORT = /^import\s+['"](\.[^'"]+\.css)['"];?/gm;
+const CSS_IMPORT = /^import\s+['"](\.[^'"]+\.css)['"];?/gm;
 
 function resolveRelativePath(baseDir: string, specifier: string): string {
   const parts = baseDir.split('/');
@@ -502,47 +501,27 @@ function resolveRelativePath(baseDir: string, specifier: string): string {
 }
 
 /**
- * The template layout is smaller than a model layout, but a model layout often
- * imports its own stylesheet. Keep those imports while the file they point at
- * still exists in the plan, so a replaced layout does not drop the CSS.
+ * The template layout drops a model layout, but its stylesheet import has to
+ * stay while the plan still has that CSS file, or the app renders unstyled.
  */
 function templateLayoutFor(files: GeneratedProjectFile[]): string {
   const modelLayout = files.find((file) => file.path === 'src/app/layout.tsx');
   if (!modelLayout) return TEMPLATE_LAYOUT_CONTENT;
 
   const present = new Set(files.map((file) => file.path));
-  const imports = [
-    ...new Set(
-      [...modelLayout.content.matchAll(RELATIVE_CSS_IMPORT)]
-        .map((match) => match[1])
-        .filter((specifier) => present.has(resolveRelativePath('src/app', specifier)))
-    ),
-  ];
-  if (imports.length === 0) return TEMPLATE_LAYOUT_CONTENT;
+  const imports = new Set(
+    [...modelLayout.content.matchAll(CSS_IMPORT)]
+      .map((match) => match[1])
+      .filter((specifier) => present.has(resolveRelativePath('src/app', specifier)))
+  );
+  if (imports.size === 0) return TEMPLATE_LAYOUT_CONTENT;
 
-  const importLines = imports.map((specifier) => `import '${specifier}';`).join('\n');
+  const importLines = [...imports].map((specifier) => `import '${specifier}';`).join('\n');
   return TEMPLATE_LAYOUT_CONTENT.replace(
     "import type { ReactNode } from 'react';",
     `import type { ReactNode } from 'react';\n${importLines}`
   );
 }
-
-const TEMPLATE_SCAFFOLD_FILES: ModelFilePayload[] = [
-  {
-    path: 'tsconfig.json',
-    language: 'json',
-    ownerAgentId: 'software-architect',
-    summary: 'Let the sandbox type check the App Router code with no output',
-    content: TEMPLATE_TSCONFIG_CONTENT,
-  },
-  {
-    path: 'src/app/layout.tsx',
-    language: 'tsx',
-    ownerAgentId: 'frontend-engineer',
-    summary: 'Provide the root layout every App Router page needs',
-    content: TEMPLATE_LAYOUT_CONTENT,
-  },
-];
 
 /**
  * Versions the sandbox installs without a lookup. A model sometimes pins a
@@ -565,50 +544,67 @@ const SANDBOX_DEPENDENCY_VERSIONS: Record<'dependencies' | 'devDependencies', Re
 
 /**
  * Packages a model plan may import without declaring them. The sandbox installs
- * these names at the versions the template already uses, so a plan that imports
- * `pg` or an icon set still type checks and builds. The list is short on
- * purpose: an unknown package would fail the install for the whole build.
+ * these at a known version, so a plan that imports `pg` still type checks and
+ * builds. The list stays short: an unknown package fails the install for the
+ * whole build.
  */
-const SANDBOX_IMPORTABLE_DEPENDENCIES: Record<
-  string,
-  { version: string; section: 'dependencies' | 'devDependencies' }
-> = {
-  pg: { version: '^8.14.0', section: 'dependencies' },
-  'drizzle-orm': { version: '^0.41.0', section: 'dependencies' },
-  'lucide-react': { version: '^0.553.0', section: 'dependencies' },
-  '@types/pg': { version: '^8.11.10', section: 'devDependencies' },
+const SANDBOX_IMPORTABLE_DEPENDENCIES: Record<string, string> = {
+  'drizzle-orm': '^0.41.0',
+  'lucide-react': '^0.553.0',
+  pg: '^8.14.0',
 };
 
-const IMPORT_SPECIFIER =
-  /\bfrom\s+['"]([^'"]+)['"]|\bimport\s+['"]([^'"]+)['"]|\brequire\(\s*['"]([^'"]+)['"]\s*\)/g;
+/** `pg` ships no types, so tsc reports TS7016 on its import without them. */
+const PG_TYPES_VERSION = '^8.11.10';
 
-const CODE_FILE_EXTENSIONS = new Set(['ts', 'tsx', 'js', 'jsx', 'mjs', 'cjs']);
+const IMPORT_SPECIFIER = /\b(?:from|import|require)\s*(?:\(\s*)?['"]([^'"]+)['"]/g;
 
 function isRecordLike(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function collectImportSpecifiers(files: GeneratedProjectFile[]): Set<string> {
-  const specifiers = new Set<string>();
-  for (const file of files) {
-    const dot = file.path.lastIndexOf('.');
-    if (dot === -1) continue;
-    if (!CODE_FILE_EXTENSIONS.has(file.path.slice(dot + 1).toLowerCase())) continue;
-    for (const match of file.content.matchAll(IMPORT_SPECIFIER)) {
-      const specifier = match[1] ?? match[2] ?? match[3];
-      if (specifier) specifiers.add(specifier);
-    }
-  }
-  return specifiers;
-}
-
-function packageNameForSpecifier(specifier: string): string | null {
-  if (specifier.startsWith('.') || specifier.startsWith('/') || specifier.startsWith('node:')) {
+function parseJsonObject(content: string): Record<string, unknown> | null {
+  try {
+    const parsed = JSON.parse(content) as unknown;
+    return isRecordLike(parsed) ? parsed : null;
+  } catch {
     return null;
   }
-  const parts = specifier.split('/');
-  if (specifier.startsWith('@')) return parts.length >= 2 ? `${parts[0]}/${parts[1]}` : null;
-  return parts[0] ?? null;
+}
+
+/**
+ * Reads the imports of the plan's TypeScript files: the repair only needs the
+ * package names and whether any file uses the `@/` alias.
+ */
+function collectImports(files: GeneratedProjectFile[]): {
+  packages: Set<string>;
+  usesAlias: boolean;
+} {
+  const packages = new Set<string>();
+  let usesAlias = false;
+
+  for (const file of files) {
+    if (!/\.tsx?$/.test(file.path)) continue;
+    for (const match of file.content.matchAll(IMPORT_SPECIFIER)) {
+      const specifier = match[1];
+      if (specifier.startsWith('@/')) {
+        usesAlias = true;
+        continue;
+      }
+      const name = packageNameForSpecifier(specifier);
+      if (name) packages.add(name);
+    }
+  }
+
+  return { packages, usesAlias };
+}
+
+/** `@scope/pkg/sub` and `pkg/sub` both name one package. */
+function packageNameForSpecifier(specifier: string): string | null {
+  if (/^[./]|^node:/.test(specifier)) return null;
+  const [first, second] = specifier.split('/');
+  if (!first.startsWith('@')) return first;
+  return second ? `${first}/${second}` : null;
 }
 
 /**
@@ -623,68 +619,53 @@ export function repairModelBuildFiles(files: GeneratedProjectFile[]): {
   changes: string[];
 } {
   const changes: string[] = [];
+  const { packages, usesAlias } = collectImports(files);
   let updated = files;
 
-  const specifiers = collectImportSpecifiers(files);
-  const importedPackages = new Set(
-    [...specifiers]
-      .map(packageNameForSpecifier)
-      .filter((name): name is string => name !== null)
-  );
-
   const packageFile = files.find((file) => file.path === 'package.json');
-  let manifest: Record<string, unknown> | null = null;
-  if (packageFile) {
-    try {
-      const parsed = JSON.parse(packageFile.content) as unknown;
-      if (isRecordLike(parsed)) manifest = parsed;
-    } catch {
-      manifest = null;
-    }
-  }
+  const manifest = packageFile ? parseJsonObject(packageFile.content) : null;
 
   if (manifest) {
-    const blocks: Record<'dependencies' | 'devDependencies', Record<string, unknown>> = {
-      dependencies: {},
-      devDependencies: {},
+    const dependencies = isRecordLike(manifest.dependencies) ? { ...manifest.dependencies } : {};
+    const devDependencies = isRecordLike(manifest.devDependencies) ? { ...manifest.devDependencies } : {};
+    const before = JSON.stringify([dependencies, devDependencies]);
+
+    const pin = (
+      section: 'dependencies' | 'devDependencies',
+      name: string,
+      version: string,
+      reason = ''
+    ) => {
+      const block = section === 'dependencies' ? dependencies : devDependencies;
+      const current = block[name];
+      if (current === version) return;
+      block[name] = version;
+      changes.push(
+        current === undefined
+          ? `${section}.${name} added as ${version}${reason}`
+          : `${section}.${name} ${String(current)} -> ${version}`
+      );
     };
-    for (const section of ['dependencies', 'devDependencies'] as const) {
-      const block = manifest[section];
-      blocks[section] = isRecordLike(block) ? { ...block } : {};
+
+    const declared = new Set([...Object.keys(dependencies), ...Object.keys(devDependencies)]);
+    for (const [name, version] of Object.entries(SANDBOX_IMPORTABLE_DEPENDENCIES)) {
+      if (declared.has(name) || !packages.has(name)) continue;
+      pin('dependencies', name, version, ' (imported by the plan)');
+    }
+    // An old `@types/pg` lacks the types tsc reads, so pin it whenever the plan
+    // uses `pg`, whether the model declared the package or the repair added it.
+    if (packages.has('pg')) pin('devDependencies', '@types/pg', PG_TYPES_VERSION, ' (pg types)');
+
+    for (const [name, version] of Object.entries(SANDBOX_DEPENDENCY_VERSIONS.dependencies)) {
+      pin('dependencies', name, version);
+    }
+    for (const [name, version] of Object.entries(SANDBOX_DEPENDENCY_VERSIONS.devDependencies)) {
+      pin('devDependencies', name, version);
     }
 
-    const declaredNames = new Set([...Object.keys(blocks.dependencies), ...Object.keys(blocks.devDependencies)]);
-    for (const [name, entry] of Object.entries(SANDBOX_IMPORTABLE_DEPENDENCIES)) {
-      if (!importedPackages.has(name) || declaredNames.has(name)) continue;
-      blocks[entry.section][name] = entry.version;
-      declaredNames.add(name);
-      changes.push(`${entry.section}.${name} added as ${entry.version} (imported by the plan)`);
-      if (name === 'pg' && !declaredNames.has('@types/pg')) {
-        blocks.devDependencies['@types/pg'] = SANDBOX_IMPORTABLE_DEPENDENCIES['@types/pg'].version;
-        declaredNames.add('@types/pg');
-        changes.push(
-          `devDependencies.@types/pg added as ${SANDBOX_IMPORTABLE_DEPENDENCIES['@types/pg'].version} (pg types)`
-        );
-      }
-    }
-
-    for (const section of ['dependencies', 'devDependencies'] as const) {
-      const pinned = SANDBOX_DEPENDENCY_VERSIONS[section];
-      const block = blocks[section];
-      for (const [name, version] of Object.entries(pinned)) {
-        const current = block[name];
-        if (current === version) continue;
-        changes.push(
-          current === undefined
-            ? `${section}.${name} added as ${version}`
-            : `${section}.${name} ${String(current)} -> ${version}`
-        );
-        block[name] = version;
-      }
-      manifest[section] = block;
-    }
-
-    if (changes.length > 0) {
+    if (JSON.stringify([dependencies, devDependencies]) !== before) {
+      manifest.dependencies = dependencies;
+      manifest.devDependencies = devDependencies;
       updated = applyControlledFilePatch(
         updated,
         'package.json',
@@ -695,31 +676,24 @@ export function repairModelBuildFiles(files: GeneratedProjectFile[]): {
     }
   }
 
-  // A model writes `@/components/x` the way create-next-app does, but the
-  // template tsconfig carries no `paths` entry, so tsc and `next build` cannot
-  // resolve it. Add the alias only for a plan that uses it.
-  const usesAliasImports = [...specifiers].some((specifier) => specifier.startsWith('@/'));
+  // The template tsconfig has no `paths` entry, so tsc and `next build` cannot
+  // resolve the `@/` imports a model writes. Add the mapping only when the plan
+  // uses that alias.
   const tsconfigFile = updated.find((file) => file.path === 'tsconfig.json');
-  if (usesAliasImports && tsconfigFile) {
-    try {
-      const config = JSON.parse(tsconfigFile.content) as Record<string, unknown>;
-      const compilerOptions = isRecordLike(config.compilerOptions) ? config.compilerOptions : {};
-      const paths = isRecordLike(compilerOptions.paths) ? compilerOptions.paths : {};
-      if (!('@/*' in paths)) {
-        compilerOptions.paths = { ...paths, '@/*': ['./src/*'] };
-        config.compilerOptions = compilerOptions;
-        updated = applyControlledFilePatch(
-          updated,
-          'tsconfig.json',
-          'software-architect',
-          `${JSON.stringify(config, null, 2)}\n`,
-          'Map the @/ alias the plan imports onto src/.'
-        ).updatedFiles;
-        changes.push('tsconfig.json compilerOptions.paths["@/*"] added for the @/ imports');
-      }
-    } catch {
-      // A tsconfig this parser cannot read stays as it is: the sandbox rows
-      // report the real type error.
+  if (usesAlias && tsconfigFile && !tsconfigFile.content.includes('"@/*"')) {
+    const withPaths = tsconfigFile.content.replace(
+      '"plugins"',
+      '"paths": { "@/*": ["./src/*"] },\n    "plugins"'
+    );
+    if (withPaths !== tsconfigFile.content) {
+      updated = applyControlledFilePatch(
+        updated,
+        'tsconfig.json',
+        'software-architect',
+        withPaths,
+        'Map the @/ alias the plan imports onto src/.'
+      ).updatedFiles;
+      changes.push('tsconfig.json compilerOptions.paths["@/*"] added for the @/ imports');
     }
   }
 
@@ -734,17 +708,25 @@ export function repairModelBuildFiles(files: GeneratedProjectFile[]): {
 export function applyTemplateScaffolding(
   files: GeneratedProjectFile[]
 ): GeneratedProjectFile[] {
-  const scaffold = materializeProjectFiles(
-    TEMPLATE_SCAFFOLD_FILES.map((entry) =>
-      entry.path === 'src/app/layout.tsx'
-        ? { ...entry, content: templateLayoutFor(files) }
-        : entry
-    )
-  );
-  const byPath = new Map(scaffold.map((file) => [file.path, file]));
-  const merged = files.map((file) => byPath.get(file.path) ?? file);
-  const present = new Set(merged.map((file) => file.path));
-  return [...merged, ...scaffold.filter((file) => !present.has(file.path))];
+  const scaffold = materializeProjectFiles([
+    {
+      path: 'tsconfig.json',
+      language: 'json',
+      ownerAgentId: 'software-architect',
+      summary: 'Let the sandbox type check the App Router code with no output',
+      content: TEMPLATE_TSCONFIG_CONTENT,
+    },
+    {
+      path: 'src/app/layout.tsx',
+      language: 'tsx',
+      ownerAgentId: 'frontend-engineer',
+      summary: 'Provide the root layout every App Router page needs',
+      content: templateLayoutFor(files),
+    },
+  ]);
+  const scaffoldPaths = new Set(scaffold.map((file) => file.path));
+  const kept = files.filter((file) => !scaffoldPaths.has(file.path));
+  return [...kept, ...scaffold];
 }
 
 export function materializeProjectFiles(entries: ModelFilePayload[]): GeneratedProjectFile[] {
