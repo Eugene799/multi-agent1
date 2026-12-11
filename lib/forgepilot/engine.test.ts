@@ -1786,6 +1786,80 @@ test('Model generation: a relative import that misses the plan moves to the @/ a
   assert.match(project.logs[0].message, /src\/app\/api\/items\/route\.ts: '\.\.\/\.\.\/lib\/data' -> '@\/lib\/data'/);
 });
 
+test('Model generation: a page fetch to a path the plan has no route for moves to it', async () => {
+  const chat = async () => ({
+    ok: true,
+    model: 'test-model',
+    latencyMs: 5,
+    text: JSON.stringify({
+      files: [
+        { path: 'package.json', content: '{}' },
+        {
+          path: 'src/app/page.tsx',
+          content:
+            '"use client";\nexport default function Page() {\n  void fetch("/api/items");\n  return null;\n}\n',
+        },
+        {
+          // Only this route is in the plan, so the fetch has one correct target.
+          path: 'src/app/api/signals/route.ts',
+          content:
+            'export function GET() {\n  return Response.json({ trends: [] });\n}\n',
+        },
+        { path: 'README.md', content: '# hi\n' },
+      ],
+    }),
+  });
+
+  const project = await createBuildProjectWithModel(modelBuildParams('proj-model-api-fetch'), {
+    chat,
+  });
+  const page = project.files.find((file) => file.path === 'src/app/page.tsx')?.content ?? '';
+
+  assert.match(page, /fetch\("\/api\/signals"\)/);
+  assert.doesNotMatch(page, /\/api\/items/);
+  assert.match(project.logs[0].message, /src\/app\/page\.tsx: fetch '\/api\/items' -> '\/api\/signals'/);
+});
+
+test('Model generation: several API routes leave the page fetch alone', async () => {
+  const chat = async () => ({
+    ok: true,
+    model: 'test-model',
+    latencyMs: 5,
+    text: JSON.stringify({
+      files: [
+        { path: 'package.json', content: '{}' },
+        {
+          path: 'src/app/page.tsx',
+          content:
+            '"use client";\nexport default function Page() {\n  void fetch("/api/items");\n  return null;\n}\n',
+        },
+        {
+          path: 'src/app/api/signals/route.ts',
+          content: 'export function GET() {\n  return Response.json({});\n}\n',
+        },
+        {
+          path: 'src/app/api/forecasts/route.ts',
+          content: 'export function POST() {\n  return Response.json({});\n}\n',
+        },
+        { path: 'README.md', content: '# hi\n' },
+      ],
+    }),
+  });
+
+  const project = await createBuildProjectWithModel(modelBuildParams('proj-model-api-ambiguous'), {
+    chat,
+  });
+  const page = project.files.find((file) => file.path === 'src/app/page.tsx')?.content ?? '';
+
+  // Two routes mean no machine can tell which one the page meant, so the file
+  // stays as written and the mismatch is still reported.
+  assert.match(page, /fetch\("\/api\/items"\)/);
+  assert.match(
+    project.logs[0].message,
+    /src\/app\/page\.tsx: fetch '\/api\/items' is not an API route the plan creates/
+  );
+});
+
 test('Model generation: the tsconfig stays unchanged when the plan uses relative imports', async () => {
   const chat = async () => ({
     ok: true,

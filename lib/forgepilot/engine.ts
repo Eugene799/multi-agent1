@@ -642,6 +642,68 @@ function repairRelativeImports(
   return { files: updated, count };
 }
 
+/** `src/app/api/x/route.ts` serves `/api/x`. */
+const API_ROUTE_FILE = /^(?:src\/)?app\/api\/(.*\/)?route\.ts$/;
+
+/** A page fetch with no options: a plain GET that names one URL. */
+const API_FETCH = /fetch\(\s*(['"])(\/api\/[^'"]*)\1\s*\)/g;
+
+function routePathsInPlan(files: GeneratedProjectFile[]): Set<string> {
+  const routes = new Set<string>();
+  for (const file of files) {
+    const match = API_ROUTE_FILE.exec(file.path);
+    if (!match) continue;
+    const segments = (match[1] ?? '').split('/').filter(Boolean);
+    routes.add(`/api/${segments.join('/')}`.replace(/\/$/, ''));
+  }
+  return routes;
+}
+
+/**
+ * A page fetches `/api/items` while the plan creates only `/api/signals`, so the
+ * dashboard loads nothing. One route is a machine-decidable target, so the fetch
+ * moves to it. With no route or several, the repair cannot choose a target: it
+ * records the mismatch and leaves the file as the model wrote it.
+ */
+function repairApiFetches(
+  files: GeneratedProjectFile[],
+  changes: string[]
+): { files: GeneratedProjectFile[]; count: number } {
+  const routes = routePathsInPlan(files);
+  const only = routes.size === 1 ? [...routes][0] : null;
+  let updated = files;
+  let count = 0;
+
+  for (const file of files) {
+    if (!/\.[jt]sx?$/.test(file.path)) continue;
+    if (!/(^|\/)(app|components)\//.test(file.path)) continue;
+    const next = file.content.replace(
+      API_FETCH,
+      (match: string, quote: string, specifier: string) => {
+        const path = specifier.split(/[?#]/)[0].replace(/\/$/, '');
+        if (routes.has(path)) return match;
+        if (!only) {
+          changes.push(`${file.path}: fetch '${specifier}' is not an API route the plan creates`);
+          return match;
+        }
+        count += 1;
+        changes.push(`${file.path}: fetch '${specifier}' -> '${only}'`);
+        return `fetch(${quote}${only}${quote})`;
+      }
+    );
+    if (next === file.content) continue;
+    updated = applyControlledFilePatch(
+      updated,
+      file.path,
+      'review-repair-agent',
+      next,
+      'Point the page fetch at the only API route the plan has.'
+    ).updatedFiles;
+  }
+
+  return { files: updated, count };
+}
+
 /** The repair only needs the package names and whether a file uses `@/`. */
 function collectImports(files: GeneratedProjectFile[]): {
   packages: Set<string>;
@@ -749,6 +811,9 @@ export function repairModelBuildFiles(
 
   const relative = repairRelativeImports(updated, changes);
   updated = relative.files;
+
+  const fetches = repairApiFetches(updated, changes);
+  updated = fetches.files;
 
   // The template tsconfig has no `paths` entry, so tsc and `next build` cannot
   // resolve the `@/` imports a model writes or the repair moves to the alias.
