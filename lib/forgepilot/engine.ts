@@ -539,6 +539,10 @@ const SANDBOX_DEPENDENCY_VERSIONS: Record<'dependencies' | 'devDependencies', Re
     '@types/react': '^19',
     '@types/react-dom': '^19',
     typescript: '^5.9.3',
+    // 4.0.0 fails `next build` with "Missing field `negated` on
+    // ScannerOptions.sources", so the sandbox installs a 4.1 build instead.
+    tailwindcss: '^4.1.11',
+    '@tailwindcss/postcss': '^4.1.11',
   },
 };
 
@@ -556,6 +560,17 @@ const SANDBOX_IMPORTABLE_DEPENDENCIES: Record<string, string> = {
 
 /** `pg` ships no types, so tsc reports TS7016 on its import without them. */
 const PG_TYPES_VERSION = '^8.11.10';
+
+/**
+ * The manifest a build starts from when the model package.json cannot be read.
+ * `npm install` stops on an unreadable file, so the repair writes these values
+ * and the pinned dependencies in their place.
+ */
+const FALLBACK_MANIFEST = {
+  name: 'app',
+  private: true,
+  scripts: { dev: 'next dev', build: 'next build', start: 'next start' },
+};
 
 const IMPORT_SPECIFIER = /\b(?:from|import|require)\s*(?:\(\s*)?['"]([^'"]+)['"]/g;
 
@@ -623,7 +638,12 @@ export function repairModelBuildFiles(files: GeneratedProjectFile[]): {
   let updated = files;
 
   const packageFile = files.find((file) => file.path === 'package.json');
-  const manifest = packageFile ? parseJsonObject(packageFile.content) : null;
+  const parsed = packageFile ? parseJsonObject(packageFile.content) : null;
+  if (packageFile && !parsed) {
+    changes.push('package.json rebuilt: the model file is not valid JSON');
+  }
+  const manifest: Record<string, unknown> | null =
+    parsed ?? (packageFile ? { ...FALLBACK_MANIFEST, scripts: { ...FALLBACK_MANIFEST.scripts } } : null);
 
   if (manifest) {
     const dependencies = isRecordLike(manifest.dependencies) ? { ...manifest.dependencies } : {};

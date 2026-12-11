@@ -1621,7 +1621,7 @@ test('Model generation: an undeclared package and the @/ alias are repaired befo
   assert.match(project.logs[0].message, /Repaired the model plan/);
 });
 
-test('Model generation: an old @types/pg version is pinned, and a package.json that does not parse is left alone', async () => {
+test('Model generation: an old @types/pg version is pinned, and an unreadable package.json is rebuilt', async () => {
   const reply = (packageJson: string) =>
     JSON.stringify({
       files: [
@@ -1656,19 +1656,69 @@ test('Model generation: an old @types/pg version is pinned, and a package.json t
   assert.equal(manifest.dependencies.pg, '^8.14.0');
   assert.equal(manifest.devDependencies['@types/pg'], '^8.11.10');
 
-  // A package.json the parser cannot read is left as it is, and the build still runs.
+  // A package.json npm cannot parse is rebuilt, so the install still runs on the
+  // fixed versions instead of stopping on the bad file.
   const broken = '{\n  "name": "model-app",\n  "scripts": { "db": "psql "$DATABASE_URL"" }\n}\n';
-  const unreadable = await createBuildProjectWithModel(modelBuildParams('proj-model-bad-json'), {
+  const rebuilt = await createBuildProjectWithModel(modelBuildParams('proj-model-bad-json'), {
     chat: async () => ({ ok: true, text: reply(broken), model: 'test-model', latencyMs: 4 }),
   });
+  const fixed = JSON.parse(
+    rebuilt.files.find((file) => file.path === 'package.json')?.content ?? '{}'
+  ) as { scripts: Record<string, string>; dependencies: Record<string, string>; devDependencies: Record<string, string> };
 
-  assert.equal(unreadable.generationSource, 'model');
-  assert.equal(unreadable.files.find((file) => file.path === 'package.json')?.content, broken);
-  // Nothing was added, so the repair logged no change at all.
-  assert.equal(
-    unreadable.logs.some((log) => log.message.includes('Repaired the model plan')),
-    false
-  );
+  assert.equal(rebuilt.generationSource, 'model');
+  assert.equal(fixed.scripts.build, 'next build');
+  assert.deepEqual(fixed.dependencies, {
+    next: '^15.4.9',
+    react: '^19.2.1',
+    'react-dom': '^19.2.1',
+    pg: '^8.14.0',
+  });
+  assert.deepEqual(fixed.devDependencies, {
+    '@types/node': '^20',
+    '@types/react': '^19',
+    '@types/react-dom': '^19',
+    typescript: '^5.9.3',
+    '@types/pg': '^8.11.10',
+    tailwindcss: '^4.1.11',
+    '@tailwindcss/postcss': '^4.1.11',
+  });
+  assert.match(rebuilt.logs[0].message, /package\.json rebuilt/);
+});
+
+test('Model generation: Tailwind 4.0.0 is moved to the build the sandbox can compile', async () => {
+  const chat = async () => ({
+    ok: true,
+    model: 'test-model',
+    latencyMs: 6,
+    text: JSON.stringify({
+      files: [
+        {
+          path: 'package.json',
+          content: JSON.stringify({
+            name: 'model-app',
+            dependencies: { next: '^15.4.9', react: '^19.2.1', 'react-dom': '^19.2.1' },
+            // 4.0.0 fails `next build` with "Missing field `negated` on
+            // ScannerOptions.sources".
+            devDependencies: { tailwindcss: '4.0.0', '@tailwindcss/postcss': '4.0.0' },
+          }),
+        },
+        { path: 'src/app/page.tsx', content: 'export default function Page() { return null; }' },
+        { path: 'src/app/globals.css', content: '@import "tailwindcss";\n' },
+        { path: 'postcss.config.mjs', content: 'export default { plugins: { "@tailwindcss/postcss": {} } };\n' },
+        { path: 'README.md', content: '# hi\n' },
+      ],
+    }),
+  });
+
+  const project = await createBuildProjectWithModel(modelBuildParams('proj-model-tailwind'), { chat });
+  const manifest = JSON.parse(
+    project.files.find((file) => file.path === 'package.json')?.content ?? '{}'
+  ) as { devDependencies: Record<string, string> };
+
+  assert.equal(manifest.devDependencies.tailwindcss, '^4.1.11');
+  assert.equal(manifest.devDependencies['@tailwindcss/postcss'], '^4.1.11');
+  assert.match(project.logs[0].message, /tailwindcss 4\.0\.0 -> \^4\.1\.11/);
 });
 
 test('Model generation: the tsconfig stays unchanged when the plan uses relative imports', async () => {
