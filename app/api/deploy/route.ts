@@ -16,7 +16,7 @@ import {
   PREVIEW_MAX_AGE_DAYS,
   previewCeiling,
 } from '@/lib/forgepilot/preview-sweep';
-import { describeStyleGaps } from '@/lib/forgepilot/preview-build';
+import { describeRuntimeClasses, describeStyleGaps } from '@/lib/forgepilot/preview-build';
 import { PREVIEW_QUOTA } from '@/lib/forgepilot/config';
 import { evaluateVerificationGate } from '@/lib/forgepilot/engine';
 import { canWrite, readSessionCookie, resolveSession } from '@/lib/forgepilot/auth';
@@ -436,8 +436,11 @@ export async function POST(request: Request) {
       });
 
       // A model-generated page can use classes the preview's fixed stylesheet
-      // does not define, so the record says what will look plain.
-      const styleNote = describeStyleGaps(preview.styleGaps ?? []);
+      // does not define, and can choose a class at runtime, so the record says
+      // what will look plain and why.
+      const styleNote = `${describeStyleGaps(preview.styleGaps ?? [])}${describeRuntimeClasses(
+        preview.runtimeClassNames ?? []
+      )}`.trim();
 
       // A deployed record means the URL answered with the app, not just that
       // Cloudflare accepted an upload: an upload with a dead or broken URL is

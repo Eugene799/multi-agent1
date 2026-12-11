@@ -348,6 +348,8 @@ export interface PreviewPublishResult {
   verification?: PreviewVerification;
   /** Generated classes the shipped stylesheet does not define. */
   styleGaps?: string[];
+  /** Class names the page chooses at runtime, as `file: expression`. */
+  runtimeClassNames?: string[];
 }
 
 /**
@@ -552,5 +554,6 @@ export async function publishBuildPreview(
     detail: `${upload.detail} The built ${project.name} app is on the Worker "${workerName}". ${verification.detail}`,
     verification,
     styleGaps: built.app.styleGaps,
+    runtimeClassNames: built.app.runtimeClassNames,
   };
 }

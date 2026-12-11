@@ -840,6 +840,49 @@ test('the publish record names the classes the preview cannot style', async () =
   );
 });
 
+test('the publish record names a class the page chooses at runtime', async () => {
+  const savedPassing = await savePassingProject('preview-runtime-class-test');
+  const page = savedPassing.files.find((file) => file.path === 'src/app/page.tsx');
+  assert.ok(page, 'the generated tree carries a page');
+  const withRuntimeClass: BuildProject = {
+    ...savedPassing,
+    files: savedPassing.files.map((file) =>
+      file.path === 'src/app/page.tsx'
+        ? {
+            ...file,
+            content: page.content.replace(
+              'className="max-w-5xl mx-auto p-8 space-y-6"',
+              'className={`max-w-5xl mx-auto p-8 space-y-6 ${\["animate-pulse"\][0]}`}'
+            ),
+          }
+        : file
+    ),
+  };
+  await writePlatformState(LEGACY_WORKSPACE_ID, {
+    agents: INITIAL_AGENTS,
+    projects: [withRuntimeClass],
+    concurrencyLimit: PLATFORM_CONFIG.defaultConcurrency,
+    retentionDays: 90,
+  });
+
+  const { response } = await withCloudflareStub(publishStub, () =>
+    POST(deployRequest(withRuntimeClass))
+  );
+
+  assert.equal(response.status, 200);
+  const body = (await response.json()) as {
+    deployed?: boolean;
+    record?: { notes?: string };
+  };
+  assert.equal(body.deployed, true);
+  assert.match(
+    body.record?.notes ?? '',
+    /chosen at runtime/,
+    'the record says a class was chosen at runtime'
+  );
+  assert.match(body.record?.notes ?? '', /\["animate-pulse"\]\[0\]/);
+});
+
 // The URL answers 200 but its stylesheet has nothing in it, so the page cannot
 // be styled no matter what its heading carries.
 function emptyStylesheetStub(url: string, init?: RequestInit): Response {
