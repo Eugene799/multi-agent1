@@ -137,7 +137,7 @@ export function buildModelGenerationPrompt(input: ModelGenerationInput): string 
     `- "ownerAgentId" is one of: ${MODEL_OWNER_AGENTS.join(', ')}.`,
     '- Never include real secrets or API keys; read them from process.env instead.',
     '- src/app/page.tsx is the screen a reviewer sees first. Start it with "use client", keep data in useState, and load it with fetch("/api/items") in useEffect.',
-    '- src/app/page.tsx renders real content before that fetch answers. Seed every useState with a non-empty sample of the data: two or three records written in the file, or imported from src/lib/data.ts. Let the fetch replace the sample. The preview frame has no API server, so a page that starts empty stays empty.',
+    '- src/app/page.tsx renders real content before that fetch answers. Write two or three sample records as a plain array inside page.tsx and seed useState with it. Never import the sample from another file: the preview frame bundles the page and its relative imports only, so a sample that lives elsewhere breaks the preview. Let the fetch replace the sample. The preview frame has no API server, so a page that starts empty stays empty.',
     '- Style with Tailwind utility classes only (Tailwind 4). A bare class such as className="card" renders unstyled in the preview.',
     '- The outermost element carries the page background and min-h-screen, e.g. className="min-h-screen bg-slate-950 text-slate-100", because the preview frame starts white.',
     '- The page and its components may import only react and react-dom, never a database client, fs or a node built-in. Keep it a plain component: no async, no "use server"; the preview runs with no server.',

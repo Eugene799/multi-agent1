@@ -2059,8 +2059,11 @@ test('Model generation: the prompt asks for a page the preview frame can run', a
   assert.match(sentPrompt, /Tailwind utility classes/);
   assert.match(sentPrompt, /min-h-screen bg-slate-950/);
   // The frame has no API server, so the page must not wait for the fetch to
-  // paint. The prompt asks for real content on the first paint.
+  // paint. The prompt asks for real content on the first paint, and keeps the
+  // sample in the page itself, which is all the frame can bundle.
   assert.match(sentPrompt, /renders real content before that fetch answers/);
+  assert.match(sentPrompt, /sample records as a plain array inside page\.tsx/);
+  assert.doesNotMatch(sentPrompt, /imported from src\/lib\/data\.ts/);
   assert.doesNotMatch(sentPrompt, /show an empty state/);
 });
 
