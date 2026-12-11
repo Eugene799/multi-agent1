@@ -232,6 +232,38 @@ test('a publish that waited too long for its check raises a warning', async () =
   assert.match(overdue ?? '', /"waitedMinutes":\d+/);
 });
 
+test('a late publish mails once, because the queue and the cron share one limit', async () => {
+  await saveProject(pendingRecord({ id: 'dep-mail', timestamp: '2026-12-11T08:00:00.000Z' }));
+
+  const mails: string[] = [];
+  const realFetch = globalThis.fetch;
+  const savedKey = process.env.RESEND_API_KEY;
+  const savedTo = process.env.ALERT_EMAIL_TO;
+  process.env.RESEND_API_KEY = 're_test_key';
+  process.env.ALERT_EMAIL_TO = 'owner@example.test';
+  globalThis.fetch = (async (url: string | URL | Request) => {
+    mails.push(String(url));
+    return new Response('{"id":"mail-1"}', { status: 200 });
+  }) as unknown as typeof fetch;
+
+  try {
+    const first = await pendingQueue(getRequest());
+    assert.equal(first.status, 200);
+    assert.equal(mails.length, 1, 'the first late sweep sends one mail');
+
+    const second = await pendingQueue(getRequest());
+    assert.equal(second.status, 200, 'the sweep still answers owners');
+    assert.equal(mails.length, 1, 'the six-hour limit stops the second mail');
+  } finally {
+    globalThis.fetch = realFetch;
+    if (savedKey === undefined) delete process.env.RESEND_API_KEY;
+    else process.env.RESEND_API_KEY = savedKey;
+    if (savedTo === undefined) delete process.env.ALERT_EMAIL_TO;
+    else process.env.ALERT_EMAIL_TO = savedTo;
+    await run('DELETE FROM meta WHERE key = ?', ['alert.preview_overdue.at']);
+  }
+});
+
 test('a check settles the record in the workspace the entry came from', async () => {
   await saveProject(pendingRecord());
   await saveProject(pendingRecord({ id: 'dep-other' }), otherWorkspace, 'proj-preview-other');

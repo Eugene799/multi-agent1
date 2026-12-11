@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 
+import { notifyOverduePreviews } from '@/lib/forgepilot/alerts-store';
 import { logError, logWarn } from '@/lib/forgepilot/logger';
 import {
   overduePreviews,
@@ -85,15 +86,19 @@ export async function GET(request: Request) {
     // A publish that waits past two check windows means the runner stopped
     // answering. Say so on every sweep, so a broken check cannot stay quiet.
     const now = Date.now();
-    for (const entry of overduePreviews(pending, now)) {
-      logWarn('preview_check.overdue', {
-        projectId: entry.projectId,
-        deploymentId: entry.deploymentId,
-        workspaceId: entry.workspaceId,
-        queuedAt: entry.queuedAt,
-        waitedMinutes: Math.round((now - Date.parse(entry.queuedAt ?? '')) / 60_000),
-      });
+    const late = overduePreviews(pending, now).map((entry) => ({
+      projectId: entry.projectId,
+      deploymentId: entry.deploymentId,
+      url: entry.url,
+      workspaceId: entry.workspaceId,
+      waitedMinutes: Math.round((now - Date.parse(entry.queuedAt ?? '')) / 60_000),
+    }));
+    for (const entry of late) {
+      logWarn('preview_check.overdue', { ...entry, source: 'queue' });
     }
+    // The cron sends the same mail through the same notifier and the same
+    // six-hour limit, so one wait never sends two mails.
+    await notifyOverduePreviews(late, now);
     return NextResponse.json(
       { pending },
       { headers: { 'Cache-Control': 'no-store' } }
