@@ -135,6 +135,7 @@ test('the queue names the publishes that wait for a check', async () => {
       projectId: 'proj-preview-check',
       deploymentId: 'dep-pending',
       url: 'https://preview.example.workers.dev',
+      queuedAt: '2026-12-11T10:00:00.000Z',
       workspaceId: LEGACY_WORKSPACE_ID,
     },
   ]);
@@ -207,6 +208,28 @@ test('a stored project that cannot be read is logged, not skipped in silence', a
   assert.equal(sample?.event, 'preview_sweep.project_unreadable');
   assert.equal(sample?.fields.projectId, 'proj-preview-check', 'the log names the project');
   assert.equal(sample?.fields.workspaceId, LEGACY_WORKSPACE_ID);
+});
+
+test('a publish that waited too long for its check raises a warning', async () => {
+  await saveProject(pendingRecord({ id: 'dep-old', timestamp: '2026-12-11T08:00:00.000Z' }));
+
+  const warnings: string[] = [];
+  const original = console.warn;
+  console.warn = (...args: unknown[]) => {
+    warnings.push(args.map((arg) => String(arg)).join(' '));
+  };
+  try {
+    const response = await pendingQueue(getRequest());
+    assert.equal(response.status, 200);
+  } finally {
+    console.warn = original;
+  }
+
+  const overdue = warnings.find((line) => line.includes('preview_check.overdue'));
+  assert.ok(overdue, 'the sweep warns about the long wait');
+  assert.match(overdue ?? '', /"projectId":"proj-preview-check"/);
+  assert.match(overdue ?? '', /"deploymentId":"dep-old"/);
+  assert.match(overdue ?? '', /"waitedMinutes":\d+/);
 });
 
 test('a check settles the record in the workspace the entry came from', async () => {

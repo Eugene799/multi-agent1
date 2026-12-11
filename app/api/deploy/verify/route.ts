@@ -1,7 +1,8 @@
 import { NextResponse } from 'next/server';
 
-import { logError } from '@/lib/forgepilot/logger';
+import { logError, logWarn } from '@/lib/forgepilot/logger';
 import {
+  overduePreviews,
   pendingPreviews,
   withPreviewCheck,
   type PreviewEvidence,
@@ -73,12 +74,25 @@ export async function GET(request: Request) {
       projectId: string;
       deploymentId: string;
       url: string;
+      queuedAt?: string;
       workspaceId: string;
     }> = [];
     for (const { workspaceId, project } of candidates) {
       for (const entry of pendingPreviews([project])) {
         pending.push({ ...entry, workspaceId });
       }
+    }
+    // A publish that waits past two check windows means the runner stopped
+    // answering. Say so on every sweep, so a broken check cannot stay quiet.
+    const now = Date.now();
+    for (const entry of overduePreviews(pending, now)) {
+      logWarn('preview_check.overdue', {
+        projectId: entry.projectId,
+        deploymentId: entry.deploymentId,
+        workspaceId: entry.workspaceId,
+        queuedAt: entry.queuedAt,
+        waitedMinutes: Math.round((now - Date.parse(entry.queuedAt ?? '')) / 60_000),
+      });
     }
     return NextResponse.json(
       { pending },

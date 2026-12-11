@@ -23,6 +23,31 @@ export interface PendingPreview {
   projectId: string;
   deploymentId: string;
   url: string;
+  /** When the publish was recorded, so a long wait can be seen. */
+  queuedAt?: string;
+}
+
+/**
+ * How long a publish may wait for its outside check. The verify workflow runs
+ * every 15 minutes, so 30 minutes means two runs did not answer.
+ */
+export const PREVIEW_CHECK_OVERDUE_MS = 30 * 60_000;
+
+/**
+ * Publishes that waited longer than one check window. A sweep that stopped
+ * working leaves every publish pending and says nothing, so these are the ones
+ * to report.
+ */
+export function overduePreviews<T extends PendingPreview>(
+  pending: T[],
+  now: number,
+  limitMs: number = PREVIEW_CHECK_OVERDUE_MS
+): T[] {
+  return pending.filter((entry) => {
+    if (!entry.queuedAt) return false;
+    const at = Date.parse(entry.queuedAt);
+    return Number.isFinite(at) && now - at > limitMs;
+  });
 }
 
 function latestDeployment(project: BuildProject): DeploymentRecord | undefined {
@@ -37,7 +62,12 @@ export function pendingPreviews(projects: BuildProject[]): PendingPreview[] {
   for (const project of projects) {
     const latest = latestDeployment(project);
     if (!latest || latest.status !== 'pending' || !latest.url) continue;
-    pending.push({ projectId: project.id, deploymentId: latest.id, url: latest.url });
+    pending.push({
+      projectId: project.id,
+      deploymentId: latest.id,
+      url: latest.url,
+      queuedAt: latest.timestamp,
+    });
   }
   return pending;
 }

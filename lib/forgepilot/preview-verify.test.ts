@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import type { BuildProject, DeploymentRecord } from './types';
 import {
   describePreviewCheck,
+  overduePreviews,
   pendingPreviews,
   withPreviewCheck,
   type PreviewEvidence,
@@ -43,7 +44,12 @@ function project(deployments: DeploymentRecord[]): BuildProject {
 
 test('only a pending latest publish waits for a check', () => {
   assert.deepEqual(pendingPreviews([project([record()])]), [
-    { projectId: 'proj-1', deploymentId: 'dep-1', url: 'https://preview.example.workers.dev' },
+    {
+      projectId: 'proj-1',
+      deploymentId: 'dep-1',
+      url: 'https://preview.example.workers.dev',
+      queuedAt: '2026-12-11T10:00:00.000Z',
+    },
   ]);
 
   assert.deepEqual(
@@ -65,6 +71,26 @@ test('only a pending latest publish waits for a check', () => {
     pendingPreviews([project([record({ url: undefined })])]),
     [],
     'a record without a URL has nothing to fetch'
+  );
+});
+
+test('a publish that waits past two check windows is reported', () => {
+  const entries = pendingPreviews([project([record()])]);
+
+  assert.deepEqual(
+    overduePreviews(entries, Date.parse('2026-12-11T12:00:00.000Z')).map((entry) => entry.deploymentId),
+    ['dep-1'],
+    'two hours late is overdue'
+  );
+  assert.deepEqual(
+    overduePreviews(entries, Date.parse('2026-12-11T10:20:00.000Z')),
+    [],
+    'twenty minutes is inside the window'
+  );
+  assert.deepEqual(
+    overduePreviews([{ projectId: 'p', deploymentId: 'd', url: 'u' }], Date.parse('2026-12-11T12:00:00.000Z')),
+    [],
+    'a publish with no recorded time is not called late'
   );
 });
 
