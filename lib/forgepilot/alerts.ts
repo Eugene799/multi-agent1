@@ -25,11 +25,11 @@ export const ALERT_FROM_DEFAULT = 'onboarding@resend.dev';
 export const RESEND_ENDPOINT = 'https://api.resend.com/emails';
 
 /**
- * A mail is a courtesy, never a gate. Five seconds is long enough for a normal
- * send and short enough that a hung sender cannot hold the queue sweep or the
- * build error reply.
+ * A mail is a courtesy, never a gate. Two seconds covers a normal send and is
+ * short enough that a hung sender cannot hold the queue sweep or the build
+ * error reply, which both await this call.
  */
-export const ALERT_TIMEOUT_MS = 5_000;
+export const ALERT_TIMEOUT_MS = 2_000;
 
 function value(raw: unknown): string | undefined {
   return typeof raw === 'string' && raw.trim() ? raw.trim() : undefined;

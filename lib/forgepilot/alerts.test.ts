@@ -144,7 +144,7 @@ test('the timeout is logged as a failed send', async () => {
 });
 
 test('the default timeout is short enough to keep a reply quick', () => {
-  assert.ok(ALERT_TIMEOUT_MS <= 5_000, 'five seconds or less');
+  assert.ok(ALERT_TIMEOUT_MS <= 2_000, 'two seconds or less');
 });
 
 test('the settings read from the environment and stay undefined when unset', () => {

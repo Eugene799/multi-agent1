@@ -56,6 +56,7 @@ test('health reports a missing model key without failing the endpoint', async ()
   assert.equal(body.modelGeneration.endpoint, 'https://ollama.com');
   assert.deepEqual(body.warnings, [
     'OLLAMA_API_KEY is not set, so builds fall back to the deterministic template tree.',
+    'RESEND_API_KEY or ALERT_EMAIL_TO is not set, so no alert mail is sent.',
   ]);
 });
 
@@ -64,14 +65,65 @@ test('health reports a configured model key with no warning', async () => {
 
   assert.equal(status, 200);
   assert.equal(body.modelGeneration.configured, true);
-  assert.deepEqual(body.warnings, []);
+  assert.deepEqual(
+    body.warnings,
+    ['RESEND_API_KEY or ALERT_EMAIL_TO is not set, so no alert mail is sent.'],
+    'the model key is set, so only the mail key is still missing'
+  );
 });
 
 test('the placeholder key counts as missing, as it does for the build', async () => {
   const { body } = await withKey('MY_OLLAMA_API_KEY', health);
 
   assert.equal(body.modelGeneration.configured, false);
-  assert.equal(body.warnings.length, 1);
+  assert.equal(
+    body.warnings.filter((line: string) => line.includes('OLLAMA_API_KEY')).length,
+    1,
+    'the placeholder key still raises the model warning'
+  );
+});
+
+// A missing mail key is quiet everywhere else, so health must name it.
+
+test('health shows alert mail as not configured without a key', async () => {
+  const savedKey = process.env.RESEND_API_KEY;
+  const savedTo = process.env.ALERT_EMAIL_TO;
+  delete process.env.RESEND_API_KEY;
+  delete process.env.ALERT_EMAIL_TO;
+  try {
+    const { body } = await withKey('test-key-not-a-real-secret', health);
+
+    assert.equal(body.alertMail.configured, false);
+    assert.equal(body.alertMail.hasApiKey, false);
+    assert.equal(body.alertMail.hasRecipient, false);
+    assert.equal(body.alertMail.sender, 'onboarding@resend.dev');
+    assert.match(body.warnings.join(' '), /no alert mail is sent/);
+  } finally {
+    if (savedKey === undefined) delete process.env.RESEND_API_KEY;
+    else process.env.RESEND_API_KEY = savedKey;
+    if (savedTo === undefined) delete process.env.ALERT_EMAIL_TO;
+    else process.env.ALERT_EMAIL_TO = savedTo;
+  }
+});
+
+test('health shows alert mail as configured, with no mail warning', async () => {
+  const savedKey = process.env.RESEND_API_KEY;
+  const savedTo = process.env.ALERT_EMAIL_TO;
+  process.env.RESEND_API_KEY = 're_test_key';
+  process.env.ALERT_EMAIL_TO = 'owner@example.test';
+  try {
+    const { body } = await withKey('test-key-not-a-real-secret', health);
+
+    assert.equal(body.alertMail.configured, true);
+    assert.equal(body.alertMail.hasApiKey, true);
+    assert.equal(body.alertMail.hasRecipient, true);
+    assert.deepEqual(body.warnings, [], 'nothing is missing');
+  } finally {
+    if (savedKey === undefined) delete process.env.RESEND_API_KEY;
+    else process.env.RESEND_API_KEY = savedKey;
+    if (savedTo === undefined) delete process.env.ALERT_EMAIL_TO;
+    else process.env.ALERT_EMAIL_TO = savedTo;
+  }
 });
 
 // The health output must show a cron that stopped or was skipped, so a reader

@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { ALERT_FROM_DEFAULT, alertConfig } from '@/lib/forgepilot/alerts';
 import { databaseKind, pingDatabase, sqliteStoreIsScratch } from '@/lib/forgepilot/db';
 import { errorSummary, logError } from '@/lib/forgepilot/logger';
 import { describeCronStatus, readCronStatus } from '@/lib/forgepilot/verify-cron-status';
@@ -30,6 +31,25 @@ function modelGenerationStatus() {
   };
 }
 
+const ALERT_MAIL_WARNING =
+  'RESEND_API_KEY or ALERT_EMAIL_TO is not set, so no alert mail is sent.';
+
+/**
+ * A missing mail key is silent by design: alerts only appear in the log. This
+ * block makes the missing key visible without waiting for a failed build.
+ */
+function alertMailStatus() {
+  const config = alertConfig();
+  const configured = Boolean(config.apiKey && config.to);
+  return {
+    configured,
+    hasApiKey: Boolean(config.apiKey),
+    hasRecipient: Boolean(config.to),
+    sender: config.from ?? ALERT_FROM_DEFAULT,
+    warning: configured ? null : ALERT_MAIL_WARNING,
+  };
+}
+
 export async function GET() {
   const started = Date.now();
   const headers = { 'Cache-Control': 'no-store' };
@@ -39,6 +59,13 @@ export async function GET() {
   // can be a scratch SQLite file.
   const sqliteScratch = database === 'sqlite' ? sqliteStoreIsScratch() : null;
   const model = modelGenerationStatus();
+  const mail = alertMailStatus();
+  const alertMail = {
+    configured: mail.configured,
+    hasApiKey: mail.hasApiKey,
+    hasRecipient: mail.hasRecipient,
+    sender: mail.sender,
+  };
 
   try {
     await pingDatabase();
@@ -55,6 +82,7 @@ export async function GET() {
             `${late} publish${late === 1 ? '' : 'es'} waited too long for an outside check. The preview sweep may be broken.`,
           ]
         : []),
+      ...(mail.warning ? [mail.warning] : []),
     ];
     return NextResponse.json(
       {
@@ -64,6 +92,7 @@ export async function GET() {
         sqliteScratch,
         verifyCron,
         ...model,
+        alertMail,
         warnings,
         latencyMs: Date.now() - started,
         uptimeSeconds: Math.round(process.uptime()),
@@ -80,6 +109,7 @@ export async function GET() {
         databaseUrlConfigured,
         sqliteScratch,
         ...model,
+        alertMail,
         errors: errorSummary(),
       },
       { status: 503, headers }
