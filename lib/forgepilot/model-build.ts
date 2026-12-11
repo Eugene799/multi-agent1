@@ -1,4 +1,9 @@
-import { applyTemplateScaffolding, createBuildProject, materializeProjectFiles } from './engine';
+import {
+  applyTemplateScaffolding,
+  createBuildProject,
+  materializeProjectFiles,
+  repairModelBuildFiles,
+} from './engine';
 import { chatWithOllamaCloud } from './ollama-client';
 import {
   generateProjectFilePlanWithModel,
@@ -86,15 +91,19 @@ export async function createBuildProjectWithModel(
     outcome = await generate();
   }
 
+  // The model may write its own root layout and tsconfig. The template copies
+  // replace them so every build uses the layout and type settings the sandbox
+  // verifies. The repair then pins the package versions npm has to install, adds
+  // a package the plan imports but does not declare, and maps `@/` onto `src/`,
+  // so a fixable plan problem does not fail the run before tsc can pass.
+  const repaired =
+    outcome.source === 'model'
+      ? repairModelBuildFiles(applyTemplateScaffolding(materializeProjectFiles(outcome.files)))
+      : null;
+
   const project = createBuildProject({
     ...params,
-    // The model may write its own root layout and tsconfig. The template copies
-    // replace them so every build uses the layout and type settings the
-    // sandbox verifies.
-    generatedFiles:
-      outcome.source === 'model'
-        ? applyTemplateScaffolding(materializeProjectFiles(outcome.files))
-        : undefined,
+    generatedFiles: repaired ? repaired.files : undefined,
   });
 
   project.generationSource = outcome.source;
@@ -117,6 +126,17 @@ export async function createBuildProjectWithModel(
         : `Model generation unavailable (${outcome.failureReason ?? 'no model reply'}); used the deterministic template tree.`,
     durationMs: outcome.latencyMs,
   });
+
+  if (repaired && repaired.changes.length > 0) {
+    project.logs.unshift({
+      id: `log-repair-${params.id}`,
+      timestamp: new Date().toISOString(),
+      level: 'info',
+      agentId: 'review-repair-agent',
+      message: `Repaired the model plan before verification: ${repaired.changes.join('; ')}.`,
+      durationMs: 0,
+    });
+  }
 
   return project;
 }

@@ -1403,10 +1403,18 @@ test('Model generation: createBuildProjectWithModel ships the model file plan th
     )
   );
   assert.ok(project.files.some((file) => file.path === 'src/app/api/items/route.ts'));
-  assert.equal(project.files.every((file) => file.patches[0].operation === 'create'), true);
+  // package.json is repaired (the model sent `{}`), every other file is created.
+  assert.equal(
+    project.files.filter((file) => file.path !== 'package.json').every((file) => file.patches[0].operation === 'create'),
+    true
+  );
+  assert.equal(
+    project.files.find((file) => file.path === 'package.json')?.patches[0].operation,
+    'repair'
+  );
   assert.equal(project.checks.length, 11);
   assert.equal(evaluateVerificationGate(project.checks).open, true);
-  assert.match(project.logs[0].message, /test-model/);
+  assert.ok(project.logs.some((log) => log.message.includes('test-model')));
 });
 
 test('Model generation: the template layout keeps the model CSS import', async () => {
@@ -1531,6 +1539,100 @@ test('Model generation: a broken first plan is asked for once more', async () =>
   assert.equal(calls, 2);
   assert.equal(project.generationSource, 'model');
   assert.equal(project.files.length, 8);
+});
+
+test('Model generation: a package version npm cannot install is repaired before the gate', async () => {
+  const chat = async () => ({
+    ok: true,
+    model: 'test-model',
+    latencyMs: 7,
+    text: JSON.stringify({
+      files: [
+        {
+          path: 'package.json',
+          content: JSON.stringify({
+            name: 'model-app',
+            dependencies: { next: '15.4.9', react: '^19.0.0' },
+            devDependencies: { typescript: '5.7.0' },
+          }),
+        },
+        { path: 'src/app/page.tsx', content: 'export default function Page() { return null; }' },
+        { path: 'README.md', content: '# hi\n' },
+      ],
+    }),
+  });
+
+  const project = await createBuildProjectWithModel(modelBuildParams('proj-model-repair'), { chat });
+  const manifest = JSON.parse(
+    project.files.find((file) => file.path === 'package.json')?.content ?? '{}'
+  ) as { dependencies: Record<string, string>; devDependencies: Record<string, string> };
+
+  assert.equal(manifest.devDependencies.typescript, '^5.9.3');
+  assert.equal(manifest.devDependencies['@types/react-dom'], '^19');
+  assert.equal(manifest.dependencies.next, '^15.4.9');
+  assert.equal(manifest.dependencies['react-dom'], '^19.2.1');
+  assert.match(project.logs[0].message, /Repaired the model plan/);
+});
+
+test('Model generation: an undeclared package and the @/ alias are repaired before the gate', async () => {
+  const chat = async () => ({
+    ok: true,
+    model: 'test-model',
+    latencyMs: 7,
+    text: JSON.stringify({
+      files: [
+        {
+          path: 'package.json',
+          content: JSON.stringify({
+            name: 'model-app',
+            dependencies: { next: '^15.4.9', react: '^19.2.1', 'react-dom': '^19.2.1' },
+          }),
+        },
+        {
+          path: 'src/app/page.tsx',
+          content:
+            "'use client';\nimport Hero from '@/components/Hero';\nexport default function Page() { return <Hero />; }\n",
+        },
+        {
+          path: 'src/components/Hero.tsx',
+          content: "'use client';\nexport default function Hero() { return <h1>hi</h1>; }\n",
+        },
+        {
+          path: 'src/db/client.ts',
+          content: "import { Pool } from 'pg';\nexport const pool = new Pool();\n",
+        },
+        { path: 'README.md', content: '# hi\n' },
+      ],
+    }),
+  });
+
+  const project = await createBuildProjectWithModel(modelBuildParams('proj-model-imports'), { chat });
+  const manifest = JSON.parse(
+    project.files.find((file) => file.path === 'package.json')?.content ?? '{}'
+  ) as { dependencies: Record<string, string>; devDependencies: Record<string, string> };
+  const tsconfig = JSON.parse(
+    project.files.find((file) => file.path === 'tsconfig.json')?.content ?? '{}'
+  ) as { compilerOptions: { paths?: Record<string, string[]> } };
+
+  assert.equal(manifest.dependencies.pg, '^8.14.0');
+  assert.equal(manifest.devDependencies['@types/pg'], '^8.11.10');
+  assert.equal(manifest.dependencies['lucide-react'], undefined);
+  assert.deepEqual(tsconfig.compilerOptions.paths?.['@/*'], ['./src/*']);
+  assert.match(project.logs[0].message, /Repaired the model plan/);
+});
+
+test('Model generation: the tsconfig stays unchanged when the plan uses relative imports', async () => {
+  const chat = async () => ({
+    ok: true,
+    model: 'test-model',
+    latencyMs: 7,
+    text: MODEL_GENERATED_REPLY,
+  });
+
+  const project = await createBuildProjectWithModel(modelBuildParams('proj-model-no-alias'), { chat });
+  const tsconfig = project.files.find((file) => file.path === 'tsconfig.json')?.content ?? '';
+
+  assert.doesNotMatch(tsconfig, /"paths"/);
 });
 
 test('Model generation: the prompt asks for a page the preview frame can run', async () => {

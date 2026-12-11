@@ -545,6 +545,188 @@ const TEMPLATE_SCAFFOLD_FILES: ModelFilePayload[] = [
 ];
 
 /**
+ * Versions the sandbox installs without a lookup. A model sometimes pins a
+ * version that does not exist (observed: `typescript@5.7.0`), and then
+ * `npm install` stops the run before tsc or the build can start.
+ */
+const SANDBOX_DEPENDENCY_VERSIONS: Record<'dependencies' | 'devDependencies', Record<string, string>> = {
+  dependencies: {
+    next: '^15.4.9',
+    react: '^19.2.1',
+    'react-dom': '^19.2.1',
+  },
+  devDependencies: {
+    '@types/node': '^20',
+    '@types/react': '^19',
+    '@types/react-dom': '^19',
+    typescript: '^5.9.3',
+  },
+};
+
+/**
+ * Packages a model plan may import without declaring them. The sandbox installs
+ * these names at the versions the template already uses, so a plan that imports
+ * `pg` or an icon set still type checks and builds. The list is short on
+ * purpose: an unknown package would fail the install for the whole build.
+ */
+const SANDBOX_IMPORTABLE_DEPENDENCIES: Record<
+  string,
+  { version: string; section: 'dependencies' | 'devDependencies' }
+> = {
+  pg: { version: '^8.14.0', section: 'dependencies' },
+  'drizzle-orm': { version: '^0.41.0', section: 'dependencies' },
+  'lucide-react': { version: '^0.553.0', section: 'dependencies' },
+  '@types/pg': { version: '^8.11.10', section: 'devDependencies' },
+};
+
+const IMPORT_SPECIFIER =
+  /\bfrom\s+['"]([^'"]+)['"]|\bimport\s+['"]([^'"]+)['"]|\brequire\(\s*['"]([^'"]+)['"]\s*\)/g;
+
+const CODE_FILE_EXTENSIONS = new Set(['ts', 'tsx', 'js', 'jsx', 'mjs', 'cjs']);
+
+function isRecordLike(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function collectImportSpecifiers(files: GeneratedProjectFile[]): Set<string> {
+  const specifiers = new Set<string>();
+  for (const file of files) {
+    const dot = file.path.lastIndexOf('.');
+    if (dot === -1) continue;
+    if (!CODE_FILE_EXTENSIONS.has(file.path.slice(dot + 1).toLowerCase())) continue;
+    for (const match of file.content.matchAll(IMPORT_SPECIFIER)) {
+      const specifier = match[1] ?? match[2] ?? match[3];
+      if (specifier) specifiers.add(specifier);
+    }
+  }
+  return specifiers;
+}
+
+function packageNameForSpecifier(specifier: string): string | null {
+  if (specifier.startsWith('.') || specifier.startsWith('/') || specifier.startsWith('node:')) {
+    return null;
+  }
+  const parts = specifier.split('/');
+  if (specifier.startsWith('@')) return parts.length >= 2 ? `${parts[0]}/${parts[1]}` : null;
+  return parts[0] ?? null;
+}
+
+/**
+ * Repairs the model plan problems a machine can decide without reading the
+ * code: the versions npm has to install, a package the plan imports but never
+ * declares, and the `@/` alias that Next reads from the tsconfig. Other model
+ * problems (a wrong import path, an untyped parameter) need the type checker,
+ * so they stay for the sandbox rows.
+ */
+export function repairModelBuildFiles(files: GeneratedProjectFile[]): {
+  files: GeneratedProjectFile[];
+  changes: string[];
+} {
+  const changes: string[] = [];
+  let updated = files;
+
+  const specifiers = collectImportSpecifiers(files);
+  const importedPackages = new Set(
+    [...specifiers]
+      .map(packageNameForSpecifier)
+      .filter((name): name is string => name !== null)
+  );
+
+  const packageFile = files.find((file) => file.path === 'package.json');
+  let manifest: Record<string, unknown> | null = null;
+  if (packageFile) {
+    try {
+      const parsed = JSON.parse(packageFile.content) as unknown;
+      if (isRecordLike(parsed)) manifest = parsed;
+    } catch {
+      manifest = null;
+    }
+  }
+
+  if (manifest) {
+    const blocks: Record<'dependencies' | 'devDependencies', Record<string, unknown>> = {
+      dependencies: {},
+      devDependencies: {},
+    };
+    for (const section of ['dependencies', 'devDependencies'] as const) {
+      const block = manifest[section];
+      blocks[section] = isRecordLike(block) ? { ...block } : {};
+    }
+
+    const declaredNames = new Set([...Object.keys(blocks.dependencies), ...Object.keys(blocks.devDependencies)]);
+    for (const [name, entry] of Object.entries(SANDBOX_IMPORTABLE_DEPENDENCIES)) {
+      if (!importedPackages.has(name) || declaredNames.has(name)) continue;
+      blocks[entry.section][name] = entry.version;
+      declaredNames.add(name);
+      changes.push(`${entry.section}.${name} added as ${entry.version} (imported by the plan)`);
+      if (name === 'pg' && !declaredNames.has('@types/pg')) {
+        blocks.devDependencies['@types/pg'] = SANDBOX_IMPORTABLE_DEPENDENCIES['@types/pg'].version;
+        declaredNames.add('@types/pg');
+        changes.push(
+          `devDependencies.@types/pg added as ${SANDBOX_IMPORTABLE_DEPENDENCIES['@types/pg'].version} (pg types)`
+        );
+      }
+    }
+
+    for (const section of ['dependencies', 'devDependencies'] as const) {
+      const pinned = SANDBOX_DEPENDENCY_VERSIONS[section];
+      const block = blocks[section];
+      for (const [name, version] of Object.entries(pinned)) {
+        const current = block[name];
+        if (current === version) continue;
+        changes.push(
+          current === undefined
+            ? `${section}.${name} added as ${version}`
+            : `${section}.${name} ${String(current)} -> ${version}`
+        );
+        block[name] = version;
+      }
+      manifest[section] = block;
+    }
+
+    if (changes.length > 0) {
+      updated = applyControlledFilePatch(
+        updated,
+        'package.json',
+        'review-repair-agent',
+        `${JSON.stringify(manifest, null, 2)}\n`,
+        'Pin the package versions the sandbox installs.'
+      ).updatedFiles;
+    }
+  }
+
+  // A model writes `@/components/x` the way create-next-app does, but the
+  // template tsconfig carries no `paths` entry, so tsc and `next build` cannot
+  // resolve it. Add the alias only for a plan that uses it.
+  const usesAliasImports = [...specifiers].some((specifier) => specifier.startsWith('@/'));
+  const tsconfigFile = updated.find((file) => file.path === 'tsconfig.json');
+  if (usesAliasImports && tsconfigFile) {
+    try {
+      const config = JSON.parse(tsconfigFile.content) as Record<string, unknown>;
+      const compilerOptions = isRecordLike(config.compilerOptions) ? config.compilerOptions : {};
+      const paths = isRecordLike(compilerOptions.paths) ? compilerOptions.paths : {};
+      if (!('@/*' in paths)) {
+        compilerOptions.paths = { ...paths, '@/*': ['./src/*'] };
+        config.compilerOptions = compilerOptions;
+        updated = applyControlledFilePatch(
+          updated,
+          'tsconfig.json',
+          'software-architect',
+          `${JSON.stringify(config, null, 2)}\n`,
+          'Map the @/ alias the plan imports onto src/.'
+        ).updatedFiles;
+        changes.push('tsconfig.json compilerOptions.paths["@/*"] added for the @/ imports');
+      }
+    } catch {
+      // A tsconfig this parser cannot read stays as it is: the sandbox rows
+      // report the real type error.
+    }
+  }
+
+  return { files: updated, changes };
+}
+
+/**
  * Puts the template `tsconfig.json` and `src/app/layout.tsx` on a generated
  * file list, replacing a model-written copy and adding a missing one. Every
  * build then starts from the layout and type settings the sandbox verifies.
