@@ -140,6 +140,11 @@ export function buildModelGenerationPrompt(input: ModelGenerationInput): string 
     '- Style with Tailwind utility classes only (Tailwind 4). A bare class such as className="card" renders unstyled in the preview.',
     '- The outermost element carries the page background and min-h-screen, e.g. className="min-h-screen bg-slate-950 text-slate-100", because the preview frame starts white.',
     '- The page and its components may import only react and react-dom, never a database client, fs or a node built-in. Keep it a plain component: no async, no "use server"; the preview runs with no server.',
+    '- package.json lists exactly these versions. dependencies: {"next":"^15.4.9","react":"^19.2.1","react-dom":"^19.2.1"}. devDependencies: {"@types/node":"^20","@types/react":"^19","@types/react-dom":"^19","typescript":"^5.9.3","tailwindcss":"4.1.11","@tailwindcss/postcss":"4.1.11"}.',
+    '- Write "tailwindcss" and "@tailwindcss/postcss" as 4.1.11, never 4.0.0 or a range: other versions fail `next build` here.',
+    '- List every package the code imports in package.json. Import no package that is not in that file. If the code uses pg, add "pg":"^8.14.0" and "@types/pg":"^8.11.10".',
+    '- Import a file in src with the alias form "@/lib/data", never "../../lib/data". Every import must name a file in the plan.',
+    '- Type every event handler. Give each button a prop with its own type, for example onRemove: (id: number) => void, and call it as onClick={() => onRemove(id)}. Never pass a handler that takes an argument straight to onClick, and never leave the event parameter implicit.',
   ].join('\n');
 }
 
