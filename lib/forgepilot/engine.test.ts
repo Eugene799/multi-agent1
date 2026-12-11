@@ -2058,6 +2058,10 @@ test('Model generation: the prompt asks for a page the preview frame can run', a
   assert.match(sentPrompt, /may import only react and react-dom/);
   assert.match(sentPrompt, /Tailwind utility classes/);
   assert.match(sentPrompt, /min-h-screen bg-slate-950/);
+  // The frame has no API server, so the page must not wait for the fetch to
+  // paint. The prompt asks for real content on the first paint.
+  assert.match(sentPrompt, /renders real content before that fetch answers/);
+  assert.doesNotMatch(sentPrompt, /show an empty state/);
 });
 
 test('Model generation: a failed request is not retried', async () => {
