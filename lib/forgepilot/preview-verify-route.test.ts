@@ -251,7 +251,9 @@ test('a publish that waited too long for its check raises a warning', async () =
     console.warn = original;
   }
 
-  const overdue = warnings.find((line) => line.includes('preview_check.overdue'));
+  const overdue = warnings.find(
+    (line) => line.includes('preview_check.overdue') && line.includes('"deploymentId":"dep-old"')
+  );
   assert.ok(overdue, 'the sweep warns about the long wait');
   assert.match(overdue ?? '', /"projectId":"proj-preview-check"/);
   assert.match(overdue ?? '', /"deploymentId":"dep-old"/);
@@ -496,7 +498,9 @@ test('a sweep logs a publish whose note no longer matches its kept check', async
     'the scan names the damaged publish'
   );
 
-  const line = warnings.find((entry) => entry.includes('preview_check.mismatch'));
+  const line = warnings.find(
+    (entry) => entry.includes('preview_check.mismatch') && entry.includes('"deploymentId":"dep-kept"')
+  );
   assert.ok(line, 'the mismatch is logged');
   assert.match(line ?? '', /dep-kept/);
 });
