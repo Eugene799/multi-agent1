@@ -16,7 +16,7 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { pinManifestContent } from '../lib/forgepilot/sandbox-manifest';
+import { pinManifestContent, planUsesPg } from '../lib/forgepilot/sandbox-manifest';
 import type { GeneratedProjectFile } from '../lib/forgepilot/types';
 import type { SandboxCommandResult } from '../lib/forgepilot/sandbox-verify';
 
@@ -168,10 +168,10 @@ function writeProject(files: GeneratedProjectFile[], root: string): void {
  * then the install stops before tsc or the build can run. The saved files stay
  * as they are; only this copy is repaired.
  */
-function pinSavedVersions(root: string): void {
+function pinSavedVersions(root: string, files: GeneratedProjectFile[]): void {
   const file = join(root, 'package.json');
   if (!existsSync(file)) return;
-  const pinned = pinManifestContent(readFileSync(file, 'utf8'));
+  const pinned = pinManifestContent(readFileSync(file, 'utf8'), planUsesPg(files));
   // A file that is not JSON stops the install on its own; say nothing here.
   if (!pinned?.changed) return;
   writeFileSync(file, pinned.content);
@@ -188,7 +188,7 @@ async function verifyOne(args: Args, id: string): Promise<boolean> {
   const root = join(args.dir, id);
   writeProject(files, root);
   console.log(`verify: ${id} (${files.length} files) in ${root}`);
-  pinSavedVersions(root);
+  pinSavedVersions(root, files);
 
   if (!args.reuse || !existsSync(join(root, 'node_modules'))) {
     const install = run('npm', ['install', '--no-audit', '--no-fund', '--loglevel=error'], root, 420_000);

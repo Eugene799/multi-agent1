@@ -28,7 +28,7 @@ import {
   SandboxVerification,
   VerificationCheckResult,
 } from './types';
-import { PG_TYPES_VERSION, SANDBOX_DEPENDENCY_VERSIONS } from './sandbox-manifest';
+import { PG_TYPES_VERSION, PG_VERSION, SANDBOX_DEPENDENCY_VERSIONS } from './sandbox-manifest';
 import type { ModelFilePayload } from './model-generation';
 import { formatIssues, lintReport, typeScriptSyntaxReport } from './static-checks';
 import { sandboxMatchesFiles } from './sandbox-verify';
@@ -530,7 +530,7 @@ function templateLayoutFor(files: GeneratedProjectFile[]): string {
 const SANDBOX_IMPORTABLE_DEPENDENCIES: Record<string, string> = {
   'drizzle-orm': '^0.41.0',
   'lucide-react': '^0.553.0',
-  pg: '^8.14.0',
+  pg: PG_VERSION,
 };
 
 /**

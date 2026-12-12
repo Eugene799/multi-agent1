@@ -7,7 +7,8 @@ import type { GeneratedProjectFile } from './types';
  * versions before it stores a build, and the runner pins them again for the
  * builds that were stored before that.
  */
-/** `pg` ships no types, so tsc reports TS7016 on its import without them. */
+/** The package and its types are pinned together: one needs the other. */
+export const PG_VERSION = '^8.14.0';
 export const PG_TYPES_VERSION = '^8.11.10';
 
 /** A file that imports `pg`, so a plan uses the package even if it forgot it. */
@@ -60,9 +61,11 @@ function pinnedSections(
 
   const dependencies = pin('dependencies');
   const devDependencies = pin('devDependencies');
-  // A plan that uses `pg` needs its types, or tsc stops on the import even
-  // when the package itself is installed.
+  // A plan that uses `pg` needs the package and its types: an import without
+  // the package fails the build, and the package without types fails tsc. Both
+  // follow from the one fact that the plan uses `pg`.
   if (usesPg || dependencies.pg !== undefined) {
+    dependencies.pg = PG_VERSION;
     devDependencies['@types/pg'] = PG_TYPES_VERSION;
   }
   return { dependencies, devDependencies };
