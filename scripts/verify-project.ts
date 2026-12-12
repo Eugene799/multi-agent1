@@ -14,8 +14,9 @@
  *          --workspace <v> default FORGEPILOT_VERIFY_WORKSPACE
  */
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { pinManifestVersions } from '../lib/forgepilot/sandbox-manifest';
 import type { GeneratedProjectFile } from '../lib/forgepilot/types';
 import type { SandboxCommandResult } from '../lib/forgepilot/sandbox-verify';
 
@@ -160,6 +161,28 @@ function writeProject(files: GeneratedProjectFile[], root: string): void {
   }
 }
 
+/**
+ * Puts the versions the sandbox installs into a saved build's package.json. An
+ * old build can pin a version npm cannot resolve (typescript@5.7.0 was never
+ * published), and then the install stops before tsc or the build can run. The
+ * saved files stay as they are; only this copy is repaired.
+ */
+function pinSavedVersions(root: string): void {
+  const file = join(root, 'package.json');
+  if (!existsSync(file)) return;
+  let manifest: Record<string, unknown>;
+  try {
+    manifest = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
+  } catch {
+    // A file that is not JSON stops the install on its own; say nothing here.
+    return;
+  }
+  const pinned = pinManifestVersions(manifest);
+  if (!pinned.changed) return;
+  writeFileSync(file, `${JSON.stringify(pinned.manifest, null, 2)}\n`);
+  console.log('verify: saved package versions replaced with the versions the sandbox installs.');
+}
+
 async function verifyOne(args: Args, id: string): Promise<boolean> {
   const files = await buildFiles(args, id);
   if (files.length === 0) {
@@ -170,6 +193,7 @@ async function verifyOne(args: Args, id: string): Promise<boolean> {
   const root = join(args.dir, id);
   writeProject(files, root);
   console.log(`verify: ${id} (${files.length} files) in ${root}`);
+  pinSavedVersions(root);
 
   if (!args.reuse || !existsSync(join(root, 'node_modules'))) {
     const install = run('npm', ['install', '--no-audit', '--no-fund', '--loglevel=error'], root, 420_000);

@@ -28,6 +28,7 @@ import {
   SandboxVerification,
   VerificationCheckResult,
 } from './types';
+import { SANDBOX_DEPENDENCY_VERSIONS } from './sandbox-manifest';
 import type { ModelFilePayload } from './model-generation';
 import { formatIssues, lintReport, typeScriptSyntaxReport } from './static-checks';
 import { sandboxMatchesFiles } from './sandbox-verify';
@@ -521,29 +522,6 @@ function templateLayoutFor(files: GeneratedProjectFile[]): string {
     `import type { ReactNode } from 'react';\n${importLines}`
   );
 }
-
-/**
- * Versions the sandbox installs without a lookup. A model sometimes pins a
- * version that does not exist (observed: `typescript@5.7.0`), and then
- * `npm install` stops the run before tsc or the build can start.
- */
-const SANDBOX_DEPENDENCY_VERSIONS: Record<'dependencies' | 'devDependencies', Record<string, string>> = {
-  dependencies: {
-    next: '^15.4.9',
-    react: '^19.2.1',
-    'react-dom': '^19.2.1',
-  },
-  devDependencies: {
-    '@types/node': '^20',
-    '@types/react': '^19',
-    '@types/react-dom': '^19',
-    typescript: '^5.9.3',
-    // 4.0.0 fails `next build` with "Missing field `negated` on
-    // ScannerOptions.sources", and a newer 4.x may move again, so both are exact.
-    tailwindcss: '4.1.11',
-    '@tailwindcss/postcss': '4.1.11',
-  },
-};
 
 /**
  * Packages a model plan may import without declaring them. The list stays
