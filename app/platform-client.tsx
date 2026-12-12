@@ -1092,6 +1092,17 @@ export default function ForgePilotPlatformPage() {
               project={activeProject}
               role={authUser?.role}
               onTriggerProductionDeploy={handleTriggerProductionDeploy}
+              onReloadProjects={async () => {
+                // A rebuild writes on the server, so the panel reads the build
+                // back instead of saving a copy of the old note over the repair.
+                const response = await fetch('/api/projects', { cache: 'no-store' });
+                if (!response.ok) return;
+                const data = (await response.json()) as { projects?: BuildProject[] };
+                if (!Array.isArray(data.projects)) return;
+                projectsRef.current = data.projects;
+                setProjects(data.projects);
+                setSaveStatus('saved');
+              }}
             />
           )}
 

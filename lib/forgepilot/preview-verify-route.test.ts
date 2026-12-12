@@ -21,7 +21,9 @@ const { createAccount } = await import('./auth');
 const { run } = await import('./db');
 const { errorSummary } = await import('./logger');
 const { latestPreviewCheck, restorePreviewCheck } = await import('./preview-checks');
-const { POST: rebuildPublish } = await import('@/app/api/deploy/verify/rebuild/route');
+const { GET: listDamaged, POST: rebuildPublish } = await import(
+  '@/app/api/deploy/verify/rebuild/route'
+);
 const { createSession } = await import('./auth');
 
 /** The second workspace, so a sweep is tested beyond the seeded one. */
@@ -572,6 +574,45 @@ test('a signed-in person rebuilds a damaged publish with no runner token', async
   assert.equal(body.restored, true);
   assert.equal(body.notes, kept?.note, 'the kept note is back');
   assert.equal(body.verifiedAt, kept?.checkedAt, 'the kept verify time is back');
+});
+
+test('a signed-in person lists only their own damaged publishes', async () => {
+  await saveProject(pendingRecord({ id: 'dep-listed' }));
+  await saveCheck(
+    postRequest({
+      projectId: 'proj-preview-check',
+      deploymentId: 'dep-listed',
+      evidence: evidence(),
+    })
+  );
+  await damageNote('dep-listed');
+
+  const session = await createSession(otherUserId);
+  const mine = await listDamaged(
+    new Request('http://localhost/api/deploy/verify/rebuild', {
+      headers: { cookie: `fp_session=${session}` },
+    })
+  );
+  assert.equal(mine.status, 200);
+  const mineBody = (await mine.json()) as { damaged?: Array<{ deploymentId: string }> };
+  assert.deepEqual(mineBody.damaged, [], 'their own workspace holds nothing damaged');
+
+  const asRunner = await listDamaged(
+    new Request('http://localhost/api/deploy/verify/rebuild', {
+      headers: { authorization: `Bearer ${TOKEN}` },
+    })
+  );
+  assert.equal(asRunner.status, 200);
+  const runnerBody = (await asRunner.json()) as { damaged?: Array<{ deploymentId: string }> };
+  assert.ok(
+    (runnerBody.damaged ?? []).some((entry) => entry.deploymentId === 'dep-listed'),
+    'the runner sees the damaged publish of the seeded workspace'
+  );
+
+  const anonymous = await listDamaged(
+    new Request('http://localhost/api/deploy/verify/rebuild')
+  );
+  assert.equal(anonymous.status, 401, 'a listing needs a session or the token');
 });
 
 test('a signed-in person cannot rebuild a publish of another workspace', async () => {

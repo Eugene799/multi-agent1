@@ -2,7 +2,11 @@ import { NextResponse } from 'next/server';
 
 import { canWrite, readSessionCookie, resolveSession } from '@/lib/forgepilot/auth';
 import { logError, logInfo } from '@/lib/forgepilot/logger';
-import { latestPreviewCheck, restorePreviewCheck } from '@/lib/forgepilot/preview-checks';
+import {
+  findDamagedChecks,
+  latestPreviewCheck,
+  restorePreviewCheck,
+} from '@/lib/forgepilot/preview-checks';
 import { readPlatformState, writePlatformState } from '@/lib/forgepilot/store';
 import { verifyAuth, verifyWorkspace } from '@/lib/forgepilot/verify-api';
 
@@ -44,6 +48,36 @@ async function callerWorkspace(request: Request, namedWorkspace: string): Promis
     };
   }
   return { workspaceId: user.workspaceId };
+}
+
+/**
+ * The publishes of the caller's workspace whose note or verify time no longer
+ * matches the check that settled them. The app marks those rows with it.
+ */
+export async function GET(request: Request) {
+  const caller = await callerWorkspace(request, '');
+  if ('response' in caller) return caller.response;
+
+  try {
+    const damaged = await findDamagedChecks(
+      async (workspaceId) => (await readPlatformState(workspaceId)).projects
+    );
+    return NextResponse.json(
+      {
+        damaged: damaged
+          .filter((entry) => entry.workspaceId === caller.workspaceId)
+          .map((entry) => ({
+            projectId: entry.projectId,
+            deploymentId: entry.deploymentId,
+            reason: entry.reason,
+          })),
+      },
+      { headers: { 'Cache-Control': 'no-store' } }
+    );
+  } catch (error) {
+    logError('preview_check.list_failed', error);
+    return NextResponse.json({ error: 'Could not read the kept checks.' }, { status: 503 });
+  }
 }
 
 export async function POST(request: Request) {

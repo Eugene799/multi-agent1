@@ -289,6 +289,8 @@ export function BuildHistoryView({
 interface DeploymentSettingsViewProps {
   project: BuildProject;
   role?: 'owner' | 'admin' | 'member' | 'viewer';
+  /** Reads the workspace again after a server-side repair, so the panel shows it. */
+  onReloadProjects?: () => Promise<void>;
   onTriggerProductionDeploy: (params: {
     provider: 'Cloudflare Workers';
     userAuthorized: boolean;
@@ -436,8 +438,58 @@ export function DeploymentSettingsView({
   project,
   role,
   onTriggerProductionDeploy,
+  onReloadProjects,
 }: DeploymentSettingsViewProps) {
   const [previewRefreshKey, setPreviewRefreshKey] = useState(0);
+  // Every outside check keeps its own copy of a settled publish. A row whose note
+  // or verify time no longer matches that copy is marked here and rebuilt on click.
+  const [damagedNotes, setDamagedNotes] = useState<Record<string, string>>({});
+  const [rebuildingId, setRebuildingId] = useState('');
+  const [rebuildNotice, setRebuildNotice] = useState('');
+  const [damagedTick, setDamagedTick] = useState(0);
+
+  React.useEffect(() => {
+    let active = true;
+    fetch('/api/deploy/verify/rebuild', { cache: 'no-store' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { damaged?: Array<{ projectId: string; deploymentId: string; reason: string }> } | null) => {
+        if (!active || !data) return;
+        const next: Record<string, string> = {};
+        for (const entry of data.damaged ?? []) {
+          if (entry.projectId === project.id) next[entry.deploymentId] = entry.reason;
+        }
+        setDamagedNotes(next);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [project.id, damagedTick]);
+
+  const handleRebuildNote = async (deploymentId: string) => {
+    setRebuildingId(deploymentId);
+    setRebuildNotice('');
+    try {
+      const response = await fetch('/api/deploy/verify/rebuild', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ projectId: project.id, deploymentId }),
+      });
+      const body = (await response.json().catch(() => null)) as {
+        restored?: boolean;
+        error?: string;
+      } | null;
+      if (!response.ok) {
+        setRebuildNotice(body?.error || `The rebuild failed with HTTP ${response.status}.`);
+        return;
+      }
+      setRebuildNotice('The kept note and verify time are back on that publish.');
+      if (onReloadProjects) await onReloadProjects();
+      setDamagedTick((tick) => tick + 1);
+    } finally {
+      setRebuildingId('');
+    }
+  };
   const provider = 'Cloudflare Workers' as const;
   const [gitRepoUrl, setGitRepoUrl] = useState(
     `https://github.com/organization/${project.id}.git`
@@ -845,20 +897,40 @@ export function DeploymentSettingsView({
                         </div>
                       )}
                     </div>
-                    <span
-                      className={`font-mono font-semibold shrink-0 ml-2 ${
-                        dep.status === 'ready-for-preview' ||
-                        dep.status === 'deployed'
-                          ? 'text-[#065f46]'
-                          : 'text-[#92400e]'
-                      }`}
-                    >
-                      {dep.status}
-                    </span>
+                    <div className="shrink-0 ml-2 flex flex-col items-end gap-1.5">
+                      <span
+                        className={`font-mono font-semibold ${
+                          dep.status === 'ready-for-preview' ||
+                          dep.status === 'deployed'
+                            ? 'text-[#065f46]'
+                            : 'text-[#92400e]'
+                        }`}
+                      >
+                        {dep.status}
+                      </span>
+                      {damagedNotes[dep.id] && (
+                        <>
+                          <span className="text-[11px] text-[#92400e] max-w-[220px] text-right">
+                            The note no longer matches its kept check.
+                          </span>
+                          <button
+                            type="button"
+                            disabled={role === 'viewer' || rebuildingId === dep.id}
+                            onClick={() => void handleRebuildNote(dep.id)}
+                            className="px-2 py-1 rounded border border-line-strong text-[11px] font-semibold text-text hover:bg-line disabled:opacity-50"
+                          >
+                            {rebuildingId === dep.id ? 'Rebuilding…' : 'Rebuild note'}
+                          </button>
+                        </>
+                      )}
+                    </div>
                   </div>
                 );
               })}
             </div>
+            {rebuildNotice && (
+              <p className="text-[11px] text-muted mt-2">{rebuildNotice}</p>
+            )}
           </div>
         </div>
       </div>
