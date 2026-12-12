@@ -109,6 +109,31 @@ test('a package.json that is not JSON is left for the install to report', () => 
   assert.equal(pinned.files[0].content, '{"name":');
 });
 
+test('a plan that imports pg is saved with the types tsc needs', () => {
+  const files: GeneratedProjectFile[] = [
+    file('src/app/api/items/route.ts', 'const { Client } = await import("pg");', 'typescript'),
+    file('package.json', JSON.stringify({ name: 'app', dependencies: { pg: '^8.14.0' } }), 'json'),
+  ];
+
+  const pinned = pinFilesManifest(files);
+  const manifest = JSON.parse(pinned.files.find((entry) => entry.path === 'package.json')?.content ?? '{}');
+
+  assert.equal(manifest.devDependencies['@types/pg'], '^8.11.10');
+  assert.equal(manifest.dependencies.pg, '^8.14.0', 'the package keeps the version the plan named');
+});
+
+test('a plan that does not use pg gets no pg types', () => {
+  const files: GeneratedProjectFile[] = [
+    file('src/app/page.tsx', 'export default function Page() { return null; }', 'tsx'),
+    file('package.json', JSON.stringify({ name: 'app' }), 'json'),
+  ];
+
+  const pinned = pinFilesManifest(files);
+  const manifest = JSON.parse(pinned.files.find((entry) => entry.path === 'package.json')?.content ?? '{}');
+
+  assert.equal(manifest.devDependencies['@types/pg'], undefined);
+});
+
 test('a plan with no package.json is left alone', () => {
   const files: GeneratedProjectFile[] = [file('src/app/page.tsx', 'x', 'tsx')];
 

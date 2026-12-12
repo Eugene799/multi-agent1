@@ -242,3 +242,86 @@ test('health counts a publish whose note no longer matches its kept check', asyn
     'a reader sees the mismatch without opening the log'
   );
 });
+
+// The outside check writes the kept-check rows. When its last run failed, no
+// result was written, and only the GitHub page said so. Health must say it too.
+
+async function withOutsideRun<T>(conclusion: string, run: () => Promise<T>): Promise<T> {
+  const realFetch = globalThis.fetch;
+  const savedToken = process.env.GITHUB_ACTIONS_TOKEN;
+  process.env.GITHUB_ACTIONS_TOKEN = 'ghp_health_outside'; 
+  const { resetOutsideCheckCache } = await import('./verify-run-status');
+  resetOutsideCheckCache();
+  globalThis.fetch = (async () =>
+    new Response(
+      JSON.stringify({
+        workflow_runs: [
+          {
+            status: 'completed',
+            conclusion,
+            created_at: '2026-12-12T04:31:00Z',
+            html_url: 'https://github.com/o/r/actions/runs/9',
+          },
+        ],
+      }),
+      { status: 200 }
+    )) as unknown as typeof fetch;
+  try {
+    return await run();
+  } finally {
+    globalThis.fetch = realFetch;
+    if (savedToken === undefined) delete process.env.GITHUB_ACTIONS_TOKEN;
+    else process.env.GITHUB_ACTIONS_TOKEN = savedToken;
+    resetOutsideCheckCache();
+  }
+}
+
+test('health shows the last outside check and warns when it failed', async () => {
+  const { body } = await withOutsideRun('failure', () =>
+    withKey('test-key-not-a-real-secret', health)
+  );
+
+  assert.equal(body.outsideCheck.conclusion, 'failure');
+  assert.equal(body.outsideCheck.status, 'completed');
+  assert.equal(body.outsideCheck.workflow, 'verify-builds.yml');
+  assert.equal(body.outsideCheck.url, 'https://github.com/o/r/actions/runs/9');
+  assert.equal(body.outsideCheckReason, null, 'a read answer needs no reason');
+  assert.match(
+    body.warnings.join(' '),
+    /The last outside check ended in failure at 2026-12-12T04:31:00Z/,
+    'a reader sees the broken check without opening GitHub'
+  );
+});
+
+test('a passing outside check adds no warning line', async () => {
+  const { body } = await withOutsideRun('success', () =>
+    withKey('test-key-not-a-real-secret', health)
+  );
+
+  assert.equal(body.outsideCheck.conclusion, 'success');
+  assert.equal(
+    body.warnings.some((line: string) => /outside check/.test(line)),
+    false,
+    'a run that passed says nothing'
+  );
+});
+
+// A null outsideCheck alone says nothing useful, so the response names why.
+
+test('health says why outsideCheck is null when no token is set', async () => {
+  const savedToken = process.env.GITHUB_ACTIONS_TOKEN;
+  delete process.env.GITHUB_ACTIONS_TOKEN;
+  const { resetOutsideCheckCache } = await import('./verify-run-status');
+  resetOutsideCheckCache();
+  try {
+    const { status, body } = await withKey('test-key-not-a-real-secret', health);
+
+    assert.equal(status, 200);
+    assert.equal(body.outsideCheck, null);
+    assert.match(body.outsideCheckReason ?? '', /No GITHUB_ACTIONS_TOKEN is set/);
+  } finally {
+    if (savedToken === undefined) delete process.env.GITHUB_ACTIONS_TOKEN;
+    else process.env.GITHUB_ACTIONS_TOKEN = savedToken;
+    resetOutsideCheckCache();
+  }
+});

@@ -7,6 +7,17 @@ import type { GeneratedProjectFile } from './types';
  * versions before it stores a build, and the runner pins them again for the
  * builds that were stored before that.
  */
+/** `pg` ships no types, so tsc reports TS7016 on its import without them. */
+export const PG_TYPES_VERSION = '^8.11.10';
+
+/** A file that imports `pg`, so a plan uses the package even if it forgot it. */
+const PG_IMPORT = /(?:from|import|require)\s*\(?\s*['"]pg['"]/;
+
+/** True when any file imports `pg`. */
+export function planUsesPg(files: GeneratedProjectFile[]): boolean {
+  return files.some((entry) => PG_IMPORT.test(entry.content));
+}
+
 export const SANDBOX_DEPENDENCY_VERSIONS: Record<
   'dependencies' | 'devDependencies',
   Record<string, string>
@@ -28,7 +39,10 @@ export const SANDBOX_DEPENDENCY_VERSIONS: Record<
   },
 };
 
-function pinnedSections(manifest: Record<string, unknown>): {
+function pinnedSections(
+  manifest: Record<string, unknown>,
+  usesPg: boolean
+): {
   dependencies: Record<string, string>;
   devDependencies: Record<string, string>;
 } {
@@ -44,7 +58,14 @@ function pinnedSections(manifest: Record<string, unknown>): {
     return next;
   };
 
-  return { dependencies: pin('dependencies'), devDependencies: pin('devDependencies') };
+  const dependencies = pin('dependencies');
+  const devDependencies = pin('devDependencies');
+  // A plan that uses `pg` needs its types, or tsc stops on the import even
+  // when the package itself is installed.
+  if (usesPg || dependencies.pg !== undefined) {
+    devDependencies['@types/pg'] = PG_TYPES_VERSION;
+  }
+  return { dependencies, devDependencies };
 }
 
 /**
@@ -52,11 +73,14 @@ function pinnedSections(manifest: Record<string, unknown>): {
  * keeps the version it named, and a section that is missing is written with the
  * pinned packages only, the same shape a build gets.
  */
-export function pinManifestVersions(manifest: Record<string, unknown>): {
+export function pinManifestVersions(
+  manifest: Record<string, unknown>,
+  usesPg = false
+): {
   manifest: Record<string, unknown>;
   changed: boolean;
 } {
-  const { dependencies, devDependencies } = pinnedSections(manifest);
+  const { dependencies, devDependencies } = pinnedSections(manifest, usesPg);
   const changed =
     JSON.stringify([manifest.dependencies, manifest.devDependencies]) !==
     JSON.stringify([dependencies, devDependencies]);
@@ -69,7 +93,10 @@ export function pinManifestVersions(manifest: Record<string, unknown>): {
  * text is not a JSON object. A caller leaves a null result alone, so the install
  * reports the broken file itself.
  */
-export function pinManifestContent(content: string): {
+export function pinManifestContent(
+  content: string,
+  usesPg = false
+): {
   content: string;
   changed: boolean;
 } | null {
@@ -81,7 +108,7 @@ export function pinManifestContent(content: string): {
   }
   if (typeof manifest !== 'object' || manifest === null || Array.isArray(manifest)) return null;
 
-  const pinned = pinManifestVersions(manifest as Record<string, unknown>);
+  const pinned = pinManifestVersions(manifest as Record<string, unknown>, usesPg);
   if (!pinned.changed) return { content, changed: false };
   return { content: `${JSON.stringify(pinned.manifest, null, 2)}\n`, changed: true };
 }
@@ -98,7 +125,7 @@ export function pinFilesManifest(files: GeneratedProjectFile[]): {
   const file = files.find((entry) => entry.path === 'package.json');
   if (!file) return { files, changed: false };
 
-  const pinned = pinManifestContent(file.content);
+  const pinned = pinManifestContent(file.content, planUsesPg(files));
   if (!pinned?.changed) return { files, changed: false };
 
   return {

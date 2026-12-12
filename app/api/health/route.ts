@@ -4,6 +4,7 @@ import { databaseKind, pingDatabase, sqliteStoreIsScratch } from '@/lib/forgepil
 import { errorSummary, logError, logWarn } from '@/lib/forgepilot/logger';
 import { findDamagedChecks } from '@/lib/forgepilot/preview-checks';
 import { describeCronStatus, readCronStatus } from '@/lib/forgepilot/verify-cron-status';
+import { outsideCheckWarning, readOutsideCheck } from '@/lib/forgepilot/verify-run-status';
 import { DEFAULT_OLLAMA_CLOUD_MODEL, OLLAMA_CLOUD_HOST } from '@/lib/forgepilot/ollama-client';
 
 export const dynamic = 'force-dynamic';
@@ -90,6 +91,11 @@ export async function GET() {
     sender: mail.sender,
   };
 
+  // The outside check is a network read, so it starts before the database work
+  // and is collected at the end: health waits for the slower of the two, not
+  // for the sum. The read never throws.
+  const outsideRead = readOutsideCheck();
+
   try {
     await pingDatabase();
     // When the Worker cron last asked GitHub for a run, so a stopped or skipped
@@ -100,6 +106,11 @@ export async function GET() {
     const late = verifyCron.overduePreviews;
     const damaged = await damagedPreviewChecks();
     const previewChecks = damaged === null ? null : { damaged };
+    // A failed outside check writes no result, and nothing else names it, so
+    // the last run, its verdict and the reason for a missing answer sit in the
+    // same output as the count.
+    const outside = await outsideRead;
+    const outsideWarning = outside.status ? outsideCheckWarning(outside.status) : null;
     const warnings = [
       ...model.warnings,
       ...(late > 0
@@ -108,6 +119,7 @@ export async function GET() {
           ]
         : []),
       ...(damaged !== null && damaged > 0 ? [damagedWarning(damaged)] : []),
+      ...(outsideWarning ? [outsideWarning] : []),
       ...(mail.warning ? [mail.warning] : []),
     ];
     return NextResponse.json(
@@ -118,6 +130,8 @@ export async function GET() {
         sqliteScratch,
         verifyCron,
         previewChecks,
+        outsideCheck: outside.status,
+        outsideCheckReason: outside.reason,
         ...model,
         alertMail,
         warnings,
@@ -135,6 +149,8 @@ export async function GET() {
         database,
         databaseUrlConfigured,
         sqliteScratch,
+        outsideCheck: null,
+        outsideCheckReason: 'The database check failed, so this report leaves the outside check unread.',
         ...model,
         alertMail,
         errors: errorSummary(),

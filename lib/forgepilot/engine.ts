@@ -28,7 +28,7 @@ import {
   SandboxVerification,
   VerificationCheckResult,
 } from './types';
-import { SANDBOX_DEPENDENCY_VERSIONS } from './sandbox-manifest';
+import { PG_TYPES_VERSION, SANDBOX_DEPENDENCY_VERSIONS } from './sandbox-manifest';
 import type { ModelFilePayload } from './model-generation';
 import { formatIssues, lintReport, typeScriptSyntaxReport } from './static-checks';
 import { sandboxMatchesFiles } from './sandbox-verify';
@@ -532,9 +532,6 @@ const SANDBOX_IMPORTABLE_DEPENDENCIES: Record<string, string> = {
   'lucide-react': '^0.553.0',
   pg: '^8.14.0',
 };
-
-/** `pg` ships no types, so tsc reports TS7016 on its import without them. */
-const PG_TYPES_VERSION = '^8.11.10';
 
 /**
  * The manifest a build starts from when the model package.json cannot be read:
