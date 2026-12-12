@@ -28,10 +28,8 @@ function check(overrides: Partial<PreviewCheck> = {}): PreviewCheck {
     workspaceId: 'ws-1',
     projectId: 'proj-1',
     deploymentId: 'dep-1',
-    url: 'https://preview.example.workers.dev',
     checkedAt: '2026-12-11T22:30:47.812Z',
     verified: true,
-    reason: 'the page answered 200 and the app script booted',
     note: 'The build is on the Worker. Outside check from GitHub Actions: the page answered 200.',
     ...overrides,
   };
@@ -51,14 +49,18 @@ test('a damaged note comes back from the kept check', () => {
 });
 
 test('a failed check comes back with no verify time', () => {
+  const failed = check({
+    verified: false,
+    note: 'The build is on the Worker. Outside check from GitHub Actions: the page answered 404.',
+  });
   const rebuilt = restorePreviewCheck(
     project([record({ status: 'failed', notes: 'probe: rewritten' })]),
-    check({ verified: false, reason: 'the page answered 404' })
+    failed
   );
 
   assert.equal(rebuilt?.deployments[0]?.status, 'failed');
   assert.equal(rebuilt?.deployments[0]?.verifiedAt, undefined, 'a failure has no verify time');
-  assert.equal(rebuilt?.deployments[0]?.notes, check().note);
+  assert.equal(rebuilt?.deployments[0]?.notes, failed.note);
 });
 
 test('a build that lost the publish is left alone', () => {
@@ -66,21 +68,23 @@ test('a build that lost the publish is left alone', () => {
   assert.equal(restorePreviewCheck(damaged, check()), null);
 });
 
-test('a publish that still matches its kept check raises nothing', () => {
+test('a publish that still matches its kept check is not damaged', () => {
   const whole = record({ status: 'deployed', notes: check().note, verifiedAt: check().checkedAt });
-  assert.equal(checkMismatch(whole, check()), null);
+  assert.equal(checkMismatch(whole, check()), false);
 });
 
-test('a rewritten note is named', () => {
+test('a rewritten note counts as damage', () => {
   const damaged = record({ status: 'deployed', notes: 'probe: rewritten', verifiedAt: check().checkedAt });
-  const reason = checkMismatch(damaged, check());
-  assert.match(reason ?? '', /note/);
-  assert.equal(reason?.includes('verify time'), false, 'the time still matches, so it is not named');
+  assert.equal(checkMismatch(damaged, check()), true);
 });
 
-test('a lost verify time is named', () => {
+test('a lost verify time counts as damage', () => {
   const damaged = record({ status: 'deployed', notes: check().note, verifiedAt: undefined });
-  const reason = checkMismatch(damaged, check());
-  assert.match(reason ?? '', /verify time/);
-  assert.equal(reason?.includes('note'), false, 'the note still matches, so it is not named');
+  assert.equal(checkMismatch(damaged, check()), true);
+});
+
+test('a failure keeps no verify time, so its publish has none', () => {
+  const failed = check({ verified: false });
+  const recordWithoutTime = record({ status: 'failed', notes: failed.note, verifiedAt: undefined });
+  assert.equal(checkMismatch(recordWithoutTime, failed), false);
 });

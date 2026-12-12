@@ -1,4 +1,5 @@
 import { all, run } from './db';
+import { readPlatformState } from './store';
 import type { BuildProject, DeploymentRecord } from './types';
 
 /**
@@ -10,10 +11,8 @@ export interface PreviewCheck {
   workspaceId: string;
   projectId: string;
   deploymentId: string;
-  url: string;
   checkedAt: string;
   verified: boolean;
-  reason: string;
   note: string;
 }
 
@@ -21,33 +20,42 @@ interface PreviewCheckRow {
   workspace_id: string;
   project_id: string;
   deployment_id: string;
-  url: string;
   checked_at: string;
   verified: number;
-  reason: string;
   note: string;
 }
 
-const INSERT = `INSERT INTO preview_checks
-  (workspace_id, project_id, deployment_id, url, checked_at, verified, reason, note, created_at)
-  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+const COLUMNS = 'workspace_id, project_id, deployment_id, checked_at, verified, note';
 
-const SELECT_LATEST = `SELECT workspace_id, project_id, deployment_id, url, checked_at, verified, reason, note
+const INSERT = `INSERT INTO preview_checks (${COLUMNS}, created_at)
+  VALUES (?, ?, ?, ?, ?, ?, ?)`;
+
+const SELECT_LATEST = `SELECT ${COLUMNS}
   FROM preview_checks
   WHERE workspace_id = ? AND project_id = ? AND deployment_id = ?
   ORDER BY id DESC LIMIT 1`;
 
-const SELECT_NEWEST = `SELECT kept.workspace_id, kept.project_id, kept.deployment_id, kept.url,
-    kept.checked_at, kept.verified, kept.reason, kept.note
-  FROM preview_checks AS kept
-  JOIN (
-    SELECT workspace_id, project_id, deployment_id, MAX(id) AS newest_id
-    FROM preview_checks
-    GROUP BY workspace_id, project_id, deployment_id
-  ) AS latest
-    ON kept.id = latest.newest_id
-  ORDER BY kept.id DESC
+/** Up to this many publishes are compared on one scan. */
+const SCAN_LIMIT = 200;
+
+const SELECT_NEWEST = `SELECT ${COLUMNS}
+  FROM preview_checks
+  WHERE id IN (
+    SELECT MAX(id) FROM preview_checks GROUP BY workspace_id, project_id, deployment_id
+  )
+  ORDER BY id DESC
   LIMIT ?`;
+
+function toCheck(row: PreviewCheckRow): PreviewCheck {
+  return {
+    workspaceId: row.workspace_id,
+    projectId: row.project_id,
+    deploymentId: row.deployment_id,
+    checkedAt: row.checked_at,
+    verified: Number(row.verified) === 1,
+    note: row.note,
+  };
+}
 
 /** Appends one check. A save never rewrites an earlier row. */
 export async function savePreviewCheck(
@@ -58,34 +66,11 @@ export async function savePreviewCheck(
     check.workspaceId,
     check.projectId,
     check.deploymentId,
-    check.url,
     check.checkedAt,
     check.verified ? 1 : 0,
-    check.reason,
     check.note,
     now,
   ]);
-}
-
-/** Up to this many kept checks are compared on one sweep. */
-export const KEPT_CHECK_SCAN_LIMIT = 200;
-
-/**
- * The newest kept check of every publish, newest first. A sweep compares these
- * with the builds they belong to, so a note that a later save damaged is named.
- */
-export async function listKeptChecks(limit: number = KEPT_CHECK_SCAN_LIMIT): Promise<PreviewCheck[]> {
-  const rows = await all<PreviewCheckRow>(SELECT_NEWEST, [limit]);
-  return rows.map((row) => ({
-    workspaceId: row.workspace_id,
-    projectId: row.project_id,
-    deploymentId: row.deployment_id,
-    url: row.url,
-    checkedAt: row.checked_at,
-    verified: Number(row.verified) === 1,
-    reason: row.reason,
-    note: row.note,
-  }));
 }
 
 /** The newest check for one publish, or null when none was kept. */
@@ -95,41 +80,32 @@ export async function latestPreviewCheck(
   deploymentId: string
 ): Promise<PreviewCheck | null> {
   const rows = await all<PreviewCheckRow>(SELECT_LATEST, [workspaceId, projectId, deploymentId]);
-  const row = rows[0];
-  if (!row) return null;
-  return {
-    workspaceId: row.workspace_id,
-    projectId: row.project_id,
-    deploymentId: row.deployment_id,
-    url: row.url,
-    checkedAt: row.checked_at,
-    verified: Number(row.verified) === 1,
-    reason: row.reason,
-    note: row.note,
-  };
+  return rows[0] ? toCheck(rows[0]) : null;
 }
+
+/** Reads one workspace's builds. A test can pass a map instead. */
+export type WorkspaceReader = (workspaceId: string) => Promise<BuildProject[]>;
+
+/** The platform store, one workspace at a time. */
+const readWorkspaceProjects: WorkspaceReader = async (workspaceId) =>
+  (await readPlatformState(workspaceId)).projects;
 
 /** One publish whose stored note or verify time no longer matches its check. */
 export interface DamagedCheck {
   workspaceId: string;
   projectId: string;
   deploymentId: string;
-  reason: string;
 }
 
-/** Reads one workspace's builds. The store supplies this, so a test can pass a map. */
-export type WorkspaceReader = (workspaceId: string) => Promise<BuildProject[]>;
-
 /**
- * Compares every kept check with the publish it belongs to. Each workspace is
- * read once, so a health check or a sweep costs one read per workspace and not
- * one per publish.
+ * Compares the newest kept check of every publish with the publish it belongs
+ * to. Each workspace is read once, so a scan costs one read per workspace and
+ * not one per publish.
  */
 export async function findDamagedChecks(
-  readWorkspace: WorkspaceReader,
-  limit: number = KEPT_CHECK_SCAN_LIMIT
+  readWorkspace: WorkspaceReader = readWorkspaceProjects
 ): Promise<DamagedCheck[]> {
-  const kept = await listKeptChecks(limit);
+  const kept = (await all<PreviewCheckRow>(SELECT_NEWEST, [SCAN_LIMIT])).map(toCheck);
   const workspaces = new Map<string, BuildProject[]>();
   const damaged: DamagedCheck[] = [];
 
@@ -142,14 +118,11 @@ export async function findDamagedChecks(
     const record = projects
       .find((project) => project.id === check.projectId)
       ?.deployments?.find((entry) => entry.id === check.deploymentId);
-    if (!record) continue;
-    const reason = checkMismatch(record, check);
-    if (!reason) continue;
+    if (!record || !checkMismatch(record, check)) continue;
     damaged.push({
       workspaceId: check.workspaceId,
       projectId: check.projectId,
       deploymentId: check.deploymentId,
-      reason,
     });
   }
 
@@ -157,20 +130,13 @@ export async function findDamagedChecks(
 }
 
 /**
- * Why a publish no longer matches its kept check, or null when it still does.
- * Only the two values a rebuild restores are compared: the note and the verify
- * time. A settled publish keeps both, so any difference is damage.
+ * True when a publish no longer matches its kept check. Only the two values a
+ * rebuild restores are compared: the note and the verify time.
  */
-export function checkMismatch(record: DeploymentRecord, check: PreviewCheck): string | null {
-  const reasons: string[] = [];
-  if ((record.notes ?? '') !== check.note) {
-    reasons.push('the note no longer matches the kept check');
-  }
+export function checkMismatch(record: DeploymentRecord, check: PreviewCheck): boolean {
+  if ((record.notes ?? '') !== check.note) return true;
   const keptTime = check.verified ? check.checkedAt : undefined;
-  if ((record.verifiedAt ?? undefined) !== keptTime) {
-    reasons.push('the verify time no longer matches the kept check');
-  }
-  return reasons.length > 0 ? reasons.join('; ') : null;
+  return (record.verifiedAt ?? undefined) !== keptTime;
 }
 
 /**

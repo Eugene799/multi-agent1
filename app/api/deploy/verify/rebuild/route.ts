@@ -8,7 +8,6 @@ import {
   restorePreviewCheck,
 } from '@/lib/forgepilot/preview-checks';
 import { readPlatformState, writePlatformState } from '@/lib/forgepilot/store';
-import { verifyAuth, verifyWorkspace } from '@/lib/forgepilot/verify-api';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -18,23 +17,18 @@ export const runtime = 'nodejs';
  * onto the build, so a note or verify time that a later save damaged comes back
  * from the record the app wrote, not from a log and not from a guess.
  *
- * Two callers may repair a publish: the runner with its token, or a signed-in
- * person from the app. A person is always held to their own workspace, whatever
- * the body says, so one workspace cannot repair another.
+ * Only a signed-in person may repair a publish, and always in their own
+ * workspace, so one workspace cannot repair another.
  */
 
 type Caller = { workspaceId: string } | { response: NextResponse };
 
-async function callerWorkspace(request: Request, namedWorkspace: string): Promise<Caller> {
-  if (verifyAuth(request) === 'ok') {
-    return { workspaceId: namedWorkspace || verifyWorkspace(request) };
-  }
-
+async function callerWorkspace(request: Request): Promise<Caller> {
   const user = await resolveSession(readSessionCookie(request.headers.get('cookie')));
   if (!user) {
     return {
       response: NextResponse.json(
-        { error: 'Sign in to rebuild a publish, or send the runner token.', code: 'unauthorized' },
+        { error: 'Sign in to rebuild a publish.', code: 'unauthorized' },
         { status: 401 }
       ),
     };
@@ -55,22 +49,16 @@ async function callerWorkspace(request: Request, namedWorkspace: string): Promis
  * matches the check that settled them. The app marks those rows with it.
  */
 export async function GET(request: Request) {
-  const caller = await callerWorkspace(request, '');
+  const caller = await callerWorkspace(request);
   if ('response' in caller) return caller.response;
 
   try {
-    const damaged = await findDamagedChecks(
-      async (workspaceId) => (await readPlatformState(workspaceId)).projects
-    );
+    const damaged = await findDamagedChecks();
     return NextResponse.json(
       {
         damaged: damaged
           .filter((entry) => entry.workspaceId === caller.workspaceId)
-          .map((entry) => ({
-            projectId: entry.projectId,
-            deploymentId: entry.deploymentId,
-            reason: entry.reason,
-          })),
+          .map((entry) => ({ projectId: entry.projectId, deploymentId: entry.deploymentId })),
       },
       { headers: { 'Cache-Control': 'no-store' } }
     );
@@ -97,9 +85,7 @@ export async function POST(request: Request) {
     );
   }
 
-  const namedWorkspace =
-    typeof fields.workspaceId === 'string' ? fields.workspaceId.trim() : '';
-  const caller = await callerWorkspace(request, namedWorkspace);
+  const caller = await callerWorkspace(request);
   if ('response' in caller) return caller.response;
   const workspaceId = caller.workspaceId;
 

@@ -20,7 +20,9 @@ const { cleanUpTestRun, dropTestSchema } = await import('./test-run');
 const { createAccount } = await import('./auth');
 const { run } = await import('./db');
 const { errorSummary } = await import('./logger');
-const { latestPreviewCheck, restorePreviewCheck } = await import('./preview-checks');
+const { findDamagedChecks, latestPreviewCheck, restorePreviewCheck } = await import(
+  './preview-checks'
+);
 const { GET: listDamaged, POST: rebuildPublish } = await import(
   '@/app/api/deploy/verify/rebuild/route'
 );
@@ -29,6 +31,8 @@ const { createSession } = await import('./auth');
 /** The second workspace, so a sweep is tested beyond the seeded one. */
 let otherWorkspace = '';
 let otherUserId = '';
+/** The account that adopted the seeded workspace, so a person can be signed in. */
+let seededUserId = '';
 
 function pendingRecord(overrides: Partial<DeploymentRecord> = {}): DeploymentRecord {
   return {
@@ -94,6 +98,11 @@ function postRequest(body: unknown, token = TOKEN): Request {
   });
 }
 
+/** A rebuild sent by the signed-in owner of the seeded workspace. */
+async function ownerRequest(body: unknown): Promise<Request> {
+  return sessionRequest(body, await createSession(seededUserId));
+}
+
 /** The same request with a browser session cookie and no runner token. */
 function sessionRequest(body: unknown, session: string): Request {
   return new Request('http://localhost/api/deploy/verify/rebuild', {
@@ -110,11 +119,12 @@ before(async () => {
   await cleanUpTestRun();
   // The first account adopts the seeded workspace; the second gets its own, so
   // a sweep can be shown to read more than one.
-  await createAccount({
+  const first = await createAccount({
     email: 'preview-verify@example.com',
     password: 'correct-horse-battery-staple',
     name: 'Preview Verify',
   });
+  seededUserId = first.id;
   const second = await createAccount({
     email: 'preview-verify-2@example.com',
     password: 'correct-horse-battery-staple',
@@ -392,7 +402,6 @@ test('a saved check keeps its own copy of the note and time', async () => {
   assert.equal(kept?.checkedAt, body.verifiedAt, 'the stored verify time is kept');
   assert.equal(kept?.note, body.notes, 'the exact note the app stored is kept');
   assert.equal(kept?.verified, true);
-  assert.equal(kept?.url, 'https://preview.example.workers.dev');
 });
 
 test('a damaged note is rebuilt from the kept check', async () => {
@@ -457,7 +466,7 @@ async function damageNote(deploymentId: string): Promise<void> {
   await damageIn(LEGACY_WORKSPACE_ID, 'proj-preview-check', deploymentId);
 }
 
-test('a sweep names a publish whose note no longer matches its kept check', async () => {
+test('a sweep logs a publish whose note no longer matches its kept check', async () => {
   await saveProject(pendingRecord({ id: 'dep-kept' }));
   await saveCheck(
     postRequest({
@@ -481,12 +490,11 @@ test('a sweep names a publish whose note no longer matches its kept check', asyn
   }
 
   assert.equal(response.status, 200);
-  const body = (await response.json()) as {
-    damaged?: Array<{ deploymentId: string; reason: string }>;
-  };
-  const found = (body.damaged ?? []).find((entry) => entry.deploymentId === 'dep-kept');
-  assert.ok(found, 'the sweep names the damaged publish');
-  assert.match(found?.reason ?? '', /note/);
+  const damaged = await findDamagedChecks();
+  assert.ok(
+    damaged.some((entry) => entry.deploymentId === 'dep-kept'),
+    'the scan names the damaged publish'
+  );
 
   const line = warnings.find((entry) => entry.includes('preview_check.mismatch'));
   assert.ok(line, 'the mismatch is logged');
@@ -507,7 +515,7 @@ test('a rebuild copies the kept note and verify time back', async () => {
   await damageNote('dep-rebuild');
 
   const response = await rebuildPublish(
-    postRequest({ projectId: 'proj-preview-check', deploymentId: 'dep-rebuild' })
+    await ownerRequest({ projectId: 'proj-preview-check', deploymentId: 'dep-rebuild' })
   );
   assert.equal(response.status, 200);
   const body = (await response.json()) as {
@@ -521,30 +529,31 @@ test('a rebuild copies the kept note and verify time back', async () => {
   assert.equal(body.verifiedAt, kept?.checkedAt, 'the stored verify time is back');
   assert.equal(body.status, 'deployed');
 
-  const swept = await pendingQueue(getRequest());
-  const sweptBody = (await swept.json()) as { damaged?: Array<{ deploymentId: string }> };
+  const swept = await findDamagedChecks();
   assert.equal(
-    (sweptBody.damaged ?? []).some((entry) => entry.deploymentId === 'dep-rebuild'),
+    swept.some((entry) => entry.deploymentId === 'dep-rebuild'),
     false,
-    'the rebuilt publish no longer matches a warning'
+    'the rebuilt publish is whole again'
   );
 });
 
 test('a rebuild needs a kept check', async () => {
   await saveProject(pendingRecord({ id: 'dep-unchecked' }));
   const response = await rebuildPublish(
-    postRequest({ projectId: 'proj-preview-check', deploymentId: 'dep-unchecked' })
+    await ownerRequest({ projectId: 'proj-preview-check', deploymentId: 'dep-unchecked' })
   );
   assert.equal(response.status, 404);
   const body = (await response.json()) as { code?: string };
   assert.equal(body.code, 'no_check');
 });
 
-test('a rebuild needs the runner token', async () => {
+test('a rebuild needs a signed-in person, not the runner token', async () => {
   const response = await rebuildPublish(
-    postRequest({ projectId: 'proj-preview-check', deploymentId: 'dep-rebuild' }, 'wrong-token')
+    postRequest({ projectId: 'proj-preview-check', deploymentId: 'dep-rebuild' })
   );
   assert.equal(response.status, 401);
+  const body = (await response.json()) as { code?: string };
+  assert.equal(body.code, 'unauthorized');
 });
 
 test('a signed-in person rebuilds a damaged publish with no runner token', async () => {
@@ -596,18 +605,6 @@ test('a signed-in person lists only their own damaged publishes', async () => {
   assert.equal(mine.status, 200);
   const mineBody = (await mine.json()) as { damaged?: Array<{ deploymentId: string }> };
   assert.deepEqual(mineBody.damaged, [], 'their own workspace holds nothing damaged');
-
-  const asRunner = await listDamaged(
-    new Request('http://localhost/api/deploy/verify/rebuild', {
-      headers: { authorization: `Bearer ${TOKEN}` },
-    })
-  );
-  assert.equal(asRunner.status, 200);
-  const runnerBody = (await asRunner.json()) as { damaged?: Array<{ deploymentId: string }> };
-  assert.ok(
-    (runnerBody.damaged ?? []).some((entry) => entry.deploymentId === 'dep-listed'),
-    'the runner sees the damaged publish of the seeded workspace'
-  );
 
   const anonymous = await listDamaged(
     new Request('http://localhost/api/deploy/verify/rebuild')

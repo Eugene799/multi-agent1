@@ -3,7 +3,6 @@ import { ALERT_FROM_DEFAULT, alertConfig } from '@/lib/forgepilot/alerts';
 import { databaseKind, pingDatabase, sqliteStoreIsScratch } from '@/lib/forgepilot/db';
 import { errorSummary, logError, logWarn } from '@/lib/forgepilot/logger';
 import { findDamagedChecks } from '@/lib/forgepilot/preview-checks';
-import { readPlatformState } from '@/lib/forgepilot/store';
 import { describeCronStatus, readCronStatus } from '@/lib/forgepilot/verify-cron-status';
 import { DEFAULT_OLLAMA_CLOUD_MODEL, OLLAMA_CLOUD_HOST } from '@/lib/forgepilot/ollama-client';
 
@@ -58,10 +57,7 @@ function alertMailStatus() {
  */
 async function damagedPreviewChecks(): Promise<number | null> {
   try {
-    const damaged = await findDamagedChecks(
-      async (workspaceId) => (await readPlatformState(workspaceId)).projects
-    );
-    return damaged.length;
+    return (await findDamagedChecks()).length;
   } catch (error) {
     // A store without the kept-check table must not fail the whole report.
     logWarn('health.preview_checks_failed', {

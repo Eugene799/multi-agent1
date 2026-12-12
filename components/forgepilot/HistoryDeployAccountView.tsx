@@ -443,28 +443,27 @@ export function DeploymentSettingsView({
   const [previewRefreshKey, setPreviewRefreshKey] = useState(0);
   // Every outside check keeps its own copy of a settled publish. A row whose note
   // or verify time no longer matches that copy is marked here and rebuilt on click.
-  const [damagedNotes, setDamagedNotes] = useState<Record<string, string>>({});
+  const [damagedIds, setDamagedIds] = useState<string[]>([]);
   const [rebuildingId, setRebuildingId] = useState('');
   const [rebuildNotice, setRebuildNotice] = useState('');
-  const [damagedTick, setDamagedTick] = useState(0);
 
   React.useEffect(() => {
     let active = true;
     fetch('/api/deploy/verify/rebuild', { cache: 'no-store' })
       .then((res) => (res.ok ? res.json() : null))
-      .then((data: { damaged?: Array<{ projectId: string; deploymentId: string; reason: string }> } | null) => {
+      .then((data: { damaged?: Array<{ projectId: string; deploymentId: string }> } | null) => {
         if (!active || !data) return;
-        const next: Record<string, string> = {};
-        for (const entry of data.damaged ?? []) {
-          if (entry.projectId === project.id) next[entry.deploymentId] = entry.reason;
-        }
-        setDamagedNotes(next);
+        setDamagedIds(
+          (data.damaged ?? [])
+            .filter((entry) => entry.projectId === project.id)
+            .map((entry) => entry.deploymentId)
+        );
       })
       .catch(() => {});
     return () => {
       active = false;
     };
-  }, [project.id, damagedTick]);
+  }, [project.id]);
 
   const handleRebuildNote = async (deploymentId: string) => {
     setRebuildingId(deploymentId);
@@ -484,8 +483,8 @@ export function DeploymentSettingsView({
         return;
       }
       setRebuildNotice('The kept note and verify time are back on that publish.');
+      setDamagedIds((ids) => ids.filter((id) => id !== deploymentId));
       if (onReloadProjects) await onReloadProjects();
-      setDamagedTick((tick) => tick + 1);
     } finally {
       setRebuildingId('');
     }
@@ -908,7 +907,7 @@ export function DeploymentSettingsView({
                       >
                         {dep.status}
                       </span>
-                      {damagedNotes[dep.id] && (
+                      {damagedIds.includes(dep.id) && (
                         <>
                           <span className="text-[11px] text-[#92400e] max-w-[220px] text-right">
                             The note no longer matches its kept check.

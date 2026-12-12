@@ -228,10 +228,8 @@ test('health counts a publish whose note no longer matches its kept check', asyn
     workspaceId: LEGACY_WORKSPACE_ID,
     projectId: 'proj-damaged',
     deploymentId: 'dep-damaged',
-    url: 'https://preview.example.workers.dev',
     checkedAt: '2026-12-11T10:00:05.000Z',
     verified: true,
-    reason: 'the page answered 200',
     note: 'The build is on the Worker. Outside check from GitHub Actions: the page answered 200.',
   });
 

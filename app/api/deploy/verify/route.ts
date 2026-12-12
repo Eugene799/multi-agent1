@@ -4,7 +4,6 @@ import { notifyOverduePreviews } from '@/lib/forgepilot/alerts-store';
 import { logError, logWarn } from '@/lib/forgepilot/logger';
 import { findDamagedChecks, savePreviewCheck } from '@/lib/forgepilot/preview-checks';
 import {
-  describePreviewCheck,
   overduePreviews,
   pendingPreviews,
   withPreviewCheck,
@@ -105,17 +104,11 @@ export async function GET(request: Request) {
     // A kept check is the copy a damaged note is rebuilt from, so every sweep
     // compares each publish with its newest check and names the ones that no
     // longer agree. The rebuild route repairs them from that copy.
-    const damaged = await findDamagedChecks(
-      async (workspaceId) => (await readPlatformState(workspaceId)).projects
-    );
-    for (const entry of damaged) {
+    for (const entry of await findDamagedChecks()) {
       logWarn('preview_check.mismatch', { ...entry });
     }
 
-    return NextResponse.json(
-      { pending, damaged },
-      { headers: { 'Cache-Control': 'no-store' } }
-    );
+    return NextResponse.json({ pending }, { headers: { 'Cache-Control': 'no-store' } });
   } catch (error) {
     logError('preview_verify.read_failed', error);
     return NextResponse.json({ error: 'Could not read the pending publishes.' }, { status: 503 });
@@ -177,16 +170,13 @@ export async function POST(request: Request) {
     // The build's own note can be rewritten by a later save, so the check keeps
     // its own row: the verdict, the time and the exact note the app stored. A
     // rebuild reads that row instead of guessing from a log.
-    const verdict = describePreviewCheck(record.evidence, checkedAt);
     try {
       await savePreviewCheck({
         workspaceId,
         projectId,
         deploymentId,
-        url: saved?.url ?? '',
         checkedAt,
-        verified: verdict.verified,
-        reason: verdict.reason,
+        verified: saved?.status === 'deployed',
         note: saved?.notes ?? '',
       });
     } catch (error) {

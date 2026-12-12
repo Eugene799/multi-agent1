@@ -9,7 +9,7 @@ import { createInitialProjects } from './engine';
 
 export const LEGACY_WORKSPACE_ID = 'ws-default';
 const DEFAULT_RETENTION_DAYS = 90;
-const SCHEMA_VERSION = 4;
+const SCHEMA_VERSION = 5;
 
 export interface Db {
   all<T = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<T[]>;
@@ -221,6 +221,32 @@ const SQLITE_MIGRATIONS: Array<{ version: number; sql: string }> = [
         ON preview_checks (workspace_id, project_id, deployment_id, id);
     `,
   },
+  {
+    // A check only needs what a rebuild copies back: the verdict, the verify
+    // time and the note. The url and the reason were never read, and the note
+    // already carries the reason, so both columns go.
+    version: 5,
+    sql: `
+      CREATE TABLE preview_checks_kept (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        workspace_id TEXT NOT NULL,
+        project_id TEXT NOT NULL,
+        deployment_id TEXT NOT NULL,
+        checked_at TEXT NOT NULL,
+        verified INTEGER NOT NULL,
+        note TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+      INSERT OR IGNORE INTO preview_checks_kept
+        (id, workspace_id, project_id, deployment_id, checked_at, verified, note, created_at)
+        SELECT id, workspace_id, project_id, deployment_id, checked_at, verified, note, created_at
+        FROM preview_checks;
+      DROP TABLE preview_checks;
+      ALTER TABLE preview_checks_kept RENAME TO preview_checks;
+      CREATE INDEX IF NOT EXISTS preview_checks_publish_idx
+        ON preview_checks (workspace_id, project_id, deployment_id, id);
+    `,
+  },
 ];
 
 const POSTGRES_SCHEMA = `
@@ -293,15 +319,16 @@ const POSTGRES_SCHEMA = `
     workspace_id TEXT NOT NULL,
     project_id TEXT NOT NULL,
     deployment_id TEXT NOT NULL,
-    url TEXT NOT NULL,
     checked_at TEXT NOT NULL,
     verified INTEGER NOT NULL,
-    reason TEXT NOT NULL,
     note TEXT NOT NULL,
     created_at TEXT NOT NULL
   );
   CREATE INDEX IF NOT EXISTS preview_checks_publish_idx
     ON preview_checks (workspace_id, project_id, deployment_id, id);
+  -- An older table carried a url and a reason that nothing read.
+  ALTER TABLE preview_checks DROP COLUMN IF EXISTS url;
+  ALTER TABLE preview_checks DROP COLUMN IF EXISTS reason;
 `;
 
 function resolveDatabasePath(): string {
