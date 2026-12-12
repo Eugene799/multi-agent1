@@ -8,6 +8,11 @@ import {
   type DispatchConfig,
   type DispatchResult,
 } from './verify-dispatch';
+import {
+  outsideCheckConfig,
+  readOutsideCheck,
+  type OutsideCheckRead,
+} from './verify-run-status';
 
 /**
  * The seeded workspace the periodic run reads. It is the same value as
@@ -100,7 +105,10 @@ export async function runScheduledVerifyDispatch(
   cron = '',
   recordStatus: (status: VerifyCronStatus) => Promise<void> = recordCronStatus,
   readPending?: PendingReader,
-  notifyOverdue?: (notices: OverdueNotice[]) => Promise<void>
+  notifyOverdue?: (notices: OverdueNotice[]) => Promise<void>,
+  notifyOutsideCheck?: (read: OutsideCheckRead) => Promise<void>,
+  readOutside: () => Promise<OutsideCheckRead> = () =>
+    readOutsideCheck({ config: outsideCheckConfig(env) })
 ): Promise<DispatchResult> {
   const result = await dispatchVerifyRun(
     VERIFY_CRON_WORKSPACE,
@@ -145,6 +153,18 @@ export async function runScheduledVerifyDispatch(
       await notifyOverdue(late);
     } catch (error) {
       logError('alert.overdue_failed', error, { cron });
+    }
+  }
+
+  // The check runs outside the Worker, so its failures show only on GitHub.
+  // This heartbeat is the voice that reaches a person, and two failed runs in
+  // a row mean the check is broken rather than one run that hit a flake.
+  if (notifyOutsideCheck) {
+    try {
+      const outside = await readOutside();
+      if (outside.status && outside.streak >= 2) await notifyOutsideCheck(outside);
+    } catch (error) {
+      logError('alert.outside_check_failed', error, { cron });
     }
   }
 

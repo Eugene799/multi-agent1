@@ -9,6 +9,7 @@ import {
   alertConfig,
   alertIsDue,
   buildFailedAlert,
+  outsideCheckFailedAlert,
   previewOverdueAlert,
   sendAlert,
   type OverdueNotice,
@@ -59,6 +60,32 @@ test('a late publish mail counts the publishes and lists each one', () => {
   const two = previewOverdueAlert([NOTICE, { ...NOTICE, projectId: 'proj-two' }], '2026-12-11T09:00:00.000Z');
   assert.match(two.subject, /^2 publishes waited too long/);
   assert.match(two.text, /proj-two/);
+});
+
+test('a broken outside check mail names the workflow and the run', () => {
+  const message = outsideCheckFailedAlert(
+    {
+      workflow: 'verify-builds.yml',
+      conclusion: 'failure',
+      createdAt: '2026-12-12T05:00:39Z',
+      url: 'https://github.com/o/r/actions/runs/9',
+      failedRuns: 2,
+    },
+    '2026-12-12T05:20:00.000Z'
+  );
+
+  assert.equal(message.kind, 'outside_check_failed');
+  assert.match(message.subject, /twice in a row/);
+  assert.match(message.text, /failed 2 runs in a row/);
+  assert.match(message.text, /verify-builds\.yml/);
+  assert.match(message.text, /runs\/9/, 'the mail links the run');
+
+  const three = outsideCheckFailedAlert(
+    { workflow: 'verify-builds.yml', conclusion: 'cancelled', createdAt: '', url: '', failedRuns: 3 },
+    '2026-12-12T06:00:00.000Z'
+  );
+  assert.match(three.subject, /3 runs in a row/);
+  assert.match(three.text, /cancelled/);
 });
 
 test('no key or recipient means no mail and no error', async () => {

@@ -67,24 +67,62 @@ test('the newest run is read, and its answer is kept for a minute', async () => 
   });
   try {
     await withToken(async () => {
-      const first = await readOutsideCheck(1_000);
+      const first = await readOutsideCheck({ now: 1_000 });
       assert.equal(first.status?.conclusion, 'failure');
       assert.equal(first.status?.status, 'completed');
       assert.equal(first.status?.createdAt, '2026-12-12T04:31:00Z');
       assert.equal(first.status?.url, 'https://github.com/o/r/actions/runs/9');
       assert.equal(first.status?.workflow, 'verify-builds.yml');
       assert.equal(first.reason, null, 'an answer needs no reason');
+      assert.equal(first.streak, 1, 'one failed run is not two');
       assert.equal(stub.seen.length, 1);
-      assert.match(stub.seen[0], /\/actions\/workflows\/verify-builds\.yml\/runs\?per_page=1$/);
+      assert.match(
+        stub.seen[0],
+        /\/actions\/workflows\/verify-builds\.yml\/runs\?per_page=2&status=completed$/,
+        'two finished runs are enough to see two failures in a row'
+      );
 
-      await readOutsideCheck(31_000);
+      await readOutsideCheck({ now: 31_000 });
       assert.equal(stub.seen.length, 1, 'a second read within the minute keeps the answer');
 
-      await readOutsideCheck(62_000);
+      await readOutsideCheck({ now: 62_000 });
       assert.equal(stub.seen.length, 2, 'an answer older than a minute is read again');
     });
   } finally {
     stub.restore();
+  }
+});
+
+test('the failure count follows the finished runs in a row', async () => {
+  const failed = {
+    status: 'completed',
+    conclusion: 'failure',
+    created_at: '2026-12-12T05:00:39Z',
+    html_url: 'https://github.com/o/r/actions/runs/9',
+  };
+  const passed = {
+    status: 'completed',
+    conclusion: 'success',
+    created_at: '2026-12-12T04:45:39Z',
+    html_url: 'https://github.com/o/r/actions/runs/8',
+  };
+
+  const cases: Array<{ runs: unknown[]; streak: number }> = [
+    { runs: [failed, failed], streak: 2 },
+    { runs: [passed, failed], streak: 0 },
+    { runs: [failed, passed], streak: 1 },
+  ];
+  for (const { runs, streak } of cases) {
+    const stub = stubFetch({ workflow_runs: runs });
+    try {
+      await withToken(async () => {
+        const read = await readOutsideCheck();
+        assert.equal(read.streak, streak, `${runs.length} runs give a count of ${streak}`);
+        assert.equal(read.status?.conclusion, (runs[0] as { conclusion: string }).conclusion);
+      });
+    } finally {
+      stub.restore();
+    }
   }
 });
 

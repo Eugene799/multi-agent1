@@ -254,3 +254,74 @@ test('a failed status write does not change the dispatch result', async () => {
 
   assert.equal(result.outcome, 'sent');
 });
+
+/** The read a cron sees when the check failed twice. */
+const FAILED_READ = {
+  status: {
+    workflow: 'verify-builds.yml',
+    status: 'completed',
+    conclusion: 'failure',
+    createdAt: '2026-12-12T05:00:39Z',
+    url: 'https://github.com/o/r/actions/runs/9',
+  },
+  reason: null,
+  streak: 2,
+};
+
+test('two failed outside checks in a row reach the mail notifier', async () => {
+  globalThis.fetch = (async () => new Response(null, { status: 204 })) as unknown as typeof fetch;
+
+  const sent: Array<{ failedRuns: number; conclusion: string | null }> = [];
+  await runScheduledVerifyDispatch(
+    { GITHUB_ACTIONS_TOKEN: 'ghp_cron_value', FORGEPILOT_GITHUB_REPO: 'owner/repo' },
+    '*/15 * * * *',
+    recorder().record,
+    undefined,
+    undefined,
+    async (read) => {
+      sent.push({ failedRuns: read.streak, conclusion: read.status?.conclusion ?? null });
+    },
+    async () => FAILED_READ
+  );
+
+  assert.deepEqual(sent, [{ failedRuns: 2, conclusion: 'failure' }], 'one mail for two runs');
+});
+
+test('one failed outside check stays quiet', async () => {
+  globalThis.fetch = (async () => new Response(null, { status: 204 })) as unknown as typeof fetch;
+
+  const sent: number[] = [];
+  await runScheduledVerifyDispatch(
+    { GITHUB_ACTIONS_TOKEN: 'ghp_cron_value', FORGEPILOT_GITHUB_REPO: 'owner/repo' },
+    '*/15 * * * *',
+    recorder().record,
+    undefined,
+    undefined,
+    async (read) => {
+      sent.push(read.streak);
+    },
+    async () => ({ ...FAILED_READ, streak: 1 })
+  );
+
+  assert.deepEqual(sent, [], 'a single failure is a flake and says nothing');
+});
+
+test('an unanswered read of the outside check does not change the dispatch result', async () => {
+  globalThis.fetch = (async () => new Response(null, { status: 204 })) as unknown as typeof fetch;
+
+  const result = await runScheduledVerifyDispatch(
+    { GITHUB_ACTIONS_TOKEN: 'ghp_cron_value', FORGEPILOT_GITHUB_REPO: 'owner/repo' },
+    '*/15 * * * *',
+    recorder().record,
+    undefined,
+    undefined,
+    async () => {
+      throw new Error('the notifier is not called for a read that failed');
+    },
+    async () => {
+      throw new Error('GitHub is down');
+    }
+  );
+
+  assert.equal(result.outcome, 'sent');
+});

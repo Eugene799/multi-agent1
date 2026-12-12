@@ -1,11 +1,12 @@
 import { logError, logInfo, logWarn } from './logger';
 
 /**
- * One alert email. Two things are worth an email: a build that failed, and a
- * publish that no outside check answered. Both are rare, so one mail each is
- * enough and nothing here sends on a normal build.
+ * One alert email. Three things are worth an email: a build that failed, a
+ * publish that no outside check answered, and an outside check that failed
+ * twice in a row. All are rare, so one mail each is enough and nothing here
+ * sends on a normal build.
  */
-export type AlertKind = 'build_failed' | 'preview_overdue';
+export type AlertKind = 'build_failed' | 'preview_overdue' | 'outside_check_failed';
 
 export interface AlertMessage {
   kind: AlertKind;
@@ -94,6 +95,35 @@ export function previewOverdueAlert(notices: OverdueNotice[], at: string): Alert
     kind: 'preview_overdue',
     subject: `${count} publish${count === 1 ? '' : 'es'} waited too long for an outside check`,
     text: lines.join('\n'),
+  };
+}
+
+/** The check that settles a publish failed more than one run in a row. */
+export interface OutsideCheckFailure {
+  workflow: string;
+  conclusion: string | null;
+  createdAt: string;
+  url: string;
+  failedRuns: number;
+}
+
+export function outsideCheckFailedAlert(
+  notice: OutsideCheckFailure,
+  at: string
+): AlertMessage {
+  const count = notice.failedRuns;
+  const wording = count === 2 ? 'twice in a row' : `${count} runs in a row`;
+  return {
+    kind: 'outside_check_failed',
+    subject: `Outside check failed ${wording}`,
+    text: [
+      `The check that settles a publish failed ${count} runs in a row, as of ${at}.`,
+      `Workflow: ${notice.workflow}`,
+      `Last run: ${notice.conclusion ?? 'no verdict'}${notice.createdAt ? `, created at ${notice.createdAt}` : ''}`,
+      ...(notice.url ? [notice.url] : []),
+      '',
+      'A publish it should have checked may have no result. Open the run to see why it stopped.',
+    ].join('\n'),
   };
 }
 

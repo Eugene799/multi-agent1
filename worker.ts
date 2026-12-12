@@ -1,7 +1,7 @@
 // @ts-ignore `.open-next/worker.js` exists only after `bun run build`.
 import worker from './.open-next/worker.js';
 import { runScheduledVerifyDispatch } from './lib/forgepilot/verify-cron';
-import { notifyOverduePreviews } from './lib/forgepilot/alerts-store';
+import { notifyOutsideCheckFailed, notifyOverduePreviews } from './lib/forgepilot/alerts-store';
 import { findProjectsWithPendingRecord } from './lib/forgepilot/store';
 import type { VerifyCronEnv } from './lib/forgepilot/verify-cron';
 
@@ -24,6 +24,13 @@ export default {
       // A cron has no request, so the bindings are the only source here.
       (notices) =>
         notifyOverduePreviews(notices, Date.now(), {
+          apiKey: env.RESEND_API_KEY,
+          to: env.ALERT_EMAIL_TO,
+          from: env.ALERT_EMAIL_FROM,
+        }),
+      // A broken outside check shows only on GitHub until this mail names it.
+      (read) =>
+        notifyOutsideCheckFailed(read, Date.now(), {
           apiKey: env.RESEND_API_KEY,
           to: env.ALERT_EMAIL_TO,
           from: env.ALERT_EMAIL_FROM,

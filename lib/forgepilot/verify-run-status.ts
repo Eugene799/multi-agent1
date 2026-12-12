@@ -6,6 +6,8 @@ const DEFAULT_WORKFLOW = 'verify-builds.yml';
 const READ_TIMEOUT_MS = 1_500;
 /** One read a minute is enough: the workflow runs every 15 minutes. */
 const CACHE_MS = 60_000;
+/** Two runs are enough to see two failures in a row. */
+const RUNS_READ = 2;
 
 /** What GitHub last said about the workflow that checks a publish from outside. */
 export interface OutsideCheckStatus {
@@ -23,6 +25,27 @@ export interface OutsideCheckStatus {
 export interface OutsideCheckRead {
   status: OutsideCheckStatus | null;
   reason: string | null;
+  /** Finished runs at the top that did not pass: two means the check is broken. */
+  streak: number;
+}
+
+/** The GitHub settings a read needs. A cron has bindings, not `process.env`. */
+export interface OutsideCheckConfig {
+  token?: string;
+  repo?: string;
+  workflow?: string;
+}
+
+/** The settings a read can take from the environment or from Worker bindings. */
+export interface OutsideCheckEnv {
+  GITHUB_ACTIONS_TOKEN?: string;
+  FORGEPILOT_GITHUB_REPO?: string;
+  FORGEPILOT_VERIFY_WORKFLOW?: string;
+}
+
+export interface OutsideCheckReadOptions {
+  now?: number;
+  config?: OutsideCheckConfig;
 }
 
 const NO_TOKEN = 'No GITHUB_ACTIONS_TOKEN is set, so the last outside check was not read.';
@@ -36,19 +59,34 @@ export function resetOutsideCheckCache(): void {
   cached = null;
 }
 
-function githubConfig() {
+/** Reads the three settings, and leaves any unset one undefined. */
+export function outsideCheckConfig(
+  env: OutsideCheckEnv = process.env as OutsideCheckEnv
+): OutsideCheckConfig {
   return {
-    token: process.env.GITHUB_ACTIONS_TOKEN?.trim() ?? '',
-    repo: process.env.FORGEPILOT_GITHUB_REPO?.trim() || DEFAULT_REPO,
-    workflow: process.env.FORGEPILOT_VERIFY_WORKFLOW?.trim() || DEFAULT_WORKFLOW,
+    token: env.GITHUB_ACTIONS_TOKEN,
+    repo: env.FORGEPILOT_GITHUB_REPO,
+    workflow: env.FORGEPILOT_VERIFY_WORKFLOW,
   };
 }
 
-async function fetchLastRun(): Promise<OutsideCheckRead> {
-  const { token, repo, workflow } = githubConfig();
-  if (!token) return { status: null, reason: NO_TOKEN };
+function resolved(config?: OutsideCheckConfig) {
+  const env = outsideCheckConfig();
+  const pick = (value: string | undefined, fallback = '') => value?.trim() || fallback;
+  return {
+    token: pick(config?.token ?? env.token),
+    repo: pick(config?.repo ?? env.repo, DEFAULT_REPO),
+    workflow: pick(config?.workflow ?? env.workflow, DEFAULT_WORKFLOW),
+  };
+}
 
-  const url = `https://api.github.com/repos/${repo}/actions/workflows/${workflow}/runs?per_page=1`;
+async function fetchLastRuns(config?: OutsideCheckConfig): Promise<OutsideCheckRead> {
+  const { token, repo, workflow } = resolved(config);
+  if (!token) return { status: null, reason: NO_TOKEN, streak: 0 };
+
+  // Only finished runs answer the question. An unfinished run at the top would
+  // hide the failures under it and make two in a row look like one.
+  const url = `https://api.github.com/repos/${repo}/actions/workflows/${workflow}/runs?per_page=${RUNS_READ}&status=completed`;
   try {
     const response = await fetch(url, {
       headers: {
@@ -63,38 +101,47 @@ async function fetchLastRun(): Promise<OutsideCheckRead> {
       return {
         status: null,
         reason: `GitHub answered ${response.status}, so the last outside check was not read.`,
+        streak: 0,
       };
     }
     const body = (await response.json()) as { workflow_runs?: Array<Record<string, unknown>> };
-    const run = body.workflow_runs?.[0];
-    if (!run) return { status: null, reason: NO_RUNS };
+    const runs = (body.workflow_runs ?? []).filter((run) => typeof run.conclusion === 'string');
+    const first = runs[0];
+    if (!first) return { status: null, reason: NO_RUNS, streak: 0 };
+    // How many finished runs at the top did not pass. Two means the check is
+    // broken, not that one run hit a flake.
+    const passed = runs.findIndex((run) => run.conclusion === 'success');
     return {
       status: {
         workflow,
-        status: typeof run.status === 'string' ? run.status : 'unknown',
-        conclusion: typeof run.conclusion === 'string' ? run.conclusion : null,
-        createdAt: typeof run.created_at === 'string' ? run.created_at : '',
-        url: typeof run.html_url === 'string' ? run.html_url : '',
+        status: typeof first.status === 'string' ? first.status : 'unknown',
+        conclusion: typeof first.conclusion === 'string' ? first.conclusion : null,
+        createdAt: typeof first.created_at === 'string' ? first.created_at : '',
+        url: typeof first.html_url === 'string' ? first.html_url : '',
       },
       reason: null,
+      streak: passed === -1 ? runs.length : passed,
     };
   } catch (error) {
     logWarn('health.outside_check_failed', {
       reason: error instanceof Error ? error.message : String(error),
     });
-    return { status: null, reason: NO_ANSWER };
+    return { status: null, reason: NO_ANSWER, streak: 0 };
   }
 }
 
 /**
- * The last outside-check run. A reader needs one fact: did the check that
- * settles a publish work? A run every 15 minutes changes less often than health
- * is polled, so the answer is kept for a minute. It never throws, so a caller
- * can start it and collect it later.
+ * The last outside-check runs. A reader needs two facts: did the check that
+ * settles a publish work, and has it failed twice in a row? A run every 15
+ * minutes changes less often than health is polled, so the answer is kept for a
+ * minute. It never throws, so a caller can start it and collect it later.
  */
-export async function readOutsideCheck(now: number = Date.now()): Promise<OutsideCheckRead> {
+export async function readOutsideCheck(
+  options: OutsideCheckReadOptions = {}
+): Promise<OutsideCheckRead> {
+  const now = options.now ?? Date.now();
   if (cached && now - cached.at < CACHE_MS) return cached.value;
-  const value = await fetchLastRun();
+  const value = await fetchLastRuns(options.config);
   cached = { at: now, value };
   return value;
 }
