@@ -3,6 +3,12 @@ import { NextResponse } from 'next/server';
 import { notifyOverduePreviews } from '@/lib/forgepilot/alerts-store';
 import { logError, logWarn } from '@/lib/forgepilot/logger';
 import {
+  checkMismatch,
+  listKeptChecks,
+  savePreviewCheck,
+} from '@/lib/forgepilot/preview-checks';
+import {
+  describePreviewCheck,
   overduePreviews,
   pendingPreviews,
   withPreviewCheck,
@@ -99,8 +105,43 @@ export async function GET(request: Request) {
     // The cron sends the same mail through the same notifier and the same
     // six-hour limit, so one wait never sends two mails.
     await notifyOverduePreviews(late, now);
+
+    // A kept check is the copy a damaged note is rebuilt from, so every sweep
+    // compares each publish with its newest check and names the ones that no
+    // longer agree. The rebuild route repairs them from that copy.
+    const kept = await listKeptChecks();
+    const states = new Map<string, Awaited<ReturnType<typeof readPlatformState>>>();
+    const damaged: Array<{
+      workspaceId: string;
+      projectId: string;
+      deploymentId: string;
+      reason: string;
+    }> = [];
+    for (const check of kept) {
+      let state = states.get(check.workspaceId);
+      if (!state) {
+        state = await readPlatformState(check.workspaceId);
+        states.set(check.workspaceId, state);
+      }
+      const record = state.projects
+        .find((project) => project.id === check.projectId)
+        ?.deployments?.find((entry) => entry.id === check.deploymentId);
+      if (!record) continue;
+      const reason = checkMismatch(record, check);
+      if (!reason) continue;
+      damaged.push({
+        workspaceId: check.workspaceId,
+        projectId: check.projectId,
+        deploymentId: check.deploymentId,
+        reason,
+      });
+    }
+    for (const entry of damaged) {
+      logWarn('preview_check.mismatch', entry);
+    }
+
     return NextResponse.json(
-      { pending },
+      { pending, damaged },
       { headers: { 'Cache-Control': 'no-store' } }
     );
   } catch (error) {
@@ -160,6 +201,26 @@ export async function POST(request: Request) {
     });
 
     const saved = (updated.deployments ?? []).find((entry) => entry.id === deploymentId);
+
+    // The build's own note can be rewritten by a later save, so the check keeps
+    // its own row: the verdict, the time and the exact note the app stored. A
+    // rebuild reads that row instead of guessing from a log.
+    const verdict = describePreviewCheck(record.evidence, checkedAt);
+    try {
+      await savePreviewCheck({
+        workspaceId,
+        projectId,
+        deploymentId,
+        url: saved?.url ?? '',
+        checkedAt,
+        verified: verdict.verified,
+        reason: verdict.reason,
+        note: saved?.notes ?? '',
+      });
+    } catch (error) {
+      logError('preview_check.record_failed', error, { projectId, deploymentId });
+    }
+
     return NextResponse.json({
       saved: true,
       status: saved?.status,

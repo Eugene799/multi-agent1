@@ -9,7 +9,7 @@ import { createInitialProjects } from './engine';
 
 export const LEGACY_WORKSPACE_ID = 'ws-default';
 const DEFAULT_RETENTION_DAYS = 90;
-const SCHEMA_VERSION = 3;
+const SCHEMA_VERSION = 4;
 
 export interface Db {
   all<T = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<T[]>;
@@ -200,6 +200,27 @@ const SQLITE_MIGRATIONS: Array<{ version: number; sql: string }> = [
       ALTER TABLE projects ADD COLUMN deleted_at TEXT;
     `,
   },
+  {
+    // One row per outside check. A later save can rewrite a build's note, and
+    // this row is what a rebuilt note is copied from.
+    version: 4,
+    sql: `
+      CREATE TABLE IF NOT EXISTS preview_checks (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        workspace_id TEXT NOT NULL,
+        project_id TEXT NOT NULL,
+        deployment_id TEXT NOT NULL,
+        url TEXT NOT NULL,
+        checked_at TEXT NOT NULL,
+        verified INTEGER NOT NULL,
+        reason TEXT NOT NULL,
+        note TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS preview_checks_publish_idx
+        ON preview_checks (workspace_id, project_id, deployment_id, id);
+    `,
+  },
 ];
 
 const POSTGRES_SCHEMA = `
@@ -267,6 +288,20 @@ const POSTGRES_SCHEMA = `
     created_at TEXT NOT NULL
   );
   CREATE INDEX IF NOT EXISTS audit_workspace_idx ON audit_log (workspace_id, id);
+  CREATE TABLE IF NOT EXISTS preview_checks (
+    id BIGSERIAL PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    project_id TEXT NOT NULL,
+    deployment_id TEXT NOT NULL,
+    url TEXT NOT NULL,
+    checked_at TEXT NOT NULL,
+    verified INTEGER NOT NULL,
+    reason TEXT NOT NULL,
+    note TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS preview_checks_publish_idx
+    ON preview_checks (workspace_id, project_id, deployment_id, id);
 `;
 
 function resolveDatabasePath(): string {

@@ -218,3 +218,17 @@ Phase 4 status 2026-12-02 (third pass, Cloudflare Workers target):
   14.48:1, inactive tab #94a3b8 on #1e293b 5.71:1, `ACTIVE` #065f46 on #ecfdf5 7.29:1, `PENDING`
   #92400e on #fffbeb 6.84:1, stat label #334155 on #f8fafc 9.90:1, muted #475569 on #ffffff 7.58:1.
   All pass AA; no colour change was made.
+
+Phase 4 status 2026-12-12 (preview check and alert mail):
+- The publish check runs outside Cloudflare in `.github/workflows/verify-builds.yml`, and the
+  Worker cron raises a late publish in `verifyCron.overduePreviews` and in `/api/health` warnings.
+- Two things are worth one mail: a build that failed, and a publish that no outside check answered.
+  The sender is Resend's HTTP API, capped at two seconds, so a mail never gates a reply.
+- The Worker's `RESEND_API_KEY` secret belongs to a Resend account registered to
+  `eugenemcmillian26@gmail.com`. It is not the Resend account the assistant tools are connected to
+  (that one is `mcmillianeugene30@gmail.com`, with no domain and no sent mail), so its sent list does
+  not show these alerts.
+- `onboarding@resend.dev` is the default `ALERT_EMAIL_FROM`, and Resend delivers from it only to the
+  address on that account, `eugenemcmillian26@gmail.com`; any other recipient gets a 403. To alert
+  anyone else, verify a domain at resend.com/domains and set `ALERT_EMAIL_FROM` to an address on it.
+- The alert at 2026-12-12T01:00:41Z was accepted by Resend for `eugenemcmillian26@gmail.com`.

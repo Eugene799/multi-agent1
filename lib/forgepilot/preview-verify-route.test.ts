@@ -20,6 +20,8 @@ const { cleanUpTestRun, dropTestSchema } = await import('./test-run');
 const { createAccount } = await import('./auth');
 const { run } = await import('./db');
 const { errorSummary } = await import('./logger');
+const { latestPreviewCheck, restorePreviewCheck } = await import('./preview-checks');
+const { POST: rebuildPublish } = await import('@/app/api/deploy/verify/rebuild/route');
 
 /** The second workspace, so a sweep is tested beyond the seeded one. */
 let otherWorkspace = '';
@@ -356,4 +358,169 @@ test('a check without its evidence is refused', async () => {
     postRequest({ projectId: 'proj-preview-check', deploymentId: 'dep-pending' })
   );
   assert.equal(response.status, 400);
+});
+
+test('a saved check keeps its own copy of the note and time', async () => {
+  await saveProject(pendingRecord({ id: 'dep-ledger' }));
+
+  const response = await saveCheck(
+    postRequest({
+      projectId: 'proj-preview-check',
+      deploymentId: 'dep-ledger',
+      evidence: evidence(),
+    })
+  );
+  assert.equal(response.status, 200);
+  const body = (await response.json()) as { verifiedAt?: string; notes?: string };
+
+  const kept = await latestPreviewCheck(LEGACY_WORKSPACE_ID, 'proj-preview-check', 'dep-ledger');
+  assert.ok(kept, 'the check is kept in its own row');
+  assert.equal(kept?.checkedAt, body.verifiedAt, 'the stored verify time is kept');
+  assert.equal(kept?.note, body.notes, 'the exact note the app stored is kept');
+  assert.equal(kept?.verified, true);
+  assert.equal(kept?.url, 'https://preview.example.workers.dev');
+});
+
+test('a damaged note is rebuilt from the kept check', async () => {
+  await saveProject(pendingRecord({ id: 'dep-damaged' }));
+  await saveCheck(
+    postRequest({
+      projectId: 'proj-preview-check',
+      deploymentId: 'dep-damaged',
+      evidence: evidence(),
+    })
+  );
+  const kept = await latestPreviewCheck(LEGACY_WORKSPACE_ID, 'proj-preview-check', 'dep-damaged');
+  assert.ok(kept);
+
+  // A later save rewrites the note and drops the verify time, the way the probe did.
+  const state = await readPlatformState(LEGACY_WORKSPACE_ID);
+  const stored = state.projects.find((entry) => entry.id === 'proj-preview-check');
+  assert.ok(stored);
+  const damaged: BuildProject = {
+    ...stored!,
+    deployments: (stored?.deployments ?? []).map((entry) =>
+      entry.id === 'dep-damaged'
+        ? { ...entry, notes: 'probe: rewritten', verifiedAt: undefined }
+        : entry
+    ),
+  };
+
+  const rebuilt = restorePreviewCheck(damaged, kept!);
+  assert.ok(rebuilt);
+  const row = rebuilt?.deployments.find((entry) => entry.id === 'dep-damaged');
+  assert.equal(row?.notes, kept?.note, 'the note is copied back exactly');
+  assert.equal(row?.verifiedAt, kept?.checkedAt, 'the verify time is copied back');
+  assert.equal(row?.status, 'deployed');
+});
+
+async function damageNote(deploymentId: string): Promise<void> {
+  const state = await readPlatformState(LEGACY_WORKSPACE_ID);
+  const project = state.projects.find((entry) => entry.id === 'proj-preview-check');
+  assert.ok(project);
+  await writePlatformState(LEGACY_WORKSPACE_ID, {
+    ...state,
+    projects: state.projects.map((entry) =>
+      entry.id === project?.id
+        ? {
+            ...entry,
+            deployments: (entry.deployments ?? []).map((record) =>
+              record.id === deploymentId
+                ? { ...record, notes: 'probe: rewritten by a later save', verifiedAt: undefined }
+                : record
+            ),
+          }
+        : entry
+    ),
+  });
+}
+
+test('a sweep names a publish whose note no longer matches its kept check', async () => {
+  await saveProject(pendingRecord({ id: 'dep-kept' }));
+  await saveCheck(
+    postRequest({
+      projectId: 'proj-preview-check',
+      deploymentId: 'dep-kept',
+      evidence: evidence(),
+    })
+  );
+  await damageNote('dep-kept');
+
+  const warnings: string[] = [];
+  const original = console.warn;
+  console.warn = (...args: unknown[]) => {
+    warnings.push(args.map((arg) => String(arg)).join(' '));
+  };
+  let response: Response;
+  try {
+    response = await pendingQueue(getRequest());
+  } finally {
+    console.warn = original;
+  }
+
+  assert.equal(response.status, 200);
+  const body = (await response.json()) as {
+    damaged?: Array<{ deploymentId: string; reason: string }>;
+  };
+  const found = (body.damaged ?? []).find((entry) => entry.deploymentId === 'dep-kept');
+  assert.ok(found, 'the sweep names the damaged publish');
+  assert.match(found?.reason ?? '', /note/);
+
+  const line = warnings.find((entry) => entry.includes('preview_check.mismatch'));
+  assert.ok(line, 'the mismatch is logged');
+  assert.match(line ?? '', /dep-kept/);
+});
+
+test('a rebuild copies the kept note and verify time back', async () => {
+  await saveProject(pendingRecord({ id: 'dep-rebuild' }));
+  await saveCheck(
+    postRequest({
+      projectId: 'proj-preview-check',
+      deploymentId: 'dep-rebuild',
+      evidence: evidence(),
+    })
+  );
+  const kept = await latestPreviewCheck(LEGACY_WORKSPACE_ID, 'proj-preview-check', 'dep-rebuild');
+  assert.ok(kept);
+  await damageNote('dep-rebuild');
+
+  const response = await rebuildPublish(
+    postRequest({ projectId: 'proj-preview-check', deploymentId: 'dep-rebuild' })
+  );
+  assert.equal(response.status, 200);
+  const body = (await response.json()) as {
+    restored?: boolean;
+    status?: string;
+    verifiedAt?: string;
+    notes?: string;
+  };
+  assert.equal(body.restored, true);
+  assert.equal(body.notes, kept?.note, 'the stored note is back');
+  assert.equal(body.verifiedAt, kept?.checkedAt, 'the stored verify time is back');
+  assert.equal(body.status, 'deployed');
+
+  const swept = await pendingQueue(getRequest());
+  const sweptBody = (await swept.json()) as { damaged?: Array<{ deploymentId: string }> };
+  assert.equal(
+    (sweptBody.damaged ?? []).some((entry) => entry.deploymentId === 'dep-rebuild'),
+    false,
+    'the rebuilt publish no longer matches a warning'
+  );
+});
+
+test('a rebuild needs a kept check', async () => {
+  await saveProject(pendingRecord({ id: 'dep-unchecked' }));
+  const response = await rebuildPublish(
+    postRequest({ projectId: 'proj-preview-check', deploymentId: 'dep-unchecked' })
+  );
+  assert.equal(response.status, 404);
+  const body = (await response.json()) as { code?: string };
+  assert.equal(body.code, 'no_check');
+});
+
+test('a rebuild needs the runner token', async () => {
+  const response = await rebuildPublish(
+    postRequest({ projectId: 'proj-preview-check', deploymentId: 'dep-rebuild' }, 'wrong-token')
+  );
+  assert.equal(response.status, 401);
 });
