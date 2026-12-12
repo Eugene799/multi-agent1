@@ -3,6 +3,7 @@ import { readPlatformState, recordAudit, writePlatformState } from '@/lib/forgep
 import { validatePlatformState } from '@/lib/forgepilot/state-validation';
 import { canWrite, readSessionCookie, resolveSession, type SessionUser } from '@/lib/forgepilot/auth';
 import { logError } from '@/lib/forgepilot/logger';
+import { pinFilesManifest } from '@/lib/forgepilot/sandbox-manifest';
 import {
   dispatchVerifyRun,
   markVerifyRequested,
@@ -71,10 +72,17 @@ export async function POST(request: Request) {
   }
 
   try {
+    // The stored build is the one the sandbox installs, so the versions in its
+    // package.json are written here. A plan can name a version npm cannot
+    // resolve, and then the install stops before tsc or the build can run.
+    const projects = result.state.projects.map((project) => {
+      const pinned = pinFilesManifest(project.files);
+      return pinned.changed ? { ...project, files: pinned.files } : project;
+    });
     // A new or changed build has no real tsc and build rows yet. Ask GitHub to
     // run the sandbox now, for this workspace and these builds; a failure here
     // must not fail the save.
-    const wanting = projectIdsNeedingVerify(result.state.projects);
+    const wanting = projectIdsNeedingVerify(projects);
     const dispatch = wanting.length > 0 ? await dispatchVerifyRun(user.workspaceId, wanting) : null;
     const verifyRequested = dispatch?.outcome === 'sent';
     // The marker, or GitHub's reason for refusing, goes into the same write as
@@ -84,13 +92,13 @@ export async function POST(request: Request) {
       ? {
           ...result.state,
           projects: markVerifyRequested(
-            result.state.projects,
+            projects,
             wanting,
             verifyRequested ? new Date().toISOString() : null,
             verifyRequested ? undefined : dispatch.reason
           ),
         }
-      : result.state;
+      : { ...result.state, projects };
 
     const saved = await writePlatformState(user.workspaceId, state);
     await recordAudit(

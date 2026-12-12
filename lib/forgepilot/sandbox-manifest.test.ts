@@ -1,11 +1,35 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { pinManifestVersions, SANDBOX_DEPENDENCY_VERSIONS } from './sandbox-manifest';
+import {
+  pinFilesManifest,
+  pinManifestContent,
+  pinManifestVersions,
+  SANDBOX_DEPENDENCY_VERSIONS,
+} from './sandbox-manifest';
+import type { GeneratedProjectFile } from './types';
 
-// An old saved build pinned a version npm cannot resolve, and the install then
-// stopped before tsc or the next build could run. The install step repairs the
-// manifest first, so the run measures the code and not a missing package.
+// A build pinned a version npm cannot resolve, and the install then stopped
+// before tsc or the next build could run. A save pins the versions, and the
+// runner pins them again for the builds that were stored before that.
+
+function file(
+  path: string,
+  content: string,
+  language: GeneratedProjectFile['language'] = 'typescript'
+): GeneratedProjectFile {
+  return {
+    path,
+    language,
+    ownerAgentId: 'agent-1' as GeneratedProjectFile['ownerAgentId'],
+    content,
+    sizeBytes: content.length,
+    version: 1,
+    lastModifiedAt: '2026-12-12T00:00:00.000Z',
+    secretScanClean: true,
+    patches: [],
+  };
+}
 
 test('a version npm cannot resolve is replaced before the install', () => {
   const { manifest, changed } = pinManifestVersions({
@@ -36,4 +60,57 @@ test('a manifest that already holds the pinned versions is not changed', () => {
   };
 
   assert.equal(pinManifestVersions(pinned).changed, false);
+});
+
+test('the files a save writes carry the pinned versions', () => {
+  const files: GeneratedProjectFile[] = [
+    file('src/app/page.tsx', 'export default function Page() { return null; }', 'tsx'),
+    file(
+      'package.json',
+      JSON.stringify({ name: 'app', devDependencies: { typescript: '5.7.0' } }, null, 2),
+      'json'
+    ),
+  ];
+
+  const pinned = pinFilesManifest(files);
+
+  assert.equal(pinned.changed, true);
+  const manifestFile = pinned.files.find((file) => file.path === 'package.json');
+  const manifest = JSON.parse(manifestFile?.content ?? '');
+  assert.equal(manifest.devDependencies.typescript, '^5.9.3');
+  assert.equal(
+    manifestFile?.sizeBytes,
+    manifestFile?.content.length,
+    'the recorded size follows the text it now holds'
+  );
+  assert.equal(
+    pinned.files.find((file) => file.path === 'src/app/page.tsx')?.content,
+    files[0].content,
+    'the other files are kept as they are'
+  );
+});
+
+test('the runner reads the same pinned text the save writes', () => {
+  const pinned = pinManifestContent('{"name":"app","devDependencies":{"typescript":"5.7.0"}}');
+
+  assert.equal(pinned?.changed, true);
+  const manifest = JSON.parse(pinned?.content ?? '{}');
+  assert.equal(manifest.devDependencies.typescript, '^5.9.3');
+  assert.equal(pinManifestContent('{"name":'), null, 'text that is not JSON has no pin');
+  assert.equal(pinManifestContent('[1, 2]'), null, 'a list is not a manifest');
+});
+
+test('a package.json that is not JSON is left for the install to report', () => {
+  const files: GeneratedProjectFile[] = [file('package.json', '{"name":', 'json')];
+
+  const pinned = pinFilesManifest(files);
+
+  assert.equal(pinned.changed, false);
+  assert.equal(pinned.files[0].content, '{"name":');
+});
+
+test('a plan with no package.json is left alone', () => {
+  const files: GeneratedProjectFile[] = [file('src/app/page.tsx', 'x', 'tsx')];
+
+  assert.equal(pinFilesManifest(files).changed, false);
 });

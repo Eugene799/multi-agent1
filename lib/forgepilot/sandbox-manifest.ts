@@ -1,9 +1,11 @@
+import type { GeneratedProjectFile } from './types';
+
 /**
- * Versions the sandbox installs without a lookup. A saved build can name a
- * version npm cannot resolve (an old build pinned `typescript@5.7.0`, which was
- * never published), and then `npm install` stops before tsc or the next build
- * can start. These are the versions a new build gets, so they are the ones the
- * sandbox runs with.
+ * Versions the sandbox installs without a lookup. A plan can name a version npm
+ * cannot resolve (`typescript@5.7.0`, which was never published), and then
+ * `npm install` stops before tsc or the next build can start. A save pins these
+ * versions before it stores a build, and the runner pins them again for the
+ * builds that were stored before that.
  */
 export const SANDBOX_DEPENDENCY_VERSIONS: Record<
   'dependencies' | 'devDependencies',
@@ -26,14 +28,9 @@ export const SANDBOX_DEPENDENCY_VERSIONS: Record<
   },
 };
 
-/**
- * The manifest with the pinned versions in it. Every other declared package
- * keeps the version it named, and a section that is missing is written with the
- * pinned packages only, the same shape a build gets.
- */
-export function pinManifestVersions(manifest: Record<string, unknown>): {
-  manifest: Record<string, unknown>;
-  changed: boolean;
+function pinnedSections(manifest: Record<string, unknown>): {
+  dependencies: Record<string, string>;
+  devDependencies: Record<string, string>;
 } {
   const pin = (key: 'dependencies' | 'devDependencies') => {
     const declared = manifest[key];
@@ -47,11 +44,73 @@ export function pinManifestVersions(manifest: Record<string, unknown>): {
     return next;
   };
 
-  const dependencies = pin('dependencies');
-  const devDependencies = pin('devDependencies');
+  return { dependencies: pin('dependencies'), devDependencies: pin('devDependencies') };
+}
+
+/**
+ * The manifest with the pinned versions in it. Every other declared package
+ * keeps the version it named, and a section that is missing is written with the
+ * pinned packages only, the same shape a build gets.
+ */
+export function pinManifestVersions(manifest: Record<string, unknown>): {
+  manifest: Record<string, unknown>;
+  changed: boolean;
+} {
+  const { dependencies, devDependencies } = pinnedSections(manifest);
   const changed =
     JSON.stringify([manifest.dependencies, manifest.devDependencies]) !==
     JSON.stringify([dependencies, devDependencies]);
 
   return { manifest: { ...manifest, dependencies, devDependencies }, changed };
+}
+
+/**
+ * The text of a package.json with the pinned versions in it, or null when the
+ * text is not a JSON object. A caller leaves a null result alone, so the install
+ * reports the broken file itself.
+ */
+export function pinManifestContent(content: string): {
+  content: string;
+  changed: boolean;
+} | null {
+  let manifest: unknown;
+  try {
+    manifest = JSON.parse(content);
+  } catch {
+    return null;
+  }
+  if (typeof manifest !== 'object' || manifest === null || Array.isArray(manifest)) return null;
+
+  const pinned = pinManifestVersions(manifest as Record<string, unknown>);
+  if (!pinned.changed) return { content, changed: false };
+  return { content: `${JSON.stringify(pinned.manifest, null, 2)}\n`, changed: true };
+}
+
+/**
+ * The files with the pinned versions in their package.json. A save writes the
+ * result, so a stored build never keeps a version npm cannot resolve. The size
+ * follows the text it now holds; the rest of the record is left as it is.
+ */
+export function pinFilesManifest(files: GeneratedProjectFile[]): {
+  files: GeneratedProjectFile[];
+  changed: boolean;
+} {
+  const file = files.find((entry) => entry.path === 'package.json');
+  if (!file) return { files, changed: false };
+
+  const pinned = pinManifestContent(file.content);
+  if (!pinned?.changed) return { files, changed: false };
+
+  return {
+    files: files.map((entry) =>
+      entry.path === 'package.json'
+        ? {
+            ...entry,
+            content: pinned.content,
+            sizeBytes: new TextEncoder().encode(pinned.content).length,
+          }
+        : entry
+    ),
+    changed: true,
+  };
 }

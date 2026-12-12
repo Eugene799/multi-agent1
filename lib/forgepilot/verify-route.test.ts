@@ -21,6 +21,7 @@ const { INITIAL_AGENTS, PLATFORM_CONFIG } = await import('./config');
 const { createInitialProjects } = await import('./engine');
 const { sandboxCheckRows, sandboxPendingLabel, sandboxRowsNote, withSandboxVerification } =
   await import('./sandbox-verify');
+const { SANDBOX_DEPENDENCY_VERSIONS } = await import('./sandbox-manifest');
 const { cleanUpTestRun, dropTestSchema } = await import('./test-run');
 
 function request(url: string, init: RequestInit = {}, token = TOKEN): Request {
@@ -306,6 +307,55 @@ test('a refused dispatch leaves GitHub\'s reason on the build for the rows', asy
   assert.equal(note?.tone, 'blocked');
   assert.match(note?.text ?? '', /no run started/);
   assert.match(note?.text ?? '', /Resource not accessible by personal access token/);
+});
+
+test('a save stores the versions the sandbox installs, not the ones a plan named', async () => {
+  const [seed] = createInitialProjects(INITIAL_AGENTS);
+  assert.ok(seed);
+  const unpinned = {
+    ...seed,
+    id: 'proj-verify-pinned',
+    updatedAt: '2032-01-01T00:00:00.000Z',
+    files: [
+      ...seed.files.filter((file) => file.path !== 'package.json'),
+      {
+        path: 'package.json',
+        content: JSON.stringify({ name: 'app', devDependencies: { typescript: '5.7.0' } }),
+      },
+    ],
+  };
+
+  const response = await saveState(
+    new Request('http://localhost/api/projects', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({
+        agents: INITIAL_AGENTS,
+        projects: [...saved, unpinned],
+        concurrencyLimit: PLATFORM_CONFIG.defaultConcurrency,
+        retentionDays: 90,
+      }),
+    })
+  );
+
+  assert.equal(response.status, 200);
+
+  const stored = (await readPlatformState(LEGACY_WORKSPACE_ID)).projects.find(
+    (entry) => entry.id === 'proj-verify-pinned'
+  );
+  const manifest = JSON.parse(
+    stored?.files.find((file) => file.path === 'package.json')?.content ?? '{}'
+  ) as { dependencies?: Record<string, string>; devDependencies?: Record<string, string> };
+  assert.equal(
+    manifest.devDependencies?.typescript,
+    SANDBOX_DEPENDENCY_VERSIONS.devDependencies.typescript,
+    'a stored build never keeps a version npm cannot resolve'
+  );
+  assert.equal(
+    manifest.dependencies?.next,
+    SANDBOX_DEPENDENCY_VERSIONS.dependencies.next,
+    'the packages the build needs are stored with it'
+  );
 });
 
 test('a result without command fields is refused', async () => {

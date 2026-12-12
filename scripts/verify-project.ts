@@ -16,7 +16,7 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { pinManifestVersions } from '../lib/forgepilot/sandbox-manifest';
+import { pinManifestContent } from '../lib/forgepilot/sandbox-manifest';
 import type { GeneratedProjectFile } from '../lib/forgepilot/types';
 import type { SandboxCommandResult } from '../lib/forgepilot/sandbox-verify';
 
@@ -162,24 +162,19 @@ function writeProject(files: GeneratedProjectFile[], root: string): void {
 }
 
 /**
- * Puts the versions the sandbox installs into a saved build's package.json. An
- * old build can pin a version npm cannot resolve (typescript@5.7.0 was never
- * published), and then the install stops before tsc or the build can run. The
- * saved files stay as they are; only this copy is repaired.
+ * Puts the versions the sandbox installs into a saved build's package.json. A
+ * save pins them now, so this covers only a build stored before that: it can
+ * name a version npm cannot resolve (typescript@5.7.0 was never published), and
+ * then the install stops before tsc or the build can run. The saved files stay
+ * as they are; only this copy is repaired.
  */
 function pinSavedVersions(root: string): void {
   const file = join(root, 'package.json');
   if (!existsSync(file)) return;
-  let manifest: Record<string, unknown>;
-  try {
-    manifest = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
-  } catch {
-    // A file that is not JSON stops the install on its own; say nothing here.
-    return;
-  }
-  const pinned = pinManifestVersions(manifest);
-  if (!pinned.changed) return;
-  writeFileSync(file, `${JSON.stringify(pinned.manifest, null, 2)}\n`);
+  const pinned = pinManifestContent(readFileSync(file, 'utf8'));
+  // A file that is not JSON stops the install on its own; say nothing here.
+  if (!pinned?.changed) return;
+  writeFileSync(file, pinned.content);
   console.log('verify: saved package versions replaced with the versions the sandbox installs.');
 }
 
