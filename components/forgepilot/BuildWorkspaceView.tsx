@@ -303,7 +303,7 @@ export function BuildWorkspaceView({
               onClick={() => onNavigate('tests')}
               className="text-text font-medium hover:underline whitespace-nowrap shrink-0"
             >
-              Verification Checks (11/11) →
+              Verification Checks ({project.checks.filter((check) => check.status === 'passed' || check.status === 'repaired').length}/{project.checks.length}) →
             </button>
           </div>
         </div>

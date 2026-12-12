@@ -29,5 +29,7 @@ export async function POST(request: Request) {
     concurrencyLimit: body.concurrencyLimit,
   });
 
-  return NextResponse.json(result, { status: 200 });
+  return NextResponse.json(result, {
+    status: result.project.status === 'failed' ? 502 : 200,
+  });
 }

@@ -164,7 +164,7 @@ test('Phase 6: runVerificationPipeline and executeAutomaticRepair detect control
 
   const initialChecks = runVerificationPipeline(brokenPatch.updatedFiles, true);
   const failedChecks = initialChecks.filter((c) => c.status === 'failed');
-  assert.ok(failedChecks.length >= 2, 'Should fail TypeScript and Production Build checks');
+  assert.equal(failedChecks.length, 1, 'Only the detected generated-source fault is a confirmed failure');
 
   const repairResult = executeAutomaticRepair(
     brokenPatch.updatedFiles,
@@ -172,11 +172,17 @@ test('Phase 6: runVerificationPipeline and executeAutomaticRepair detect control
     [],
     3
   );
-  assert.equal(repairResult.allResolved, true);
+  assert.equal(repairResult.allResolved, false);
   assert.ok(repairResult.newRepairs.length >= 1);
+  assert.ok(repairResult.updatedChecks.some((c) => c.status === 'skipped'));
+  assert.equal(
+    repairResult.updatedChecks.some((c) => c.status === 'failed'),
+    false,
+    'The injected fault is removed'
+  );
   assert.ok(
-    repairResult.updatedChecks.some((c) => c.status === 'repaired'),
-    'Previously failed checks are marked as repaired'
+    repairResult.updatedChecks.some((c) => c.status === 'skipped'),
+    'Compiler and runtime checks remain unverified'
   );
   assert.equal(
     containsHardcodedSecret('const key = "HARDCODED_SECRET_TOKEN_LEAK";'),
@@ -485,9 +491,9 @@ test('01 Command Center Summary Card: calculateCommandCenterSummary computes tot
   // 114 + 128 + 68 + 212 = 522 seconds total active build time
   assert.equal(summary.totalActiveBuildTimeSeconds, 522);
   assert.equal(summary.totalActiveBuildTimeFormatted, '8m 42s (522s)');
-  assert.equal(summary.successfulProjectsCount, 4);
-  assert.equal(summary.failedProjectsCount, 0);
-  assert.equal(summary.successRatePercentage, 100);
+  assert.equal(summary.successfulProjectsCount, 0);
+  assert.equal(summary.failedProjectsCount, 4);
+  assert.equal(summary.successRatePercentage, 0);
   // Math.round(522 / 4) = 131s average build duration across all projects
   assert.equal(summary.averageBuildDurationSeconds, 131);
   assert.equal(summary.withinSlaCount, 3);
@@ -500,11 +506,11 @@ test('01 Command Center Summary Card: calculateCommandCenterSummary computes tot
   const perf = calculateProjectPerformanceMetrics(initialProjects);
   assert.equal(perf.rows.length, 4);
   assert.ok(perf.totalComputeHours > 0);
-  assert.ok(perf.averageEfficiencyScore >= 85 && perf.averageEfficiencyScore <= 100);
+  assert.ok(perf.averageEfficiencyScore >= 0 && perf.averageEfficiencyScore <= 100);
   assert.ok(
     perf.rows.every(
       (r) =>
-        r.efficiencyScore >= 80 &&
+        r.efficiencyScore >= 0 &&
         r.computeHoursConsumed > 0 &&
         r.computeAgentMinutes > 0
     )
@@ -515,7 +521,7 @@ test('01 Command Center Summary Card: calculateCommandCenterSummary computes tot
   assert.equal(trends.length, 10, 'Always produces 10 execution trend points');
   assert.equal(trends[0].executionLabel, 'Run #1');
   assert.equal(trends[9].executionLabel, 'Run #10');
-  assert.equal(trends[9].rollingSuccessRate, 100);
+  assert.equal(trends[9].rollingSuccessRate, 60);
 });
 
 test('Full-Stack E2E Build Runner: executeFullStackE2EBuild runs all 5 stages (Auto Router, Wave 1-4 Ollama synthesis, File Ownership Merge, Fault Injection + Auto-Repair, and Build Quality Score)', async () => {
@@ -531,13 +537,9 @@ test('Full-Stack E2E Build Runner: executeFullStackE2EBuild runs all 5 stages (A
     e2e.project.files.some((f) => f.path === 'docs/ollama-e2e-synthesis.json'),
     'Should generate docs/ollama-e2e-synthesis.json artifact'
   );
-  assert.equal(
-    e2e.project.checks.every(
-      (c) => c.status === 'passed' || c.status === 'repaired'
-    ),
-    true,
-    'All 11 verification checks must pass or be repaired after Stage 4 auto-repair'
-  );
+  assert.equal(e2e.project.status, 'failed');
+  assert.ok(e2e.project.checks.some((check) => check.status === 'skipped'));
+  assert.equal(e2e.stages[3].status, 'failed');
   assert.ok(
     e2e.project.repairs.length >= 1,
     'Stage 4 controlled fault injection must be repaired by review-repair-agent'
@@ -576,8 +578,9 @@ test('Dashboard Quick Tasks Batch Operations: runAllPendingBuildsBatch and audit
   assert.equal(
     buildResult.updatedProjects.every(
       (p) =>
-        p.status === 'completed' &&
-        p.tasks.every((t) => t.status === 'completed')
+        p.status === 'failed' &&
+        p.tasks.every((t) => t.status === 'completed') &&
+        p.checks.some((check) => check.status === 'skipped')
     ),
     true
   );
@@ -586,7 +589,7 @@ test('Dashboard Quick Tasks Batch Operations: runAllPendingBuildsBatch and audit
   assert.equal(auditResult.report.actionId, 'audit-all-projects');
   assert.equal(auditResult.report.projectsProcessed, 4);
   assert.equal(auditResult.report.checksTotalCount, 44);
-  assert.equal(auditResult.report.checksPassedCount, 44);
+  assert.equal(auditResult.report.checksPassedCount, 8);
 });
 
 test('5 Advanced Autonomous Engineering Suites & 55-Agent Platform Census: verifies Red-Team/Chaos, 3-Model Consensus/Frontier, Visual ER/Reverse-Eng, Time-Travel/Checkpoint Diff, and Server4Agent Self-Healing/A-B Optimizer', async () => {

@@ -496,7 +496,9 @@ export default function ForgePilotPlatformPage() {
       patchRes.updatedFiles,
       false
     );
-    const hasFailure = reVerifiedChecks.some((c) => c.status === 'failed');
+    const hasFailure = reVerifiedChecks.some(
+      (c) => c.status !== 'passed' && c.status !== 'repaired'
+    );
 
     const updatedProject: BuildProject = {
       ...activeProject,
@@ -594,7 +596,9 @@ export default function ForgePilotPlatformPage() {
   const handleReRunChecks = () => {
     if (!activeProject) return;
     const freshChecks = runVerificationPipeline(activeProject.files, false);
-    const hasFailure = freshChecks.some((c) => c.status === 'failed');
+    const hasFailure = freshChecks.some(
+      (c) => c.status !== 'passed' && c.status !== 'repaired'
+    );
     const updatedProject: BuildProject = {
       ...activeProject,
       checks: freshChecks,

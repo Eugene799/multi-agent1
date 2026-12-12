@@ -473,6 +473,9 @@ export function TestResultsView({
   const failedCount = project.checks.filter(
     (c) => c.status === 'failed'
   ).length;
+  const skippedCount = project.checks.filter(
+    (c) => c.status === 'skipped'
+  ).length;
 
   return (
     <div className="space-y-6">
@@ -517,19 +520,25 @@ export function TestResultsView({
         className={`p-5 rounded-lg border flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 ${
           failedCount > 0
             ? 'bg-red-50 border-red-200 text-red-900'
-            : 'bg-emerald-50 border-emerald-200 text-emerald-900'
+            : skippedCount > 0
+              ? 'bg-amber-50 border-amber-200 text-amber-900'
+              : 'bg-emerald-50 border-emerald-200 text-emerald-900'
         }`}
       >
         <div>
           <div className="text-sm font-bold">
             {failedCount > 0
               ? `Verification Blocked: ${failedCount} Check(s) Failed — Ready for Automated Repair`
-              : `Build Verified: ${passedCount} / ${project.checks.length} Pipeline Checks Passed`}
+              : skippedCount > 0
+                ? `Verification Incomplete: ${passedCount}/${project.checks.length} passed; ${skippedCount} checks skipped`
+                : `Build Verified: ${passedCount} / ${project.checks.length} Pipeline Checks Passed`}
           </div>
           <p className="text-xs mt-1 opacity-90">
             {failedCount > 0
               ? 'Click "Run Review & Repair Agent" to inspect failing diagnostics, patch the root cause, and re-run affected checks.'
-              : 'All dependency, TypeScript, ESLint, unit test, route, API, PostgreSQL schema, secret scan, and security checks passed.'}
+              : skippedCount > 0
+                ? 'Some gates were skipped because checks that require a running generated project were not executed. These results are not release approval.'
+                : 'Every displayed verification gate was executed and passed.'}
           </p>
         </div>
         <div className="font-mono text-xs font-semibold tabular-nums shrink-0">
@@ -572,7 +581,11 @@ export function TestResultsView({
                           ? 'text-emerald-700'
                           : check.status === 'repaired'
                             ? 'text-blue-700'
-                            : 'text-red-700'
+                            : check.status === 'skipped'
+                              ? 'text-amber-700'
+                              : check.status === 'failed'
+                                ? 'text-red-700'
+                                : 'text-muted'
                       }
                     >
                       {check.status.toUpperCase()}

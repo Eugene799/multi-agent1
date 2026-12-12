@@ -25,6 +25,7 @@ import {
   ProjectPerformanceMetricRow,
   ProjectType,
   RepairAttemptRecord,
+  VerificationCheckId,
   VerificationCheckResult,
 } from './types';
 
@@ -994,129 +995,35 @@ export function runVerificationPipeline(
     (hasControlledSyntaxFault
       ? files.find((f) => f.path === 'src/app/page.tsx') ?? files[0]
       : undefined);
+  const packageFile = files.find((f) => f.path === 'package.json');
+  let packageError: string | undefined;
+  if (packageFile) {
+    try {
+      JSON.parse(packageFile.content);
+    } catch (error) {
+      packageError = error instanceof Error ? error.message : 'Invalid JSON';
+    }
+  }
+  const skipped = (id: VerificationCheckId, name: string, category: VerificationCheckResult['category'], agentId: AgentId, detail: string): VerificationCheckResult => ({
+    id, name, category, agentId, status: 'skipped', durationMs: 0, details: detail,
+  });
 
   return [
-    {
-      id: 'dependency-install',
-      name: '1. Dependency Installation & Lockfile Resolution',
-      category: 'Build',
-      agentId: 'devops-agent',
-      status: 'passed',
-      durationMs: 1420,
-      details: 'Resolved package.json dependencies with zero missing peer requirements.',
-    },
-    {
-      id: 'typescript-validation',
-      name: '2. TypeScript Type Checker (tsc --noEmit)',
-      category: 'Build',
-      agentId: 'testing-agent',
-      status: syntaxBrokenFile ? 'failed' : 'passed',
-      durationMs: 1850,
-      details: syntaxBrokenFile
-        ? `Type mismatch error detected in ${syntaxBrokenFile.path}`
-        : '0 type errors across generated TypeScript and TSX modules.',
-      diagnostics: syntaxBrokenFile
-        ? `TS2322: Controlled type fault injected in ${syntaxBrokenFile.path}: Type '"BROKEN_STATUS_ENUM"' is not assignable to type '"active" | "pending" | "archived"'.`
-        : undefined,
-    },
-    {
-      id: 'linting',
-      name: '3. ESLint Static Analysis',
-      category: 'Quality',
-      agentId: 'testing-agent',
-      status: 'passed',
-      durationMs: 940,
-      details: 'Zero unused imports, missing hooks dependencies, or accessibility role violations.',
-    },
-    {
-      id: 'production-build',
-      name: '4. Production Bundle Compilation',
-      category: 'Build',
-      agentId: 'devops-agent',
-      status: syntaxBrokenFile ? 'failed' : 'passed',
-      durationMs: 3120,
-      details: syntaxBrokenFile
-        ? 'Production bundle halted due to upstream TypeScript compilation error.'
-        : 'Compiled standalone Next.js production output cleanly.',
-      diagnostics: syntaxBrokenFile
-        ? 'Build failed because TypeScript validation returned non-zero exit code.'
-        : undefined,
-    },
-    {
-      id: 'unit-tests',
-      name: '5. Unit Test Runner (node:test)',
-      category: 'Quality',
-      agentId: 'testing-agent',
-      status: syntaxBrokenFile ? 'failed' : 'passed',
-      durationMs: 680,
-      details: syntaxBrokenFile
-        ? '1 of 14 unit assertions failed in src/tests/app.test.ts.'
-        : '14/14 deterministic unit tests passed in 680ms.',
-      diagnostics: syntaxBrokenFile
-        ? 'AssertionError [ERR_ASSERTION]: Expected status enum to match WorkspaceItem contract.'
-        : undefined,
-    },
-    {
-      id: 'route-page-checks',
-      name: '6. Route & Page Reachability Checks',
-      category: 'Runtime',
-      agentId: 'testing-agent',
-      status: 'passed',
-      durationMs: 790,
-      details: 'All primary application views render HTTP 200 with valid heading hierarchy.',
-    },
-    {
-      id: 'api-endpoint-checks',
-      name: '7. API Endpoint Contract & Error Sanitization',
-      category: 'Runtime',
-      agentId: 'backend-engineer',
-      status: 'passed',
-      durationMs: 830,
-      details: 'GET /api/items and POST /api/items validated for 200, 201, and 400 validation codes.',
-    },
-    {
-      id: 'database-schema-checks',
-      name: '8. PostgreSQL Schema & Migration Integrity',
-      category: 'Build',
-      agentId: 'database-engineer',
-      status: 'passed',
-      durationMs: 610,
-      details: 'Drizzle schema matches 0001_initial.sql DDL and foreign key indexes.',
-    },
-    {
-      id: 'secret-scanning',
-      name: '9. Client & Repository Secret Scanner',
-      category: 'Security',
-      agentId: 'security-agent',
-      status: secretLeakFile ? 'failed' : 'passed',
-      durationMs: 520,
-      details: secretLeakFile
-        ? `Exposed credential pattern detected in ${secretLeakFile.path}`
-        : 'Zero hardcoded API keys or tokens in frontend or repository files.',
-      diagnostics: secretLeakFile
-        ? `SECURITY_BLOCK: Hardcoded secret token found in ${secretLeakFile.path}. Move secret to process.env.`
-        : undefined,
-    },
-    {
-      id: 'security-review',
-      name: '10. OWASP Security & Injection Review',
-      category: 'Security',
-      agentId: 'security-agent',
-      status: secretLeakFile ? 'failed' : 'passed',
-      durationMs: 890,
-      details: secretLeakFile
-        ? 'Security review blocked due to exposed credential in client bundle.'
-        : 'Verified parameterized queries, bearer auth guard, and sanitized error responses.',
-    },
-    {
-      id: 'responsive-layout',
-      name: '11. Responsive Viewport & Accessibility Audit',
-      category: 'Quality',
-      agentId: 'ui-ux-designer',
-      status: 'passed',
-      durationMs: 740,
-      details: 'Verified 1440px desktop and 390px mobile viewports with WCAG AA contrast.',
-    },
+    packageFile
+      ? { id: 'dependency-install', name: '1. Dependency Manifest Validation', category: 'Build', agentId: 'devops-agent', status: packageError ? 'failed' : 'passed', durationMs: 0, details: packageError ? 'Generated package.json is invalid.' : 'Generated package.json parses successfully.', diagnostics: packageError }
+      : skipped('dependency-install', '1. Dependency Manifest Validation', 'Build', 'devops-agent', 'No package.json is present in the generated files.'),
+    syntaxBrokenFile
+      ? { id: 'typescript-validation', name: '2. Generated Source Fault Scan', category: 'Build', agentId: 'testing-agent', status: 'failed', durationMs: 0, details: `Controlled syntax fault marker found in ${syntaxBrokenFile.path}.`, diagnostics: `Remove the controlled fault marker from ${syntaxBrokenFile.path} and run a real compiler before release.` }
+      : skipped('typescript-validation', '2. TypeScript Type Checker (tsc --noEmit)', 'Build', 'testing-agent', 'A compiler cannot be run against in-memory generated files; TypeScript compilation was not executed.'),
+    skipped('linting', '3. ESLint Static Analysis', 'Quality', 'testing-agent', 'ESLint was not run against a materialized generated project.'),
+    skipped('production-build', '4. Production Bundle Compilation', 'Build', 'devops-agent', 'A production bundle was not built from the generated files.'),
+    skipped('unit-tests', '5. Unit Test Runner', 'Quality', 'testing-agent', 'Generated project tests were not executed.'),
+    skipped('route-page-checks', '6. Route & Page Reachability Checks', 'Runtime', 'testing-agent', 'No generated app server was started for route checks.'),
+    skipped('api-endpoint-checks', '7. API Endpoint Contract Checks', 'Runtime', 'backend-engineer', 'Generated API endpoints were not executed.'),
+    skipped('database-schema-checks', '8. Database Schema & Migration Integrity', 'Build', 'database-engineer', 'Database schema and migration were not compared or executed.'),
+    { id: 'secret-scanning', name: '9. Generated File Secret Pattern Scan', category: 'Security', agentId: 'security-agent', status: secretLeakFile ? 'failed' : 'passed', durationMs: 0, details: secretLeakFile ? `Potential exposed credential pattern detected in ${secretLeakFile.path}.` : `Scanned ${files.length} generated files; no configured secret patterns found.`, diagnostics: secretLeakFile ? `SECURITY_BLOCK: Review ${secretLeakFile.path} and move secrets to server-side environment variables.` : undefined },
+    skipped('security-review', '10. OWASP Security & Injection Review', 'Security', 'security-agent', 'A security review was not executed; a secret-pattern scan alone is not a security audit.'),
+    skipped('responsive-layout', '11. Responsive Viewport & Accessibility Audit', 'Quality', 'ui-ux-designer', 'No browser-based viewport or accessibility audit was run.'),
   ];
 }
 
@@ -1137,7 +1044,7 @@ export function executeAutomaticRepair(
       repairedFiles: files,
       updatedChecks: checks,
       newRepairs: existingRepairs,
-      allResolved: true,
+      allResolved: checks.every((check) => check.status === 'passed' || check.status === 'repaired'),
     };
   }
 
@@ -1361,6 +1268,9 @@ export function createBuildProject(params: {
   const metFastBuildTarget = calculatedSeconds <= targetSeconds;
   const now = new Date().toISOString();
 
+  const verificationComplete = checks.every(
+    (check) => check.status === 'passed' || check.status === 'repaired'
+  );
   const logs: BuildLogEntry[] = [
     {
       id: `log-1-${params.id}`,
@@ -1386,18 +1296,20 @@ export function createBuildProject(params: {
     {
       id: `log-4-${params.id}`,
       timestamp: now,
-      level: 'success',
+      level: verificationComplete ? 'success' : 'warn',
       agentId: 'testing-agent',
-      message: `Completed 11/11 verification checks (TypeScript, ESLint, Unit Tests, Secret Scan, Security Audit).`,
+      message: verificationComplete
+        ? 'All verification checks completed successfully.'
+        : `Verification incomplete: ${checks.filter((check) => check.status === 'passed' || check.status === 'repaired').length}/${checks.length} gates passed; ${checks.filter((check) => check.status === 'skipped').length} were not executed.`,
     },
     {
       id: `log-5-${params.id}`,
       timestamp: now,
-      level: metFastBuildTarget ? 'success' : 'warn',
+      level: verificationComplete ? 'success' : 'warn',
       agentId: 'review-repair-agent',
-      message: metFastBuildTarget
-        ? `Build verified and packaged in ${calculatedSeconds}s (within 180s fast-build target).`
-        : `Build completed in ${calculatedSeconds}s (exceeded 180s target due to full 16-agent Advanced Build scope).`,
+      message: verificationComplete
+        ? `All verification gates passed; estimated execution time ${calculatedSeconds}s.`
+        : `Build is not verified: ${checks.filter((check) => check.status === 'passed' || check.status === 'repaired').length}/${checks.length} gates passed; ${checks.filter((check) => check.status === 'skipped').length} checks were skipped.`,
     },
   ];
 
@@ -1407,7 +1319,7 @@ export function createBuildProject(params: {
     prompt: params.prompt,
     projectType: params.projectType,
     profile: params.profile,
-    status: 'completed',
+    status: verificationComplete ? 'completed' : 'failed',
     createdAt: now,
     updatedAt: now,
     elapsedSeconds: calculatedSeconds,
@@ -1428,12 +1340,14 @@ export function createBuildProject(params: {
         id: `dep-preview-${params.id}`,
         environment: 'preview',
         provider: 'ForgePilot Preview Sandbox',
-        status: 'ready-for-preview',
-        url: `https://preview.forgepilot.internal/${params.id}`,
+        status: verificationComplete ? 'ready-for-preview' : 'blocked-missing-credentials',
+        url: verificationComplete ? `https://preview.forgepilot.internal/${params.id}` : undefined,
         timestamp: now,
-        userAuthorized: true,
-        credentialsConfigured: true,
-        notes: 'Isolated sandbox preview verified and active.',
+        userAuthorized: false,
+        credentialsConfigured: false,
+        notes: verificationComplete
+          ? 'Preview is ready; generated application runtime checks still depend on deployment environment.'
+          : 'Preview blocked: verification is incomplete or contains failed gates.',
       },
       {
         id: `dep-prod-${params.id}`,
@@ -2397,14 +2311,18 @@ export function runAllPendingBuildsBatch(
       ? proj.checkpointVersion + 1
       : proj.checkpointVersion;
 
-    const note = hadPendingOrFailed
-      ? `Executed pending tasks & auto-repaired (${passedChecks}/${freshChecks.length} checks pass · Checkpoint v${nextCheckpoint})`
-      : `Verified active build (${passedChecks}/${freshChecks.length} checks pass · Checkpoint v${nextCheckpoint})`;
+    const verificationComplete = freshChecks.every(
+      (check) => check.status === 'passed' || check.status === 'repaired'
+    );
+    const nextStatus: BuildProject['status'] = verificationComplete ? 'completed' : 'failed';
+    const note = verificationComplete
+      ? `Executed tasks and verified (${passedChecks}/${freshChecks.length} checks passed · Checkpoint v${nextCheckpoint})`
+      : `Verification incomplete (${passedChecks}/${freshChecks.length} passed; ${freshChecks.filter((check) => check.status === 'skipped').length} skipped · Checkpoint v${nextCheckpoint})`;
 
     projectDetails.push({
       projectId: proj.id,
       projectName: proj.name,
-      status: 'completed',
+      status: nextStatus,
       checkpointVersion: nextCheckpoint,
       passedChecks,
       totalChecks: freshChecks.length,
@@ -2413,7 +2331,7 @@ export function runAllPendingBuildsBatch(
 
     return {
       ...proj,
-      status: 'completed' as const,
+      status: nextStatus,
       updatedAt: now,
       tasks: completedTasks,
       files: repairRes.repairedFiles,
@@ -2425,7 +2343,7 @@ export function runAllPendingBuildsBatch(
         {
           id: `log-batch-run-${Date.now()}-${proj.id}`,
           timestamp: now,
-          level: 'success' as const,
+          level: verificationComplete ? ('success' as const) : ('warn' as const),
           agentId: 'review-repair-agent' as const,
           message: `[Quick Tasks · Run All Pending Builds] ${note}`,
         },

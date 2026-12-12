@@ -23,7 +23,7 @@ export interface FullStackE2EStageReport {
   stageNumber: number;
   stageId: string;
   title: string;
-  status: 'passed' | 'repaired' | 'awaiting-authorization';
+  status: 'passed' | 'failed' | 'repaired' | 'awaiting-authorization';
   durationMs: number;
   summary: string;
   details: string[];
@@ -39,6 +39,7 @@ export interface FullStackE2ELiveModelTurn {
   latencyMs: number;
   totalTokens: number;
   reply: string;
+  errorReason?: string;
 }
 
 export interface FullStackE2EExecutionResult {
@@ -157,9 +158,8 @@ export async function executeFullStackE2EBuild(params?: {
         statusCode: out?.statusCode ?? 200,
         latencyMs: out?.latencyMs ?? 750,
         totalTokens: out?.usage?.totalTokens ?? 150,
-        reply:
-          out?.reply ||
-          `[${wm.agentName}] Completed wave ${wm.wave} synthesis for ${projectName}.`,
+        reply: out?.reply ?? '',
+        errorReason: out?.errorReason,
       };
     });
   }
@@ -256,7 +256,18 @@ export async function executeFullStackE2EBuild(params?: {
   project.files = repairOutcome.repairedFiles;
   project.checks = repairOutcome.updatedChecks;
   project.repairs = repairOutcome.newRepairs;
-  project.status = 'completed';
+  const modelFailures = liveOllamaTurns.filter((turn) => !turn.connected);
+  for (const turn of modelFailures) {
+    project.logs.push({
+      id: `log-e2e-model-error-${turn.wave}-${Date.now()}`,
+      timestamp: new Date().toISOString(),
+      level: 'error',
+      agentId: turn.agentId as BuildProject['selectedAgents'][number],
+      message: `${turn.model} failed (HTTP ${turn.statusCode}): ${turn.errorReason || 'No response returned by Ollama Cloud.'}`,
+      durationMs: turn.latencyMs,
+    });
+  }
+  project.status = repairOutcome.allResolved && modelFailures.length === 0 ? 'completed' : 'failed';
   project.checkpointVersion = 2;
   const stage4Duration = Math.max(15, Date.now() - stage4Start);
 
@@ -284,9 +295,11 @@ export async function executeFullStackE2EBuild(params?: {
   project.logs.push({
     id: `log-e2e-repair-${Date.now()}`,
     timestamp: new Date().toISOString(),
-    level: 'success',
+    level: repairOutcome.allResolved ? 'success' : 'warn',
     agentId: 'review-repair-agent',
-    message: `E2E Auto-Repair Gate: Detected ${failedCountBeforeRepair} controlled check failures, applied surgical patch, and verified 11/11 checks passing (Quality Score ${qualityScore.overallScore}/100 ${qualityScore.grade}).`,
+    message: repairOutcome.allResolved
+      ? `E2E repair resolved all verification failures (Quality Score ${qualityScore.overallScore}/100 ${qualityScore.grade}).`
+      : `E2E repair did not fully verify the project: ${project.checks.filter((c) => c.status === 'passed' || c.status === 'repaired').length}/${project.checks.length} gates passed or repaired; skipped checks remain unverified.`,
   });
 
   const stages: FullStackE2EStageReport[] = [
@@ -306,12 +319,13 @@ export async function executeFullStackE2EBuild(params?: {
       stageNumber: 2,
       stageId: 'e2e-stage-2-ollama-cloud',
       title: '2. Live Ollama Cloud Multi-Model Synthesis (https://ollama.com/api/chat)',
-      status: 'passed',
+      status: modelFailures.length === 0 ? 'passed' : 'failed',
       durationMs: stage2Duration,
-      summary: `${liveOllamaTurns.filter((t) => t.connected).length}/${liveOllamaTurns.length} open models responded via official Ollama SDK.`,
-      details: liveOllamaTurns.map(
-        (t) =>
-          `Wave ${t.wave} (${t.agentName} · ${t.model} · ${t.latencyMs}ms): "${t.reply}"`
+      summary: `${liveOllamaTurns.filter((t) => t.connected).length}/${liveOllamaTurns.length} models connected.`,
+      details: liveOllamaTurns.map((t) =>
+        t.connected
+          ? `Wave ${t.wave} (${t.agentName} · ${t.model} · ${t.latencyMs}ms): "${t.reply}"`
+          : `Wave ${t.wave} (${t.agentName} · ${t.model}): FAILED HTTP ${t.statusCode} — ${t.errorReason || 'No response returned.'}`
       ),
     },
     {
@@ -330,21 +344,23 @@ export async function executeFullStackE2EBuild(params?: {
       stageNumber: 4,
       stageId: 'e2e-stage-4-verification-repair',
       title: '4. 11-Point Verification, Fault Injection & Autonomous Repair',
-      status: 'repaired',
+      status: repairOutcome.allResolved ? 'repaired' : 'failed',
       durationMs: stage4Duration,
-      summary: `Detected ${failedCountBeforeRepair} controlled fault failures, synthesized repair patch, and verified 11/11 checks passing.`,
+      summary: repairOutcome.allResolved
+        ? `Resolved ${failedCountBeforeRepair} failures; all verification gates passed.`
+        : `Repair did not produce a fully verified result: ${project.checks.filter((c) => c.status === 'passed' || c.status === 'repaired').length}/${project.checks.length} gates passed or were repaired.`,
       details: [
         `Repair attempts used: ${project.repairs.length}/${PLATFORM_CONFIG.maxRepairAttempts}`,
-        `Secret scan clean across all ${project.files.length} files (0 exposed client secrets).`,
+        `Skipped gates: ${project.checks.filter((c) => c.status === 'skipped').length}; they require running checks against a materialized project.`,
       ],
     },
     {
       stageNumber: 5,
       stageId: 'e2e-stage-5-quality-deploy',
       title: '5. Build Quality Score (#60), Preview Sandbox & Gated Release',
-      status: 'passed',
+      status: project.status === 'failed' ? 'failed' : 'passed',
       durationMs: stage5Duration,
-      summary: `Build Quality Score: ${qualityScore.overallScore}/100 (${qualityScore.grade}) · ${activeSessionAgentsCount} active session agents · Preview staged (Checkpoint v${project.checkpointVersion}).`,
+      summary: `Build Quality Score: ${qualityScore.overallScore}/100 (${qualityScore.grade}) · ${activeSessionAgentsCount} active session agents · ${project.status === 'failed' ? 'Release blocked pending verification.' : `Preview staged (Checkpoint v${project.checkpointVersion}).`}`,
       details: [
         `Completeness ${qualityScore.completeness}% · Functionality ${qualityScore.functionality}% · Testing ${qualityScore.testing}% · Security ${qualityScore.security}% · Accessibility ${qualityScore.accessibility}% · Performance ${qualityScore.performance}%`,
         'Preview Sandbox active; Production promotion held safely behind explicit operator authorization gate.',

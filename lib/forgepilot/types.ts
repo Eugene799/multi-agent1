@@ -193,7 +193,7 @@ export interface VerificationCheckResult {
   name: string;
   category: 'Build' | 'Quality' | 'Security' | 'Runtime';
   agentId: AgentId;
-  status: 'passed' | 'failed' | 'repaired' | 'running' | 'pending';
+  status: 'passed' | 'failed' | 'repaired' | 'running' | 'pending' | 'skipped';
   durationMs: number;
   details: string;
   diagnostics?: string;
