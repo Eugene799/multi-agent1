@@ -1,7 +1,9 @@
 import { NextResponse } from 'next/server';
 import { ALERT_FROM_DEFAULT, alertConfig } from '@/lib/forgepilot/alerts';
 import { databaseKind, pingDatabase, sqliteStoreIsScratch } from '@/lib/forgepilot/db';
-import { errorSummary, logError } from '@/lib/forgepilot/logger';
+import { errorSummary, logError, logWarn } from '@/lib/forgepilot/logger';
+import { findDamagedChecks } from '@/lib/forgepilot/preview-checks';
+import { readPlatformState } from '@/lib/forgepilot/store';
 import { describeCronStatus, readCronStatus } from '@/lib/forgepilot/verify-cron-status';
 import { DEFAULT_OLLAMA_CLOUD_MODEL, OLLAMA_CLOUD_HOST } from '@/lib/forgepilot/ollama-client';
 
@@ -50,6 +52,31 @@ function alertMailStatus() {
   };
 }
 
+/**
+ * How many settled publishes no longer match the check that settled them. A
+ * rebuild repairs them, so the count is the one number a reader needs.
+ */
+async function damagedPreviewChecks(): Promise<number | null> {
+  try {
+    const damaged = await findDamagedChecks(
+      async (workspaceId) => (await readPlatformState(workspaceId)).projects
+    );
+    return damaged.length;
+  } catch (error) {
+    // A store without the kept-check table must not fail the whole report.
+    logWarn('health.preview_checks_failed', {
+      reason: error instanceof Error ? error.message : String(error),
+    });
+    return null;
+  }
+}
+
+function damagedWarning(count: number): string {
+  return count === 1
+    ? '1 publish no longer matches its kept check. Rebuild it from the app.'
+    : `${count} publishes no longer match their kept checks. Rebuild them from the app.`;
+}
+
 export async function GET() {
   const started = Date.now();
   const headers = { 'Cache-Control': 'no-store' };
@@ -75,6 +102,8 @@ export async function GET() {
     // A broken sweep keeps a publish pending and nothing else notices, so the
     // count sits in the same output a reader already checks.
     const late = verifyCron.overduePreviews;
+    const damaged = await damagedPreviewChecks();
+    const previewChecks = damaged === null ? null : { damaged };
     const warnings = [
       ...model.warnings,
       ...(late > 0
@@ -82,6 +111,7 @@ export async function GET() {
             `${late} publish${late === 1 ? '' : 'es'} waited too long for an outside check. The preview sweep may be broken.`,
           ]
         : []),
+      ...(damaged !== null && damaged > 0 ? [damagedWarning(damaged)] : []),
       ...(mail.warning ? [mail.warning] : []),
     ];
     return NextResponse.json(
@@ -91,6 +121,7 @@ export async function GET() {
         databaseUrlConfigured,
         sqliteScratch,
         verifyCron,
+        previewChecks,
         ...model,
         alertMail,
         warnings,

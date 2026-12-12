@@ -2,11 +2,7 @@ import { NextResponse } from 'next/server';
 
 import { notifyOverduePreviews } from '@/lib/forgepilot/alerts-store';
 import { logError, logWarn } from '@/lib/forgepilot/logger';
-import {
-  checkMismatch,
-  listKeptChecks,
-  savePreviewCheck,
-} from '@/lib/forgepilot/preview-checks';
+import { findDamagedChecks, savePreviewCheck } from '@/lib/forgepilot/preview-checks';
 import {
   describePreviewCheck,
   overduePreviews,
@@ -109,35 +105,11 @@ export async function GET(request: Request) {
     // A kept check is the copy a damaged note is rebuilt from, so every sweep
     // compares each publish with its newest check and names the ones that no
     // longer agree. The rebuild route repairs them from that copy.
-    const kept = await listKeptChecks();
-    const states = new Map<string, Awaited<ReturnType<typeof readPlatformState>>>();
-    const damaged: Array<{
-      workspaceId: string;
-      projectId: string;
-      deploymentId: string;
-      reason: string;
-    }> = [];
-    for (const check of kept) {
-      let state = states.get(check.workspaceId);
-      if (!state) {
-        state = await readPlatformState(check.workspaceId);
-        states.set(check.workspaceId, state);
-      }
-      const record = state.projects
-        .find((project) => project.id === check.projectId)
-        ?.deployments?.find((entry) => entry.id === check.deploymentId);
-      if (!record) continue;
-      const reason = checkMismatch(record, check);
-      if (!reason) continue;
-      damaged.push({
-        workspaceId: check.workspaceId,
-        projectId: check.projectId,
-        deploymentId: check.deploymentId,
-        reason,
-      });
-    }
+    const damaged = await findDamagedChecks(
+      async (workspaceId) => (await readPlatformState(workspaceId)).projects
+    );
     for (const entry of damaged) {
-      logWarn('preview_check.mismatch', entry);
+      logWarn('preview_check.mismatch', { ...entry });
     }
 
     return NextResponse.json(

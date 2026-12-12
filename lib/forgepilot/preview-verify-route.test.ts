@@ -22,9 +22,11 @@ const { run } = await import('./db');
 const { errorSummary } = await import('./logger');
 const { latestPreviewCheck, restorePreviewCheck } = await import('./preview-checks');
 const { POST: rebuildPublish } = await import('@/app/api/deploy/verify/rebuild/route');
+const { createSession } = await import('./auth');
 
 /** The second workspace, so a sweep is tested beyond the seeded one. */
 let otherWorkspace = '';
+let otherUserId = '';
 
 function pendingRecord(overrides: Partial<DeploymentRecord> = {}): DeploymentRecord {
   return {
@@ -90,6 +92,15 @@ function postRequest(body: unknown, token = TOKEN): Request {
   });
 }
 
+/** The same request with a browser session cookie and no runner token. */
+function sessionRequest(body: unknown, session: string): Request {
+  return new Request('http://localhost/api/deploy/verify/rebuild', {
+    method: 'POST',
+    headers: { cookie: `fp_session=${session}`, 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+}
+
 before(async () => {
   dbDir = fs.mkdtempSync(path.join(os.tmpdir(), 'forgepilot-preview-verify-'));
   process.env.FORGEPILOT_DB_PATH = path.join(dbDir, 'test.db');
@@ -108,6 +119,7 @@ before(async () => {
     name: 'Preview Verify Two',
   });
   otherWorkspace = second.workspaceId;
+  otherUserId = second.id;
   assert.notEqual(otherWorkspace, LEGACY_WORKSPACE_ID, 'the second account has its own workspace');
 });
 
@@ -414,14 +426,18 @@ test('a damaged note is rebuilt from the kept check', async () => {
   assert.equal(row?.status, 'deployed');
 });
 
-async function damageNote(deploymentId: string): Promise<void> {
-  const state = await readPlatformState(LEGACY_WORKSPACE_ID);
-  const project = state.projects.find((entry) => entry.id === 'proj-preview-check');
-  assert.ok(project);
-  await writePlatformState(LEGACY_WORKSPACE_ID, {
+async function damageIn(
+  workspaceId: string,
+  projectId: string,
+  deploymentId: string
+): Promise<void> {
+  const state = await readPlatformState(workspaceId);
+  const project = state.projects.find((entry) => entry.id === projectId);
+  assert.ok(project, `the build ${projectId} is stored`);
+  await writePlatformState(workspaceId, {
     ...state,
     projects: state.projects.map((entry) =>
-      entry.id === project?.id
+      entry.id === projectId
         ? {
             ...entry,
             deployments: (entry.deployments ?? []).map((record) =>
@@ -433,6 +449,10 @@ async function damageNote(deploymentId: string): Promise<void> {
         : entry
     ),
   });
+}
+
+async function damageNote(deploymentId: string): Promise<void> {
+  await damageIn(LEGACY_WORKSPACE_ID, 'proj-preview-check', deploymentId);
 }
 
 test('a sweep names a publish whose note no longer matches its kept check', async () => {
@@ -523,4 +543,68 @@ test('a rebuild needs the runner token', async () => {
     postRequest({ projectId: 'proj-preview-check', deploymentId: 'dep-rebuild' }, 'wrong-token')
   );
   assert.equal(response.status, 401);
+});
+
+test('a signed-in person rebuilds a damaged publish with no runner token', async () => {
+  await saveProject(pendingRecord({ id: 'dep-other-rebuild' }), otherWorkspace, 'proj-preview-other');
+  await saveCheck(
+    postRequest({
+      projectId: 'proj-preview-other',
+      deploymentId: 'dep-other-rebuild',
+      workspaceId: otherWorkspace,
+      evidence: evidence(),
+    })
+  );
+  const kept = await latestPreviewCheck(otherWorkspace, 'proj-preview-other', 'dep-other-rebuild');
+  assert.ok(kept);
+  await damageIn(otherWorkspace, 'proj-preview-other', 'dep-other-rebuild');
+
+  const session = await createSession(otherUserId);
+  const response = await rebuildPublish(
+    sessionRequest(
+      { projectId: 'proj-preview-other', deploymentId: 'dep-other-rebuild' },
+      session
+    )
+  );
+
+  assert.equal(response.status, 200);
+  const body = (await response.json()) as { restored?: boolean; notes?: string; verifiedAt?: string };
+  assert.equal(body.restored, true);
+  assert.equal(body.notes, kept?.note, 'the kept note is back');
+  assert.equal(body.verifiedAt, kept?.checkedAt, 'the kept verify time is back');
+});
+
+test('a signed-in person cannot rebuild a publish of another workspace', async () => {
+  await saveProject(pendingRecord({ id: 'dep-seeded-rebuild' }));
+  await saveCheck(
+    postRequest({
+      projectId: 'proj-preview-check',
+      deploymentId: 'dep-seeded-rebuild',
+      evidence: evidence(),
+    })
+  );
+  await damageNote('dep-seeded-rebuild');
+
+  const session = await createSession(otherUserId);
+  const response = await rebuildPublish(
+    sessionRequest(
+      {
+        projectId: 'proj-preview-check',
+        deploymentId: 'dep-seeded-rebuild',
+        // A body workspace must not move a person outside their own workspace.
+        workspaceId: LEGACY_WORKSPACE_ID,
+      },
+      session
+    )
+  );
+
+  assert.equal(response.status, 404);
+  const body = (await response.json()) as { code?: string };
+  assert.equal(body.code, 'no_check', 'nothing is copied from another workspace');
+
+  const state = await readPlatformState(LEGACY_WORKSPACE_ID);
+  const record = state.projects
+    .find((entry) => entry.id === 'proj-preview-check')
+    ?.deployments?.find((entry) => entry.id === 'dep-seeded-rebuild');
+  assert.equal(record?.notes, 'probe: rewritten by a later save', 'the other workspace is untouched');
 });

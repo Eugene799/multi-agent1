@@ -109,6 +109,53 @@ export async function latestPreviewCheck(
   };
 }
 
+/** One publish whose stored note or verify time no longer matches its check. */
+export interface DamagedCheck {
+  workspaceId: string;
+  projectId: string;
+  deploymentId: string;
+  reason: string;
+}
+
+/** Reads one workspace's builds. The store supplies this, so a test can pass a map. */
+export type WorkspaceReader = (workspaceId: string) => Promise<BuildProject[]>;
+
+/**
+ * Compares every kept check with the publish it belongs to. Each workspace is
+ * read once, so a health check or a sweep costs one read per workspace and not
+ * one per publish.
+ */
+export async function findDamagedChecks(
+  readWorkspace: WorkspaceReader,
+  limit: number = KEPT_CHECK_SCAN_LIMIT
+): Promise<DamagedCheck[]> {
+  const kept = await listKeptChecks(limit);
+  const workspaces = new Map<string, BuildProject[]>();
+  const damaged: DamagedCheck[] = [];
+
+  for (const check of kept) {
+    let projects = workspaces.get(check.workspaceId);
+    if (!projects) {
+      projects = await readWorkspace(check.workspaceId);
+      workspaces.set(check.workspaceId, projects);
+    }
+    const record = projects
+      .find((project) => project.id === check.projectId)
+      ?.deployments?.find((entry) => entry.id === check.deploymentId);
+    if (!record) continue;
+    const reason = checkMismatch(record, check);
+    if (!reason) continue;
+    damaged.push({
+      workspaceId: check.workspaceId,
+      projectId: check.projectId,
+      deploymentId: check.deploymentId,
+      reason,
+    });
+  }
+
+  return damaged;
+}
+
 /**
  * Why a publish no longer matches its kept check, or null when it still does.
  * Only the two values a rebuild restores are compared: the note and the verify

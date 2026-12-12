@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 
+import { canWrite, readSessionCookie, resolveSession } from '@/lib/forgepilot/auth';
 import { logError, logInfo } from '@/lib/forgepilot/logger';
 import { latestPreviewCheck, restorePreviewCheck } from '@/lib/forgepilot/preview-checks';
 import { readPlatformState, writePlatformState } from '@/lib/forgepilot/store';
@@ -12,30 +13,40 @@ export const runtime = 'nodejs';
  * A rebuild for one publish. The kept check of the outside runner is copied back
  * onto the build, so a note or verify time that a later save damaged comes back
  * from the record the app wrote, not from a log and not from a guess.
+ *
+ * Two callers may repair a publish: the runner with its token, or a signed-in
+ * person from the app. A person is always held to their own workspace, whatever
+ * the body says, so one workspace cannot repair another.
  */
 
-function denied(request: Request) {
-  const auth = verifyAuth(request);
-  if (auth === 'missing') {
-    return NextResponse.json(
-      {
-        error:
-          'Set FORGEPILOT_VERIFY_TOKEN as a Worker secret so a damaged note can be rebuilt.',
-        code: 'verify_token_missing',
-      },
-      { status: 503 }
-    );
+type Caller = { workspaceId: string } | { response: NextResponse };
+
+async function callerWorkspace(request: Request, namedWorkspace: string): Promise<Caller> {
+  if (verifyAuth(request) === 'ok') {
+    return { workspaceId: namedWorkspace || verifyWorkspace(request) };
   }
-  if (auth === 'denied') {
-    return NextResponse.json({ error: 'Not authorized.', code: 'unauthorized' }, { status: 401 });
+
+  const user = await resolveSession(readSessionCookie(request.headers.get('cookie')));
+  if (!user) {
+    return {
+      response: NextResponse.json(
+        { error: 'Sign in to rebuild a publish, or send the runner token.', code: 'unauthorized' },
+        { status: 401 }
+      ),
+    };
   }
-  return null;
+  if (!canWrite(user.role)) {
+    return {
+      response: NextResponse.json(
+        { error: 'Your role cannot change builds.', code: 'forbidden' },
+        { status: 403 }
+      ),
+    };
+  }
+  return { workspaceId: user.workspaceId };
 }
 
 export async function POST(request: Request) {
-  const noAccess = denied(request);
-  if (noAccess) return noAccess;
-
   let body: unknown;
   try {
     body = await request.json();
@@ -45,16 +56,18 @@ export async function POST(request: Request) {
   const fields = (body ?? {}) as Record<string, unknown>;
   const projectId = typeof fields.projectId === 'string' ? fields.projectId.trim() : '';
   const deploymentId = typeof fields.deploymentId === 'string' ? fields.deploymentId.trim() : '';
-  // A rebuild names one publish, and its workspace comes with it or in the header.
-  const workspaceId =
-    (typeof fields.workspaceId === 'string' ? fields.workspaceId.trim() : '') ||
-    verifyWorkspace(request);
   if (!projectId || !deploymentId) {
     return NextResponse.json(
       { error: 'Send projectId and deploymentId of the publish to rebuild.' },
       { status: 400 }
     );
   }
+
+  const namedWorkspace =
+    typeof fields.workspaceId === 'string' ? fields.workspaceId.trim() : '';
+  const caller = await callerWorkspace(request, namedWorkspace);
+  if ('response' in caller) return caller.response;
+  const workspaceId = caller.workspaceId;
 
   try {
     const check = await latestPreviewCheck(workspaceId, projectId, deploymentId);

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import type { BuildProject } from './types';
 
 // One bun process runs every file, so this file points the store at its own
 // database before the route opens one.
@@ -187,4 +188,59 @@ test('health shows a skipped cron with the reason it could not dispatch', async 
 
   assert.equal(body.verifyCron.outcome, 'skipped');
   assert.match(body.verifyCron.reason ?? '', /GITHUB_ACTIONS_TOKEN/);
+});
+
+test('health counts a publish whose note no longer matches its kept check', async () => {
+  const { LEGACY_WORKSPACE_ID } = await import('./db');
+  const { savePreviewCheck } = await import('./preview-checks');
+  const { writePlatformState } = await import('./store');
+  const { INITIAL_AGENTS, PLATFORM_CONFIG } = await import('./config');
+  const { createInitialProjects } = await import('./engine');
+
+  const [seed] = createInitialProjects(INITIAL_AGENTS);
+  assert.ok(seed, 'a seed build exists');
+  const project = {
+    ...seed,
+    id: 'proj-damaged',
+    name: 'Damaged note',
+    deployments: [
+      {
+        id: 'dep-damaged',
+        environment: 'preview' as const,
+        provider: 'Cloudflare Workers' as const,
+        status: 'deployed' as const,
+        url: 'https://preview.example.workers.dev',
+        timestamp: '2026-12-11T10:00:00.000Z',
+        userAuthorized: true,
+        credentialsConfigured: true,
+        // The stored note no longer matches the kept check.
+        notes: 'probe: rewritten by a later save',
+      },
+    ],
+  } as BuildProject;
+  await writePlatformState(LEGACY_WORKSPACE_ID, {
+    agents: INITIAL_AGENTS,
+    projects: [project],
+    concurrencyLimit: PLATFORM_CONFIG.defaultConcurrency,
+    retentionDays: 90,
+  });
+  await savePreviewCheck({
+    workspaceId: LEGACY_WORKSPACE_ID,
+    projectId: 'proj-damaged',
+    deploymentId: 'dep-damaged',
+    url: 'https://preview.example.workers.dev',
+    checkedAt: '2026-12-11T10:00:05.000Z',
+    verified: true,
+    reason: 'the page answered 200',
+    note: 'The build is on the Worker. Outside check from GitHub Actions: the page answered 200.',
+  });
+
+  const { body } = await withKey('test-key-not-a-real-secret', health);
+
+  assert.equal(body.previewChecks.damaged, 1, 'the damaged publish is counted');
+  assert.match(
+    body.warnings.join(' '),
+    /1 publish no longer matches its kept check/,
+    'a reader sees the mismatch without opening the log'
+  );
 });
