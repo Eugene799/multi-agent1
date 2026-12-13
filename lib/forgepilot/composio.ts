@@ -1,4 +1,5 @@
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
+import { getCloudflareContext } from '@opennextjs/cloudflare';
 
 export const COMPOSIO_API_BASE = 'https://backend.composio.dev/api/v3.1';
 
@@ -16,6 +17,15 @@ export type ComposioToolkit = keyof typeof COMPOSIO_TOOLKITS;
 export type ComposioFetch = typeof fetch;
 
 type ComposioEnv = Record<string, string | undefined>;
+
+export async function getComposioEnvironment(): Promise<ComposioEnv> {
+  try {
+    const context = await getCloudflareContext({ async: true });
+    return { ...process.env, ...context.env } as ComposioEnv;
+  } catch {
+    return process.env;
+  }
+}
 
 export function resolveComposioApiKey(env: ComposioEnv = process.env): string {
   const value = (env.COMPOSIO_API_KEY || '').trim();

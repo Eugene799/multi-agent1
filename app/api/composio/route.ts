@@ -8,6 +8,7 @@ import {
   createComposioApprovalToken,
   createComposioConnectLink,
   executeComposioTool,
+  getComposioEnvironment,
   verifyComposioApprovalToken,
   getComposioTools,
   getComposioToolkits,
@@ -47,11 +48,13 @@ function jsonObjectWithinLimit(value: unknown): value is Record<string, unknown>
 async function getContext(request: Request) {
   const user = await resolveSession(readSessionCookie(request.headers.get('cookie')));
   if (!user) return null;
-  const apiKey = resolveComposioApiKey();
-  if (!apiKey) return { user, apiKey: '' };
+  const env = await getComposioEnvironment();
+  const apiKey = resolveComposioApiKey(env);
+  if (!apiKey) return { user, apiKey: '', env };
   return {
     user,
     apiKey,
+    env,
     composioUserId: composioUserId(user.workspaceId, user.id),
   };
 }
@@ -60,14 +63,14 @@ export async function GET(request: Request) {
   const context = await getContext(request);
   if (!context) return errorResponse('Sign in to manage connected services.', 401);
   if (!context.apiKey) {
-    return NextResponse.json({ configured: false, toolkits: getComposioToolkits(), accounts: [] }, { headers: { 'Cache-Control': 'no-store' } });
+    return NextResponse.json({ configured: false, toolkits: getComposioToolkits(context.env), accounts: [] }, { headers: { 'Cache-Control': 'no-store' } });
   }
   try {
     const accounts = await listComposioConnectedAccounts({ apiKey: context.apiKey, userId: context.composioUserId! });
     const supported = new Set(Object.keys(COMPOSIO_TOOLKITS));
     return NextResponse.json({
       configured: true,
-      toolkits: getComposioToolkits(),
+      toolkits: getComposioToolkits(context.env),
       accounts: accounts.filter((account) => supported.has(account.toolkit)),
     }, { headers: { 'Cache-Control': 'no-store' } });
   } catch {
@@ -101,9 +104,9 @@ export async function POST(request: Request) {
   try {
     if (body.action === 'connect') {
       if (!canWrite(context.user.role)) return errorResponse('Read-only members cannot connect services.', 403);
-      const authConfigId = resolveComposioAuthConfig(toolkit);
+      const authConfigId = resolveComposioAuthConfig(toolkit, context.env);
       if (!authConfigId) return errorResponse(`Composio auth config for ${toolkit} is not configured.`, 503);
-      const configuredBase = process.env.APP_URL?.trim();
+      const configuredBase = context.env.APP_URL?.trim();
       if (!configuredBase || /^MY_/i.test(configuredBase)) return errorResponse('Set APP_URL to the public app URL before connecting services.', 503);
       let baseUrl: URL;
       try {
