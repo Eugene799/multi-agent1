@@ -121,6 +121,15 @@ export default function ForgePilotPlatformPage() {
   const activeProject =
     projects.find((p) => p.id === activeProjectId) || projects[0];
 
+  // Restore the deployment view after a Composio hosted-auth return.
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('tab') === 'deployment' && params.get('composio') === 'connected') {
+      setActiveTab('deployment');
+      window.history.replaceState({}, '', window.location.pathname);
+    }
+  }, []);
+
   // Establish the session before loading any workspace data.
   useEffect(() => {
     let mounted = true;

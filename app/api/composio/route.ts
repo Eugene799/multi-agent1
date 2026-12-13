@@ -1,0 +1,196 @@
+import { NextResponse } from 'next/server';
+import { canWrite, readSessionCookie, resolveSession } from '@/lib/forgepilot/auth';
+import { chatWithOllamaCloud } from '@/lib/forgepilot/ollama-client';
+import { readPlatformState, recordAudit } from '@/lib/forgepilot/store';
+import {
+  COMPOSIO_TOOLKITS,
+  composioUserId,
+  createComposioApprovalToken,
+  createComposioConnectLink,
+  executeComposioTool,
+  verifyComposioApprovalToken,
+  getComposioTools,
+  getComposioToolkits,
+  isComposioToolkit,
+  listComposioConnectedAccounts,
+  resolveComposioApiKey,
+  resolveComposioAuthConfig,
+} from '@/lib/forgepilot/composio';
+
+export const runtime = 'nodejs';
+export const dynamic = 'force-dynamic';
+
+function errorResponse(message: string, status = 400) {
+  return NextResponse.json({ error: message }, { status, headers: { 'Cache-Control': 'no-store' } });
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function connectedForToolkit(
+  accounts: Array<{ toolkit: string; status: string }>,
+  toolkit: string
+) {
+  return accounts.some((account) => account.toolkit === toolkit && account.status.toUpperCase() === 'ACTIVE');
+}
+
+function jsonObjectWithinLimit(value: unknown): value is Record<string, unknown> {
+  if (!isRecord(value)) return false;
+  try {
+    return JSON.stringify(value).length <= 20_000;
+  } catch {
+    return false;
+  }
+}
+
+async function getContext(request: Request) {
+  const user = await resolveSession(readSessionCookie(request.headers.get('cookie')));
+  if (!user) return null;
+  const apiKey = resolveComposioApiKey();
+  if (!apiKey) return { user, apiKey: '' };
+  return {
+    user,
+    apiKey,
+    composioUserId: composioUserId(user.workspaceId, user.id),
+  };
+}
+
+export async function GET(request: Request) {
+  const context = await getContext(request);
+  if (!context) return errorResponse('Sign in to manage connected services.', 401);
+  if (!context.apiKey) {
+    return NextResponse.json({ configured: false, toolkits: getComposioToolkits(), accounts: [] }, { headers: { 'Cache-Control': 'no-store' } });
+  }
+  try {
+    const accounts = await listComposioConnectedAccounts({ apiKey: context.apiKey, userId: context.composioUserId! });
+    const supported = new Set(Object.keys(COMPOSIO_TOOLKITS));
+    return NextResponse.json({
+      configured: true,
+      toolkits: getComposioToolkits(),
+      accounts: accounts.filter((account) => supported.has(account.toolkit)),
+    }, { headers: { 'Cache-Control': 'no-store' } });
+  } catch {
+    return errorResponse('Could not load connected services from Composio.', 502);
+  }
+}
+
+export async function POST(request: Request) {
+  const context = await getContext(request);
+  if (!context) return errorResponse('Sign in to use connected services.', 401);
+  if (!context.apiKey) return errorResponse('Composio is not configured on the server.', 503);
+
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return errorResponse('Request body must be valid JSON.');
+  }
+  if (!isRecord(body) || typeof body.action !== 'string') return errorResponse('An action is required.');
+  const origin = request.headers.get('origin');
+  if (!origin) return errorResponse('Origin header is required.', 403);
+  try {
+    if (new URL(origin).origin !== new URL(request.url).origin) return errorResponse('Cross-origin requests are not allowed.', 403);
+  } catch {
+    return errorResponse('Invalid request origin.', 403);
+  }
+  const toolkit = typeof body.toolkit === 'string' ? body.toolkit : '';
+  if (!isComposioToolkit(toolkit)) return errorResponse('Choose a supported Composio service.');
+  const userId = context.composioUserId!;
+
+  try {
+    if (body.action === 'connect') {
+      if (!canWrite(context.user.role)) return errorResponse('Read-only members cannot connect services.', 403);
+      const authConfigId = resolveComposioAuthConfig(toolkit);
+      if (!authConfigId) return errorResponse(`Composio auth config for ${toolkit} is not configured.`, 503);
+      const configuredBase = process.env.APP_URL?.trim();
+      if (!configuredBase || /^MY_/i.test(configuredBase)) return errorResponse('Set APP_URL to the public app URL before connecting services.', 503);
+      let baseUrl: URL;
+      try {
+        baseUrl = new URL(configuredBase);
+      } catch {
+        return errorResponse('APP_URL must be a valid public URL.', 503);
+      }
+      if (baseUrl.protocol !== 'https:' && baseUrl.hostname !== 'localhost') return errorResponse('APP_URL must use HTTPS.', 503);
+      const callbackUrl = new URL('/?tab=deployment&composio=connected', baseUrl.origin).toString();
+      const link = await createComposioConnectLink({
+        apiKey: context.apiKey,
+        userId,
+        authConfigId,
+        callbackUrl,
+      });
+      return NextResponse.json(link, { headers: { 'Cache-Control': 'no-store' } });
+    }
+
+    if (body.action === 'tools' || body.action === 'suggest' || body.action === 'execute') {
+      const accounts = await listComposioConnectedAccounts({ apiKey: context.apiKey, userId });
+      if (!connectedForToolkit(accounts, toolkit)) return errorResponse(`Connect an active ${COMPOSIO_TOOLKITS[toolkit].label} account first.`, 409);
+    }
+
+    if (body.action === 'tools') {
+      const result = await getComposioTools({ apiKey: context.apiKey, userId, toolkit });
+      return NextResponse.json({ tools: result.tools.map(({ slug, name, description, inputParameters }) => ({ slug, name, description, inputParameters })) }, { headers: { 'Cache-Control': 'no-store' } });
+    }
+
+    if (body.action === 'suggest') {
+      const task = typeof body.task === 'string' ? body.task.trim() : '';
+      const projectId = typeof body.projectId === 'string' ? body.projectId : '';
+      if (!task || task.length > 2000) return errorResponse('Describe the task in 1–2,000 characters.');
+      if (!projectId || projectId.length > 120) return errorResponse('Select a saved project first.');
+      const project = (await readPlatformState(context.user.workspaceId)).projects.find((item) => item.id === projectId);
+      if (!project) return errorResponse('The selected project was not found in this workspace.', 404);
+      const { tools } = await getComposioTools({ apiKey: context.apiKey, userId, toolkit });
+      if (tools.length === 0) return errorResponse('No actions are available for this service.', 409);
+      const modelResult = await chatWithOllamaCloud({
+        prompt: JSON.stringify({
+          task,
+          toolkit,
+          project: { id: project.id, name: project.name, prompt: project.prompt, checkpointVersion: project.checkpointVersion, files: project.files.map((file) => file.path) },
+          tools: tools.map((tool) => ({ slug: tool.slug, name: tool.name, description: tool.description, inputParameters: tool.inputParameters })),
+        }),
+        systemPrompt: 'Select at most one action from the supplied connected-service tools. Return only JSON: {"toolSlug":"exact slug","arguments":{},"explanation":"short reason"}. Never invent tools or arguments. If no safe match exists return {"toolSlug":"","arguments":{},"explanation":"No suitable action"}. Do not execute anything.',
+      });
+      if (!modelResult.connected) return errorResponse(modelResult.errorReason || 'AI suggestion is unavailable.', 502);
+      const text = modelResult.reply.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
+      let suggestion: unknown;
+      try { suggestion = JSON.parse(text); } catch { return errorResponse('AI returned an invalid action suggestion.', 502); }
+      if (!isRecord(suggestion) || typeof suggestion.toolSlug !== 'string' || typeof suggestion.explanation !== 'string' || !isRecord(suggestion.arguments)) {
+        return errorResponse('AI returned an incomplete action suggestion.', 502);
+      }
+      const selected = tools.find((tool) => tool.slug === suggestion.toolSlug);
+      if (!selected) return errorResponse('AI suggested an action outside the available tool list.', 502);
+      return NextResponse.json({
+        suggestion: {
+          toolSlug: selected.slug,
+          toolName: selected.name,
+          arguments: suggestion.arguments,
+          explanation: suggestion.explanation.slice(0, 500),
+          approvalToken: createComposioApprovalToken({
+            secret: context.apiKey,
+            userId,
+            toolkit,
+            toolSlug: selected.slug,
+            arguments: suggestion.arguments,
+          }),
+        },
+      }, { headers: { 'Cache-Control': 'no-store' } });
+    }
+
+    if (body.action === 'execute') {
+      if (!canWrite(context.user.role)) return errorResponse('Read-only members cannot run connected-service actions.', 403);
+      if (body.confirmed !== true) return errorResponse('Explicit action confirmation is required.', 403);
+      const toolSlug = typeof body.toolSlug === 'string' ? body.toolSlug : '';
+      if (!toolSlug || !toolSlug.toLowerCase().startsWith(`${toolkit}_`)) return errorResponse('Action does not belong to the selected service.');
+      const approvalToken = typeof body.approvalToken === 'string' ? body.approvalToken : '';
+      const approved = verifyComposioApprovalToken({ token: approvalToken, secret: context.apiKey, userId, toolkit, toolSlug });
+      if (!approved) return errorResponse('Action approval is invalid or expired. Request a fresh suggestion and review it again.', 403);
+      if (!jsonObjectWithinLimit(approved.arguments)) return errorResponse('Approved action arguments exceed the 20 KB limit.');
+      const result = await executeComposioTool({ apiKey: context.apiKey, userId, toolkit, toolSlug, arguments: approved.arguments });
+      return NextResponse.json({ result: result ?? null }, { headers: { 'Cache-Control': 'no-store' } });
+    }
+    return errorResponse('Unsupported Composio action.');
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Composio request failed.';
+    return errorResponse(message, 502);
+  }
+}

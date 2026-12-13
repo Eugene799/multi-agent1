@@ -100,7 +100,7 @@ Power the 5 Advanced Autonomous Engineering Suites:
 8. **6. Build History (`Checkpoints`)**: Checkpoint creation, retention controls, and rollback recovery.
 9. **7. Project Files (`05 Code Editor`)**: Single-owner file lock inspector, AST diff summary, controlled patch simulator, JSON bundle export, and split-pane **Interactive Runtime Sandbox Preview**.
 10. **8. Test Results (`05 Verification Lab`)**: 11-point verification gate runner, controlled fault injector, and automated repair loop (`review-repair-agent`).
-11. **9. Deployment Settings (`06 Deployment Center`)**: Gated production promotion to the **Cloudflare Worker `forgepilot`** via `POST /api/deploy`, using the server-side `CLOUDFLARE_API_TOKEN`. Cloudflare Workers is the only wired target; every other provider path has been removed.
+11. **9. Deployment Settings (`06 Deployment Center`)**: Gated Cloudflare Worker release staging plus optional Composio-connected GitHub, Vercel, Netlify, Render, Slack, Linear, and Google Drive actions. Users connect their own accounts; AI may suggest one action, but users review and explicitly confirm before execution. Composio actions are service integrations, not a one-click source-build deployment pipeline; Cloudflare remains the app's native release gate.
 12. **10. Account Settings (`08 Admin & Readiness`)**: 10-phase architectural readiness report and workspace isolation boundaries.
 
 ---
@@ -154,6 +154,15 @@ Copy `.env.example` to `.env.local` and configure your server-side credentials (
 | `OLLAMA_DEFAULT_MODEL` | `glm-5.3-flash` | Default model for low-latency agent routing |
 | `CLOUDFLARE_API_TOKEN` | *(Server-side secret)* | Cloudflare API token (Workers Scripts: Edit); verified by `/api/deploy` before any promotion |
 | `CLOUDFLARE_ACCOUNT_ID` | *(Account id)* | Cloudflare account that owns the `forgepilot` Worker |
+| `COMPOSIO_API_KEY` | *(Server-side secret)* | Composio API key used only by authenticated server routes |
+| `COMPOSIO_AUTH_CONFIG_GITHUB` | *(Composio auth-config ID)* | Hosted GitHub account connection |
+| `COMPOSIO_AUTH_CONFIG_VERCEL` | *(Composio auth-config ID)* | Hosted Vercel account connection |
+| `COMPOSIO_AUTH_CONFIG_NETLIFY` | *(Composio auth-config ID)* | Hosted Netlify account connection |
+| `COMPOSIO_AUTH_CONFIG_RENDER` | *(Composio auth-config ID)* | Hosted Render account connection |
+| `COMPOSIO_AUTH_CONFIG_SLACK` | *(Composio auth-config ID)* | Hosted Slack account connection |
+| `COMPOSIO_AUTH_CONFIG_LINEAR` | *(Composio auth-config ID)* | Hosted Linear account connection |
+| `COMPOSIO_AUTH_CONFIG_GOOGLE_DRIVE` | *(Composio auth-config ID)* | Hosted Google Drive account connection |
+| `APP_URL` | *(Public HTTPS app URL)* | Trusted Composio OAuth callback origin |
 | `FORGEPILOT_MAX_CONCURRENCY` | `6` (max `16`) | Concurrent DAG agent execution slots |
 | `FORGEPILOT_FAST_BUILD_TARGET_SECONDS` | `180` | Quick-Build SLA target in seconds |
 

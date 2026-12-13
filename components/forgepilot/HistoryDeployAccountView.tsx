@@ -15,6 +15,8 @@ import {
   CheckCircle2,
   Download,
   ExternalLink,
+  Plug,
+  WandSparkles,
   FolderGit2,
   GitBranch,
   History,
@@ -299,6 +301,157 @@ export function BuildHistoryView({
   );
 }
 
+type ComposioToolkitId = 'github' | 'vercel' | 'netlify' | 'render' | 'slack' | 'linear' | 'googledrive';
+
+interface ComposioToolkitInfo {
+  id: ComposioToolkitId;
+  label: string;
+  configured: boolean;
+}
+
+interface ComposioAccountInfo {
+  id: string;
+  toolkit: string;
+  status: string;
+  displayName: string | null;
+}
+
+interface ComposioSuggestion {
+  toolSlug: string;
+  toolName: string;
+  arguments: Record<string, unknown>;
+  explanation: string;
+  approvalToken: string;
+}
+
+function ComposioIntegrationPanel({ project }: { project: BuildProject }) {
+  const [toolkits, setToolkits] = useState<ComposioToolkitInfo[]>([]);
+  const [accounts, setAccounts] = useState<ComposioAccountInfo[]>([]);
+  const [configured, setConfigured] = useState(false);
+  const [selectedToolkit, setSelectedToolkit] = useState<ComposioToolkitId>('github');
+  const [task, setTask] = useState('Create a pull request for the current project');
+  const [suggestion, setSuggestion] = useState<ComposioSuggestion | null>(null);
+  const [confirmed, setConfirmed] = useState(false);
+  const [message, setMessage] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  const refresh = async () => {
+    const response = await fetch('/api/composio', { cache: 'no-store' });
+    const data = await response.json() as { configured?: boolean; toolkits?: ComposioToolkitInfo[]; accounts?: ComposioAccountInfo[]; error?: string };
+    if (!response.ok) throw new Error(data.error ?? 'Could not load Composio services.');
+    setConfigured(Boolean(data.configured));
+    setToolkits(data.toolkits ?? []);
+    setAccounts(data.accounts ?? []);
+  };
+
+  useEffect(() => {
+    void refresh().catch((error: unknown) => setMessage(error instanceof Error ? error.message : 'Could not load Composio services.'));
+  }, []);
+
+  const activeConnected = accounts.some((account) => account.toolkit === selectedToolkit && account.status.toUpperCase() === 'ACTIVE');
+
+  const callApi = async (payload: Record<string, unknown>) => {
+    const response = await fetch('/api/composio', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const data = await response.json() as { error?: string; redirectUrl?: string; suggestion?: ComposioSuggestion; result?: unknown };
+    if (!response.ok) throw new Error(data.error ?? 'Composio request failed.');
+    return data;
+  };
+
+  const connect = async () => {
+    setBusy(true);
+    setMessage('');
+    try {
+      const data = await callApi({ action: 'connect', toolkit: selectedToolkit });
+      if (!data.redirectUrl) throw new Error('Composio did not return a connection link.');
+      window.location.assign(data.redirectUrl);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : 'Could not start provider connection.');
+      setBusy(false);
+    }
+  };
+
+  const suggest = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setBusy(true);
+    setSuggestion(null);
+    setConfirmed(false);
+    setMessage('');
+    try {
+      const data = await callApi({
+        action: 'suggest', toolkit: selectedToolkit, task,
+        project: { id: project.id, name: project.name, prompt: project.prompt, checkpointVersion: project.checkpointVersion, gitRepoUrl },
+      });
+      if (!data.suggestion) throw new Error('No action suggestion was returned.');
+      setSuggestion(data.suggestion);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : 'Could not suggest an action.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const execute = async () => {
+    if (!suggestion || !confirmed) return;
+    setBusy(true);
+    setMessage('');
+    try {
+      await callApi({
+        action: 'execute', toolkit: selectedToolkit, toolSlug: suggestion.toolSlug,
+        arguments: suggestion.arguments, confirmed: true, approvalToken: suggestion.approvalToken,
+      });
+      setMessage('The confirmed action completed successfully.');
+      setSuggestion(null);
+      setConfirmed(false);
+      await refresh();
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : 'The action failed.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section className="surface p-5 space-y-4" aria-labelledby="composio-title">
+      <div className="flex items-start gap-3">
+        <div className="rounded-lg bg-violet-100 p-2 text-violet-700"><Plug className="h-4 w-4" /></div>
+        <div className="min-w-0 flex-1">
+          <h2 id="composio-title" className="text-base font-semibold text-text">Composio connections and AI actions</h2>
+          <p className="mt-1 text-xs text-muted">Connect GitHub, hosting, collaboration, and storage accounts. AI can suggest one action; nothing runs until you review and confirm it.</p>
+        </div>
+        <button type="button" onClick={() => void refresh().catch((error: unknown) => setMessage(error instanceof Error ? error.message : 'Refresh failed.'))} className="text-xs text-blue-700 underline">Refresh</button>
+      </div>
+      {!configured && <p className="rounded-md bg-amber-50 p-3 text-xs text-amber-900">Composio is not configured. Set <code>COMPOSIO_API_KEY</code> and the selected service’s auth-config ID on the server.</p>}
+      <div className="grid gap-3 sm:grid-cols-[1fr_auto]">
+        <label className="text-xs font-medium text-text">Connected service
+          <select value={selectedToolkit} onChange={(event) => { setSelectedToolkit(event.target.value as ComposioToolkitId); setSuggestion(null); setConfirmed(false); }} className="mt-1 block w-full rounded-lg border border-line-strong bg-surface px-3 py-2 text-sm">
+            {toolkits.map((item) => <option key={item.id} value={item.id}>{item.label}{accounts.some((a) => a.toolkit === item.id && a.status.toUpperCase() === 'ACTIVE') ? ' · connected' : ''}{!item.configured ? ' · setup required' : ''}</option>)}
+          </select>
+        </label>
+        <button type="button" disabled={busy || !configured || !toolkits.find((item) => item.id === selectedToolkit)?.configured} onClick={() => void connect()} className="self-end rounded-lg bg-violet-700 px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">{activeConnected ? 'Reconnect account' : 'Connect account'}</button>
+      </div>
+      {accounts.filter((account) => account.status.toUpperCase() === 'ACTIVE').length > 0 && (
+        <div className="flex flex-wrap gap-2">{accounts.filter((account) => account.status.toUpperCase() === 'ACTIVE').map((account) => <span key={account.id} className="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[11px] text-emerald-800">{toolkits.find((item) => item.id === account.toolkit)?.label ?? account.toolkit}{account.displayName ? ` · ${account.displayName}` : ''}</span>)}</div>
+      )}
+      {activeConnected && <form onSubmit={(event) => void suggest(event)} className="space-y-2 border-t border-line pt-4">
+        <label htmlFor="composio-task" className="text-xs font-semibold text-text">What should the AI do with this connected service?</label>
+        <div className="flex flex-col gap-2 sm:flex-row"><input id="composio-task" maxLength={2000} value={task} onChange={(event) => setTask(event.target.value)} className="min-w-0 flex-1 rounded-lg border border-line-strong px-3 py-2 text-xs" placeholder="Describe a task" /><button disabled={busy || task.trim().length === 0} className="inline-flex items-center justify-center gap-2 rounded-lg bg-ink px-4 py-2 text-xs font-semibold text-white disabled:opacity-50"><WandSparkles className="h-3.5 w-3.5" />{busy ? 'Working…' : 'Suggest action'}</button></div>
+      </form>}
+      {suggestion && <div className="space-y-3 rounded-lg border border-violet-200 bg-violet-50 p-4">
+        <div><p className="text-xs font-semibold text-violet-950">Suggested: {suggestion.toolName}</p><p className="mt-1 text-xs text-violet-900">{suggestion.explanation}</p></div>
+        <pre className="max-h-48 overflow-auto rounded bg-white p-3 text-[11px] text-text">{JSON.stringify(suggestion.arguments, null, 2)}</pre>
+        <label className="flex items-start gap-2 text-xs text-text"><input type="checkbox" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} className="mt-0.5 accent-violet-700" /><span>I reviewed these exact action arguments and authorize this service action.</span></label>
+        <button type="button" disabled={!confirmed || busy} onClick={() => void execute()} className="rounded-lg bg-violet-700 px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">{busy ? 'Executing…' : 'Confirm and run action'}</button>
+      </div>}
+      {message && <p role="status" className="rounded-md bg-surface-2 p-3 text-xs text-text">{message}</p>}
+      <p className="text-[11px] text-muted">Provider tokens remain with Composio. AI-suggested actions are limited to the selected connected service and require your confirmation.</p>
+    </section>
+  );
+}
+
 interface DeploymentSettingsViewProps {
   project: BuildProject;
   onTriggerProductionDeploy: (params: {
@@ -465,6 +618,8 @@ export function DeploymentSettingsView({
           Download Complete Source Bundle ({project.files.length} Files)
         </button>
       </div>
+
+      <ComposioIntegrationPanel />
 
       {deployMessage && (
         <div
