@@ -13,6 +13,8 @@ import {
   Hammer,
   History,
   LayoutDashboard,
+  Gauge,
+  Plug,
   Menu,
   Activity,
   Plus,
@@ -37,7 +39,8 @@ const NAV_GROUPS: Array<{
   {
     label: 'Operate',
     items: [
-      { id: 'dashboard', label: 'Command center', icon: LayoutDashboard },
+      { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
+      { id: 'analytics', label: 'Analytics', icon: Gauge },
       { id: 'new-project', label: 'Build studio', icon: Hammer },
       { id: 'workspace', label: 'Workspace', icon: Terminal },
     ],
@@ -59,10 +62,11 @@ const NAV_GROUPS: Array<{
   {
     label: 'Deliver',
     items: [
-      { id: 'history', label: 'Build history', icon: History },
       { id: 'files', label: 'Project files', icon: FileCode2 },
       { id: 'tests', label: 'Test results', icon: ShieldCheck },
       { id: 'deployment', label: 'Deployment', icon: Rocket },
+      { id: 'integrations', label: 'Integrations', icon: Plug },
+      { id: 'history', label: 'Build history', icon: History },
       { id: 'operations', label: 'Operations', icon: Activity },
       { id: 'account', label: 'Settings', icon: Settings },
     ],

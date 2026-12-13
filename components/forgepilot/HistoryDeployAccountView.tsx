@@ -324,7 +324,7 @@ interface ComposioSuggestion {
   approvalToken: string;
 }
 
-function ComposioIntegrationPanel({ project }: { project: BuildProject }) {
+function ComposioIntegrationPanel({ project }: { project?: BuildProject }) {
   const [toolkits, setToolkits] = useState<ComposioToolkitInfo[]>([]);
   const [accounts, setAccounts] = useState<ComposioAccountInfo[]>([]);
   const [configured, setConfigured] = useState(false);

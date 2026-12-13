@@ -79,6 +79,8 @@ export type BuildProfileId = 'quick' | 'standard' | 'advanced';
 
 export type NavigationTabId =
   | 'dashboard'
+  | 'analytics'
+  | 'integrations'
   | 'software-factory'
   | 'advanced-labs'
   | 'new-project'
