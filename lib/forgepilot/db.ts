@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import type { AsyncLocalStorage } from 'node:async_hooks';
 import { Client } from 'pg';
 import { getCloudflareContext } from '@opennextjs/cloudflare';
 import { INITIAL_AGENTS, PLATFORM_CONFIG } from './config';
@@ -8,7 +9,7 @@ import { createInitialProjects } from './engine';
 
 export const LEGACY_WORKSPACE_ID = 'ws-default';
 const DEFAULT_RETENTION_DAYS = 90;
-const SCHEMA_VERSION = 4;
+const SCHEMA_VERSION = 6;
 
 export interface Db {
   all<T = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<T[]>;
@@ -39,9 +40,42 @@ declare global {
   }
 }
 
+export class DatabaseNotConfiguredError extends Error {
+  readonly code = 'database_not_configured';
+
+  constructor(message: string) {
+    super(message);
+    this.name = 'DatabaseNotConfiguredError';
+  }
+}
+
+export function isDatabaseNotConfigured(error: unknown): boolean {
+  return (
+    error instanceof DatabaseNotConfiguredError ||
+    (typeof error === 'object' &&
+      error !== null &&
+      (error as { code?: unknown }).code === 'database_not_configured')
+  );
+}
+
 export function isCloudflareWorkers(): boolean {
   return typeof navigator !== 'undefined' && navigator.userAgent === 'Cloudflare-Workers';
 }
+
+/**
+ * workerd does not always report the Cloudflare-Workers user agent in every
+ * isolate, so also look for its WebSocketPair global. Node and Bun define
+ * neither, which keeps the file-backed SQLite fallback working locally.
+ */
+export function isWorkersRuntime(): boolean {
+  return (
+    isCloudflareWorkers() ||
+    typeof (globalThis as { WebSocketPair?: unknown }).WebSocketPair !== 'undefined'
+  );
+}
+
+export const DATABASE_NOT_CONFIGURED_MESSAGE =
+  'Account services are not configured: add DATABASE_URL as a Cloudflare Worker secret, then retry.';
 
 export async function getDatabaseUrl(): Promise<string | undefined> {
   if (process.env.DATABASE_URL) return process.env.DATABASE_URL;
@@ -57,8 +91,13 @@ export async function isPostgres(): Promise<boolean> {
   return Boolean(await getDatabaseUrl());
 }
 
-export async function databaseKind(): Promise<'postgres' | 'sqlite'> {
-  return (await isPostgres()) ? 'postgres' : 'sqlite';
+export async function databaseKind(): Promise<
+  'postgres' | 'sqlite' | 'unconfigured'
+> {
+  if (await isPostgres()) return 'postgres';
+  // A Worker has no file-backed SQLite store; saying "sqlite" would imply a
+  // working local database that it cannot open.
+  return isWorkersRuntime() ? 'unconfigured' : 'sqlite';
 }
 
 const SQLITE_MIGRATIONS: Array<{ version: number; sql: string }> = [
@@ -158,6 +197,59 @@ const SQLITE_MIGRATIONS: Array<{ version: number; sql: string }> = [
   {
     version: 3,
     sql: `
+      ALTER TABLE projects ADD COLUMN deleted_at TEXT;
+    `,
+  },
+  {
+    // One row per outside check. A later save can rewrite a build's note, and
+    // this row is what a rebuilt note is copied from.
+    version: 4,
+    sql: `
+      CREATE TABLE IF NOT EXISTS preview_checks (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        workspace_id TEXT NOT NULL,
+        project_id TEXT NOT NULL,
+        deployment_id TEXT NOT NULL,
+        url TEXT NOT NULL,
+        checked_at TEXT NOT NULL,
+        verified INTEGER NOT NULL,
+        reason TEXT NOT NULL,
+        note TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS preview_checks_publish_idx
+        ON preview_checks (workspace_id, project_id, deployment_id, id);
+    `,
+  },
+  {
+    // A check only needs what a rebuild copies back: the verdict, the verify
+    // time and the note. The url and the reason were never read, and the note
+    // already carries the reason, so both columns go.
+    version: 5,
+    sql: `
+      CREATE TABLE preview_checks_kept (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        workspace_id TEXT NOT NULL,
+        project_id TEXT NOT NULL,
+        deployment_id TEXT NOT NULL,
+        checked_at TEXT NOT NULL,
+        verified INTEGER NOT NULL,
+        note TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+      INSERT OR IGNORE INTO preview_checks_kept
+        (id, workspace_id, project_id, deployment_id, checked_at, verified, note, created_at)
+        SELECT id, workspace_id, project_id, deployment_id, checked_at, verified, note, created_at
+        FROM preview_checks;
+      DROP TABLE preview_checks;
+      ALTER TABLE preview_checks_kept RENAME TO preview_checks;
+      CREATE INDEX IF NOT EXISTS preview_checks_publish_idx
+        ON preview_checks (workspace_id, project_id, deployment_id, id);
+    `,
+  },
+  {
+    version: 6,
+    sql: `
       CREATE TABLE IF NOT EXISTS checkpoint_snapshots (
         workspace_id TEXT NOT NULL,
         project_id TEXT NOT NULL,
@@ -168,13 +260,6 @@ const SQLITE_MIGRATIONS: Array<{ version: number; sql: string }> = [
       );
       CREATE INDEX IF NOT EXISTS checkpoint_snapshots_project_idx
         ON checkpoint_snapshots (workspace_id, project_id, checkpoint_version DESC);
-    `,
-  },
-  {
-    version: 4,
-    sql: `
-      CREATE INDEX IF NOT EXISTS checkpoint_snapshots_saved_at_idx
-        ON checkpoint_snapshots (workspace_id, saved_at DESC);
     `,
   },
 ];
@@ -193,8 +278,11 @@ const POSTGRES_SCHEMA = `
     workspace_id TEXT NOT NULL,
     data TEXT NOT NULL
   );
-  CREATE INDEX IF NOT EXISTS forgepilot_projects_status_idx ON projects (status);
-  CREATE INDEX IF NOT EXISTS forgepilot_projects_workspace_idx ON projects (workspace_id);
+  CREATE INDEX IF NOT EXISTS projects_status_idx ON projects (status);
+  CREATE INDEX IF NOT EXISTS projects_workspace_idx ON projects (workspace_id);
+  -- Deleted builds keep their row as a deletion stamp, so a stale save of the
+  -- same id cannot bring them back.
+  ALTER TABLE projects ADD COLUMN IF NOT EXISTS deleted_at TEXT;
   CREATE TABLE IF NOT EXISTS agents (
     workspace_id TEXT NOT NULL,
     id TEXT NOT NULL,
@@ -241,6 +329,18 @@ const POSTGRES_SCHEMA = `
     created_at TEXT NOT NULL
   );
   CREATE INDEX IF NOT EXISTS audit_workspace_idx ON audit_log (workspace_id, id);
+  CREATE TABLE IF NOT EXISTS preview_checks (
+    id BIGSERIAL PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    project_id TEXT NOT NULL,
+    deployment_id TEXT NOT NULL,
+    checked_at TEXT NOT NULL,
+    verified INTEGER NOT NULL,
+    note TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS preview_checks_publish_idx
+    ON preview_checks (workspace_id, project_id, deployment_id, id);
   CREATE TABLE IF NOT EXISTS checkpoint_snapshots (
     workspace_id TEXT NOT NULL,
     project_id TEXT NOT NULL,
@@ -249,8 +349,11 @@ const POSTGRES_SCHEMA = `
     data TEXT NOT NULL,
     PRIMARY KEY (workspace_id, project_id, checkpoint_version)
   );
-  CREATE INDEX IF NOT EXISTS forgepilot_checkpoint_snapshots_project_idx
+  CREATE INDEX IF NOT EXISTS checkpoint_snapshots_project_idx
     ON checkpoint_snapshots (workspace_id, project_id, checkpoint_version DESC);
+  -- An older table carried a url and a reason that nothing read.
+  ALTER TABLE preview_checks DROP COLUMN IF EXISTS url;
+  ALTER TABLE preview_checks DROP COLUMN IF EXISTS reason;
 `;
 
 function resolveDatabasePath(): string {
@@ -268,27 +371,23 @@ function resolveDatabasePath(): string {
   }
 }
 
-const POSTGRES_TABLES = [
-  'projects',
-  'agents',
-  'settings',
-  'meta',
-  'users',
-  'sessions',
-  'workspaces',
-  'memberships',
-  'audit_log',
-  'checkpoint_snapshots',
-] as const;
+/**
+ * True when the file-backed store resolves under the OS temp directory, which is
+ * what the E2E script treats as a scratch database. A path inside the project
+ * (for example data/forgepilot.db) is a dev store, and the cloud Postgres store
+ * is never scratch.
+ */
+export function sqliteStoreIsScratch(): boolean {
+  const resolved = path.resolve(resolveDatabasePath());
+  const tempRoot = path.resolve(os.tmpdir());
+  const relative = path.relative(tempRoot, resolved);
+  return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
+}
 
 function toPostgresSql(sql: string, params: unknown[]): string {
   let index = 0;
   void params;
-  const isolatedSql = POSTGRES_TABLES.reduce(
-    (query, table) => query.replace(new RegExp(`\\b${table}\\b`, 'g'), `forgepilot_${table}`),
-    sql
-  );
-  return isolatedSql.replace(/\?/g, () => `$${++index}`);
+  return sql.replace(/\?/g, () => `$${++index}`);
 }
 
 function sqliteAll<T>(db: SqliteDatabase, sql: string, params: unknown[]): T[] {
@@ -385,8 +484,8 @@ async function seedIfEmpty(tx: Db) {
 }
 
 async function initSqlite(): Promise<void> {
-  if (isCloudflareWorkers()) {
-    throw new Error(
+  if (isWorkersRuntime()) {
+    throw new DatabaseNotConfiguredError(
       'DATABASE_URL is not set. Cloudflare Workers cannot open the file-backed SQLite store; set DATABASE_URL to a Postgres connection string.'
     );
   }
@@ -459,7 +558,7 @@ async function initPostgres(): Promise<void> {
   if (globalForDb.__forgepilotPgReady) return;
 
   await withPostgresClient(async (client) => {
-    await client.query(toPostgresSql(POSTGRES_SCHEMA, []));
+    await client.query(POSTGRES_SCHEMA);
     await client.query(
       `INSERT INTO meta (key, value) VALUES ('schema_version', $1)
        ON CONFLICT (key) DO UPDATE SET value = excluded.value`,
@@ -519,6 +618,64 @@ export async function run(sql: string, params: unknown[] = []): Promise<void> {
   sqliteRun(globalForDb.__forgepilotSqlite!, sql, params);
 }
 
+/**
+ * File-backed SQLite runs on one shared connection with a single write lock,
+ * so overlapping transactions collide (or silently join each other's
+ * transaction). Queue them so each runs start to finish on its own. Postgres
+ * does not need this: every call gets its own client and transaction.
+ */
+let sqliteTransactionQueue: Promise<unknown> = Promise.resolve();
+let sqliteTransactionContext: Promise<AsyncLocalStorage<Db>> | null = null;
+
+/**
+ * A `transaction()` call made from inside a transaction callback already owns
+ * the connection's write lock, so queuing it would make it wait for the very
+ * transaction that is waiting for it. Async context tells that reentrant call
+ * apart from an independent concurrent request, which has no context of its own
+ * and must still wait its turn instead of joining someone else's transaction.
+ */
+function getSqliteTransactionContext(): Promise<AsyncLocalStorage<Db>> {
+  if (!sqliteTransactionContext) {
+    sqliteTransactionContext = import('node:async_hooks').then(
+      ({ AsyncLocalStorage }) => new AsyncLocalStorage<Db>()
+    );
+  }
+  return sqliteTransactionContext;
+}
+
+async function runSqliteTransaction<T>(fn: (tx: Db) => Promise<T>): Promise<T> {
+  const context = await getSqliteTransactionContext();
+
+  const active = context.getStore();
+  if (active) return fn(active);
+
+  const db = globalForDb.__forgepilotSqlite!;
+  const execute = async (): Promise<T> => {
+    const tx: Db = {
+      all: async <R>(sql: string, params: unknown[] = []) => sqliteAll<R>(db, sql, params),
+      run: async (sql, params = []) => {
+        sqliteRun(db, sql, params);
+      },
+    };
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      const result = await context.run(tx, () => fn(tx));
+      db.exec('COMMIT;');
+      return result;
+    } catch (error) {
+      db.exec('ROLLBACK;');
+      throw error;
+    }
+  };
+
+  const result = sqliteTransactionQueue.then(execute, execute);
+  sqliteTransactionQueue = result.then(
+    () => undefined,
+    () => undefined
+  );
+  return result;
+}
+
 export async function transaction<T>(fn: (tx: Db) => Promise<T>): Promise<T> {
   if (!globalForDb.__forgepilotInitializing) await ensureReady();
 
@@ -543,22 +700,7 @@ export async function transaction<T>(fn: (tx: Db) => Promise<T>): Promise<T> {
     });
   }
 
-  const db = globalForDb.__forgepilotSqlite!;
-  const tx: Db = {
-    all: async <R>(sql: string, params: unknown[] = []) => sqliteAll<R>(db, sql, params),
-    run: async (sql, params = []) => {
-      sqliteRun(db, sql, params);
-    },
-  };
-  db.exec('BEGIN IMMEDIATE;');
-  try {
-    const result = await fn(tx);
-    db.exec('COMMIT;');
-    return result;
-  } catch (error) {
-    db.exec('ROLLBACK;');
-    throw error;
-  }
+  return runSqliteTransaction(fn);
 }
 
 export async function pingDatabase(): Promise<void> {
@@ -571,6 +713,7 @@ export async function resetStoreForTests(): Promise<void> {
   globalForDb.__forgepilotSqlitePath = undefined;
   globalForDb.__forgepilotReady = null;
   globalForDb.__forgepilotPgReady = false;
+  sqliteTransactionQueue = Promise.resolve();
 }
 
 export { ensureReady as ensureStoreReady };

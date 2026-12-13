@@ -1,0 +1,166 @@
+name: CI
+
+on:
+  # Only pushes to main run here: a same-repo pull request already runs the
+  # workflow through pull_request, so its branch push must not run it again.
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  postgres-suite:
+    name: Suite against Postgres
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    # The row-lock and tombstone tests need a real Postgres: they skip when
+    # DATABASE_URL is not a loopback test server. The service is mapped to
+    # localhost so the suite runs on the runner, not inside the container,
+    # which also keeps DATABASE_URL on a loopback host as the guard requires.
+    services:
+      postgres:
+        image: postgres:19.0
+        env:
+          POSTGRES_USER: forgepilot
+          POSTGRES_PASSWORD: forgepilot
+          POSTGRES_DB: forgepilot
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U forgepilot -d forgepilot"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      # FORGEPILOT_TEST_DATABASE_URL keeps the tests on Postgres instead of
+      # their isolated temp SQLite database.
+      DATABASE_URL: postgresql://forgepilot:forgepilot@localhost:5432/forgepilot
+      FORGEPILOT_TEST_DATABASE_URL: '1'
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+
+      # setup-bun only caches its executable, so the packages Bun downloads
+      # are cached here, keyed by the lockfile.
+      - name: Cache Bun install
+        uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: ${{ runner.os }}-bun-${{ hashFiles('bun.lock') }}
+          restore-keys: ${{ runner.os }}-bun-
+
+      - run: bun install --frozen-lockfile
+
+      - name: Type check
+        run: bunx tsc --noEmit
+
+      - name: Lint
+        run: bunx eslint .
+
+      # Fails when a test skipped, so a Postgres service that never became
+      # reachable cannot pass this job by silently skipping the Postgres tests.
+      - name: Run the suite
+        shell: bash
+        run: |
+          status=0
+          bun test 2>&1 | tee test.log || status=$?
+          pass=$(sed -nE 's/^ *([0-9]+) pass$/\1/p' test.log | tail -1)
+          skip=$(sed -nE 's/^ *([0-9]+) skip$/\1/p' test.log | tail -1)
+          fail=$(sed -nE 's/^ *([0-9]+) fail$/\1/p' test.log | tail -1)
+          if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            {
+              echo "### Suite against Postgres"
+              echo
+              echo "| Pass | Skip | Fail |"
+              echo "| ---: | ---: | ---: |"
+              echo "| ${pass:-?} | ${skip:-0} | ${fail:-?} |"
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if grep -q '(skip)' test.log; then
+            echo '::error::a test skipped; the Postgres service was not used'
+            exit 1
+          fi
+          exit "$status"
+
+      # The suite must also pass a second time against the same database: the
+      # accounts a run creates are new, so nothing collides with the rows the
+      # previous run left behind.
+      - name: Run the suite again
+        shell: bash
+        run: |
+          bun test 2>&1 | tee test-again.log
+          if grep -q '(skip)' test-again.log; then
+            echo '::error::a test skipped on the second run; the Postgres service was not used'
+            exit 1
+          fi
+
+      # The production build: next build, then the OpenNext bundle the
+      # deployment ships, so a build break fails the run here.
+      - name: Build
+        run: bun run build
+
+  sqlite-suite:
+    name: Suite on SQLite
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    # No DATABASE_URL and no Postgres service: this covers the default SQLite
+    # store, and the two Postgres-only tests skip as designed. Empty values
+    # keep a repository-level setting from leaking into the job.
+    env:
+      DATABASE_URL: ''
+      FORGEPILOT_TEST_DATABASE_URL: ''
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+
+      # setup-bun only caches its executable, so the packages Bun downloads
+      # are cached here, keyed by the lockfile.
+      - name: Cache Bun install
+        uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: ${{ runner.os }}-bun-${{ hashFiles('bun.lock') }}
+          restore-keys: ${{ runner.os }}-bun-
+
+      - run: bun install --frozen-lockfile
+
+      # The mirror of the Postgres job's guard: a suite on Postgres skips no
+      # test, so a run with none skipped means DATABASE_URL reached the job
+      # and the SQLite store it exists for was not covered. Any number of
+      # skipped tests keeps the job green, so a new Postgres-only test only
+      # skips here.
+      - name: Run the suite
+        shell: bash
+        run: |
+          status=0
+          bun test 2>&1 | tee test.log || status=$?
+          pass=$(sed -nE 's/^ *([0-9]+) pass$/\1/p' test.log | tail -1)
+          skip=$(sed -nE 's/^ *([0-9]+) skip$/\1/p' test.log | tail -1)
+          fail=$(sed -nE 's/^ *([0-9]+) fail$/\1/p' test.log | tail -1)
+          if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            {
+              echo "### Suite on SQLite"
+              echo
+              echo "| Pass | Skip | Fail |"
+              echo "| ---: | ---: | ---: |"
+              echo "| ${pass:-?} | ${skip:-0} | ${fail:-?} |"
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if ! grep -qE '^\(skip\)' test.log; then
+            echo '::error::no test skipped; DATABASE_URL reached the job, so the suite did not run on the default SQLite store'
+            exit 1
+          fi
+          exit "$status"

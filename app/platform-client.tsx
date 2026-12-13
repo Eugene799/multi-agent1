@@ -1,0 +1,1185 @@
+'use client';
+
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  CONFIGURABLE_OLLAMA_MODELS,
+  INITIAL_AGENTS,
+  PLATFORM_CONFIG,
+} from '@/lib/forgepilot/config';
+import {
+  applyControlledFilePatch,
+  createBuildProject,
+  dispatchAutoRoutedTeam,
+  executeAutomaticRepair,
+  executeTargetedAgentTask,
+  runFastBuildBenchmarkSuite,
+  runVerificationPipeline,
+} from '@/lib/forgepilot/engine';
+import type { SandboxSetup } from '@/lib/forgepilot/sandbox-verify';
+import type {
+  AgentDefinition,
+  AgentId,
+  AutoRouterDecision,
+  BuildProfileId,
+  BuildProject,
+  FastBuildBenchmarkRun,
+  NavigationTabId,
+  ProjectType,
+} from '@/lib/forgepilot/types';
+import {
+  DashboardView,
+  NewProjectView,
+} from '@/components/forgepilot/DashboardAndNewProjectView';
+import { BuildWorkspaceView } from '@/components/forgepilot/BuildWorkspaceView';
+import { AnalyticsView } from '@/components/forgepilot/AnalyticsView';
+import { emptyWorkspaceContent } from '@/lib/forgepilot/view-selection';
+import {
+  AgentControlCenterView,
+  ModelSettingsView,
+} from '@/components/forgepilot/AgentsAndModelsView';
+import {
+  ProjectFilesView,
+  TestResultsView,
+} from '@/components/forgepilot/FilesAndTestsView';
+import {
+  AccountSettingsView,
+  BuildHistoryView,
+  DeploymentSettingsView,
+  IntegrationsView,
+} from '@/components/forgepilot/HistoryDeployAccountView';
+import { SoftwareFactoryView } from '@/components/forgepilot/SoftwareFactoryView';
+import { AdvancedEngineeringLabsView } from '@/components/forgepilot/AdvancedEngineeringLabsView';
+import { PlatformShell, type SaveStatus } from '@/components/forgepilot/PlatformShell';
+import { OperationsView } from '@/components/forgepilot/OperationsView';
+import { AuthScreen, type AuthUser } from '@/components/forgepilot/AuthScreen';
+import {
+  DashboardSkeleton,
+  EmptyWorkspaceState,
+  LoadErrorState,
+} from '@/components/forgepilot/StateViews';
+
+const PENDING_SAVE_KEY = 'forgepilot:pending-save';
+
+type PendingSave = { email: string; body: string };
+
+function readPendingSave(): PendingSave | null {
+  try {
+    const raw = window.localStorage.getItem(PENDING_SAVE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<PendingSave>;
+    return typeof parsed.email === 'string' && typeof parsed.body === 'string'
+      ? { email: parsed.email, body: parsed.body }
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function queuePendingSave(pending: PendingSave) {
+  try {
+    window.localStorage.setItem(PENDING_SAVE_KEY, JSON.stringify(pending));
+  } catch {
+    // Storage can be full or disabled; the in-flight request still runs.
+  }
+}
+
+function clearPendingSave(body: string) {
+  try {
+    const pending = readPendingSave();
+    if (pending?.body === body) window.localStorage.removeItem(PENDING_SAVE_KEY);
+  } catch {
+    // Nothing to clear.
+  }
+}
+
+export default function ForgePilotPlatformPage() {
+  const [activeTab, setActiveTab] = useState<NavigationTabId>('dashboard');
+  const [agents, setAgents] = useState<AgentDefinition[]>(INITIAL_AGENTS);
+  const [availableModels, setAvailableModels] = useState<string[]>(
+    CONFIGURABLE_OLLAMA_MODELS
+  );
+  const [projects, setProjects] = useState<BuildProject[]>([]);
+  const [authUser, setAuthUser] = useState<AuthUser | null>(null);
+  const [authChecked, setAuthChecked] = useState(false);
+  const [stateLoaded, setStateLoaded] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [loadAttempt, setLoadAttempt] = useState(0);
+  const [saveStatus, setSaveStatus] = useState<SaveStatus>('connecting');
+  const lastSavePayloadRef = useRef<string | null>(null);
+  const saveSeqRef = useRef(0);
+  const [activeProjectId, setActiveProjectId] = useState<string>('');
+  const [concurrencyLimit, setConcurrencyLimit] = useState<number>(
+    PLATFORM_CONFIG.defaultConcurrency
+  );
+  const [retentionDays, setRetentionDays] = useState<number>(90);
+  // Read from the server: which sandbox secrets are missing, if any.
+  const [sandboxSetup, setSandboxSetup] = useState<SandboxSetup | null>(null);
+  const [benchmarkRuns, setBenchmarkRuns] = useState<FastBuildBenchmarkRun[]>(
+    () => runFastBuildBenchmarkSuite(INITIAL_AGENTS)
+  );
+
+  // Live build timer simulation state
+  const [isRunningBuild, setIsRunningBuild] = useState(false);
+  const [liveElapsedSeconds, setLiveElapsedSeconds] = useState(0);
+  const timerRef = useRef<NodeJS.Timeout | null>(null);
+  const [isCreatingProject, setIsCreatingProject] = useState(false);
+  // Bumped on cancel or a newer run so a slow response cannot overwrite them.
+  const buildRunTokenRef = useRef(0);
+  // The latest project list, so an update that finishes late applies to the
+  // current projects instead of the list captured when it started.
+  const projectsRef = useRef<BuildProject[]>([]);
+  const isCreatingProjectRef = useRef(false);
+
+  useEffect(() => {
+    projectsRef.current = projects;
+  }, [projects]);
+
+  const activeProject =
+    projects.find((p) => p.id === activeProjectId) || projects[0];
+
+  // Establish the session before loading any workspace data.
+  useEffect(() => {
+    let mounted = true;
+
+    fetch('/api/auth/me', { cache: 'no-store' })
+      .then(async (res) => {
+        if (!res.ok) return null;
+        const data = (await res.json()) as { user?: AuthUser };
+        return data.user ?? null;
+      })
+      .then((user) => {
+        if (!mounted) return;
+        setAuthUser(user);
+        setAuthChecked(true);
+      })
+      .catch(() => {
+        if (!mounted) return;
+        setAuthUser(null);
+        setAuthChecked(true);
+      });
+
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
+  // Replay a save that a reload interrupted, then load durable server state.
+  useEffect(() => {
+    if (!authUser) return;
+    let mounted = true;
+
+    const load = async () => {
+      const pending = readPendingSave();
+      if (pending && pending.email === authUser.email) {
+        try {
+          await fetch('/api/projects', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: pending.body,
+          });
+          clearPendingSave(pending.body);
+        } catch {
+          // The unconfirmed save stays queued and is retried on the next load.
+        }
+      }
+      if (!mounted) return;
+
+      fetch('/api/projects', { cache: 'no-store' })
+        .then(async (res) => {
+          if (res.status === 401) {
+            if (mounted) {
+              setAuthUser(null);
+              setAuthChecked(true);
+            }
+            return null;
+          }
+          if (!res.ok) {
+            const info = (await res.json().catch(() => null)) as { error?: string } | null;
+            throw new Error(info?.error || `The server responded with HTTP ${res.status}.`);
+          }
+          return res.json();
+        })
+        .then((data) => {
+          if (!mounted || !data) return;
+          const loadedProjects: BuildProject[] = Array.isArray(data.projects) ? data.projects : [];
+          if (Array.isArray(data.agents) && data.agents.length > 0) {
+            setAgents(data.agents);
+          }
+          if (typeof data.concurrencyLimit === 'number') {
+            setConcurrencyLimit(data.concurrencyLimit);
+          }
+          if (typeof data.retentionDays === 'number') {
+            setRetentionDays(data.retentionDays);
+          }
+          const setup = data.verifySetup as Partial<SandboxSetup> | undefined;
+          if (typeof setup?.runnerToken === 'boolean' && typeof setup.dispatchToken === 'boolean') {
+            setSandboxSetup({
+              runnerToken: setup.runnerToken,
+              dispatchToken: setup.dispatchToken,
+            });
+          }
+          setProjects(loadedProjects);
+          setActiveProjectId((current) =>
+            loadedProjects.some((project) => project.id === current)
+              ? current
+              : (loadedProjects[0]?.id ?? '')
+          );
+          setStateLoaded(true);
+          setSaveStatus('saved');
+        })
+        .catch((error: unknown) => {
+          if (!mounted) return;
+          setLoadError(
+            error instanceof Error
+              ? error.message
+              : 'The workspace could not be loaded from the server.'
+          );
+          setStateLoaded(true);
+          setSaveStatus('error');
+        });
+    };
+
+    void load();
+
+    return () => {
+      mounted = false;
+    };
+  }, [loadAttempt, authUser]);
+
+  const handleSignOut = async () => {
+    try {
+      await fetch('/api/auth/logout', { method: 'POST' });
+    } finally {
+      setAuthUser(null);
+      setAuthChecked(true);
+      setStateLoaded(false);
+      setProjects([]);
+      setLoadError(null);
+      setSaveStatus('connecting');
+    }
+  };
+
+  const account = authUser
+    ? { email: authUser.email, workspaceName: authUser.workspaceName, onSignOut: handleSignOut }
+    : undefined;
+
+  const sendPlatformState = (body: string) => {
+    const seq = ++saveSeqRef.current;
+    setSaveStatus('saving');
+
+    if (authUser) queuePendingSave({ email: authUser.email, body });
+
+    fetch('/api/projects', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body,
+      keepalive: body.length < 60_000,
+    })
+      .then(async (res) => {
+        if (!res.ok) {
+          const info = (await res.json().catch(() => null)) as { error?: string } | null;
+          clearPendingSave(body);
+          throw new Error(info?.error || `The server responded with HTTP ${res.status}.`);
+        }
+        clearPendingSave(body);
+        if (seq === saveSeqRef.current) {
+          setSaveStatus('saved');
+        }
+      })
+      .catch(() => {
+        if (seq === saveSeqRef.current) {
+          setSaveStatus('error');
+        }
+      });
+  };
+
+  // Saves merge projects by id on the server, which keeps a deleted build
+  // deleted: deletions and restores are named explicitly, never inferred.
+  const persistPlatformState = (next: {
+    agents?: AgentDefinition[];
+    projects?: BuildProject[];
+    concurrencyLimit?: number;
+    retentionDays?: number;
+    removedProjectIds?: string[];
+    restoredProjectIds?: string[];
+  }) => {
+    const body = JSON.stringify({
+      agents: next.agents ?? agents,
+      projects: next.projects ?? projects,
+      concurrencyLimit: next.concurrencyLimit ?? concurrencyLimit,
+      retentionDays: next.retentionDays ?? retentionDays,
+      removedProjectIds: next.removedProjectIds ?? [],
+      restoredProjectIds: next.restoredProjectIds ?? [],
+    });
+    lastSavePayloadRef.current = body;
+    sendPlatformState(body);
+  };
+
+  // Applies an update to the latest project list, then persists the result.
+  // Reading projectsRef instead of the render closure keeps a build that
+  // finishes while a project is being created from restoring its stale list.
+  const commitProjects = (
+    update: (current: BuildProject[]) => BuildProject[],
+    extra: {
+      concurrencyLimit?: number;
+      retentionDays?: number;
+      agents?: AgentDefinition[];
+    } = {}
+  ) => {
+    const next = update(projectsRef.current);
+    projectsRef.current = next;
+    setProjects(next);
+    persistPlatformState({ projects: next, ...extra });
+    return next;
+  };
+
+  const handleRetryLoad = () => {
+    setLoadError(null);
+    setSaveStatus('connecting');
+    setLoadAttempt((attempt) => attempt + 1);
+  };
+
+  const handleRetrySave = () => {
+    if (lastSavePayloadRef.current) {
+      sendPlatformState(lastSavePayloadRef.current);
+      return;
+    }
+    handleRetryLoad();
+  };
+
+  const handleSelectProject = (
+    projectId: string,
+    navigateTo?: NavigationTabId
+  ) => {
+    setActiveProjectId(projectId);
+    if (navigateTo) {
+      setActiveTab(navigateTo);
+    }
+  };
+
+  // Asks the server to generate the project with a model, then falls back to the
+  // local deterministic builder if that route is unavailable.
+  const buildProjectOnServer = async (params: {
+    id: string;
+    name: string;
+    prompt: string;
+    projectType: ProjectType;
+    profile: BuildProfileId;
+    concurrencyLimit: number;
+  }): Promise<BuildProject> => {
+    const buildLocally = () =>
+      createBuildProject({ ...params, agentsCatalog: agents });
+
+    try {
+      const response = await fetch('/api/build', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...params,
+          agentModels: Object.fromEntries(
+            agents.map((agent) => [agent.id, agent.assignedModel])
+          ),
+        }),
+      });
+      const payload = (await response.json().catch(() => null)) as
+        | { project?: BuildProject }
+        | null;
+      const project = payload?.project;
+      if (
+        !response.ok ||
+        !project ||
+        !Array.isArray(project.files) ||
+        !Array.isArray(project.tasks) ||
+        !Array.isArray(project.checks)
+      ) {
+        return buildLocally();
+      }
+      return project;
+    } catch {
+      return buildLocally();
+    }
+  };
+
+  const startNewBuild = async (
+    params: {
+      name: string;
+      prompt: string;
+      projectType: ProjectType;
+      profile: BuildProfileId;
+      concurrencyLimit: number;
+    },
+    options?: { openWorkspace?: boolean }
+  ) => {
+    if (isCreatingProjectRef.current) return;
+    isCreatingProjectRef.current = true;
+    setIsCreatingProject(true);
+
+    let built: BuildProject;
+    try {
+      built = await buildProjectOnServer({
+        id: `proj-${Date.now().toString(36)}`,
+        ...params,
+      });
+    } finally {
+      isCreatingProjectRef.current = false;
+      setIsCreatingProject(false);
+    }
+
+    // Another build or a cancel can finish while this project is generated,
+    // so prepend onto the latest list rather than the captured one.
+    commitProjects(
+      (current) => [built, ...current.filter((p) => p.id !== built.id)],
+      { concurrencyLimit: params.concurrencyLimit }
+    );
+    setActiveProjectId(built.id);
+    setConcurrencyLimit(params.concurrencyLimit);
+    if (options?.openWorkspace) {
+      setActiveTab('workspace');
+    }
+  };
+
+  const handleCreateProject = (params: {
+    name: string;
+    prompt: string;
+    projectType: ProjectType;
+    profile: BuildProfileId;
+    concurrencyLimit: number;
+  }) => {
+    void startNewBuild(params, { openWorkspace: true });
+  };
+
+  const handleRunBuildFromWorkspace = async (params: {
+    prompt: string;
+    projectType: ProjectType;
+    profile: BuildProfileId;
+  }) => {
+    if (!activeProject) return;
+    if (timerRef.current) clearInterval(timerRef.current);
+    const runToken = buildRunTokenRef.current + 1;
+    buildRunTokenRef.current = runToken;
+    setIsRunningBuild(true);
+    setLiveElapsedSeconds(1);
+
+    let tick = 1;
+    timerRef.current = setInterval(() => {
+      tick += 1;
+      setLiveElapsedSeconds(tick);
+    }, 1000);
+
+    const projectId = activeProject.id;
+    const rebuilt = await buildProjectOnServer({
+      id: projectId,
+      name: activeProject.name,
+      prompt: params.prompt,
+      projectType: params.projectType,
+      profile: params.profile,
+      concurrencyLimit,
+    });
+
+    if (timerRef.current) clearInterval(timerRef.current);
+    if (buildRunTokenRef.current !== runToken) return;
+    setIsRunningBuild(false);
+
+    // A project may have been created while this build ran; update only the
+    // built project so that new one is not dropped.
+    commitProjects((current) =>
+      current.map((p) =>
+        p.id === projectId
+          ? { ...rebuilt, checkpointVersion: p.checkpointVersion + 1 }
+          : p
+      )
+    );
+  };
+
+  const handleCancelBuild = () => {
+    if (!activeProject) return;
+    // A newer token makes any in-flight server build drop its result.
+    buildRunTokenRef.current += 1;
+    if (timerRef.current) clearInterval(timerRef.current);
+    setIsRunningBuild(false);
+    const projectId = activeProject.id;
+    commitProjects((current) =>
+      current.map((p) =>
+        p.id === projectId
+          ? {
+              ...p,
+              status: 'cancelled',
+              logs: [
+                ...p.logs,
+                {
+                  id: `log-cancel-${Date.now()}`,
+                  timestamp: new Date().toISOString(),
+                  level: 'warn',
+                  message:
+                    'Build cancelled by operator; previous verified checkpoint preserved.',
+                },
+              ],
+            }
+          : p
+      )
+    );
+  };
+
+  const handleRetryBuild = () => {
+    if (!activeProject) return;
+    void handleRunBuildFromWorkspace({
+      prompt: activeProject.prompt,
+      projectType: activeProject.projectType,
+      profile: activeProject.profile,
+    });
+  };
+
+  const handleUpdateAgentModel = (agentId: AgentId, newModel: string) => {
+    const nextAgents = agents.map((a) =>
+      a.id === agentId ? { ...a, assignedModel: newModel } : a
+    );
+    setAgents(nextAgents);
+    persistPlatformState({ agents: nextAgents });
+  };
+
+  const handleUpdateAgentPrompt = (
+    agentId: AgentId,
+    newPrompt: string,
+    timeoutMs: number
+  ) => {
+    const nextAgents = agents.map((a) =>
+      a.id === agentId
+        ? { ...a, systemPrompt: newPrompt, timeoutMs }
+        : a
+    );
+    setAgents(nextAgents);
+    persistPlatformState({ agents: nextAgents });
+  };
+
+  const handleApplyModelToCategory = (
+    category: AgentDefinition['category'] | 'all',
+    modelId: string
+  ) => {
+    const nextAgents = agents.map((a) =>
+      category === 'all' || a.category === category
+        ? { ...a, assignedModel: modelId }
+        : a
+    );
+    setAgents(nextAgents);
+    persistPlatformState({ agents: nextAgents });
+  };
+
+  const handleRunTargetedAgentTask = (
+    agent: AgentDefinition,
+    customDirective?: string
+  ) => {
+    if (!activeProject) return;
+    const updatedProject = executeTargetedAgentTask(
+      activeProject,
+      agent,
+      customDirective
+    );
+    const nextProjects = projects.map((p) =>
+      p.id === activeProject.id ? updatedProject : p
+    );
+    setProjects(nextProjects);
+    persistPlatformState({ projects: nextProjects });
+  };
+
+  const handleDispatchAutoRoutedTeam = (
+    decision: AutoRouterDecision,
+    jobDescription: string
+  ) => {
+    if (!activeProject) return;
+    const updatedProject = dispatchAutoRoutedTeam(
+      activeProject,
+      decision,
+      jobDescription,
+      agents
+    );
+    const nextProjects = projects.map((p) =>
+      p.id === activeProject.id ? updatedProject : p
+    );
+    setProjects(nextProjects);
+    persistPlatformState({ projects: nextProjects });
+  };
+
+  const handleApplyFilePatch = (params: {
+    filePath: string;
+    agentId: AgentId;
+    newContent: string;
+    summary: string;
+  }) => {
+    if (!activeProject) return;
+    const patchRes = applyControlledFilePatch(
+      activeProject.files,
+      params.filePath,
+      params.agentId,
+      params.newContent,
+      params.summary
+    );
+    const reVerifiedChecks = runVerificationPipeline(
+      patchRes.updatedFiles,
+      false
+    );
+    const hasFailure = reVerifiedChecks.some((c) => c.status === 'failed');
+
+    const updatedProject: BuildProject = {
+      ...activeProject,
+      files: patchRes.updatedFiles,
+      checks: reVerifiedChecks,
+      // The files changed, so the old sandbox result no longer fits them.
+      sandboxVerification: undefined,
+      status: hasFailure ? 'failed' : 'completed',
+      checkpointVersion: activeProject.checkpointVersion + 1,
+    };
+
+    const nextProjects = projects.map((p) =>
+      p.id === activeProject.id ? updatedProject : p
+    );
+    setProjects(nextProjects);
+    persistPlatformState({ projects: nextProjects });
+  };
+
+  const handleInjectControlledError = () => {
+    if (!activeProject) return;
+    const targetFile =
+      activeProject.files.find((f) => f.path === 'src/app/page.tsx') ||
+      activeProject.files[0];
+    if (!targetFile) return;
+
+    const brokenContent = `${targetFile.content}\n// Controlled error injection for Phase 6 test:\nconst brokenStatus = "__CONTROLLED_SYNTAX_ERROR__";\n`;
+    const patchRes = applyControlledFilePatch(
+      activeProject.files,
+      targetFile.path,
+      'frontend-engineer',
+      brokenContent,
+      'Injected controlled type error for Phase 6 verification acceptance gate'
+    );
+    const failedChecks = runVerificationPipeline(patchRes.updatedFiles, true);
+
+    const updatedProject: BuildProject = {
+      ...activeProject,
+      status: 'failed',
+      files: patchRes.updatedFiles,
+      checks: failedChecks,
+      sandboxVerification: undefined,
+      logs: [
+        ...activeProject.logs,
+        {
+          id: `log-err-${Date.now()}`,
+          timestamp: new Date().toISOString(),
+          level: 'error',
+          agentId: 'testing-agent',
+          message: `Controlled build error detected in ${targetFile.path} during TypeScript & Unit Test verification.`,
+        },
+      ],
+    };
+
+    const nextProjects = projects.map((p) =>
+      p.id === activeProject.id ? updatedProject : p
+    );
+    setProjects(nextProjects);
+    persistPlatformState({ projects: nextProjects });
+  };
+
+  const handleRunAutoRepair = () => {
+    if (!activeProject) return;
+    const repairOutcome = executeAutomaticRepair(
+      activeProject.files,
+      activeProject.checks,
+      activeProject.repairs,
+      PLATFORM_CONFIG.maxRepairAttempts
+    );
+
+    const updatedProject: BuildProject = {
+      ...activeProject,
+      status: repairOutcome.allResolved ? 'repaired' : 'failed',
+      files: repairOutcome.repairedFiles,
+      checks: repairOutcome.updatedChecks,
+      // The repair patched files, so the old sandbox result no longer fits them.
+      sandboxVerification: undefined,
+      repairs: repairOutcome.newRepairs,
+      checkpointVersion: activeProject.checkpointVersion + 1,
+      logs: [
+        ...activeProject.logs,
+        {
+          id: `log-rep-${Date.now()}`,
+          timestamp: new Date().toISOString(),
+          level: repairOutcome.allResolved ? 'success' : 'warn',
+          agentId: 'review-repair-agent',
+          message: repairOutcome.allResolved
+            ? 'Review & Repair Agent synthesized a targeted patch; every check that ran passes.'
+            : 'Repair limit reached; manual inspection required.',
+        },
+      ],
+    };
+
+    const nextProjects = projects.map((p) =>
+      p.id === activeProject.id ? updatedProject : p
+    );
+    setProjects(nextProjects);
+    persistPlatformState({ projects: nextProjects });
+  };
+
+  const handleReRunChecks = () => {
+    if (!activeProject) return;
+    const freshChecks = runVerificationPipeline(
+      activeProject.files,
+      false,
+      activeProject.sandboxVerification
+    );
+    const hasFailure = freshChecks.some((c) => c.status === 'failed');
+    const updatedProject: BuildProject = {
+      ...activeProject,
+      checks: freshChecks,
+      status: hasFailure ? 'failed' : 'completed',
+    };
+    const nextProjects = projects.map((p) =>
+      p.id === activeProject.id ? updatedProject : p
+    );
+    setProjects(nextProjects);
+    persistPlatformState({ projects: nextProjects });
+  };
+
+  const handleTriggerProductionDeploy = async (params: {
+    provider: 'Cloudflare Workers';
+    userAuthorized: boolean;
+    gitRepoUrl: string;
+  }): Promise<{ deployed: boolean; message: string }> => {
+    if (!activeProject) {
+      return { deployed: false, message: 'Select a build before deploying.' };
+    }
+    try {
+      const res = await fetch('/api/deploy', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        // The route reads only the id; posted checks are never trusted.
+        body: JSON.stringify({
+          project: { id: activeProject.id },
+          provider: params.provider,
+          userAuthorized: params.userAuthorized,
+          gitRepoUrl: params.gitRepoUrl,
+        }),
+      });
+      const data = await res.json();
+      // The server writes and audits the deployment record itself, so this tab
+      // reloads the ledger instead of saving a copy back over it.
+      handleRetryLoad();
+      return {
+        deployed: Boolean(data.deployed),
+        message:
+          data.message ||
+          data.error ||
+          'Production deployment request evaluated.',
+      };
+    } catch {
+      // A failed request proves nothing about the token, so no record is
+      // invented here: reload whatever the server has.
+      handleRetryLoad();
+      return {
+        deployed: false,
+        message:
+          'The deployment request did not reach the server, so nothing was recorded. Retry once the connection is back.',
+      };
+    }
+  };
+
+  if (!authChecked) {
+    return (
+      <main className="min-h-screen bg-canvas p-6">
+        <DashboardSkeleton />
+      </main>
+    );
+  }
+
+  if (!authUser) {
+    return (
+      <AuthScreen
+        onSignedIn={(user) => {
+          setAuthUser(user);
+          setAuthChecked(true);
+          setStateLoaded(false);
+        }}
+      />
+    );
+  }
+
+  if (!stateLoaded) {
+    return (
+      <PlatformShell
+        activeTab={activeTab}
+        onNavigate={setActiveTab}
+        activeProject={undefined}
+        agentCount={0}
+        saveStatus={saveStatus}
+        onRetrySave={handleRetrySave}
+        account={account}
+      >
+        <DashboardSkeleton />
+      </PlatformShell>
+    );
+  }
+
+  if (loadError) {
+    return (
+      <PlatformShell
+        activeTab={activeTab}
+        onNavigate={setActiveTab}
+        activeProject={undefined}
+        agentCount={0}
+        saveStatus={saveStatus}
+        onRetrySave={handleRetrySave}
+        account={account}
+      >
+        <LoadErrorState
+          message={loadError}
+          onRetry={handleRetryLoad}
+          retrying={saveStatus === 'connecting'}
+        />
+      </PlatformShell>
+    );
+  }
+
+  if (!activeProject && activeTab === 'account') {
+    return (
+      <PlatformShell
+        activeTab={activeTab}
+        onNavigate={setActiveTab}
+        activeProject={undefined}
+        agentCount={0}
+        saveStatus={saveStatus}
+        onRetrySave={handleRetrySave}
+        account={account}
+      >
+        <AccountSettingsView
+          projects={projects}
+          agents={agents}
+          account={
+            authUser
+              ? {
+                  email: authUser.email,
+                  workspaceName: authUser.workspaceName,
+                  role: authUser.role,
+                }
+              : undefined
+          }
+        />
+      </PlatformShell>
+    );
+  }
+
+  if (!activeProject) {
+    return (
+      <PlatformShell
+        activeTab={activeTab}
+        onNavigate={setActiveTab}
+        activeProject={undefined}
+        agentCount={0}
+        saveStatus={saveStatus}
+        onRetrySave={handleRetrySave}
+        account={account}
+      >
+        {emptyWorkspaceContent(activeTab) === 'new-project' ? (
+          <NewProjectView
+            agents={agents}
+            defaultConcurrency={concurrencyLimit}
+            onCreateProject={handleCreateProject}
+          />
+        ) : emptyWorkspaceContent(activeTab) === 'integrations' ? (
+          <IntegrationsView />
+        ) : emptyWorkspaceContent(activeTab) === 'analytics' ? (
+          <AnalyticsView projects={projects} onSelectProject={handleSelectProject} />
+        ) : (
+          <EmptyWorkspaceState onCreate={() => setActiveTab('new-project')} />
+        )}
+      </PlatformShell>
+    );
+  }
+
+  const activeContent = (
+    <div className="min-w-0">
+      <div>
+        <main>
+          {activeTab === 'analytics' && (
+            <AnalyticsView projects={projects} onSelectProject={handleSelectProject} />
+          )}
+
+          {activeTab === 'integrations' && (
+            <IntegrationsView project={activeProject} />
+          )}
+
+          {activeTab === 'dashboard' && (
+            <DashboardView
+              projects={projects}
+              activeProject={activeProject}
+              agents={agents}
+              benchmarkRuns={benchmarkRuns}
+              onSelectProject={handleSelectProject}
+              onNavigate={setActiveTab}
+              onRunBenchmarks={() =>
+                setBenchmarkRuns(runFastBuildBenchmarkSuite(agents))
+              }
+              onAdoptE2EProject={(builtProject) => {
+                const nextProjects = [
+                  builtProject,
+                  ...projects.filter((p) => p.id !== builtProject.id),
+                ];
+                setProjects(nextProjects);
+                setActiveProjectId(builtProject.id);
+                persistPlatformState({ projects: nextProjects });
+              }}
+              onUpdateProjectsBatch={(updatedProjects) => {
+                setProjects(updatedProjects);
+                persistPlatformState({ projects: updatedProjects });
+              }}
+            />
+          )}
+
+          {activeTab === 'software-factory' && (
+            <SoftwareFactoryView
+              projects={projects}
+              activeProject={activeProject}
+              agents={agents}
+              concurrencyLimit={concurrencyLimit}
+              onCreateProjectFromFactory={(params) =>
+                startNewBuild(params, {
+                  openWorkspace: params.navigateToWorkspace,
+                })
+              }
+              onAdoptSelfDirectedProject={(builtProject, navigateToWorkspace) => {
+                const nextProjects = [
+                  builtProject,
+                  ...projects.filter((p) => p.id !== builtProject.id),
+                ];
+                setProjects(nextProjects);
+                setActiveProjectId(builtProject.id);
+                persistPlatformState({ projects: nextProjects });
+                if (navigateToWorkspace) {
+                  setActiveTab('workspace');
+                }
+              }}
+              onRunTargetedAgentTask={handleRunTargetedAgentTask}
+              onNavigate={setActiveTab}
+            />
+          )}
+
+          {activeTab === 'advanced-labs' && (
+            <AdvancedEngineeringLabsView
+              activeProject={activeProject}
+              agents={agents}
+              onUpdateProject={(updated) => {
+                const nextProjects = projects.map((p) =>
+                  p.id === updated.id ? updated : p
+                );
+                setProjects(nextProjects);
+                persistPlatformState({ projects: nextProjects });
+              }}
+              onAdoptProject={(newProject, navigateTo) => {
+                const nextProjects = [
+                  newProject,
+                  ...projects.filter((p) => p.id !== newProject.id),
+                ];
+                setProjects(nextProjects);
+                setActiveProjectId(newProject.id);
+                persistPlatformState({ projects: nextProjects });
+                if (navigateTo) {
+                  setActiveTab(navigateTo);
+                }
+              }}
+              onApplyFrontierRoutingToAgents={(modelMap) => {
+                const updatedAgents = agents.map((a) =>
+                  modelMap[a.id]
+                    ? { ...a, assignedModel: modelMap[a.id] }
+                    : a
+                );
+                setAgents(updatedAgents);
+                persistPlatformState({ agents: updatedAgents });
+              }}
+              onNavigate={setActiveTab}
+            />
+          )}
+
+          {activeTab === 'new-project' && (
+            <NewProjectView
+              agents={agents}
+              defaultConcurrency={concurrencyLimit}
+              isCreatingProject={isCreatingProject}
+              onCreateProject={handleCreateProject}
+            />
+          )}
+
+          {activeTab === 'workspace' && (
+            <BuildWorkspaceView
+              project={activeProject}
+              agents={agents}
+              isRunningBuild={isRunningBuild}
+              liveElapsedSeconds={liveElapsedSeconds}
+              onRunBuildFromWorkspace={handleRunBuildFromWorkspace}
+              onCancelBuild={handleCancelBuild}
+              onRetryBuild={handleRetryBuild}
+              onNavigate={setActiveTab}
+            />
+          )}
+
+          {activeTab === 'agents' && (
+            <AgentControlCenterView
+              agents={agents}
+              activeProject={activeProject}
+              availableModels={availableModels}
+              concurrencyLimit={concurrencyLimit}
+              onUpdateAgentModel={handleUpdateAgentModel}
+              onUpdateAgentPrompt={handleUpdateAgentPrompt}
+              onUpdateConcurrency={(slots) => {
+                setConcurrencyLimit(slots);
+                persistPlatformState({ concurrencyLimit: slots });
+              }}
+              onResetAgents={() => {
+                setAgents(INITIAL_AGENTS);
+                persistPlatformState({ agents: INITIAL_AGENTS });
+              }}
+              onRunTargetedAgentTask={handleRunTargetedAgentTask}
+              onDispatchAutoRoutedTeam={handleDispatchAutoRoutedTeam}
+            />
+          )}
+
+          {activeTab === 'models' && (
+            <ModelSettingsView
+              agents={agents}
+              availableModels={availableModels}
+              onAddCustomModel={(m) => {
+                if (!availableModels.includes(m)) {
+                  setAvailableModels((prev) => [m, ...prev]);
+                }
+              }}
+              onUpdateAgentModel={handleUpdateAgentModel}
+              onApplyModelToCategory={handleApplyModelToCategory}
+            />
+          )}
+
+          {activeTab === 'history' && (
+            <BuildHistoryView
+              projects={projects}
+              activeProject={activeProject}
+              retentionDays={retentionDays}
+              onSelectProject={handleSelectProject}
+              onUpdateRetention={(days) => {
+                setRetentionDays(days);
+                persistPlatformState({ retentionDays: days });
+              }}
+              onDeleteProject={(id) => {
+                if (projects.length <= 1) return;
+                const remaining = projects.filter((p) => p.id !== id);
+                setProjects(remaining);
+                if (activeProjectId === id) {
+                  setActiveProjectId(remaining[0].id);
+                }
+                persistPlatformState({ projects: remaining, removedProjectIds: [id] });
+              }}
+              onCreateCheckpoint={(id) => {
+                const nextProjects = projects.map((p) =>
+                  p.id === id
+                    ? { ...p, checkpointVersion: p.checkpointVersion + 1 }
+                    : p
+                );
+                setProjects(nextProjects);
+                persistPlatformState({ projects: nextProjects });
+              }}
+            />
+          )}
+
+          {activeTab === 'files' && (
+            <ProjectFilesView
+              project={activeProject}
+              agents={agents}
+              onApplyFilePatch={handleApplyFilePatch}
+            />
+          )}
+
+          {activeTab === 'tests' && (
+            <TestResultsView
+              project={activeProject}
+              onInjectControlledError={handleInjectControlledError}
+              onRunAutoRepair={handleRunAutoRepair}
+              onReRunChecks={handleReRunChecks}
+              sandboxSetup={sandboxSetup}
+            />
+          )}
+
+          {activeTab === 'deployment' && (
+            <DeploymentSettingsView
+              project={activeProject}
+              role={authUser?.role}
+              onTriggerProductionDeploy={handleTriggerProductionDeploy}
+              onReloadProjects={async () => {
+                // A rebuild writes on the server, so the panel reads the build
+                // back instead of saving a copy of the old note over the repair.
+                const response = await fetch('/api/projects', { cache: 'no-store' });
+                if (!response.ok) return;
+                const data = (await response.json()) as { projects?: BuildProject[] };
+                if (!Array.isArray(data.projects)) return;
+                projectsRef.current = data.projects;
+                setProjects(data.projects);
+                setSaveStatus('saved');
+              }}
+            />
+          )}
+
+          {activeTab === 'operations' && (
+            <OperationsView
+              projects={projects}
+              agents={agents}
+              activeProject={activeProject}
+              onCreateTemplate={(template) => {
+                void startNewBuild({
+                  ...template,
+                  profile: 'standard',
+                  concurrencyLimit,
+                });
+              }}
+              onRestoreBackup={(restoredProjects) => {
+                if (restoredProjects.length === 0) return;
+                setProjects(restoredProjects);
+                setActiveProjectId(restoredProjects[0].id);
+                const restoredIds = new Set(restoredProjects.map((project) => project.id));
+                persistPlatformState({
+                  projects: restoredProjects,
+                  removedProjectIds: projects
+                    .filter((project) => !restoredIds.has(project.id))
+                    .map((project) => project.id),
+                  // A restore explicitly brings back builds deleted since the backup.
+                  restoredProjectIds: [...restoredIds],
+                });
+              }}
+            />
+          )}
+
+          {activeTab === 'account' && (
+            <AccountSettingsView
+              projects={projects}
+              agents={agents}
+              account={
+                authUser
+                  ? {
+                      email: authUser.email,
+                      workspaceName: authUser.workspaceName,
+                      role: authUser.role,
+                    }
+                  : undefined
+              }
+            />
+          )}
+        </main>
+      </div>
+    </div>
+  );
+
+  return (
+    <PlatformShell
+      activeTab={activeTab}
+      onNavigate={setActiveTab}
+      activeProject={activeProject}
+      agentCount={activeProject.selectedAgents.length}
+      saveStatus={saveStatus}
+      onRetrySave={handleRetrySave}
+      account={account}
+    >
+      {activeContent}
+    </PlatformShell>
+  );
+}

@@ -167,7 +167,16 @@ export interface FilePatchRecord {
 
 export interface GeneratedProjectFile {
   path: string;
-  language: 'typescript' | 'tsx' | 'css' | 'json' | 'sql' | 'markdown' | 'env';
+  language:
+    | 'typescript'
+    | 'tsx'
+    | 'javascript'
+    | 'css'
+    | 'json'
+    | 'sql'
+    | 'markdown'
+    | 'env'
+    | 'config';
   ownerAgentId: AgentId;
   content: string;
   sizeBytes: number;
@@ -195,7 +204,7 @@ export interface VerificationCheckResult {
   name: string;
   category: 'Build' | 'Quality' | 'Security' | 'Runtime';
   agentId: AgentId;
-  status: 'passed' | 'failed' | 'repaired' | 'running' | 'pending' | 'skipped';
+  status: 'passed' | 'failed' | 'repaired' | 'running' | 'pending' | 'not-run';
   durationMs: number;
   details: string;
   diagnostics?: string;
@@ -218,8 +227,16 @@ export interface DeploymentRecord {
   id: string;
   environment: 'preview' | 'production';
   provider: 'ForgePilot Preview Sandbox' | 'Cloudflare Workers';
-  status: 'ready-for-preview' | 'awaiting-authorization' | 'blocked-missing-credentials' | 'deployed' | 'failed';
+  status:
+    | 'ready-for-preview'
+    | 'awaiting-authorization'
+    | 'blocked-missing-credentials'
+    | 'deployed'
+    | 'pending'
+    | 'failed';
   url?: string;
+  /** When the published URL answered with the app; only a verified publish sets it. */
+  verifiedAt?: string;
   timestamp: string;
   userAuthorized: boolean;
   credentialsConfigured: boolean;
@@ -257,6 +274,31 @@ export interface BuildProject {
   logs: BuildLogEntry[];
   deployments: DeploymentRecord[];
   checkpointVersion: number;
+  /**
+   * The last real tsc and next build run on this build's files, done in a
+   * sandbox. It stays here so re-running the in-app checks keeps these rows.
+   */
+  sandboxVerification?: SandboxVerification;
+  /**
+   * When the app last asked GitHub for a sandbox run, before its result came
+   * back. The rows show a short note while this is newer than the result.
+   */
+  sandboxRunRequestedAt?: string;
+  /**
+   * Why GitHub refused the last request to run the sandbox, in its own words.
+   * The tsc and build rows show it while they stay NOT RUN.
+   */
+  sandboxDispatchError?: string;
+  generationSource?: 'model' | 'deterministic-fallback';
+  generationModel?: string;
+  generationNote?: string;
+}
+
+export interface SandboxVerification {
+  ranAt: string;
+  /** Hash of the files the sandbox ran on. Rows are reused only on a match. */
+  fingerprint: string;
+  rows: VerificationCheckResult[];
 }
 
 export interface OllamaConnectionTestResult {

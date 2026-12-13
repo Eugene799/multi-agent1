@@ -57,7 +57,7 @@ interface SoftwareFactoryViewProps {
     profile: BuildProfileId;
     concurrencyLimit: number;
     navigateToWorkspace?: boolean;
-  }) => void;
+  }) => void | Promise<void>;
   onAdoptSelfDirectedProject: (
     builtProject: BuildProject,
     navigateToWorkspace?: boolean
@@ -283,11 +283,11 @@ export function SoftwareFactoryView({
     ]);
   };
 
-  const handleLaunchProductFactory = (
+  const handleLaunchProductFactory = async (
     blueprint: ProductFactoryBlueprint,
     openWorkspace?: boolean
   ) => {
-    onCreateProjectFromFactory({
+    await onCreateProjectFromFactory({
       name: blueprint.defaultProjectName,
       prompt: blueprint.defaultPrompt,
       projectType: blueprint.projectType,

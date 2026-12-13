@@ -1,0 +1,109 @@
+name: Verify saved builds
+
+# Runs the sandbox tsc and next build for every saved build that has no result
+# for its current files, and saved results are kept on the build.
+#
+# The app dispatches this workflow as soon as a build is saved, and it names the
+# workspace and the build ids it saved, so the run verifies those builds instead
+# of the seeded workspace. The Worker's Cron Trigger (wrangler.jsonc: triggers)
+# dispatches it every 15 minutes as the periodic refresh, and that run reads the
+# seeded workspace. The slow GitHub schedule below is only a backstop for the day
+# the Worker cron stops; GitHub drops scheduled runs under load, so it is not the
+# main trigger and it is kept off the busy top of the hour.
+#
+# Needs two secrets with the same value:
+#   - Cloudflare Worker secret FORGEPILOT_VERIFY_TOKEN
+#   - GitHub Actions repository secret FORGEPILOT_VERIFY_TOKEN
+# The app also needs a Worker secret GITHUB_ACTIONS_TOKEN: a GitHub token with
+# Actions: write on this repository, which lets it start this workflow.
+# Optional: FORGEPILOT_VERIFY_WORKSPACE, for a workspace other than the seeded one.
+
+on:
+  # A backstop only: every 6 hours at minute 7. The Worker cron is the real
+  # refresh, so this run is allowed to be late or dropped.
+  schedule:
+    - cron: '7 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      project:
+        description: 'One build id to verify (leave empty for every pending build)'
+        required: false
+      projects:
+        description: 'Comma-separated build ids the app named on a save'
+        required: false
+      workspace:
+        description: 'Workspace id to verify (leave empty for the seeded workspace)'
+        required: false
+
+concurrency:
+  group: verify-builds
+  cancel-in-progress: false
+
+jobs:
+  sandbox:
+    name: Sandbox tsc and build
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      # The runner needs the sandbox helpers from the repo, nothing else.
+      - run: bun install --frozen-lockfile
+
+      # A Worker's fetch to a workers.dev preview never reaches it, so a
+      # publish waits as pending. This runner is outside Cloudflare, so it is
+      # the check that can read the page and settle the publish.
+      - name: Check published previews
+        if: always()
+        shell: bash
+        env:
+          FORGEPILOT_VERIFY_TOKEN: ${{ secrets.FORGEPILOT_VERIFY_TOKEN }}
+          FORGEPILOT_VERIFY_WORKSPACE: ${{ secrets.FORGEPILOT_VERIFY_WORKSPACE }}
+          FORGEPILOT_BASE_URL: ${{ vars.FORGEPILOT_BASE_URL }}
+        run: |
+          # No workspace is named here on purpose: a scheduled run must read
+          # every workspace, or a publish outside the seeded one waits forever
+          # when the immediate dispatch was skipped.
+          bun scripts/verify-preview.ts --base "${FORGEPILOT_BASE_URL:-https://multi-agent1.eugenemcmillian26.workers.dev}"
+
+      - name: Verify pending builds
+        shell: bash
+        env:
+          FORGEPILOT_VERIFY_TOKEN: ${{ secrets.FORGEPILOT_VERIFY_TOKEN }}
+          FORGEPILOT_VERIFY_WORKSPACE: ${{ secrets.FORGEPILOT_VERIFY_WORKSPACE }}
+          FORGEPILOT_BASE_URL: ${{ vars.FORGEPILOT_BASE_URL }}
+        run: |
+          # A save passes the workspace and the build ids it changed, so the run
+          # verifies those builds and not the seeded workspace. A run with no
+          # workspace reads the seeded workspace, and a run with no ids takes
+          # three builds from its queue.
+          ARGS=(--base "${FORGEPILOT_BASE_URL:-https://multi-agent1.eugenemcmillian26.workers.dev}")
+          if [ -n "${{ inputs.workspace }}" ]; then
+            ARGS+=(--workspace "${{ inputs.workspace }}")
+          fi
+          IDS="${{ inputs.projects }}"
+          if [ -z "$IDS" ]; then
+            IDS="${{ inputs.project }}"
+          fi
+          if [ -n "$IDS" ]; then
+            status=0
+            IFS=',' read -ra LIST <<< "$IDS"
+            for id in "${LIST[@]}"; do
+              id="$(echo "$id" | xargs)"
+              [ -z "$id" ] && continue
+              bun scripts/verify-project.ts --project "$id" "${ARGS[@]}" || status=1
+            done
+            exit "$status"
+          fi
+          # Three builds per run: an install plus a next build can take minutes,
+          # and the rest wait for the next run instead of passing 45 minutes.
+          bun scripts/verify-project.ts --all --limit 3 "${ARGS[@]}"

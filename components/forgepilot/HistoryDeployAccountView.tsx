@@ -10,22 +10,79 @@ import type {
   BuildProject,
   NavigationTabId,
 } from '@/lib/forgepilot/types';
+import { evaluateVerificationGate } from '@/lib/forgepilot/engine';
+import { ledgerDetail } from '@/lib/forgepilot/deploy-ledger';
+import {
+  canDeletePreview,
+  describeDeleteResult,
+  parsePreviewList,
+  type DeleteResultNotice,
+  type PreviewPanelState,
+} from '@/lib/forgepilot/preview-panel';
+import {
+  latestTokenDeployment,
+  resolveGateStatus,
+  resolveTokenBadge,
+} from '@/lib/forgepilot/deploy-badge';
 import { InteractiveProjectPreview } from './InteractiveProjectPreview';
 import {
   CheckCircle2,
   Download,
   ExternalLink,
-  Plug,
-  WandSparkles,
   FolderGit2,
   GitBranch,
   History,
   Lock,
+  Plug,
   Play,
   RotateCcw,
   ShieldCheck,
   Trash2,
 } from 'lucide-react';
+
+type ReadinessTone = 'ok' | 'pending' | 'bad';
+
+const toneFor = (
+  completed: number,
+  total: number,
+  failures: number
+): ReadinessTone =>
+  total === 0
+    ? 'pending'
+    : failures > 0
+      ? 'bad'
+      : completed === total
+        ? 'ok'
+        : 'pending';
+
+interface ServerDeployStatus {
+  provider: 'Cloudflare Workers';
+  cloudflareConfigured: boolean;
+  cloudflareAccountId: string;
+  workerName: string;
+  ollamaConfigured: boolean;
+  maxConcurrency: number;
+  fastBuildTargetSeconds: number;
+  cloudflareTokenVerified?: boolean | null;
+  cloudflareTokenDetail?: string;
+}
+
+function useServerDeployStatus(): ServerDeployStatus | null {
+  const [status, setStatus] = useState<ServerDeployStatus | null>(null);
+  useEffect(() => {
+    let active = true;
+    fetch('/api/deploy', { cache: 'no-store' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (active && data) setStatus(data);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+  return status;
+}
 
 interface BuildHistoryViewProps {
   projects: BuildProject[];
@@ -35,7 +92,6 @@ interface BuildHistoryViewProps {
   onUpdateRetention: (days: number) => void;
   onDeleteProject: (projectId: string) => void;
   onCreateCheckpoint: (projectId: string) => void;
-  onRestoreCheckpoint: (project: BuildProject) => void;
 }
 
 export function BuildHistoryView({
@@ -46,47 +102,8 @@ export function BuildHistoryView({
   onUpdateRetention,
   onDeleteProject,
   onCreateCheckpoint,
-  onRestoreCheckpoint,
 }: BuildHistoryViewProps) {
   const [searchQuery, setSearchQuery] = useState('');
-  const [checkpointsByProject, setCheckpointsByProject] = useState<Record<string, Array<{ projectId: string; checkpointVersion: number; savedAt: string }>>>({});
-  const [loadingProjectId, setLoadingProjectId] = useState<string | null>(null);
-  const [checkpointError, setCheckpointError] = useState<string | null>(null);
-
-  const loadCheckpoints = async (projectId: string) => {
-    setLoadingProjectId(projectId);
-    setCheckpointError(null);
-    try {
-      const response = await fetch(`/api/projects/${encodeURIComponent(projectId)}/checkpoints`, { cache: 'no-store' });
-      const result = await response.json() as { checkpoints?: Array<{ projectId: string; checkpointVersion: number; savedAt: string }>; error?: string };
-      if (!response.ok) throw new Error(result.error ?? 'Could not load checkpoint history.');
-      setCheckpointsByProject((current) => ({ ...current, [projectId]: result.checkpoints ?? [] }));
-    } catch (error) {
-      setCheckpointError(error instanceof Error ? error.message : 'Could not load checkpoint history.');
-    } finally {
-      setLoadingProjectId(null);
-    }
-  };
-
-  const restoreCheckpoint = async (projectId: string, checkpointVersion: number) => {
-    setLoadingProjectId(projectId);
-    setCheckpointError(null);
-    try {
-      const response = await fetch(`/api/projects/${encodeURIComponent(projectId)}/checkpoints`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ checkpointVersion }),
-      });
-      const result = await response.json() as { project?: BuildProject; error?: string };
-      if (!response.ok || !result.project) throw new Error(result.error ?? 'Could not restore checkpoint.');
-      onRestoreCheckpoint(result.project);
-      await loadCheckpoints(projectId);
-    } catch (error) {
-      setCheckpointError(error instanceof Error ? error.message : 'Could not restore checkpoint.');
-    } finally {
-      setLoadingProjectId(null);
-    }
-  };
 
   const filtered = projects.filter(
     (p) =>
@@ -159,6 +176,7 @@ export function BuildHistoryView({
           const passedChecks = proj.checks.filter(
             (c) => c.status === 'passed' || c.status === 'repaired'
           ).length;
+          const ranChecks = proj.checks.filter((c) => c.status !== 'not-run').length;
 
           return (
             <div
@@ -209,14 +227,6 @@ export function BuildHistoryView({
                   </button>
                   <button
                     type="button"
-                    onClick={() => void loadCheckpoints(proj.id)}
-                    className="px-3 py-1.5 rounded-lg border border-line-strong text-text text-xs font-medium hover:bg-surface-2 whitespace-nowrap shrink-0"
-                    disabled={loadingProjectId === proj.id}
-                  >
-                    {loadingProjectId === proj.id ? 'Loading…' : 'View Saved Versions'}
-                  </button>
-                  <button
-                    type="button"
                     onClick={() => handleExportProjectJson(proj)}
                     className="px-3 py-1.5 rounded-lg border border-line-strong text-text text-xs font-medium hover:bg-surface-2 whitespace-nowrap shrink-0"
                   >
@@ -234,30 +244,6 @@ export function BuildHistoryView({
                   )}
                 </div>
               </div>
-
-              {checkpointError && <p role="alert" className="mt-3 text-xs text-red-700">{checkpointError}</p>}
-              {checkpointsByProject[proj.id] && (
-                <div className="mt-3 rounded-lg border border-line p-3">
-                  <p className="text-xs font-semibold text-text mb-2">Saved checkpoint versions</p>
-                  {checkpointsByProject[proj.id].length === 0 ? (
-                    <p className="text-xs text-muted">No saved snapshots yet. Save a new checkpoint to create one.</p>
-                  ) : (
-                    <div className="flex flex-wrap gap-2">
-                      {checkpointsByProject[proj.id].map((checkpoint) => (
-                        <button
-                          key={`${checkpoint.projectId}-${checkpoint.checkpointVersion}`}
-                          type="button"
-                          disabled={loadingProjectId === proj.id}
-                          onClick={() => void restoreCheckpoint(proj.id, checkpoint.checkpointVersion)}
-                          className="rounded border border-line-strong px-2.5 py-1.5 text-xs hover:bg-surface-2 disabled:opacity-50"
-                        >
-                          Restore v{checkpoint.checkpointVersion} · {new Date(checkpoint.savedAt).toLocaleString()}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              )}
 
               <div className="grid grid-cols-2 sm:grid-cols-5 gap-4 pt-3 text-xs font-mono tabular-nums text-muted">
                 <div>
@@ -283,7 +269,7 @@ export function BuildHistoryView({
                 <div>
                   <span className="text-subtle block">Verification</span>
                   <strong className="text-emerald-700">
-                    {passedChecks}/{proj.checks.length} passed
+                    {passedChecks}/{ranChecks} passed
                   </strong>
                 </div>
                 <div>
@@ -302,27 +288,9 @@ export function BuildHistoryView({
 }
 
 type ComposioToolkitId = 'github' | 'vercel' | 'netlify' | 'render' | 'slack' | 'linear' | 'googledrive';
-
-interface ComposioToolkitInfo {
-  id: ComposioToolkitId;
-  label: string;
-  configured: boolean;
-}
-
-interface ComposioAccountInfo {
-  id: string;
-  toolkit: string;
-  status: string;
-  displayName: string | null;
-}
-
-interface ComposioSuggestion {
-  toolSlug: string;
-  toolName: string;
-  arguments: Record<string, unknown>;
-  explanation: string;
-  approvalToken: string;
-}
+interface ComposioToolkitInfo { id: ComposioToolkitId; label: string; configured: boolean }
+interface ComposioAccountInfo { id: string; toolkit: string; status: string; displayName: string | null }
+interface ComposioSuggestion { toolSlug: string; toolName: string; arguments: Record<string, unknown>; explanation: string; approvalToken: string }
 
 function ComposioIntegrationPanel({ project }: { project?: BuildProject }) {
   const [toolkits, setToolkits] = useState<ComposioToolkitInfo[]>([]);
@@ -334,142 +302,62 @@ function ComposioIntegrationPanel({ project }: { project?: BuildProject }) {
   const [confirmed, setConfirmed] = useState(false);
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
-
   const refresh = async () => {
     const response = await fetch('/api/composio', { cache: 'no-store' });
     const data = await response.json() as { configured?: boolean; toolkits?: ComposioToolkitInfo[]; accounts?: ComposioAccountInfo[]; error?: string };
     if (!response.ok) throw new Error(data.error ?? 'Could not load Composio services.');
-    setConfigured(Boolean(data.configured));
-    setToolkits(data.toolkits ?? []);
-    setAccounts(data.accounts ?? []);
+    setConfigured(Boolean(data.configured)); setToolkits(data.toolkits ?? []); setAccounts(data.accounts ?? []);
   };
-
-  useEffect(() => {
-    void refresh().catch((error: unknown) => setMessage(error instanceof Error ? error.message : 'Could not load Composio services.'));
-  }, []);
-
+  useEffect(() => { void refresh().catch((error: unknown) => setMessage(error instanceof Error ? error.message : 'Could not load Composio services.')); }, []);
   const activeConnected = accounts.some((account) => account.toolkit === selectedToolkit && account.status.toUpperCase() === 'ACTIVE');
-
   const callApi = async (payload: Record<string, unknown>) => {
-    const response = await fetch('/api/composio', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
-    const data = await response.json() as { error?: string; redirectUrl?: string; suggestion?: ComposioSuggestion; result?: unknown };
+    const response = await fetch('/api/composio', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+    const data = await response.json() as { error?: string; redirectUrl?: string; suggestion?: ComposioSuggestion };
     if (!response.ok) throw new Error(data.error ?? 'Composio request failed.');
     return data;
   };
-
   const connect = async () => {
-    setBusy(true);
-    setMessage('');
-    try {
-      const data = await callApi({ action: 'connect', toolkit: selectedToolkit });
-      if (!data.redirectUrl) throw new Error('Composio did not return a connection link.');
-      window.location.assign(data.redirectUrl);
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : 'Could not start provider connection.');
-      setBusy(false);
-    }
+    setBusy(true); setMessage('');
+    try { const data = await callApi({ action: 'connect', toolkit: selectedToolkit }); if (!data.redirectUrl) throw new Error('Composio did not return a connection link.'); window.location.assign(data.redirectUrl); }
+    catch (error) { setMessage(error instanceof Error ? error.message : 'Could not start provider connection.'); setBusy(false); }
   };
-
   const suggest = async (event: React.FormEvent) => {
-    event.preventDefault();
-    if (!project) return;
-    setBusy(true);
-    setSuggestion(null);
-    setConfirmed(false);
-    setMessage('');
-    try {
-      const data = await callApi({
-        action: 'suggest', toolkit: selectedToolkit, task, projectId: project?.id,
-      });
-      if (!data.suggestion) throw new Error('No action suggestion was returned.');
-      setSuggestion(data.suggestion);
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : 'Could not suggest an action.');
-    } finally {
-      setBusy(false);
-    }
+    event.preventDefault(); if (!project) return;
+    setBusy(true); setSuggestion(null); setConfirmed(false); setMessage('');
+    try { const data = await callApi({ action: 'suggest', toolkit: selectedToolkit, task, projectId: project.id }); if (!data.suggestion) throw new Error('No action suggestion was returned.'); setSuggestion(data.suggestion); }
+    catch (error) { setMessage(error instanceof Error ? error.message : 'Could not suggest an action.'); }
+    finally { setBusy(false); }
   };
-
   const execute = async () => {
     if (!project || !suggestion || !confirmed) return;
-    setBusy(true);
-    setMessage('');
-    try {
-      await callApi({
-        action: 'execute', toolkit: selectedToolkit, toolSlug: suggestion.toolSlug, projectId: project.id,
-        arguments: suggestion.arguments, confirmed: true, approvalToken: suggestion.approvalToken,
-      });
-      setMessage('The confirmed action completed successfully.');
-      setSuggestion(null);
-      setConfirmed(false);
-      await refresh();
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : 'The action failed.');
-    } finally {
-      setBusy(false);
-    }
+    setBusy(true); setMessage('');
+    try { await callApi({ action: 'execute', toolkit: selectedToolkit, toolSlug: suggestion.toolSlug, projectId: project.id, arguments: suggestion.arguments, confirmed: true, approvalToken: suggestion.approvalToken }); setMessage('The confirmed action completed successfully.'); setSuggestion(null); setConfirmed(false); await refresh(); }
+    catch (error) { setMessage(error instanceof Error ? error.message : 'The action failed.'); }
+    finally { setBusy(false); }
   };
-
   return (
     <section className="surface p-5 space-y-4" aria-labelledby="composio-title">
-      <div className="flex items-start gap-3">
-        <div className="rounded-lg bg-violet-100 p-2 text-violet-700"><Plug className="h-4 w-4" /></div>
-        <div className="min-w-0 flex-1">
-          <h2 id="composio-title" className="text-base font-semibold text-text">Composio connections and AI actions</h2>
-          <p className="mt-1 text-xs text-muted">Connect GitHub, hosting, collaboration, and storage accounts. AI can suggest one action; nothing runs until you review and confirm it.</p>
-        </div>
-        <button type="button" onClick={() => void refresh().catch((error: unknown) => setMessage(error instanceof Error ? error.message : 'Refresh failed.'))} className="text-xs text-blue-700 underline">Refresh</button>
-      </div>
-      {!configured && <p className="rounded-md bg-amber-50 p-3 text-xs text-amber-900">Composio is not configured. Set <code>COMPOSIO_API_KEY</code> and the selected service’s auth-config ID on the server.</p>}
-      <div className="grid gap-3 sm:grid-cols-[1fr_auto]">
-        <label className="text-xs font-medium text-text">Connected service
-          <select value={selectedToolkit} onChange={(event) => { setSelectedToolkit(event.target.value as ComposioToolkitId); setSuggestion(null); setConfirmed(false); }} className="mt-1 block w-full rounded-lg border border-line-strong bg-surface px-3 py-2 text-sm">
-            {toolkits.map((item) => <option key={item.id} value={item.id}>{item.label}{accounts.some((a) => a.toolkit === item.id && a.status.toUpperCase() === 'ACTIVE') ? ' · connected' : ''}{!item.configured ? ' · setup required' : ''}</option>)}
-          </select>
-        </label>
-        <button type="button" disabled={busy || !configured || !toolkits.find((item) => item.id === selectedToolkit)?.configured} onClick={() => void connect()} className="self-end rounded-lg bg-violet-700 px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">{activeConnected ? 'Reconnect account' : 'Connect account'}</button>
-      </div>
-      {accounts.filter((account) => account.status.toUpperCase() === 'ACTIVE').length > 0 && (
-        <div className="flex flex-wrap gap-2">{accounts.filter((account) => account.status.toUpperCase() === 'ACTIVE').map((account) => <span key={account.id} className="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[11px] text-emerald-800">{toolkits.find((item) => item.id === account.toolkit)?.label ?? account.toolkit}{account.displayName ? ` · ${account.displayName}` : ''}</span>)}</div>
-      )}
-      {activeConnected && !project && <p className="border-t border-line pt-4 text-xs text-muted">Connect a project to use AI-suggested actions.</p>}
-      {activeConnected && project && <form onSubmit={(event) => void suggest(event)} className="space-y-2 border-t border-line pt-4">
-        <label htmlFor="composio-task" className="text-xs font-semibold text-text">What should the AI do with this connected service?</label>
-        <div className="flex flex-col gap-2 sm:flex-row"><input id="composio-task" maxLength={2000} value={task} onChange={(event) => setTask(event.target.value)} className="min-w-0 flex-1 rounded-lg border border-line-strong px-3 py-2 text-xs" placeholder="Describe a task" /><button disabled={busy || task.trim().length === 0} className="inline-flex items-center justify-center gap-2 rounded-lg bg-ink px-4 py-2 text-xs font-semibold text-white disabled:opacity-50"><WandSparkles className="h-3.5 w-3.5" />{busy ? 'Working…' : 'Suggest action'}</button></div>
-      </form>}
-      {suggestion && <div className="space-y-3 rounded-lg border border-violet-200 bg-violet-50 p-4">
-        <div><p className="text-xs font-semibold text-violet-950">Suggested: {suggestion.toolName}</p><p className="mt-1 text-xs text-violet-900">{suggestion.explanation}</p></div>
-        <pre className="max-h-48 overflow-auto rounded bg-white p-3 text-[11px] text-text">{JSON.stringify(suggestion.arguments, null, 2)}</pre>
-        <label className="flex items-start gap-2 text-xs text-text"><input type="checkbox" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} className="mt-0.5 accent-violet-700" /><span>I reviewed these exact action arguments and authorize this service action.</span></label>
-        <button type="button" disabled={!confirmed || busy} onClick={() => void execute()} className="rounded-lg bg-violet-700 px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">{busy ? 'Executing…' : 'Confirm and run action'}</button>
-      </div>}
-      {message && <p role="status" className="rounded-md bg-surface-2 p-3 text-xs text-text">{message}</p>}
-      <p className="text-[11px] text-muted">Provider tokens remain with Composio. AI-suggested actions are limited to the selected connected service and require your confirmation.</p>
+      <div className="flex items-start gap-3"><div className="rounded-lg bg-violet-100 p-2 text-violet-700"><Plug className="h-4 w-4" /></div><div className="min-w-0 flex-1"><h2 id="composio-title" className="text-base font-semibold text-text">Composio connections and AI actions</h2><p className="mt-1 text-xs text-muted">Connect GitHub, hosting, collaboration, and storage accounts. AI suggestions require your review and confirmation.</p></div><button type="button" onClick={() => void refresh().catch((error: unknown) => setMessage(error instanceof Error ? error.message : 'Refresh failed.'))} className="text-xs text-blue-700 underline">Refresh</button></div>
+      {!configured && <p className="rounded-md bg-amber-50 p-3 text-xs text-amber-900">Composio is not configured on the server.</p>}
+      <div className="grid gap-3 sm:grid-cols-[1fr_auto]"><label className="text-xs font-medium text-text">Connected service<select value={selectedToolkit} onChange={(event) => { setSelectedToolkit(event.target.value as ComposioToolkitId); setSuggestion(null); setConfirmed(false); }} className="mt-1 block w-full rounded-lg border border-line-strong bg-surface px-3 py-2 text-sm">{toolkits.map((item) => <option key={item.id} value={item.id}>{item.label}{accounts.some((a) => a.toolkit === item.id && a.status.toUpperCase() === 'ACTIVE') ? ' · connected' : ''}{!item.configured ? ' · setup required' : ''}</option>)}</select></label><button type="button" disabled={busy || !configured || !toolkits.find((item) => item.id === selectedToolkit)?.configured} onClick={() => void connect()} className="self-end rounded-lg bg-violet-700 px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">{activeConnected ? 'Reconnect account' : 'Connect account'}</button></div>
+      {accounts.filter((a) => a.status.toUpperCase() === 'ACTIVE').map((account) => <span key={account.id} className="mr-2 inline-flex rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[11px] text-emerald-800">{toolkits.find((item) => item.id === account.toolkit)?.label ?? account.toolkit}{account.displayName ? ` · ${account.displayName}` : ''}</span>)}
+      {activeConnected && !project && <p className="border-t border-line pt-4 text-xs text-muted">Select a project to use AI-suggested actions.</p>}
+      {activeConnected && project && <form onSubmit={(event) => void suggest(event)} className="space-y-2 border-t border-line pt-4"><label htmlFor="composio-task" className="text-xs font-semibold text-text">What should the AI do with this connected service?</label><div className="flex flex-col gap-2 sm:flex-row"><input id="composio-task" maxLength={2000} value={task} onChange={(event) => setTask(event.target.value)} className="min-w-0 flex-1 rounded-lg border border-line-strong px-3 py-2 text-xs" placeholder="Describe a task" /><button disabled={busy || !task.trim()} className="rounded-lg bg-ink px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">{busy ? 'Working…' : 'Suggest action'}</button></div></form>}
+      {suggestion && <div className="space-y-3 rounded-lg border border-violet-200 bg-violet-50 p-4"><div><p className="text-xs font-semibold text-violet-950">Suggested: {suggestion.toolName}</p><p className="mt-1 text-xs text-violet-900">{suggestion.explanation}</p></div><pre className="max-h-48 overflow-auto rounded bg-white p-3 text-[11px]">{JSON.stringify(suggestion.arguments, null, 2)}</pre><label className="flex items-start gap-2 text-xs"><input type="checkbox" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} /><span>I reviewed these arguments and authorize this service action.</span></label><button type="button" disabled={!confirmed || busy} onClick={() => void execute()} className="rounded-lg bg-violet-700 px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">Confirm and run action</button></div>}
+      {message && <p role="status" className="rounded-md bg-surface-2 p-3 text-xs">{message}</p>}
     </section>
   );
 }
 
 export function IntegrationsView({ project }: { project?: BuildProject }) {
-  return (
-    <div className="mx-auto max-w-4xl space-y-6">
-      <header>
-        <p className="eyebrow">Connected services</p>
-        <h1 className="mt-2 text-[28px] font-semibold leading-tight sm:text-[32px]">Integrations</h1>
-        <p className="mt-1.5 max-w-2xl text-sm leading-relaxed text-muted">
-          Connect service accounts and review AI-proposed actions before they run.
-        </p>
-      </header>
-      <ComposioIntegrationPanel project={project} />
-    </div>
-  );
+  return <div className="mx-auto max-w-4xl space-y-6"><header><p className="eyebrow">Connected services</p><h1 className="mt-2 text-[28px] font-semibold">Integrations</h1><p className="mt-1.5 text-sm text-muted">Connect service accounts and review AI-proposed actions before they run.</p></header><ComposioIntegrationPanel project={project} /></div>;
 }
 
 interface DeploymentSettingsViewProps {
   project: BuildProject;
+  role?: 'owner' | 'admin' | 'member' | 'viewer';
+  /** Reads the workspace again after a server-side repair, so the panel shows it. */
+  onReloadProjects?: () => Promise<void>;
   onTriggerProductionDeploy: (params: {
     provider: 'Cloudflare Workers';
     userAuthorized: boolean;
@@ -477,10 +365,197 @@ interface DeploymentSettingsViewProps {
   }) => Promise<{ deployed: boolean; message: string }> | void;
 }
 
+async function fetchPreviews(): Promise<PreviewPanelState> {
+  try {
+    const res = await fetch('/api/deploy/previews', { cache: 'no-store' });
+    const body = await res.json().catch(() => null);
+    return parsePreviewList(body);
+  } catch {
+    return { kind: 'error', message: 'Could not reach the preview list.' };
+  }
+}
+
+/**
+ * Lists the preview Workers this platform published and deletes one on demand.
+ * The list comes from the route, which already filters to this platform's
+ * Workers; the panel re-checks the name before showing a Delete button.
+ */
+function PublishedPreviewsPanel({
+  role,
+  refreshKey,
+}: {
+  role?: string;
+  refreshKey: number;
+}) {
+  const [state, setState] = useState<PreviewPanelState>({ kind: 'loading' });
+  const [pendingName, setPendingName] = useState<string | null>(null);
+  const [notice, setNotice] = useState<DeleteResultNotice | null>(null);
+
+  const load = React.useCallback(() => {
+    setState({ kind: 'loading' });
+    void fetchPreviews().then(setState);
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    void fetchPreviews().then((next) => {
+      if (!cancelled) setState(next);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [refreshKey]);
+
+  const handleDelete = async (name: string) => {
+    setPendingName(name);
+    setNotice(null);
+    try {
+      const res = await fetch('/api/deploy/previews', {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ workerName: name }),
+      });
+      setNotice(describeDeleteResult(await res.json().catch(() => null)));
+    } catch {
+      setNotice({
+        tone: 'error',
+        message: 'The delete request did not reach the server.',
+      });
+    } finally {
+      setPendingName(null);
+      load();
+    }
+  };
+
+  return (
+    <div className="surface p-5 space-y-3">
+      <div className="flex items-center justify-between gap-2">
+        <div>
+          <h2 className="text-sm font-bold text-text">Published Preview Workers</h2>
+          <p className="text-xs text-muted mt-0.5">
+            Each publish keeps its own Worker; deleting one removes its
+            workers.dev address. Styles cover the built-in generator&apos;s
+            Tailwind utilities; classes it does not define are named in the
+            publish record when the page writes them literally.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={load}
+          className="px-2.5 py-1.5 rounded-lg border border-line-strong text-text text-xs font-medium hover:bg-surface-2 shrink-0"
+        >
+          Refresh
+        </button>
+      </div>
+
+      {state.kind === 'loading' && (
+        <p className="text-xs text-muted">Reading published previews…</p>
+      )}
+      {state.kind === 'error' && (
+        <p className="text-xs text-[#92400e]">{state.message}</p>
+      )}
+      {state.kind === 'ready' && state.workers.length === 0 && (
+        <p className="text-xs text-muted">No preview Worker is published yet.</p>
+      )}
+      {state.kind === 'ready' && state.workers.length > 0 && (
+        <ul className="space-y-2">
+          {state.workers.map((name) => (
+            <li
+              key={name}
+              className="p-2.5 rounded border border-line text-xs flex items-center justify-between gap-2"
+            >
+              <span className="font-mono text-text truncate">{name}</span>
+              <button
+                type="button"
+                aria-label={`Delete preview ${name}`}
+                disabled={!canDeletePreview(state, name, role, pendingName)}
+                onClick={() => handleDelete(name)}
+                className="px-2.5 py-1 rounded border border-red-200 text-red-700 font-medium hover:bg-red-50 disabled:opacity-50 shrink-0"
+              >
+                {pendingName === name ? 'Deleting…' : 'Delete'}
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {role === 'viewer' && state.kind === 'ready' && state.workers.length > 0 && (
+        <p className="text-[11px] text-muted">
+          Read-only accounts can see published previews but not delete them.
+        </p>
+      )}
+      {notice && (
+        <p
+          data-testid="preview-delete-result"
+          className={`text-xs ${
+            notice.tone === 'ok'
+              ? 'text-[#065f46]'
+              : notice.tone === 'warn'
+                ? 'text-[#92400e]'
+                : 'text-[#991b1b]'
+          }`}
+        >
+          {notice.message}
+        </p>
+      )}
+    </div>
+  );
+}
+
 export function DeploymentSettingsView({
   project,
+  role,
   onTriggerProductionDeploy,
+  onReloadProjects,
 }: DeploymentSettingsViewProps) {
+  const [previewRefreshKey, setPreviewRefreshKey] = useState(0);
+  // Every outside check keeps its own copy of a settled publish. A row whose note
+  // or verify time no longer matches that copy is marked here and rebuilt on click.
+  const [damagedIds, setDamagedIds] = useState<string[]>([]);
+  const [rebuildingId, setRebuildingId] = useState('');
+  const [rebuildNotice, setRebuildNotice] = useState('');
+
+  React.useEffect(() => {
+    let active = true;
+    fetch('/api/deploy/verify/rebuild', { cache: 'no-store' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { damaged?: Array<{ projectId: string; deploymentId: string }> } | null) => {
+        if (!active || !data) return;
+        setDamagedIds(
+          (data.damaged ?? [])
+            .filter((entry) => entry.projectId === project.id)
+            .map((entry) => entry.deploymentId)
+        );
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [project.id]);
+
+  const handleRebuildNote = async (deploymentId: string) => {
+    setRebuildingId(deploymentId);
+    setRebuildNotice('');
+    try {
+      const response = await fetch('/api/deploy/verify/rebuild', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ projectId: project.id, deploymentId }),
+      });
+      const body = (await response.json().catch(() => null)) as {
+        restored?: boolean;
+        error?: string;
+      } | null;
+      if (!response.ok) {
+        setRebuildNotice(body?.error || `The rebuild failed with HTTP ${response.status}.`);
+        return;
+      }
+      setRebuildNotice('The kept note and verify time are back on that publish.');
+      setDamagedIds((ids) => ids.filter((id) => id !== deploymentId));
+      if (onReloadProjects) await onReloadProjects();
+    } finally {
+      setRebuildingId('');
+    }
+  };
   const provider = 'Cloudflare Workers' as const;
   const [gitRepoUrl, setGitRepoUrl] = useState(
     `https://github.com/organization/${project.id}.git`
@@ -489,66 +564,49 @@ export function DeploymentSettingsView({
   const [deployMessage, setDeployMessage] = useState('');
   const [isDeploying, setIsDeploying] = useState(false);
   const [showEmbeddedPreview, setShowEmbeddedPreview] = useState(true);
-  const [serverDeployStatus, setServerDeployStatus] = useState<{
-    provider: 'Cloudflare Workers';
-    cloudflareConfigured: boolean;
-    cloudflareAccountId: string;
-    workerName: string;
-    ollamaConfigured: boolean;
-    maxConcurrency: number;
-    fastBuildTargetSeconds: number;
-  } | null>(null);
-  const [deploymentHistory, setDeploymentHistory] = useState<Array<{
-    id: number;
-    status: string;
-    notes: string;
-    timestamp: string;
-  }>>([]);
-  const [historyError, setHistoryError] = useState('');
+  const serverDeployStatus = useServerDeployStatus();
 
   const activeProviderConfigured = Boolean(
     serverDeployStatus?.cloudflareConfigured
   );
-  const passedCheckCount = project.checks.filter(
+
+  // The persisted deployment ledger owns the verification result, so remounting
+  // the view cannot contradict it. Only a real token-verify outcome counts,
+  // including a preview publish, which runs the same verification.
+  const tokenDeployment = latestTokenDeployment(project.deployments);
+
+  const passedChecks = project.checks.filter(
     (check) => check.status === 'passed' || check.status === 'repaired'
   ).length;
-  const verificationReady =
-    project.checks.length > 0 && passedCheckCount === project.checks.length;
+  const ranChecks = project.checks.filter((check) => check.status !== 'not-run');
+  const totalChecks = ranChecks.length;
+  const notRunChecks = project.checks.length - totalChecks;
+  const allChecksPass = totalChecks > 0 && passedChecks === totalChecks;
+  const verificationGate = evaluateVerificationGate(project.checks);
+  const notRunNote =
+    notRunChecks > 0 ? ` · ${notRunChecks} did not run in this environment` : '';
+  const verificationSummary = allChecksPass
+    ? `${passedChecks}/${totalChecks} verification checks passed${notRunNote} · Isolated in-app sandbox ready`
+    : totalChecks === 0
+      ? 'No verification checks ran · Preview is staged, not verified'
+      : `${passedChecks}/${totalChecks} verification checks passed · ${totalChecks - passedChecks} check(s) need repair before promotion${notRunNote}`;
 
-  React.useEffect(() => {
-    let active = true;
-    fetch('/api/deploy')
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data) => {
-        if (active && data) {
-          setServerDeployStatus(data);
+  // A recorded publish that reached Cloudflare outweighs the configuration
+  // probe: the ledger proves the token when the server-side env is unreadable.
+  // The status path also proves the token read-only, so a rejection shows up
+  // before any publish attempt exists.
+  const tokenProbe =
+    typeof serverDeployStatus?.cloudflareTokenVerified === 'boolean'
+      ? {
+          verified: serverDeployStatus.cloudflareTokenVerified,
+          detail: serverDeployStatus.cloudflareTokenDetail ?? '',
         }
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
-    };
-  }, []);
-
-  React.useEffect(() => {
-    let active = true;
-    setHistoryError('');
-    fetch(`/api/deploy/history?projectId=${encodeURIComponent(project.id)}`, { cache: 'no-store' })
-      .then(async (response) => {
-        const result = await response.json() as {
-          entries?: Array<{ id: number; status: string; notes: string; timestamp: string }>;
-          error?: string;
-        };
-        if (!response.ok) throw new Error(result.error ?? 'Could not load deployment history.');
-        if (active) setDeploymentHistory(result.entries ?? []);
-      })
-      .catch((error) => {
-        if (active) setHistoryError(error instanceof Error ? error.message : 'Could not load deployment history.');
-      });
-    return () => {
-      active = false;
-    };
-  }, [project.id]);
+      : null;
+  const tokenBadge = resolveTokenBadge(
+    project.deployments,
+    activeProviderConfigured,
+    tokenProbe
+  );
 
   const handleDownloadSourceBundle = () => {
     const bundle = {
@@ -582,6 +640,10 @@ export function DeploymentSettingsView({
 
   const handleProductionDeployRequest = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!verificationGate.open) {
+      setDeployMessage(verificationGate.reason);
+      return;
+    }
     setIsDeploying(true);
     try {
       const outcome = await onTriggerProductionDeploy({
@@ -602,13 +664,8 @@ export function DeploymentSettingsView({
       }
     } finally {
       setIsDeploying(false);
-      try {
-        const response = await fetch(`/api/deploy/history?projectId=${encodeURIComponent(project.id)}`, { cache: 'no-store' });
-        const result = await response.json() as { entries?: Array<{ id: number; status: string; notes: string; timestamp: string }> };
-        if (response.ok) setDeploymentHistory(result.entries ?? []);
-      } catch {
-        setHistoryError('Could not refresh deployment history.');
-      }
+      // A publish creates or replaces a preview Worker, so re-read the list.
+      setPreviewRefreshKey((key) => key + 1);
     }
   };
 
@@ -656,16 +713,29 @@ export function DeploymentSettingsView({
             </p>
           </div>
 
-          <div className="p-4 rounded-lg bg-[#ecfdf5] border border-[#a7f3d0] text-xs flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-3">
+          <div
+            className={`p-4 rounded-lg border text-xs flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-3 ${
+              allChecksPass
+                ? 'bg-[#ecfdf5] border-[#a7f3d0]'
+                : 'bg-[#fffbeb] border-[#fde68a]'
+            }`}
+          >
             <div className="space-y-1 min-w-0">
-              <div className="font-semibold text-[#064e3b]">
+              <div
+                className={`font-semibold ${allChecksPass ? 'text-[#064e3b]' : 'text-[#92400e]'}`}
+              >
                 Preview Environment Active (Preview-First Workflow)
               </div>
-              <div className="font-mono text-[#065f46] break-words">
+              <div
+                className={`font-mono break-words ${allChecksPass ? 'text-[#065f46]' : 'text-[#92400e]'}`}
+              >
                 Runtime Mount: app://{project.id} (Checkpoint v{project.checkpointVersion})
               </div>
-              <div className={project.checks.length > 0 && project.checks.every((check) => check.status === 'passed' || check.status === 'repaired') ? 'text-[#047857]' : 'text-amber-700'}>
-                {project.checks.filter((check) => check.status === 'passed' || check.status === 'repaired').length}/{project.checks.length} verification checks passed · {project.checks.length > 0 && project.checks.every((check) => check.status === 'passed' || check.status === 'repaired') ? 'Ready for review' : 'Resolve checks before production'}
+              <div
+                data-testid="preview-verification-summary"
+                className={allChecksPass ? 'text-[#047857]' : 'text-[#92400e]'}
+              >
+                {verificationSummary}
               </div>
             </div>
             <button
@@ -684,7 +754,7 @@ export function DeploymentSettingsView({
               htmlFor="git-export-url"
               className="block text-xs font-semibold text-text mb-1"
             >
-              Repository Reference (Git Push Not Configured)
+              Standalone Git Repository Remote Target
             </label>
             <div className="flex gap-2">
               <input
@@ -727,15 +797,18 @@ export function DeploymentSettingsView({
                   Publishes the OpenNext Worker <code>{serverDeployStatus?.workerName || PLATFORM_CONFIG.deployWorkerName}</code> using the server-side <code>CLOUDFLARE_API_TOKEN</code>. No other hosting provider is wired up.
                 </p>
               </div>
-              {serverDeployStatus && (
+              {(serverDeployStatus || tokenDeployment) && (
                 <span
-                  className={`px-2.5 py-1 rounded font-mono text-[11px] font-semibold shrink-0 ${
-                    activeProviderConfigured
-                      ? 'bg-[#ecfdf5] text-[#065f46] border border-[#a7f3d0]'
-                      : 'bg-[#fffbeb] text-[#92400e] border border-[#fde68a]'
+                  data-testid="cloudflare-token-badge"
+                  className={`px-2.5 py-1 rounded font-mono text-[11px] font-semibold shrink-0 border ${
+                    tokenBadge.tone === 'verified'
+                      ? 'bg-[#ecfdf5] text-[#065f46] border-[#a7f3d0]'
+                      : tokenBadge.tone === 'rejected'
+                        ? 'bg-[#fef2f2] text-[#991b1b] border-[#fecaca]'
+                        : 'bg-[#fffbeb] text-[#92400e] border-[#fde68a]'
                   }`}
                 >
-                  {activeProviderConfigured ? 'Token Verified' : 'Token Pending'}
+                  {tokenBadge.label}
                 </span>
               )}
             </div>
@@ -765,7 +838,7 @@ export function DeploymentSettingsView({
                     }
                   >
                     {serverDeployStatus?.cloudflareConfigured
-                      ? 'Configured on Server'
+                      ? 'Configured on Server (not proof of validity)'
                       : 'Not Detected'}
                   </strong>
                 </div>
@@ -798,6 +871,35 @@ export function DeploymentSettingsView({
                   </strong>
                 </div>
               </div>
+              <p data-testid="cloudflare-token-detail" className="text-[11px] text-[#475569]">
+                {tokenBadge.detail}
+              </p>
+            </div>
+
+            <div
+              data-testid="deploy-gate-notice"
+              className={`p-3 rounded-lg border text-xs ${
+                verificationGate.open
+                  ? 'bg-[#ecfdf5] border-[#a7f3d0] text-[#065f46]'
+                  : 'bg-[#fef2f2] border-[#fecaca] text-[#991b1b]'
+              }`}
+            >
+              <div className="font-semibold">
+                {verificationGate.open
+                  ? 'Promotion Gate Open'
+                  : 'Promotion Gate Blocked'}
+              </div>
+              <div className="mt-0.5">{verificationGate.reason}</div>
+              {!verificationGate.open &&
+                verificationGate.blockingChecks.length > 0 && (
+                  <ul className="mt-1 list-disc pl-4 space-y-0.5">
+                    {verificationGate.blockingChecks.map((check) => (
+                      <li key={check.id}>
+                        {check.name} ({check.status})
+                      </li>
+                    ))}
+                  </ul>
+                )}
             </div>
 
             <label className="flex items-start gap-2.5 text-xs text-text cursor-pointer">
@@ -817,7 +919,7 @@ export function DeploymentSettingsView({
 
             <button
               type="submit"
-              disabled={isDeploying}
+              disabled={isDeploying || !verificationGate.open}
               className="w-full py-2.5 px-4 rounded-lg bg-ink text-white text-xs font-semibold hover:bg-ink-2 disabled:opacity-50 transition-colors"
             >
               {isDeploying
@@ -831,49 +933,75 @@ export function DeploymentSettingsView({
             <h3 className="text-xs font-semibold text-text mb-2">
               Deployment Status Records
             </h3>
-            {historyError && <p role="alert" className="mb-2 text-xs text-amber-800">{historyError}</p>}
-            {deploymentHistory.length > 0 && (
-              <div className="space-y-2 mb-3">
-                {deploymentHistory.map((entry) => (
-                  <div key={entry.id} className="p-2.5 rounded border border-line text-xs flex items-start justify-between gap-3">
-                    <div>
-                      <div className="font-medium text-text">{new Date(entry.timestamp).toLocaleString()}</div>
-                      <div className="text-muted mt-0.5">{entry.notes}</div>
-                    </div>
-                    <span className="font-mono font-semibold shrink-0 text-[#92400e]">{entry.status}</span>
-                  </div>
-                ))}
-              </div>
-            )}
             <div className="space-y-2">
-              {project.deployments.map((dep) => (
-                <div
-                  key={dep.id}
-                  className="p-2.5 rounded border border-line text-xs flex items-center justify-between"
-                >
-                  <div>
-                    <span className="font-semibold text-text uppercase">
-                      [{dep.environment}]
-                    </span>{' '}
-                    <span className="text-text">{dep.provider}</span>
-                    <div className="text-muted mt-0.5">{dep.notes}</div>
-                  </div>
-                  <span
-                    className={`font-mono font-semibold shrink-0 ml-2 ${
-                      dep.status === 'ready-for-preview' ||
-                      dep.status === 'deployed'
-                        ? 'text-[#065f46]'
-                        : 'text-[#92400e]'
-                    }`}
+              {project.deployments.map((dep) => {
+                const detail = ledgerDetail(dep);
+                return (
+                  <div
+                    key={dep.id}
+                    className="p-2.5 rounded border border-line text-xs flex items-center justify-between"
                   >
-                    {dep.status}
-                  </span>
-                </div>
-              ))}
+                    <div className="min-w-0">
+                      <span className="font-semibold text-text uppercase">
+                        [{dep.environment}]
+                      </span>{' '}
+                      <span className="text-text">{dep.provider}</span>
+                      <div className="text-muted mt-0.5">{dep.notes}</div>
+                      {detail.url && (
+                        <a
+                          href={detail.url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="block font-mono text-[11px] text-[#1d4ed8] break-all mt-0.5"
+                        >
+                          {detail.url}
+                        </a>
+                      )}
+                      {detail.verifiedAtLabel && (
+                        <div className="text-[11px] text-muted mt-0.5">
+                          {detail.verifiedAtLabel}
+                        </div>
+                      )}
+                    </div>
+                    <div className="shrink-0 ml-2 flex flex-col items-end gap-1.5">
+                      <span
+                        className={`font-mono font-semibold ${
+                          dep.status === 'ready-for-preview' ||
+                          dep.status === 'deployed'
+                            ? 'text-[#065f46]'
+                            : 'text-[#92400e]'
+                        }`}
+                      >
+                        {dep.status}
+                      </span>
+                      {damagedIds.includes(dep.id) && (
+                        <>
+                          <span className="text-[11px] text-[#92400e] max-w-[220px] text-right">
+                            The note no longer matches its kept check.
+                          </span>
+                          <button
+                            type="button"
+                            disabled={role === 'viewer' || rebuildingId === dep.id}
+                            onClick={() => void handleRebuildNote(dep.id)}
+                            className="px-2 py-1 rounded border border-line-strong text-[11px] font-semibold text-text hover:bg-line disabled:opacity-50"
+                          >
+                            {rebuildingId === dep.id ? 'Rebuilding…' : 'Rebuild note'}
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
             </div>
+            {rebuildNotice && (
+              <p className="text-[11px] text-muted mt-2">{rebuildNotice}</p>
+            )}
           </div>
         </div>
       </div>
+
+      <PublishedPreviewsPanel role={role} refreshKey={previewRefreshKey} />
 
       {/* Embedded Live Interactive Preview Sandbox inside Deployment Settings */}
       {showEmbeddedPreview && (
@@ -883,8 +1011,12 @@ export function DeploymentSettingsView({
               Live Staged Preview Sandbox ({project.name} · Checkpoint v
               {project.checkpointVersion})
             </h2>
-            <span className="text-xs font-mono text-emerald-700">
-              Ready for Stakeholder Sign-Off &amp; Promotion
+            <span
+              className={`text-xs font-mono ${allChecksPass ? 'text-emerald-700' : 'text-amber-700'}`}
+            >
+              {allChecksPass
+                ? 'Ready for Stakeholder Sign-Off & Promotion'
+                : 'Verification Gate Needs Attention Before Promotion'}
             </span>
           </div>
           <InteractiveProjectPreview project={project} />
@@ -923,6 +1055,7 @@ export function AccountSettingsView({
   const [auditState, setAuditState] = useState<'loading' | 'ready' | 'error'>(
     'loading'
   );
+  const serverDeployStatus = useServerDeployStatus();
 
   useEffect(() => {
     let cancelled = false;
@@ -942,18 +1075,176 @@ export function AccountSettingsView({
     };
   }, []);
 
-  const readinessChecklist = [
-    { item: 'All 10 core platform views work with real state', status: 'Verified (10/10)' },
-    { item: 'Project isolation enforced (Zero connection to NEXUS FORGE)', status: 'Verified' },
-    { item: 'Server-side Ollama Cloud integration (https://ollama.com/v1)', status: 'Verified' },
-    { item: 'Independent model selection per agent (16 agents)', status: 'Verified' },
-    { item: '5-Wave DAG multi-agent orchestration & concurrency control', status: 'Verified' },
-    { item: 'Structured file generation & single-owner conflict merge', status: 'Verified' },
-    { item: '11-point build, test, secret scan & auto-repair pipeline', status: 'Verified' },
-    { item: 'Under-180s fast-build pipeline measured across 10 runs', status: 'Verified' },
-    { item: 'Preview sandbox, source bundle export & gated deployment', status: 'Verified' },
-    { item: 'Billing architecture prepared & deferred until approval', status: 'Deferred (Safe)' },
+  // The gated-deployment row shares the badge's helper, so the two views read
+  // the same token evidence and cannot drift apart.
+  const tokenProbe =
+    typeof serverDeployStatus?.cloudflareTokenVerified === 'boolean'
+      ? {
+          verified: serverDeployStatus.cloudflareTokenVerified,
+          detail: serverDeployStatus.cloudflareTokenDetail ?? '',
+        }
+      : null;
+  const gateStatus = resolveGateStatus(
+    projects.flatMap((project) => project.deployments),
+    serverDeployStatus ? serverDeployStatus.cloudflareConfigured : null,
+    tokenProbe
+  );
+
+  // Every checklist row below is derived from stored build, agent and server
+  // state; claims this component cannot check are not shown.
+  const allChecks = projects.flatMap((project) => project.checks);
+  const ranChecks = allChecks.filter((check) => check.status !== 'not-run');
+  const notRunCheckCount = allChecks.length - ranChecks.length;
+  const passedCheckCount = allChecks.filter(
+    (check) => check.status === 'passed' || check.status === 'repaired'
+  ).length;
+  const failedCheckCount = allChecks.filter(
+    (check) => check.status === 'failed'
+  ).length;
+
+  const allFiles = projects.flatMap((project) => project.files);
+  const cleanFileCount = allFiles.filter((file) => file.secretScanClean).length;
+
+  const allRepairs = projects.flatMap((project) => project.repairs);
+  const resolvedRepairCount = allRepairs.filter(
+    (repair) => repair.resolved
+  ).length;
+
+  const distinctModelCount = new Set(agents.map((agent) => agent.assignedModel))
+    .size;
+  const maxWave = projects
+    .flatMap((project) => project.tasks.map((task) => task.wave))
+    .reduce((highest, wave) => Math.max(highest, wave), 0);
+  const concurrencyCeiling =
+    serverDeployStatus?.maxConcurrency ??
+    Math.max(0, ...projects.map((project) => project.concurrencyLimit));
+  const fastBuildTargetSeconds =
+    serverDeployStatus?.fastBuildTargetSeconds ??
+    PLATFORM_CONFIG.fastBuildTargetSeconds;
+
+  const finishedProjects = projects.filter(
+    (project) => project.status !== 'running'
+  );
+  const withinFastBuildTargetCount = finishedProjects.filter(
+    (project) => project.metFastBuildTarget
+  ).length;
+
+  // Quick-build timings come from recorded projects, not a benchmark suite this
+  // view never ran.
+  const quickProjects = projects.filter(
+    (project) => project.profile === 'quick'
+  );
+  const quickDurations = quickProjects.map(
+    (project) => project.elapsedSeconds
+  );
+  const quickWithinTargetCount = quickProjects.filter(
+    (project) => project.metFastBuildTarget
+  ).length;
+  const quickDurationRange =
+    quickDurations.length > 0
+      ? `${Math.min(...quickDurations)}s–${Math.max(...quickDurations)}s`
+      : 'no runs recorded';
+  const advancedBuildCount = projects.filter(
+    (project) => project.profile === 'advanced'
+  ).length;
+
+  const readinessChecklist: Array<{
+    item: string;
+    status: string;
+    tone: ReadinessTone;
+  }> = [
+    {
+      item: 'Verification checks',
+      status:
+        allChecks.length === 0
+          ? 'No checks recorded'
+          : `${passedCheckCount}/${ranChecks.length} passed${
+              failedCheckCount > 0 ? ` · ${failedCheckCount} failed` : ''
+            }${notRunCheckCount > 0 ? ` · ${notRunCheckCount} did not run` : ''}`,
+      tone: toneFor(passedCheckCount, ranChecks.length, failedCheckCount),
+    },
+    {
+      item: 'Secret scan of generated files',
+      status:
+        allFiles.length === 0
+          ? 'No generated files yet'
+          : `${cleanFileCount}/${allFiles.length} clean`,
+      tone: toneFor(
+        cleanFileCount,
+        allFiles.length,
+        allFiles.length - cleanFileCount
+      ),
+    },
+    {
+      item: 'Auto-repair ledger',
+      status:
+        allRepairs.length === 0
+          ? 'No repairs recorded'
+          : `${resolvedRepairCount}/${allRepairs.length} resolved`,
+      tone: toneFor(
+        resolvedRepairCount,
+        allRepairs.length,
+        allRepairs.length - resolvedRepairCount
+      ),
+    },
+    {
+      item: 'Per-agent model assignment',
+      status:
+        agents.length === 0
+          ? 'No agents configured'
+          : `${agents.length} agent(s) · ${distinctModelCount} distinct model(s)`,
+      tone: agents.length > 0 && distinctModelCount > 0 ? 'ok' : 'pending',
+    },
+    {
+      item: 'DAG waves & concurrency control',
+      status:
+        maxWave === 0
+          ? 'No orchestration runs recorded'
+          : `${maxWave}-wave DAG · ${concurrencyCeiling} concurrent slot(s)`,
+      tone: maxWave > 0 ? 'ok' : 'pending',
+    },
+    {
+      item: `Fast-build target (${fastBuildTargetSeconds}s)`,
+      status:
+        finishedProjects.length === 0
+          ? 'No finished builds yet'
+          : `${withinFastBuildTargetCount}/${finishedProjects.length} finished build(s) within target`,
+      tone: toneFor(
+        withinFastBuildTargetCount,
+        finishedProjects.length,
+        finishedProjects.length - withinFastBuildTargetCount
+      ),
+    },
+    {
+      item: 'Server-side Ollama Cloud (ollama.com/v1)',
+      status: !serverDeployStatus
+        ? 'Server status unavailable'
+        : serverDeployStatus.ollamaConfigured
+          ? 'Configured on server'
+          : 'Not configured on server',
+      tone: !serverDeployStatus
+        ? 'pending'
+        : serverDeployStatus.ollamaConfigured
+          ? 'ok'
+          : 'bad',
+    },
+    {
+      item: 'Preview sandbox, source bundle export & gated deployment',
+      status: gateStatus.status,
+      tone: gateStatus.tone,
+    },
   ];
+
+  const okRowCount = readinessChecklist.filter(
+    (row) => row.tone === 'ok'
+  ).length;
+  const headerToneClass = readinessChecklist.some(
+    (row) => row.tone === 'bad'
+  )
+    ? 'text-red-700'
+    : okRowCount === readinessChecklist.length
+      ? 'text-emerald-700'
+      : 'text-amber-700';
 
   const pricingTiers = [
     {
@@ -1012,8 +1303,11 @@ export function AccountSettingsView({
             <h2 className="text-base font-semibold text-text">
               Pre-Launch Verification Checklist
             </h2>
-            <span className="font-mono text-xs font-semibold text-emerald-700">
-              Core Product Verified
+            <span
+              data-testid="readiness-header-state"
+              className={`font-mono text-xs font-semibold ${headerToneClass}`}
+            >
+              {okRowCount}/{readinessChecklist.length} verified
             </span>
           </div>
 
@@ -1024,7 +1318,16 @@ export function AccountSettingsView({
                 className="py-2.5 flex items-center justify-between gap-4"
               >
                 <span className="text-text">{row.item}</span>
-                <span className="font-mono text-emerald-700 font-semibold shrink-0">
+                <span
+                  data-testid={`readiness-status-${idx}`}
+                  className={`font-mono font-semibold shrink-0 ${
+                    row.tone === 'bad'
+                      ? 'text-red-700'
+                      : row.tone === 'pending'
+                        ? 'text-amber-700'
+                        : 'text-emerald-700'
+                  }`}
+                >
                   {row.status}
                 </span>
               </li>
@@ -1052,7 +1355,7 @@ export function AccountSettingsView({
                 <code className="font-mono text-text">
                   {PLATFORM_CONFIG.repositoryBoundary}
                 </code>
-                . Completely independent from NEXUS FORGE across repository, config, credentials, and state.
+                . Recorded as the boundary marker for this build; the app does not verify isolation from any other project.
               </p>
             </div>
 
@@ -1061,7 +1364,7 @@ export function AccountSettingsView({
                 2. Performance & Security Findings
               </div>
               <p className="text-muted mt-0.5">
-                9/9 bounded Quick Builds finish under 180s (64s–142s). Complex 16-agent Advanced Builds report actual duration (212s–214s) honestly. Secret scanner verified 0 exposed credentials across all {projects.length} projects and {agents.length} agent configurations.
+                {quickWithinTargetCount}/{quickProjects.length} recorded Quick Build(s) met the {fastBuildTargetSeconds}s target ({quickDurationRange}). {advancedBuildCount} Advanced Build(s) recorded. Secret scan: {cleanFileCount}/{allFiles.length} generated file(s) clean across {projects.length} project(s) and {agents.length} agent configuration(s).
               </p>
             </div>
 

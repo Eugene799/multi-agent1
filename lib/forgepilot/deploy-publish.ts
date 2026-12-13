@@ -1,0 +1,572 @@
+import type { BuildProject } from './types';
+import { CLOUDFLARE_API_BASE, CLOUDFLARE_WORKER_NAME } from './deploy-credentials';
+import { describeCloudflareError } from './cloudflare-errors';
+import { compilePreviewApp, type CompiledPreviewApp } from './preview-build';
+import {
+  verifyRenderedPreview,
+  type RenderedPreview,
+  type RenderCredentials,
+} from './preview-render';
+
+const WORKER_SCRIPT_FILE = 'worker.mjs';
+const WORKER_COMPATIBILITY_DATE = '2026-12-01';
+const REQUEST_TIMEOUT_MS = 20_000;
+
+/**
+ * The Worker a build publishes to. It is derived from the saved project id and
+ * prefixed, so a preview never replaces the platform's own Worker.
+ */
+export function previewWorkerName(projectId: string): string {
+  const slug = projectId
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return `${CLOUDFLARE_WORKER_NAME}-preview-${slug || 'build'}`
+    .slice(0, 63)
+    .replace(/-+$/, '');
+}
+
+/**
+ * Builds the Worker module for a finished build: the compiled app is embedded
+ * in the module, `/` serves the page shell and the assets run it in the
+ * browser. Unmatched paths return the shell, so a client-side route still
+ * loads the app.
+ */
+export function buildPreviewWorker(app: CompiledPreviewApp): string {
+  const assets: Record<string, { body: string; type: string; cache: string }> = {
+    '/': { body: app.html, type: 'text/html; charset=utf-8', cache: 'no-store' },
+    '/index.html': {
+      body: app.html,
+      type: 'text/html; charset=utf-8',
+      cache: 'no-store',
+    },
+    '/assets/app.js': {
+      body: app.js,
+      type: 'application/javascript; charset=utf-8',
+      cache: 'public, max-age=300',
+    },
+    '/assets/app.css': {
+      body: app.css,
+      type: 'text/css; charset=utf-8',
+      cache: 'public, max-age=300',
+    },
+  };
+
+  return `const ASSETS = ${JSON.stringify(assets)};
+
+function send(request, asset, status) {
+  return new Response(request.method === 'HEAD' ? null : asset.body, {
+    status: status || 200,
+    headers: {
+      'content-type': asset.type,
+      'cache-control': asset.cache,
+    },
+  });
+}
+
+export default {
+  async fetch(request) {
+    if (request.method !== 'GET' && request.method !== 'HEAD') {
+      return new Response('Method not allowed', {
+        status: 405,
+        headers: { allow: 'GET, HEAD' },
+      });
+    }
+    const { pathname } = new URL(request.url);
+    const asset = ASSETS[pathname];
+    if (asset) return send(request, asset);
+
+    // Only a page navigation boots the app: a missing script or stylesheet must
+    // fail as a missing file, not as 200 HTML a browser would try to parse.
+    const acceptsHtml = (request.headers.get('accept') || '').includes('text/html');
+    if (!pathname.includes('.') && acceptsHtml) {
+      return send(request, ASSETS['/']);
+    }
+    return new Response(request.method === 'HEAD' ? null : 'Not found', {
+      status: 404,
+      headers: { 'content-type': 'text/plain; charset=utf-8' },
+    });
+  },
+};
+`;
+}
+
+interface CloudflareReply {
+  ok: boolean;
+  data: {
+    success?: boolean;
+    result?: unknown;
+    errors?: Array<{ code?: number; message?: string }>;
+  } | null;
+  detail: string;
+}
+
+async function callCloudflare(
+  fetchImpl: typeof fetch,
+  url: string,
+  init: RequestInit
+): Promise<CloudflareReply> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  try {
+    const res = await fetchImpl(url, {
+      ...init,
+      signal: controller.signal,
+      cache: 'no-store',
+    });
+    const data = (await res.json().catch(() => null)) as CloudflareReply['data'];
+    const ok = res.ok && Boolean(data?.success);
+    // The guidance, not the bare message: "Invalid API Token" alone sends the
+    // operator looking at the wrong thing.
+    const reason = describeCloudflareError(data?.errors, res.status);
+    return {
+      ok,
+      data,
+      detail: ok
+        ? `Cloudflare accepted the request (HTTP ${res.status}).`
+        : `Cloudflare rejected the request: ${reason}`,
+    };
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : 'unknown error';
+    return { ok: false, data: null, detail: `Cloudflare request failed: ${reason}` };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Identifies one publishable build. Two requests for the same files and
+ * checkpoint are the same publish, so the second reuses the first result;
+ * an edited build with the same checkpoint version is not, and publishes.
+ */
+export function deployFingerprint(project: BuildProject): string {
+  let hash = 2166136261;
+  const push = (text: string) => {
+    for (let index = 0; index < text.length; index += 1) {
+      hash ^= text.charCodeAt(index);
+      hash = Math.imul(hash, 16777619);
+    }
+  };
+
+  push(`v${project.checkpointVersion}`);
+  push(project.name);
+  for (const file of [...project.files].sort((a, b) => a.path.localeCompare(b.path))) {
+    push(file.path);
+    push(file.content);
+  }
+
+  return (hash >>> 0).toString(16);
+}
+
+export interface PreviewVerification {
+  verified: boolean;
+  /**
+   * The upload happened, but the platform cannot read a workers.dev preview, so
+   * only a check from outside this Worker can confirm the page.
+   */
+  pending?: boolean;
+  detail: string;
+  verifiedAt: string;
+}
+
+const PROBE_TIMEOUT_MS = 5_000;
+
+/**
+ * Whitespace or comments style nothing, so a sheet holding only those is empty
+ * — the one thing the served CSS can prove about styling on its own.
+ */
+export function isEmptyStylesheet(stylesheet: string): boolean {
+  return stylesheet.replace(/\/\*[\s\S]*?\*\//g, '').trim() === '';
+}
+
+async function probe(
+  fetchImpl: typeof fetch,
+  url: string
+): Promise<{ response: Response | null; body: string }> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), PROBE_TIMEOUT_MS);
+  try {
+    const response = await fetchImpl(url, {
+      signal: controller.signal,
+      cache: 'no-store',
+    });
+    return { response, body: await response.text().catch(() => '') };
+  } catch {
+    return { response: null, body: '' };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * What the browser saw of the stylesheet reaching the rendered page. It is
+ * recorded, not enforced: class names put together at runtime or inline styles
+ * leave the sheet looking unused on a page that is styled, so none of these
+ * counts is proof the page is unstyled.
+ */
+function styleReach(rendered: RenderedPreview): string {
+  if (rendered.rules === 0) {
+    return rendered.blanketRules > 0
+      ? `its stylesheet holds only ${rendered.blanketRules} universal reset rule(s), which match every page`
+      : 'its stylesheet holds no rule the browser could read';
+  }
+  const matched = `${rendered.matchedRules} of its ${rendered.rules} style rule(s) matched them`;
+  return rendered.blanketRules > 0
+    ? `${matched}, leaving out ${rendered.blanketRules} universal reset rule(s) that match every page`
+    : matched;
+}
+
+/**
+ * A publish is only a working preview when the URL answers with all three of
+ * its assets: the shell as HTML carrying the mount point, the app asset as
+ * JavaScript that boots React, and a stylesheet with rules in it. Cloudflare
+ * accepting an upload proves none of them, and a page served an empty
+ * stylesheet renders unstyled.
+ *
+ * The bytes cannot say whether the script ran or the rules reach what it built,
+ * so when browser credentials are supplied the published page is also rendered
+ * in Cloudflare's browser. Only a page that mounted nothing fails on that
+ * evidence; how much of the stylesheet reached it is recorded instead, because
+ * class names built at runtime or inline styles leave a working page looking
+ * unused. A check that could not run says so rather than claiming a render.
+ */
+export async function verifyPublishedPreview(
+  baseUrl: string,
+  fetchImpl: typeof fetch = fetch,
+  browser?: RenderCredentials
+): Promise<PreviewVerification> {
+  const verifiedAt = new Date().toISOString();
+  const shell = await probe(fetchImpl, `${baseUrl}/`);
+  if (!shell.response || shell.response.status !== 200) {
+    // A Worker's fetch to a workers.dev preview does not reach that Worker, so
+    // the platform reads nothing: a preview that answers an outside client is
+    // still 404 here. A browser render would see it, but that is billed usage on
+    // every publish, so the publish is left pending for an outside check
+    // instead; a retry would only repeat the same 404.
+    return {
+      verified: false,
+      pending: true,
+      detail: `The platform's own request to ${baseUrl}/ got ${
+        shell.response ? `HTTP ${shell.response.status}` : 'no response'
+      }, because a Worker's fetch to a workers.dev preview does not reach it.`,
+      verifiedAt,
+    };
+  }
+  if (!/text\/html/.test(shell.response.headers.get('content-type') ?? '')) {
+    return {
+      verified: false,
+      detail: `The published URL served ${baseUrl}/ as ${shell.response.headers.get('content-type') ?? 'no content type'}, not HTML.`,
+      verifiedAt,
+    };
+  }
+  if (!/id="root"/.test(shell.body)) {
+    return {
+      verified: false,
+      detail: `The published URL served an HTML page without the app's mount point at ${baseUrl}/.`,
+      verifiedAt,
+    };
+  }
+
+  const app = await probe(fetchImpl, `${baseUrl}/assets/app.js`);
+  if (!app.response || app.response.status !== 200) {
+    return {
+      verified: false,
+      detail: `The published URL did not serve its app script (${app.response ? `HTTP ${app.response.status}` : 'no response'}) at ${baseUrl}/assets/app.js.`,
+      verifiedAt,
+    };
+  }
+  if (!/javascript/.test(app.response.headers.get('content-type') ?? '')) {
+    return {
+      verified: false,
+      detail: `The published URL served its app script as ${app.response.headers.get('content-type') ?? 'no content type'}, not JavaScript.`,
+      verifiedAt,
+    };
+  }
+  if (!/createRoot/.test(app.body)) {
+    return {
+      verified: false,
+      detail:
+        "The published URL served an app script that does not boot React, so the page would stay blank.",
+      verifiedAt,
+    };
+  }
+
+  const stylesheet = await probe(fetchImpl, `${baseUrl}/assets/app.css`);
+  if (!stylesheet.response || stylesheet.response.status !== 200) {
+    return {
+      verified: false,
+      detail: `The published URL did not serve its stylesheet (${
+        stylesheet.response ? `HTTP ${stylesheet.response.status}` : 'no response'
+      }) at ${baseUrl}/assets/app.css.`,
+      verifiedAt,
+    };
+  }
+  if (!/text\/css/.test(stylesheet.response.headers.get('content-type') ?? '')) {
+    return {
+      verified: false,
+      detail: `The published URL served its stylesheet as ${
+        stylesheet.response.headers.get('content-type') ?? 'no content type'
+      }, not CSS.`,
+      verifiedAt,
+    };
+  }
+
+  // An empty sheet is the one styling failure these bytes can prove: the page
+  // arrives with nothing that could style it. Anything finer — which rules a
+  // rendered element picked up — is measured in the browser below, never guessed
+  // from the served text.
+  if (isEmptyStylesheet(stylesheet.body)) {
+    return {
+      verified: false,
+      detail: `The published URL served an empty stylesheet at ${baseUrl}/assets/app.css, so the page would render unstyled.`,
+      verifiedAt,
+    };
+  }
+
+  const served = `The published URL answered with the app shell, its script and a stylesheet carrying rules at ${verifiedAt}.`;
+  if (!browser) {
+    return { verified: true, detail: served, verifiedAt };
+  }
+
+  const rendered = await verifyRenderedPreview(baseUrl, browser, fetchImpl);
+  if (!rendered.ran) {
+    return {
+      verified: true,
+      detail: `${served} The rendered check did not run: ${rendered.reason}`,
+      verifiedAt,
+    };
+  }
+  if (rendered.rootElements === 0) {
+    return {
+      verified: false,
+      detail: `A headless browser loaded ${baseUrl}/ but the app mounted nothing inside #root${
+        rendered.rootText ? ` (\"${rendered.rootText}\")` : ''
+      }, so the page is blank.`,
+      verifiedAt,
+    };
+  }
+  return {
+    verified: true,
+    detail: `A headless browser rendered ${rendered.rootElements} element(s) inside #root, and ${styleReach(rendered)} at ${verifiedAt}.`,
+    verifiedAt,
+  };
+}
+
+export interface PreviewPublishResult {
+  published: boolean;
+  url?: string;
+  workerName: string;
+  detail: string;
+  /** Whether the published URL answered with the app; absent if not published. */
+  verification?: PreviewVerification;
+  /** Generated classes the shipped stylesheet does not define. */
+  styleGaps?: string[];
+  /** Class names the page chooses at runtime, as `file: expression`. */
+  runtimeClassNames?: string[];
+}
+
+/**
+ * True only for a Worker this platform published: the `-preview-` infix is
+ * what keeps a delete from reaching the platform's own Worker or a Worker the
+ * operator created by hand.
+ */
+export function isPreviewWorkerName(name: string): boolean {
+  // A slug is required after the prefix, and the character class also keeps a
+  // name out of the API path: a slash or dot segment could otherwise reach a
+  // Worker this platform never published.
+  return new RegExp(
+    `^${CLOUDFLARE_WORKER_NAME}-preview-[a-z0-9][a-z0-9-]*$`
+  ).test(name);
+}
+
+export interface PreviewListResult {
+  ok: boolean;
+  workers: string[];
+  detail: string;
+}
+
+export interface PreviewScriptInfo {
+  name: string;
+  /** Cloudflare's last modified time, null when it did not report one. */
+  modifiedAt: string | null;
+}
+
+export interface PreviewScriptListResult {
+  ok: boolean;
+  scripts: PreviewScriptInfo[];
+  total: number;
+  detail: string;
+}
+
+/** Lists this platform's preview Workers with their last publish time. */
+export async function listBuildPreviewScripts(
+  credentials: { token: string; accountId: string },
+  fetchImpl: typeof fetch = fetch
+): Promise<PreviewScriptListResult> {
+  const reply = await callCloudflare(
+    fetchImpl,
+    `${CLOUDFLARE_API_BASE}/accounts/${credentials.accountId}/workers/scripts`,
+    { method: 'GET', headers: { Authorization: `Bearer ${credentials.token}` } }
+  );
+
+  if (!reply.ok) {
+    return { ok: false, scripts: [], total: 0, detail: reply.detail };
+  }
+
+  // Cloudflare lists the whole account, so the platform's own Worker and the
+  // operator's Workers are filtered out rather than offered for deletion.
+  const result = reply.data?.result;
+  const scripts = Array.isArray(result)
+    ? (result as Array<{ id?: string; modified_on?: string }>)
+    : [];
+  const previews = scripts
+    .map((script) => ({
+      name: String(script.id ?? ''),
+      modifiedAt:
+        typeof script.modified_on === 'string' ? script.modified_on : null,
+    }))
+    .filter((script) => isPreviewWorkerName(script.name));
+
+  return {
+    ok: true,
+    scripts: previews,
+    total: scripts.length,
+    detail: `Found ${previews.length} preview Worker(s) among ${scripts.length} account Worker(s).`,
+  };
+}
+
+/** Lists the Workers this platform published for builds. */
+export async function listBuildPreviews(
+  credentials: { token: string; accountId: string },
+  fetchImpl: typeof fetch = fetch
+): Promise<PreviewListResult> {
+  const listed = await listBuildPreviewScripts(credentials, fetchImpl);
+  return {
+    ok: listed.ok,
+    workers: listed.scripts.map((script) => script.name),
+    detail: listed.detail,
+  };
+}
+
+export interface PreviewDeleteResult {
+  deleted: boolean;
+  workerName: string;
+  detail: string;
+}
+
+/** Deletes one published preview Worker by name. */
+export async function deleteBuildPreview(
+  workerName: string,
+  credentials: { token: string; accountId: string },
+  fetchImpl: typeof fetch = fetch
+): Promise<PreviewDeleteResult> {
+  if (!isPreviewWorkerName(workerName)) {
+    return {
+      deleted: false,
+      workerName,
+      detail: `"${workerName}" is not a preview Worker this platform published, so it was not deleted.`,
+    };
+  }
+
+  const reply = await callCloudflare(
+    fetchImpl,
+    `${CLOUDFLARE_API_BASE}/accounts/${credentials.accountId}/workers/scripts/${workerName}`,
+    { method: 'DELETE', headers: { Authorization: `Bearer ${credentials.token}` } }
+  );
+
+  return {
+    deleted: reply.ok,
+    workerName,
+    detail: reply.ok
+      ? `Cloudflare deleted the preview Worker "${workerName}".`
+      : reply.detail,
+  };
+}
+
+/**
+ * Publishes a finished build's compiled app as its own Worker and returns its
+ * live URL. The upload replaces the Worker the build published before, so a
+ * retry publishes the current checkpoint instead of stacking deployments.
+ */
+export async function publishBuildPreview(
+  project: BuildProject,
+  credentials: { token: string; accountId: string },
+  fetchImpl: typeof fetch = fetch
+): Promise<PreviewPublishResult> {
+  const workerName = previewWorkerName(project.id);
+  const built = compilePreviewApp(project);
+  if (!built.ok) {
+    return {
+      published: false,
+      workerName,
+      detail: `The preview was not published because the app did not build: ${built.error}`,
+    };
+  }
+  const scriptUrl = `${CLOUDFLARE_API_BASE}/accounts/${credentials.accountId}/workers/scripts/${workerName}`;
+  const headers = { Authorization: `Bearer ${credentials.token}` };
+
+  const form = new FormData();
+  form.append(
+    'metadata',
+    JSON.stringify({
+      main_module: WORKER_SCRIPT_FILE,
+      compatibility_date: WORKER_COMPATIBILITY_DATE,
+    })
+  );
+  form.append(
+    WORKER_SCRIPT_FILE,
+    new Blob([buildPreviewWorker(built.app)], {
+      type: 'application/javascript+module',
+    }),
+    WORKER_SCRIPT_FILE
+  );
+
+  const upload = await callCloudflare(fetchImpl, scriptUrl, {
+    method: 'PUT',
+    headers,
+    body: form,
+  });
+  if (!upload.ok) {
+    return { published: false, workerName, detail: upload.detail };
+  }
+
+  const enable = await callCloudflare(fetchImpl, `${scriptUrl}/subdomain`, {
+    method: 'POST',
+    headers: { ...headers, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ enabled: true }),
+  });
+  if (!enable.ok) {
+    return {
+      published: false,
+      workerName,
+      detail: `${upload.detail} Cloudflare did not enable workers.dev: ${enable.detail}`,
+    };
+  }
+
+  const subdomain = await callCloudflare(
+    fetchImpl,
+    `${CLOUDFLARE_API_BASE}/accounts/${credentials.accountId}/workers/subdomain`,
+    { method: 'GET', headers }
+  );
+  const zone = (subdomain.data?.result as { subdomain?: string } | undefined)?.subdomain;
+  if (!subdomain.ok || !zone) {
+    return {
+      published: false,
+      workerName,
+      detail: `${upload.detail} Cloudflare reported no workers.dev subdomain: ${subdomain.detail}`,
+    };
+  }
+
+  const url = `https://${workerName}.${zone}.workers.dev`;
+  const verification = await verifyPublishedPreview(url, fetchImpl, credentials);
+
+  return {
+    published: true,
+    workerName,
+    url,
+    detail: `${upload.detail} The built ${project.name} app is on the Worker "${workerName}". ${verification.detail}`,
+    verification,
+    styleGaps: built.app.styleGaps,
+    runtimeClassNames: built.app.runtimeClassNames,
+  };
+}

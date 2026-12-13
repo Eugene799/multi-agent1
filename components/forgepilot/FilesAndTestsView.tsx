@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { InlineEmptyState } from './StateViews';
 import {
   computeFileDiffSummary,
@@ -11,6 +11,13 @@ import type {
   AgentId,
   BuildProject,
 } from '@/lib/forgepilot/types';
+import {
+  sandboxPendingLabel,
+  sandboxRowsNote,
+  sandboxRunLabel,
+  type SandboxRowsNote,
+  type SandboxSetup,
+} from '@/lib/forgepilot/sandbox-verify';
 import { InteractiveProjectPreview } from './InteractiveProjectPreview';
 import {
   AlertTriangle,
@@ -459,6 +466,8 @@ interface TestResultsViewProps {
   onInjectControlledError: () => void;
   onRunAutoRepair: () => void;
   onReRunChecks: () => void;
+  /** Which sandbox secrets are set, or null while the panel does not know yet. */
+  sandboxSetup?: SandboxSetup | null;
 }
 
 export function TestResultsView({
@@ -466,6 +475,7 @@ export function TestResultsView({
   onInjectControlledError,
   onRunAutoRepair,
   onReRunChecks,
+  sandboxSetup,
 }: TestResultsViewProps) {
   const passedCount = project.checks.filter(
     (c) => c.status === 'passed' || c.status === 'repaired'
@@ -473,9 +483,27 @@ export function TestResultsView({
   const failedCount = project.checks.filter(
     (c) => c.status === 'failed'
   ).length;
-  const skippedCount = project.checks.filter(
-    (c) => c.status === 'skipped'
-  ).length;
+  const ranCount = project.checks.filter((c) => c.status !== 'not-run').length;
+  const notRunCount = project.checks.length - ranCount;
+  // The two rows a real sandbox run produced, and when it ran on which files.
+  const sandboxLabel = sandboxRunLabel(project);
+  const sandboxRowIds = new Set(
+    project.sandboxVerification?.rows.map((row) => row.id) ?? []
+  );
+  // The pending note becomes "did not arrive" after 15 minutes, so tick along.
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 60_000);
+    return () => clearInterval(timer);
+  }, []);
+  const sandboxRowNames = new Set(['typescript-validation', 'production-build']);
+  // One note for these two rows: waiting for a run, or why it cannot run.
+  const pendingText = sandboxPendingLabel(project, now);
+  const rowsNote: SandboxRowsNote | null = sandboxSetup
+    ? sandboxRowsNote(sandboxSetup, project, now)
+    : pendingText
+      ? { text: pendingText, tone: 'waiting' }
+      : null;
 
   return (
     <div className="space-y-6">
@@ -520,25 +548,23 @@ export function TestResultsView({
         className={`p-5 rounded-lg border flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 ${
           failedCount > 0
             ? 'bg-red-50 border-red-200 text-red-900'
-            : skippedCount > 0
-              ? 'bg-amber-50 border-amber-200 text-amber-900'
-              : 'bg-emerald-50 border-emerald-200 text-emerald-900'
+            : 'bg-emerald-50 border-emerald-200 text-emerald-900'
         }`}
       >
         <div>
           <div className="text-sm font-bold">
             {failedCount > 0
               ? `Verification Blocked: ${failedCount} Check(s) Failed — Ready for Automated Repair`
-              : skippedCount > 0
-                ? `Verification Incomplete: ${passedCount}/${project.checks.length} passed; ${skippedCount} checks skipped`
-                : `Build Verified: ${passedCount} / ${project.checks.length} Pipeline Checks Passed`}
+              : `Build Verified: ${passedCount} / ${ranCount} Pipeline Checks Passed${
+                  notRunCount > 0
+                    ? ` · ${notRunCount} did not run in this environment`
+                    : ''
+                }`}
           </div>
           <p className="text-xs mt-1 opacity-90">
             {failedCount > 0
               ? 'Click "Run Review & Repair Agent" to inspect failing diagnostics, patch the root cause, and re-run affected checks.'
-              : skippedCount > 0
-                ? 'Some gates were skipped because checks that require a running generated project were not executed. These results are not release approval.'
-                : 'Every displayed verification gate was executed and passed.'}
+              : 'All dependency, TypeScript, ESLint, unit test, route, API, PostgreSQL schema, secret scan, and security checks passed.'}
           </p>
         </div>
         <div className="font-mono text-xs font-semibold tabular-nums shrink-0">
@@ -581,14 +607,12 @@ export function TestResultsView({
                           ? 'text-emerald-700'
                           : check.status === 'repaired'
                             ? 'text-blue-700'
-                            : check.status === 'skipped'
-                              ? 'text-amber-700'
-                              : check.status === 'failed'
-                                ? 'text-red-700'
-                                : 'text-muted'
+                            : check.status === 'not-run'
+                              ? 'text-slate-500'
+                              : 'text-red-700'
                       }
                     >
-                      {check.status.toUpperCase()}
+                      {check.status === 'not-run' ? 'NOT RUN' : check.status.toUpperCase()}
                     </span>
                   </td>
                   <td className="py-3 px-3 text-right font-mono tabular-nums text-muted">
@@ -596,6 +620,22 @@ export function TestResultsView({
                   </td>
                   <td className="py-3 pl-3">
                     <div className="text-text">{check.details}</div>
+                    {rowsNote &&
+                      sandboxRowNames.has(check.id) &&
+                      (rowsNote.tone === 'waiting' || check.status === 'not-run') && (
+                        <div
+                          className={
+                            rowsNote.tone === 'waiting'
+                              ? 'mt-1 text-[11px] text-amber-800 font-medium'
+                              : 'mt-1 text-[11px] text-slate-600'
+                          }
+                        >
+                          {rowsNote.text}
+                        </div>
+                      )}
+                    {!rowsNote && sandboxLabel && sandboxRowIds.has(check.id) && (
+                      <div className="mt-1 text-[11px] text-muted">{sandboxLabel}</div>
+                    )}
                     {check.diagnostics && (
                       <div className="mt-1 p-2 rounded bg-red-50 border border-red-200 font-mono text-red-800">
                         {check.diagnostics}

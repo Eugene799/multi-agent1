@@ -16,7 +16,12 @@ const inputClass = 'w-full rounded-lg border border-line-strong bg-surface px-3 
 const cardClass = 'surface space-y-3 p-5';
 
 export function OperationsView({ projects, agents, activeProject, onCreateTemplate, onRestoreBackup }: OperationsViewProps) {
-  const [health, setHealth] = useState<{ status?: string; database?: string } | null>(null);
+  const [health, setHealth] = useState<{
+    status?: string;
+    database?: string;
+    warnings?: string[];
+    modelGeneration?: { configured?: boolean; defaultModel?: string };
+  } | null>(null);
   const [healthError, setHealthError] = useState('Checking runtime health…');
   const [repoUrl, setRepoUrl] = useState('');
   const [repoMessage, setRepoMessage] = useState('Repository linking is local to this browser; GitHub OAuth is required for pushes and pull requests.');
@@ -95,6 +100,9 @@ export function OperationsView({ projects, agents, activeProject, onCreateTempla
           <p className={`text-xs font-mono ${health?.status === 'ok' ? 'text-emerald-700' : 'text-amber-700'}`} role="status">
             {health ? `${health.status} · ${health.database}` : healthError}
           </p>
+          {health?.warnings?.map((warning) => (
+            <p key={warning} className="text-[11px] text-amber-700">{warning}</p>
+          ))}
           <a className="text-xs text-accent underline" href="/api/health" target="_blank" rel="noreferrer">Open health endpoint</a>
         </article>
 
@@ -103,7 +111,16 @@ export function OperationsView({ projects, agents, activeProject, onCreateTempla
           <p className="text-xs text-muted">Presence checks only; values are never exposed to the browser.</p>
           <ul className="space-y-1 text-xs">
             <li>DATABASE_URL: <strong className={health?.database === 'postgres' ? 'text-emerald-700' : 'text-amber-700'}>{health?.database === 'postgres' ? 'configured' : health ? 'missing or not using Postgres' : 'checking'}</strong></li>
-            <li>OLLAMA_API_KEY: <span className="text-muted">check Deployment settings</span></li>
+            <li>
+              OLLAMA_API_KEY:{' '}
+              <strong className={health?.modelGeneration?.configured ? 'text-emerald-700' : 'text-amber-700'}>
+                {health?.modelGeneration
+                  ? health.modelGeneration.configured
+                    ? `configured · ${health.modelGeneration.defaultModel}`
+                    : 'missing · builds use the template tree'
+                  : 'checking'}
+              </strong>
+            </li>
             <li>GitHub OAuth: <span className="text-amber-700">not connected</span></li>
           </ul>
           <p className="text-[11px] text-muted">Add production secrets in Cloudflare Worker → Settings → Variables and Secrets.</p>

@@ -1,6 +1,6 @@
 import { PLATFORM_CONFIG } from './config';
 import type { AgentDefinition, BuildProject } from './types';
-import type { PlatformState } from './store';
+import type { PlatformStateInput } from './store';
 
 export interface ValidationIssue {
   path: string;
@@ -8,7 +8,7 @@ export interface ValidationIssue {
 }
 
 export type ValidationResult =
-  | { ok: true; state: Omit<PlatformState, 'updatedAt'> }
+  | { ok: true; state: PlatformStateInput }
   | { ok: false; issues: ValidationIssue[] };
 
 const PROJECT_STATUSES = new Set([
@@ -99,6 +99,34 @@ function collectProjectIssues(
   }
 }
 
+/**
+ * A list of project ids a save names on purpose, either to delete or to restore.
+ */
+function collectProjectIdList(
+  raw: unknown,
+  path: string,
+  issues: ValidationIssue[]
+): string[] | undefined {
+  if (raw === undefined) return undefined;
+  if (!Array.isArray(raw)) {
+    issues.push({ path, message: 'must be an array of project ids' });
+    return undefined;
+  }
+  if (raw.length > MAX_PROJECTS_TOO_MANY) {
+    issues.push({ path, message: `supports at most ${MAX_PROJECTS_TOO_MANY} ids` });
+    return undefined;
+  }
+
+  const ids = raw.filter(
+    (id): id is string => typeof id === 'string' && id.trim().length > 0 && id.length <= 100
+  );
+  if (ids.length !== raw.length) {
+    issues.push({ path, message: 'must contain only project ids' });
+    return undefined;
+  }
+  return ids;
+}
+
 function collectAgentIssues(agent: unknown, index: number, issues: ValidationIssue[]) {
   const path = `agents[${index}]`;
   if (!isRecord(agent)) {
@@ -123,7 +151,14 @@ export function validatePlatformState(payload: unknown): ValidationResult {
     return { ok: false, issues: [{ path: '', message: 'body must be a JSON object' }] };
   }
 
-  const { agents, projects, concurrencyLimit, retentionDays } = payload;
+  const {
+    agents,
+    projects,
+    concurrencyLimit,
+    retentionDays,
+    removedProjectIds,
+    restoredProjectIds,
+  } = payload;
 
   if (!Array.isArray(agents) || agents.length === 0) {
     issues.push({ path: 'agents', message: 'must contain at least one agent' });
@@ -136,6 +171,15 @@ export function validatePlatformState(payload: unknown): ValidationResult {
   } else if (projects.length > MAX_PROJECTS_TOO_MANY) {
     issues.push({ path: 'projects', message: `supports at most ${MAX_PROJECTS_TOO_MANY} builds` });
   }
+
+  // Saves merge projects by id, so a deleted or restored build is named here
+  // instead of being inferred from a shorter list.
+  const removedIds = collectProjectIdList(removedProjectIds, 'removedProjectIds', issues);
+  const restoredIds = collectProjectIdList(
+    restoredProjectIds,
+    'restoredProjectIds',
+    issues
+  );
 
   if (!isIntInRange(concurrencyLimit, 1, PLATFORM_CONFIG.maxConcurrency)) {
     issues.push({
@@ -184,6 +228,8 @@ export function validatePlatformState(payload: unknown): ValidationResult {
       projects: projects as BuildProject[],
       concurrencyLimit: concurrencyLimit as number,
       retentionDays: retentionDays as number,
+      ...(removedIds ? { removedProjectIds: removedIds } : {}),
+      ...(restoredIds ? { restoredProjectIds: restoredIds } : {}),
     },
   };
 }

@@ -3,6 +3,13 @@ import { readPlatformState, recordAudit, writePlatformState } from '@/lib/forgep
 import { validatePlatformState } from '@/lib/forgepilot/state-validation';
 import { canWrite, readSessionCookie, resolveSession, type SessionUser } from '@/lib/forgepilot/auth';
 import { logError } from '@/lib/forgepilot/logger';
+import { pinFilesManifest } from '@/lib/forgepilot/sandbox-manifest';
+import {
+  dispatchVerifyRun,
+  markVerifyRequested,
+  projectIdsNeedingVerify,
+  verifySetup,
+} from '@/lib/forgepilot/verify-dispatch';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -24,9 +31,12 @@ export async function GET(request: Request) {
 
   try {
     const state = await readPlatformState(user.workspaceId);
-    return NextResponse.json(state, {
-      headers: { 'Cache-Control': 'no-store' },
-    });
+    // Which sandbox secrets are set, so the tsc and build rows can say why they
+    // stay NOT RUN instead of leaving a reader to guess.
+    return NextResponse.json(
+      { ...state, verifySetup: verifySetup() },
+      { headers: { 'Cache-Control': 'no-store' } }
+    );
   } catch (error) {
     logError('state.read_failed', error, { workspaceId: user.workspaceId });
     return NextResponse.json(
@@ -62,14 +72,43 @@ export async function POST(request: Request) {
   }
 
   try {
-    const saved = await writePlatformState(user.workspaceId, result.state);
+    // The stored build is the one the sandbox installs, so the versions in its
+    // package.json are written here. A plan can name a version npm cannot
+    // resolve, and then the install stops before tsc or the build can run.
+    const projects = result.state.projects.map((project) => {
+      const pinned = pinFilesManifest(project.files);
+      return pinned.changed ? { ...project, files: pinned.files } : project;
+    });
+    // A new or changed build has no real tsc and build rows yet. Ask GitHub to
+    // run the sandbox now, for this workspace and these builds; a failure here
+    // must not fail the save.
+    const wanting = projectIdsNeedingVerify(projects);
+    const dispatch = wanting.length > 0 ? await dispatchVerifyRun(user.workspaceId, wanting) : null;
+    const verifyRequested = dispatch?.outcome === 'sent';
+    // The marker, or GitHub's reason for refusing, goes into the same write as
+    // the builds, so two saves that race cannot leave it behind or drop the
+    // other save's work.
+    const state = dispatch
+      ? {
+          ...result.state,
+          projects: markVerifyRequested(
+            projects,
+            wanting,
+            verifyRequested ? new Date().toISOString() : null,
+            verifyRequested ? undefined : dispatch.reason
+          ),
+        }
+      : { ...result.state, projects };
+
+    const saved = await writePlatformState(user.workspaceId, state);
     await recordAudit(
       user.workspaceId,
       user.id,
       'state.saved',
       `${result.state.projects.length} builds, ${result.state.agents.length} agents`
     );
-    return NextResponse.json({ ok: true, updatedAt: saved.updatedAt });
+
+    return NextResponse.json({ ok: true, updatedAt: saved.updatedAt, verifyRequested });
   } catch (error) {
     logError('state.write_failed', error, {
       workspaceId: user.workspaceId,

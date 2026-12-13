@@ -1,0 +1,327 @@
+import { after, before, test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import type { BuildProject } from './types';
+
+// One bun process runs every file, so this file points the store at its own
+// database before the route opens one.
+if (!process.env.FORGEPILOT_TEST_DATABASE_URL) {
+  delete process.env.DATABASE_URL;
+}
+
+const { cleanUpTestRun, dropTestSchema } = await import('./test-run');
+
+let dbDir = '';
+
+before(async () => {
+  dbDir = fs.mkdtempSync(path.join(os.tmpdir(), 'forgepilot-health-route-'));
+  process.env.FORGEPILOT_DB_PATH = path.join(dbDir, 'test.db');
+  await cleanUpTestRun();
+});
+
+after(async () => {
+  await dropTestSchema();
+  fs.rmSync(dbDir, { recursive: true, force: true });
+});
+
+// The health route reports whether model builds can run. Without the key every
+// build falls back to the template tree, so the endpoint must say so.
+
+async function health() {
+  const { GET } = await import('@/app/api/health/route');
+  const response = await GET();
+  return { status: response.status, body: await response.json() };
+}
+
+async function withKey<T>(key: string | undefined, run: () => Promise<T>): Promise<T> {
+  const saved = process.env.OLLAMA_API_KEY;
+  if (key === undefined) delete process.env.OLLAMA_API_KEY;
+  else process.env.OLLAMA_API_KEY = key;
+  try {
+    return await run();
+  } finally {
+    if (saved === undefined) delete process.env.OLLAMA_API_KEY;
+    else process.env.OLLAMA_API_KEY = saved;
+  }
+}
+
+test('health reports a missing model key without failing the endpoint', async () => {
+  const { status, body } = await withKey(undefined, health);
+
+  assert.equal(status, 200, 'the app still serves builds from the template');
+  assert.equal(body.status, 'ok');
+  assert.equal(body.modelGeneration.configured, false);
+  assert.equal(body.modelGeneration.defaultModel, 'glm-5.3-flash');
+  assert.equal(body.modelGeneration.endpoint, 'https://ollama.com');
+  assert.deepEqual(body.warnings, [
+    'OLLAMA_API_KEY is not set, so builds fall back to the deterministic template tree.',
+    'RESEND_API_KEY or ALERT_EMAIL_TO is not set, so no alert mail is sent.',
+  ]);
+});
+
+test('health reports a configured model key with no warning', async () => {
+  const { status, body } = await withKey('test-key-not-a-real-secret', health);
+
+  assert.equal(status, 200);
+  assert.equal(body.modelGeneration.configured, true);
+  assert.deepEqual(
+    body.warnings,
+    ['RESEND_API_KEY or ALERT_EMAIL_TO is not set, so no alert mail is sent.'],
+    'the model key is set, so only the mail key is still missing'
+  );
+});
+
+test('the placeholder key counts as missing, as it does for the build', async () => {
+  const { body } = await withKey('MY_OLLAMA_API_KEY', health);
+
+  assert.equal(body.modelGeneration.configured, false);
+  assert.equal(
+    body.warnings.filter((line: string) => line.includes('OLLAMA_API_KEY')).length,
+    1,
+    'the placeholder key still raises the model warning'
+  );
+});
+
+// A missing mail key is quiet everywhere else, so health must name it.
+
+test('health shows alert mail as not configured without a key', async () => {
+  const savedKey = process.env.RESEND_API_KEY;
+  const savedTo = process.env.ALERT_EMAIL_TO;
+  delete process.env.RESEND_API_KEY;
+  delete process.env.ALERT_EMAIL_TO;
+  try {
+    const { body } = await withKey('test-key-not-a-real-secret', health);
+
+    assert.equal(body.alertMail.configured, false);
+    assert.equal(body.alertMail.hasApiKey, false);
+    assert.equal(body.alertMail.hasRecipient, false);
+    assert.equal(body.alertMail.sender, 'onboarding@resend.dev');
+    assert.match(body.warnings.join(' '), /no alert mail is sent/);
+  } finally {
+    if (savedKey === undefined) delete process.env.RESEND_API_KEY;
+    else process.env.RESEND_API_KEY = savedKey;
+    if (savedTo === undefined) delete process.env.ALERT_EMAIL_TO;
+    else process.env.ALERT_EMAIL_TO = savedTo;
+  }
+});
+
+test('health shows alert mail as configured, with no mail warning', async () => {
+  const savedKey = process.env.RESEND_API_KEY;
+  const savedTo = process.env.ALERT_EMAIL_TO;
+  process.env.RESEND_API_KEY = 're_test_key';
+  process.env.ALERT_EMAIL_TO = 'owner@example.test';
+  try {
+    const { body } = await withKey('test-key-not-a-real-secret', health);
+
+    assert.equal(body.alertMail.configured, true);
+    assert.equal(body.alertMail.hasApiKey, true);
+    assert.equal(body.alertMail.hasRecipient, true);
+    assert.deepEqual(body.warnings, [], 'nothing is missing');
+  } finally {
+    if (savedKey === undefined) delete process.env.RESEND_API_KEY;
+    else process.env.RESEND_API_KEY = savedKey;
+    if (savedTo === undefined) delete process.env.ALERT_EMAIL_TO;
+    else process.env.ALERT_EMAIL_TO = savedTo;
+  }
+});
+
+// The health output must show a cron that stopped or was skipped, so a reader
+// does not need to watch GitHub.
+
+test('health shows a cron that never recorded a run as stale', async () => {
+  const { run } = await import('./db');
+  const { VERIFY_CRON_STATUS_KEY } = await import('./verify-cron-status');
+  await run('DELETE FROM meta WHERE key = ?', [VERIFY_CRON_STATUS_KEY]);
+
+  const { body } = await health();
+
+  assert.equal(body.verifyCron.lastDispatchAt, null);
+  assert.equal(body.verifyCron.ageSeconds, null);
+  assert.equal(body.verifyCron.stale, true);
+});
+
+test('health reports the last cron dispatch and its outcome', async () => {
+  const { recordCronStatus } = await import('./verify-cron-status');
+  const sentAt = new Date().toISOString();
+  await recordCronStatus({ at: sentAt, outcome: 'sent', cron: '*/15 * * * *' });
+
+  const { body } = await health();
+
+  assert.equal(body.verifyCron.lastDispatchAt, sentAt);
+  assert.equal(body.verifyCron.outcome, 'sent');
+  assert.equal(body.verifyCron.cron, '*/15 * * * *');
+  assert.equal(body.verifyCron.stale, false);
+  assert.equal(typeof body.verifyCron.ageSeconds, 'number');
+});
+
+test('health shows a publish that waited too long for its outside check', async () => {
+  const { recordCronStatus } = await import('./verify-cron-status');
+  await recordCronStatus({
+    at: new Date().toISOString(),
+    outcome: 'sent',
+    cron: '*/15 * * * *',
+    overduePreviews: 1,
+  });
+
+  const { body } = await withKey('test-key-not-a-real-secret', health);
+
+  assert.equal(body.verifyCron.overduePreviews, 1);
+  assert.match(
+    body.warnings.join(' '),
+    /1 publish waited too long for an outside check/,
+    'a reader sees the broken sweep without opening the log'
+  );
+});
+
+test('health shows a skipped cron with the reason it could not dispatch', async () => {
+  const { recordCronStatus } = await import('./verify-cron-status');
+  await recordCronStatus({
+    at: new Date().toISOString(),
+    outcome: 'skipped',
+    cron: '*/15 * * * *',
+    reason: 'GITHUB_ACTIONS_TOKEN is not set, so the cron cannot start a run',
+  });
+
+  const { body } = await health();
+
+  assert.equal(body.verifyCron.outcome, 'skipped');
+  assert.match(body.verifyCron.reason ?? '', /GITHUB_ACTIONS_TOKEN/);
+});
+
+test('health counts a publish whose note no longer matches its kept check', async () => {
+  const { LEGACY_WORKSPACE_ID } = await import('./db');
+  const { savePreviewCheck } = await import('./preview-checks');
+  const { writePlatformState } = await import('./store');
+  const { INITIAL_AGENTS, PLATFORM_CONFIG } = await import('./config');
+  const { createInitialProjects } = await import('./engine');
+
+  const [seed] = createInitialProjects(INITIAL_AGENTS);
+  assert.ok(seed, 'a seed build exists');
+  const project = {
+    ...seed,
+    id: 'proj-damaged',
+    name: 'Damaged note',
+    deployments: [
+      {
+        id: 'dep-damaged',
+        environment: 'preview' as const,
+        provider: 'Cloudflare Workers' as const,
+        status: 'deployed' as const,
+        url: 'https://preview.example.workers.dev',
+        timestamp: '2026-12-11T10:00:00.000Z',
+        userAuthorized: true,
+        credentialsConfigured: true,
+        // The stored note no longer matches the kept check.
+        notes: 'probe: rewritten by a later save',
+      },
+    ],
+  } as BuildProject;
+  await writePlatformState(LEGACY_WORKSPACE_ID, {
+    agents: INITIAL_AGENTS,
+    projects: [project],
+    concurrencyLimit: PLATFORM_CONFIG.defaultConcurrency,
+    retentionDays: 90,
+  });
+  await savePreviewCheck({
+    workspaceId: LEGACY_WORKSPACE_ID,
+    projectId: 'proj-damaged',
+    deploymentId: 'dep-damaged',
+    checkedAt: '2026-12-11T10:00:05.000Z',
+    verified: true,
+    note: 'The build is on the Worker. Outside check from GitHub Actions: the page answered 200.',
+  });
+
+  const { body } = await withKey('test-key-not-a-real-secret', health);
+
+  assert.equal(body.previewChecks.damaged, 1, 'the damaged publish is counted');
+  assert.match(
+    body.warnings.join(' '),
+    /1 publish no longer matches its kept check/,
+    'a reader sees the mismatch without opening the log'
+  );
+});
+
+// The outside check writes the kept-check rows. When its last run failed, no
+// result was written, and only the GitHub page said so. Health must say it too.
+
+async function withOutsideRun<T>(conclusion: string, run: () => Promise<T>): Promise<T> {
+  const realFetch = globalThis.fetch;
+  const savedToken = process.env.GITHUB_ACTIONS_TOKEN;
+  process.env.GITHUB_ACTIONS_TOKEN = 'ghp_health_outside';
+  const { resetOutsideCheckCache } = await import('./verify-run-status');
+  resetOutsideCheckCache();
+  globalThis.fetch = (async () =>
+    new Response(
+      JSON.stringify({
+        workflow_runs: [
+          {
+            status: 'completed',
+            conclusion,
+            created_at: '2026-12-12T04:31:00Z',
+            html_url: 'https://github.com/o/r/actions/runs/9',
+          },
+        ],
+      }),
+      { status: 200 }
+    )) as unknown as typeof fetch;
+  try {
+    return await run();
+  } finally {
+    globalThis.fetch = realFetch;
+    if (savedToken === undefined) delete process.env.GITHUB_ACTIONS_TOKEN;
+    else process.env.GITHUB_ACTIONS_TOKEN = savedToken;
+    resetOutsideCheckCache();
+  }
+}
+
+test('health shows the last outside check and warns when it failed', async () => {
+  const { body } = await withOutsideRun('failure', () =>
+    withKey('test-key-not-a-real-secret', health)
+  );
+
+  assert.equal(body.outsideCheck.conclusion, 'failure');
+  assert.equal(body.outsideCheck.status, 'completed');
+  assert.equal(body.outsideCheck.workflow, 'verify-builds.yml');
+  assert.equal(body.outsideCheck.url, 'https://github.com/o/r/actions/runs/9');
+  assert.equal(body.outsideCheckReason, null, 'a read answer needs no reason');
+  assert.match(
+    body.warnings.join(' '),
+    /The last outside check ended in failure at 2026-12-12T04:31:00Z/,
+    'a reader sees the broken check without opening GitHub'
+  );
+});
+
+test('a passing outside check adds no warning line', async () => {
+  const { body } = await withOutsideRun('success', () =>
+    withKey('test-key-not-a-real-secret', health)
+  );
+
+  assert.equal(body.outsideCheck.conclusion, 'success');
+  assert.equal(
+    body.warnings.some((line: string) => /outside check/.test(line)),
+    false,
+    'a run that passed says nothing'
+  );
+});
+
+// A null outsideCheck alone says nothing useful, so the response names why.
+
+test('health says why outsideCheck is null when no token is set', async () => {
+  const savedToken = process.env.GITHUB_ACTIONS_TOKEN;
+  delete process.env.GITHUB_ACTIONS_TOKEN;
+  const { resetOutsideCheckCache } = await import('./verify-run-status');
+  resetOutsideCheckCache();
+  try {
+    const { status, body } = await withKey('test-key-not-a-real-secret', health);
+
+    assert.equal(status, 200);
+    assert.equal(body.outsideCheck, null);
+    assert.match(body.outsideCheckReason ?? '', /No GITHUB_ACTIONS_TOKEN is set/);
+  } finally {
+    if (savedToken === undefined) delete process.env.GITHUB_ACTIONS_TOKEN;
+    else process.env.GITHUB_ACTIONS_TOKEN = savedToken;
+    resetOutsideCheckCache();
+  }
+});

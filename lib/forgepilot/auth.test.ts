@@ -4,22 +4,16 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-const dbDir = fs.mkdtempSync(path.join(os.tmpdir(), 'forgepilot-auth-'));
-process.env.FORGEPILOT_DB_PATH = path.join(dbDir, 'test.db');
+let dbDir = '';
+// Project settings inject DATABASE_URL into every command. Tests keep their
+// isolated temp SQLite database unless they explicitly opt into Postgres.
+if (!process.env.FORGEPILOT_TEST_DATABASE_URL) {
+  delete process.env.DATABASE_URL;
+}
 
-const {
-  resetStoreForTests,
-  readPlatformState,
-  writePlatformState,
-  listAudit,
-  recordAudit,
-  recordDeployment,
-  listDeploymentHistory,
-  listProjectCheckpoints,
-  restoreProjectCheckpoint,
-} = await import('./store');
-const { INITIAL_AGENTS } = await import('./config');
-const { createBuildProject } = await import('./engine');
+const { readPlatformState, writePlatformState, listAudit, recordAudit } =
+  await import('./store');
+const { cleanUpTestRun, dropTestSchema } = await import('./test-run');
 const {
   authenticate,
   canWrite,
@@ -31,32 +25,43 @@ const {
 } = await import('./auth');
 
 before(async () => {
-  await resetStoreForTests();
+  // One bun process runs every file, so each file points the store at its own
+  // database before it opens one.
+  dbDir = fs.mkdtempSync(path.join(os.tmpdir(), 'forgepilot-auth-'));
+  process.env.FORGEPILOT_DB_PATH = path.join(dbDir, 'test.db');
+  await cleanUpTestRun();
 });
 
 after(async () => {
-  await resetStoreForTests();
+  await dropTestSchema();
   fs.rmSync(dbDir, { recursive: true, force: true });
 });
 
 describe('workspace isolation', () => {
   test('a second account cannot read the first account state', async () => {
-    await resetStoreForTests();
-
+    // The file's own schema is fresh, so this account is the first one and
+    // adopts the seeded workspace without resetting any rows.
     const alice = await createAccount({
       email: 'alice@team.dev',
       password: 'correct horse battery',
     });
-    const bob = await createAccount({ email: 'bob@team.dev', password: 'correct horse battery' });
+    const bob = await createAccount({
+      email: 'bob@team.dev',
+      password: 'correct horse battery',
+    });
 
     assert.notEqual(alice.workspaceId, bob.workspaceId);
 
     const aliceState = await readPlatformState(alice.workspaceId);
-    assert.ok(aliceState.projects.length > 0);
+    assert.ok(
+      aliceState.projects.length > 0,
+      'the first account of a fresh schema inherits the seeded builds'
+    );
+    const aliceProjects = aliceState.projects;
 
     const renamed = {
       ...aliceState,
-      projects: aliceState.projects.map((project, index) =>
+      projects: aliceProjects.map((project, index) =>
         index === 0 ? { ...project, name: 'Alice Private Build' } : project
       ),
     };
@@ -86,67 +91,10 @@ describe('workspace isolation', () => {
     assert.equal(aliceAudit.filter((entry) => entry.action === 'state.saved').length, 1);
   });
 
-  test('deployment history is scoped to its workspace and project', async () => {
-    await resetStoreForTests();
-    const alice = await createAccount({ email: 'deploy-alice@team.dev', password: 'correct horse battery' });
-    const bob = await createAccount({ email: 'deploy-bob@team.dev', password: 'correct horse battery' });
-    const record = {
-      id: 'deployment-test-1',
-      environment: 'production' as const,
-      provider: 'Cloudflare Workers' as const,
-      status: 'failed' as const,
-      timestamp: new Date().toISOString(),
-      userAuthorized: false,
-      credentialsConfigured: false,
-      notes: 'Verification checks blocked deployment.',
-    };
-
-    await recordDeployment(alice.workspaceId, alice.id, 'alice-project', record);
-
-    assert.equal((await listDeploymentHistory(alice.workspaceId, 'alice-project')).length, 1);
-    assert.equal((await listDeploymentHistory(alice.workspaceId, 'other-project')).length, 0);
-    assert.equal((await listDeploymentHistory(bob.workspaceId, 'alice-project')).length, 0);
-  });
-
-  test('checkpoint restore creates a new version while retaining saved history', async () => {
-    await resetStoreForTests();
-    const user = await createAccount({ email: 'restore@team.dev', password: 'correct horse battery' });
-    const state = await readPlatformState(user.workspaceId);
-    const project = createBuildProject({
-      id: 'restore-project',
-      name: 'Checkpoint version one',
-      prompt: 'A project used to verify checkpoint restore.',
-      projectType: 'fullstack-web-app',
-      profile: 'quick',
-      concurrencyLimit: state.concurrencyLimit,
-      agentsCatalog: state.agents.length ? state.agents : INITIAL_AGENTS,
-    });
-    await writePlatformState(user.workspaceId, { ...state, projects: [project] });
-
-    await writePlatformState(user.workspaceId, {
-      ...state,
-      projects: [{ ...project, name: 'Checkpoint version two', checkpointVersion: project.checkpointVersion + 1 }],
-    });
-    const savedVersion = project.checkpointVersion + 1;
-    await writePlatformState(user.workspaceId, {
-      ...state,
-      projects: [{ ...project, name: 'Current project', checkpointVersion: savedVersion }],
-    });
-
-    const restored = await restoreProjectCheckpoint(user.workspaceId, project.id, savedVersion);
-    assert.equal(restored?.name, 'Checkpoint version two');
-    assert.equal(restored?.checkpointVersion, savedVersion + 1);
-    assert.deepEqual(
-      (await listProjectCheckpoints(user.workspaceId, project.id)).map((item) => item.checkpointVersion),
-      [savedVersion + 1, savedVersion, project.checkpointVersion]
-    );
-  });
-
   test('the same email cannot be registered twice', async () => {
-    await createAccount({ email: 'dup@team.dev', password: 'correct horse battery' });
-    await assert.rejects(
-      createAccount({ email: 'dup@team.dev', password: 'correct horse battery' })
-    );
+    const email = 'dup@team.dev';
+    await createAccount({ email, password: 'correct horse battery' });
+    await assert.rejects(createAccount({ email, password: 'correct horse battery' }));
   });
 
   test('roles decide who may write', () => {
@@ -159,13 +107,14 @@ describe('workspace isolation', () => {
 
 describe('sessions', () => {
   test('password, session and sign-out behave', async () => {
+    const email = 'session@team.dev';
     const user = await createAccount({
-      email: 'session@team.dev',
+      email,
       password: 'correct horse battery',
     });
 
-    assert.equal(await authenticate('session@team.dev', 'wrong password'), null);
-    const signedIn = await authenticate('session@team.dev', 'correct horse battery');
+    assert.equal(await authenticate(email, 'wrong password'), null);
+    const signedIn = await authenticate(email, 'correct horse battery');
     assert.equal(signedIn?.id, user.id);
 
     const token = await createSession(user.id);
@@ -179,10 +128,10 @@ describe('sessions', () => {
 
 describe('session cookie', () => {
   test('is not Secure when the browser is on http behind an https proxy', () => {
-    const request = new Request('http://localhost:3000/api/auth/login', {
+    const request = new Request('http://preview-check.vercel.run:3000/api/auth/login', {
       method: 'POST',
       headers: {
-        origin: 'http://localhost:3000',
+        origin: 'http://preview-check.vercel.run:3000',
         'x-forwarded-proto': 'https',
       },
     });

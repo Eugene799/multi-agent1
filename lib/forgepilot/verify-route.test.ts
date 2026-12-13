@@ -1,0 +1,372 @@
+import { after, before, test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import type { BuildProject } from './types';
+
+let dbDir = '';
+const TOKEN = 'verify-route-test-token';
+
+if (!process.env.FORGEPILOT_TEST_DATABASE_URL) {
+  delete process.env.DATABASE_URL;
+}
+
+const { GET: queue } = await import('@/app/api/verify/route');
+const { GET: readBuild, POST: saveResult } = await import('@/app/api/verify/[id]/route');
+const { POST: saveState } = await import('@/app/api/projects/route');
+const { createAccount, createSession, sessionCookieName } = await import('./auth');
+const { LEGACY_WORKSPACE_ID, readPlatformState, writePlatformState } = await import('./store');
+const { INITIAL_AGENTS, PLATFORM_CONFIG } = await import('./config');
+const { createInitialProjects } = await import('./engine');
+const { sandboxCheckRows, sandboxPendingLabel, sandboxRowsNote, withSandboxVerification } =
+  await import('./sandbox-verify');
+const { SANDBOX_DEPENDENCY_VERSIONS } = await import('./sandbox-manifest');
+const { cleanUpTestRun, dropTestSchema } = await import('./test-run');
+
+function request(url: string, init: RequestInit = {}, token = TOKEN): Request {
+  return new Request(url, {
+    ...init,
+    headers: {
+      ...(init.headers as Record<string, string> | undefined),
+      ...(token ? { authorization: `Bearer ${token}` } : {}),
+    },
+  });
+}
+
+const params = (id: string) => ({ params: Promise.resolve({ id }) });
+
+let saved: BuildProject[] = [];
+let cookie = '';
+
+/** A saved build that never got any files, like the older empty rows. */
+async function saveEmptyProject(id: string): Promise<void> {
+  const [seed] = createInitialProjects(INITIAL_AGENTS);
+  assert.ok(seed, 'seed project should exist');
+  saved = [...saved.filter((entry) => entry.id !== id), { ...seed, id, name: `Empty ${id}`, files: [] }];
+  await writePlatformState(LEGACY_WORKSPACE_ID, {
+    agents: INITIAL_AGENTS,
+    projects: saved,
+    concurrencyLimit: PLATFORM_CONFIG.defaultConcurrency,
+    retentionDays: 90,
+  });
+}
+
+async function saveProject(id: string, updatedAt = '2026-01-01T00:00:00.000Z'): Promise<void> {
+  const [seed] = createInitialProjects(INITIAL_AGENTS);
+  assert.ok(seed, 'seed project should exist');
+  const project = { ...seed, id, name: `Verified ${id}`, updatedAt };
+  // Every save writes the whole workspace, so keep the list here.
+  saved = [...saved.filter((entry) => entry.id !== id), project];
+  await writePlatformState(LEGACY_WORKSPACE_ID, {
+    agents: INITIAL_AGENTS,
+    projects: saved,
+    concurrencyLimit: PLATFORM_CONFIG.defaultConcurrency,
+    retentionDays: 90,
+  });
+}
+
+before(async () => {
+  dbDir = fs.mkdtempSync(path.join(os.tmpdir(), 'forgepilot-verify-'));
+  process.env.FORGEPILOT_DB_PATH = path.join(dbDir, 'test.db');
+  process.env.FORGEPILOT_VERIFY_TOKEN = TOKEN;
+  await cleanUpTestRun();
+  const user = await createAccount({
+    email: 'verify-route@example.com',
+    password: 'correct-horse-battery-staple',
+    name: 'Verify Route',
+  });
+  assert.equal(
+    user.workspaceId,
+    LEGACY_WORKSPACE_ID,
+    'the first account adopts the workspace these tests write into'
+  );
+  cookie = `${sessionCookieName()}=${await createSession(user.id)}`;
+});
+
+after(async () => {
+  delete process.env.FORGEPILOT_VERIFY_TOKEN;
+  await dropTestSchema();
+  fs.rmSync(dbDir, { recursive: true, force: true });
+});
+
+test('the queue needs the runner token', async () => {
+  const response = await queue(request('http://localhost/api/verify', {}, 'wrong-token'));
+
+  assert.equal(response.status, 401);
+  const body = (await response.json()) as { code?: string };
+  assert.equal(body.code, 'unauthorized');
+});
+
+test('a missing server token says so instead of reading the queue', async () => {
+  const saved = process.env.FORGEPILOT_VERIFY_TOKEN;
+  delete process.env.FORGEPILOT_VERIFY_TOKEN;
+  try {
+    const response = await queue(request('http://localhost/api/verify'));
+    assert.equal(response.status, 503);
+    const body = (await response.json()) as { code?: string };
+    assert.equal(body.code, 'verify_token_missing');
+  } finally {
+    process.env.FORGEPILOT_VERIFY_TOKEN = saved;
+  }
+});
+
+test('the queue lists a build that has no sandbox result yet', async () => {
+  await saveProject('proj-verify-a');
+
+  const response = await queue(request('http://localhost/api/verify?limit=10'));
+  const body = (await response.json()) as { pending?: Array<{ id: string }> };
+
+  assert.equal(response.status, 200);
+  assert.ok(
+    body.pending?.some((entry) => entry.id === 'proj-verify-a'),
+    'the new build is in the queue'
+  );
+});
+
+test('a build with no files is not in the queue', async () => {
+  await saveEmptyProject('proj-verify-empty');
+
+  const response = await queue(request('http://localhost/api/verify?limit=10'));
+  const body = (await response.json()) as {
+    pending?: Array<{ id: string }>;
+    empty?: number;
+  };
+
+  assert.equal(
+    body.pending?.some((entry) => entry.id === 'proj-verify-empty'),
+    false,
+    'nothing to run, so nothing to wait for'
+  );
+  assert.ok((body.empty ?? 0) >= 1, 'the count says how many builds have no files');
+});
+
+test('the runner can read one build and save its real results', async () => {
+  const read = await readBuild(
+    request('http://localhost/api/verify/proj-verify-a'),
+    params('proj-verify-a')
+  );
+  assert.equal(read.status, 200);
+  const build = (await read.json()) as { project?: { files?: unknown[] } };
+  assert.ok((build.project?.files?.length ?? 0) > 0);
+
+  const save = await saveResult(
+    request('http://localhost/api/verify/proj-verify-a', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        tsc: {
+          ok: false,
+          durationMs: 1200,
+          output: "src/app/page.tsx(3,5): error TS2322: Type 'string' is not assignable to type 'number'.",
+        },
+        build: { ok: false, durationMs: 4000, output: "Module not found: Can't resolve 'pg'" },
+      }),
+    }),
+    params('proj-verify-a')
+  );
+
+  assert.equal(save.status, 200);
+  const saved = (await save.json()) as { saved?: boolean; fingerprint?: string };
+  assert.equal(saved.saved, true);
+  assert.match(saved.fingerprint ?? '', /^[0-9a-f]{16}$/);
+
+  const project = (await readPlatformState(LEGACY_WORKSPACE_ID)).projects.find(
+    (entry) => entry.id === 'proj-verify-a'
+  );
+  const tsc = project?.checks.find((check) => check.id === 'typescript-validation');
+  const buildRow = project?.checks.find((check) => check.id === 'production-build');
+  assert.equal(tsc?.status, 'failed');
+  assert.match(tsc?.diagnostics ?? '', /TS2322/);
+  assert.equal(buildRow?.status, 'failed');
+
+  const again = await queue(request('http://localhost/api/verify'));
+  const body = (await again.json()) as { pending?: Array<{ id: string }> };
+  assert.equal(
+    body.pending?.some((entry) => entry.id === 'proj-verify-a'),
+    false,
+    'a saved result clears the build from the queue'
+  );
+});
+
+test('a run takes the newest builds and leaves the rest for later', async () => {
+  await saveProject('proj-verify-old', '2025-02-01T00:00:00.000Z');
+  await saveProject('proj-verify-newest', '2030-11-01T00:00:00.000Z');
+
+  const one = await queue(request('http://localhost/api/verify?limit=1'));
+  const oneBody = (await one.json()) as {
+    pending?: Array<{ id: string }>;
+    limit?: number;
+    remaining?: number;
+  };
+
+  assert.equal(oneBody.limit, 1);
+  assert.deepEqual(
+    oneBody.pending?.map((entry) => entry.id),
+    ['proj-verify-newest'],
+    'the newest build goes first'
+  );
+  assert.ok((oneBody.remaining ?? 0) > 0, 'the older builds wait for the next run');
+
+  const many = await queue(request('http://localhost/api/verify?limit=99'));
+  const manyBody = (await many.json()) as { limit?: number };
+  assert.equal(manyBody.limit, 10, 'the limit has a ceiling');
+});
+
+test('a saved build with no result is marked while a run is requested', async () => {
+  const realFetch = globalThis.fetch;
+  process.env.GITHUB_ACTIONS_TOKEN = 'ghp_verify_route';
+  let dispatched = 0;
+  globalThis.fetch = (async () => {
+    dispatched += 1;
+    return new Response(null, { status: 204 });
+  }) as unknown as typeof fetch;
+
+  const [seed] = createInitialProjects(INITIAL_AGENTS);
+  assert.ok(seed);
+  const pendingBuild = { ...seed, id: 'proj-verify-requested', updatedAt: '2031-01-01T00:00:00.000Z' };
+  const response = await saveState(
+    new Request('http://localhost/api/projects', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({
+        agents: INITIAL_AGENTS,
+        projects: [...saved, pendingBuild],
+        concurrencyLimit: PLATFORM_CONFIG.defaultConcurrency,
+        retentionDays: 90,
+      }),
+    })
+  );
+  const body = (await response.json()) as { verifyRequested?: boolean };
+  globalThis.fetch = realFetch;
+  delete process.env.GITHUB_ACTIONS_TOKEN;
+
+  assert.equal(response.status, 200);
+  assert.equal(body.verifyRequested, true, 'the save asked GitHub for a run');
+  assert.equal(dispatched, 1);
+
+  const stored = (await readPlatformState(LEGACY_WORKSPACE_ID)).projects.find(
+    (entry) => entry.id === 'proj-verify-requested'
+  );
+  assert.ok(stored?.sandboxRunRequestedAt, 'the build remembers the request');
+  assert.ok(sandboxPendingLabel(stored), 'the rows have a note to show');
+
+  const cleared = withSandboxVerification(
+    stored,
+    sandboxCheckRows({
+      tsc: { ok: true, durationMs: 100, output: '' },
+      build: { ok: true, durationMs: 100, output: '' },
+    })
+  );
+  assert.equal(sandboxPendingLabel(cleared), null, 'the note goes away with the result');
+});
+
+test('a refused dispatch leaves GitHub\'s reason on the build for the rows', async () => {
+  const realFetch = globalThis.fetch;
+  process.env.GITHUB_ACTIONS_TOKEN = 'ghp_verify_route';
+  globalThis.fetch = (async () =>
+    new Response(JSON.stringify({ message: 'Resource not accessible by personal access token' }), {
+      status: 403,
+    })) as unknown as typeof fetch;
+
+  const [seed] = createInitialProjects(INITIAL_AGENTS);
+  assert.ok(seed);
+  const refusedBuild = {
+    ...seed,
+    id: 'proj-verify-refused',
+    updatedAt: '2031-02-01T00:00:00.000Z',
+  };
+  const response = await saveState(
+    new Request('http://localhost/api/projects', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({
+        agents: INITIAL_AGENTS,
+        projects: [...saved, refusedBuild],
+        concurrencyLimit: PLATFORM_CONFIG.defaultConcurrency,
+        retentionDays: 90,
+      }),
+    })
+  );
+  const body = (await response.json()) as { verifyRequested?: boolean };
+  globalThis.fetch = realFetch;
+  delete process.env.GITHUB_ACTIONS_TOKEN;
+
+  assert.equal(response.status, 200);
+  assert.equal(body.verifyRequested, false, 'no run started');
+
+  const stored = (await readPlatformState(LEGACY_WORKSPACE_ID)).projects.find(
+    (entry) => entry.id === 'proj-verify-refused'
+  );
+  assert.ok(stored, 'the build is saved');
+  assert.match(stored.sandboxDispatchError ?? '', /403/);
+  assert.match(stored.sandboxDispatchError ?? '', /Resource not accessible/);
+  assert.equal(stored.sandboxRunRequestedAt, undefined, 'no run is pending');
+
+  const note = sandboxRowsNote({ runnerToken: true, dispatchToken: true }, stored);
+  assert.equal(note?.tone, 'blocked');
+  assert.match(note?.text ?? '', /no run started/);
+  assert.match(note?.text ?? '', /Resource not accessible by personal access token/);
+});
+
+test('a save stores the versions the sandbox installs, not the ones a plan named', async () => {
+  const [seed] = createInitialProjects(INITIAL_AGENTS);
+  assert.ok(seed);
+  const unpinned = {
+    ...seed,
+    id: 'proj-verify-pinned',
+    updatedAt: '2032-01-01T00:00:00.000Z',
+    files: [
+      ...seed.files.filter((file) => file.path !== 'package.json'),
+      {
+        path: 'package.json',
+        content: JSON.stringify({ name: 'app', devDependencies: { typescript: '5.7.0' } }),
+      },
+    ],
+  };
+
+  const response = await saveState(
+    new Request('http://localhost/api/projects', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({
+        agents: INITIAL_AGENTS,
+        projects: [...saved, unpinned],
+        concurrencyLimit: PLATFORM_CONFIG.defaultConcurrency,
+        retentionDays: 90,
+      }),
+    })
+  );
+
+  assert.equal(response.status, 200);
+
+  const stored = (await readPlatformState(LEGACY_WORKSPACE_ID)).projects.find(
+    (entry) => entry.id === 'proj-verify-pinned'
+  );
+  const manifest = JSON.parse(
+    stored?.files.find((file) => file.path === 'package.json')?.content ?? '{}'
+  ) as { dependencies?: Record<string, string>; devDependencies?: Record<string, string> };
+  assert.equal(
+    manifest.devDependencies?.typescript,
+    SANDBOX_DEPENDENCY_VERSIONS.devDependencies.typescript,
+    'a stored build never keeps a version npm cannot resolve'
+  );
+  assert.equal(
+    manifest.dependencies?.next,
+    SANDBOX_DEPENDENCY_VERSIONS.dependencies.next,
+    'the packages the build needs are stored with it'
+  );
+});
+
+test('a result without command fields is refused', async () => {
+  const response = await saveResult(
+    request('http://localhost/api/verify/proj-verify-a', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ tsc: { ok: true } }),
+    }),
+    params('proj-verify-a')
+  );
+
+  assert.equal(response.status, 400);
+});
