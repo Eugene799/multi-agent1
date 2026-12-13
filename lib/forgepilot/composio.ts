@@ -45,6 +45,7 @@ export function composioUserId(workspaceId: string, userId: string): string {
 
 export interface ComposioApproval {
   userId: string;
+  projectId: string;
   toolkit: ComposioToolkit;
   toolSlug: string;
   arguments: Record<string, unknown>;
@@ -57,6 +58,7 @@ export function createComposioApprovalToken(params: Omit<ComposioApproval, 'expi
 }): string {
   const payload: ComposioApproval = {
     userId: params.userId,
+    projectId: params.projectId,
     toolkit: params.toolkit,
     toolSlug: params.toolSlug,
     arguments: params.arguments,
@@ -71,6 +73,7 @@ export function verifyComposioApprovalToken(params: {
   token: string;
   secret: string;
   userId: string;
+  projectId: string;
   toolkit: string;
   toolSlug: string;
   now?: number;
@@ -83,7 +86,7 @@ export function verifyComposioApprovalToken(params: {
   if (received.length !== expected.length || !timingSafeEqual(received, expected)) return null;
   try {
     const payload = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as ComposioApproval;
-    if (payload.expiresAt <= (params.now ?? Date.now()) || payload.userId !== params.userId || payload.toolkit !== params.toolkit || payload.toolSlug !== params.toolSlug || !isComposioToolkit(payload.toolkit) || !isRecord(payload.arguments)) return null;
+    if (payload.expiresAt <= (params.now ?? Date.now()) || payload.userId !== params.userId || payload.projectId !== params.projectId || payload.toolkit !== params.toolkit || payload.toolSlug !== params.toolSlug || !isComposioToolkit(payload.toolkit) || !isRecord(payload.arguments)) return null;
     return payload;
   } catch {
     return null;

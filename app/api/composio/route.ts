@@ -168,6 +168,7 @@ export async function POST(request: Request) {
           approvalToken: createComposioApprovalToken({
             secret: context.apiKey,
             userId,
+            projectId,
             toolkit,
             toolSlug: selected.slug,
             arguments: suggestion.arguments,
@@ -179,13 +180,18 @@ export async function POST(request: Request) {
     if (body.action === 'execute') {
       if (!canWrite(context.user.role)) return errorResponse('Read-only members cannot run connected-service actions.', 403);
       if (body.confirmed !== true) return errorResponse('Explicit action confirmation is required.', 403);
+      const projectId = typeof body.projectId === 'string' ? body.projectId : '';
+      if (!projectId || projectId.length > 120) return errorResponse('Select a saved project first.');
+      const project = (await readPlatformState(context.user.workspaceId)).projects.find((item) => item.id === projectId);
+      if (!project) return errorResponse('The selected project was not found in this workspace.', 404);
       const toolSlug = typeof body.toolSlug === 'string' ? body.toolSlug : '';
-      if (!toolSlug || !toolSlug.toLowerCase().startsWith(`${toolkit}_`)) return errorResponse('Action does not belong to the selected service.');
+      if (!toolSlug || !toolSlug.toLowerCase().startsWith(`${toolkit.toLowerCase()}_`)) return errorResponse('Action does not belong to the selected service.');
       const approvalToken = typeof body.approvalToken === 'string' ? body.approvalToken : '';
-      const approved = verifyComposioApprovalToken({ token: approvalToken, secret: context.apiKey, userId, toolkit, toolSlug });
+      const approved = verifyComposioApprovalToken({ token: approvalToken, secret: context.apiKey, userId, projectId, toolkit, toolSlug });
       if (!approved) return errorResponse('Action approval is invalid or expired. Request a fresh suggestion and review it again.', 403);
       if (!jsonObjectWithinLimit(approved.arguments)) return errorResponse('Approved action arguments exceed the 20 KB limit.');
       const result = await executeComposioTool({ apiKey: context.apiKey, userId, toolkit, toolSlug, arguments: approved.arguments });
+      await recordAudit(context.user.workspaceId, context.user.id, 'composio.action.completed', JSON.stringify({ projectId, toolkit, toolSlug }));
       return NextResponse.json({ result: result ?? null }, { headers: { 'Cache-Control': 'no-store' } });
     }
     return errorResponse('Unsupported Composio action.');

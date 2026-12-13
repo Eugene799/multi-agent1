@@ -382,8 +382,7 @@ function ComposioIntegrationPanel({ project }: { project: BuildProject }) {
     setMessage('');
     try {
       const data = await callApi({
-        action: 'suggest', toolkit: selectedToolkit, task,
-        project: { id: project.id, name: project.name, prompt: project.prompt, checkpointVersion: project.checkpointVersion, gitRepoUrl },
+        action: 'suggest', toolkit: selectedToolkit, task, projectId: project.id,
       });
       if (!data.suggestion) throw new Error('No action suggestion was returned.');
       setSuggestion(data.suggestion);
@@ -400,7 +399,7 @@ function ComposioIntegrationPanel({ project }: { project: BuildProject }) {
     setMessage('');
     try {
       await callApi({
-        action: 'execute', toolkit: selectedToolkit, toolSlug: suggestion.toolSlug,
+        action: 'execute', toolkit: selectedToolkit, toolSlug: suggestion.toolSlug, projectId: project.id,
         arguments: suggestion.arguments, confirmed: true, approvalToken: suggestion.approvalToken,
       });
       setMessage('The confirmed action completed successfully.');
@@ -619,7 +618,7 @@ export function DeploymentSettingsView({
         </button>
       </div>
 
-      <ComposioIntegrationPanel />
+      <ComposioIntegrationPanel project={project} />
 
       {deployMessage && (
         <div
