@@ -46,23 +46,27 @@ test('a call that outlives its deadline answers with a 504', async () => {
 
 test('a reply inside the deadline carries the JSON and reasoning flags it was given', async () => {
   let sent: Record<string, unknown> = {};
+  let authorization = '';
   const output = await withFetch(
-    replyFetch(
-      { model: 'glm-5.3-flash', message: { role: 'assistant', content: '{"files":[]}' }, done: true },
-      (body) => {
-        sent = body;
-      }
-    ),
+    (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      authorization = new Headers(init?.headers).get('Authorization') ?? '';
+      return replyFetch(
+        { model: 'glm-5.3-flash', message: { role: 'assistant', content: '{"files":[]}' }, done: true },
+        (body) => { sent = body; },
+      )(_input, init);
+    }) as typeof fetch,
     () =>
       chatWithOllamaCloud(
         { prompt: 'Plan the app.', format: 'json', think: false },
-        { timeoutMs: 5_000 }
+        { timeoutMs: 5_000, apiKey: 'runtime-binding-key' }
       )
   );
 
   assert.equal(sent.format, 'json');
   assert.equal(sent.think, false);
   assert.equal(output.connected, true);
+  assert.equal(output.configured, true);
+  assert.equal(authorization, 'Bearer runtime-binding-key');
   assert.equal(output.statusCode, 200);
   assert.equal(output.reply, '{"files":[]}');
 });

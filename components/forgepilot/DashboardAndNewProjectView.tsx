@@ -2,6 +2,7 @@
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { BUILD_PROFILES, PROJECT_TYPE_CATALOG } from '@/lib/forgepilot/config';
+import { inferBuildFormFromPrompt } from '@/lib/forgepilot/build-prompt-autofill';
 import {
   auditAllProjectsBatch,
   buildLastTenExecutionTrends,
@@ -1000,7 +1001,27 @@ export function NewProjectView({
 
   const handleSelectType = (type: ProjectType) => {
     setProjectType(type);
-    setPrompt(PROJECT_TYPE_CATALOG[type].samplePrompt);
+    const samplePrompt = PROJECT_TYPE_CATALOG[type].samplePrompt;
+    const autofill = inferBuildFormFromPrompt(samplePrompt);
+    setPrompt(samplePrompt);
+    setName(autofill.name);
+    setProfile(autofill.profile);
+    setConcurrency(autofill.concurrency);
+  };
+
+  const handlePromptPaste = (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const pastedText = event.clipboardData.getData('text');
+    if (!pastedText.trim()) return;
+    const input = event.currentTarget;
+    const nextPrompt = input.value.slice(0, input.selectionStart) + pastedText + input.value.slice(input.selectionEnd);
+    event.preventDefault();
+    const autofill = inferBuildFormFromPrompt(nextPrompt);
+    setPrompt(nextPrompt);
+    setName(autofill.name);
+    setProjectType(autofill.projectType);
+    setProfile(autofill.profile);
+    setConcurrency(autofill.concurrency);
+    setValidationError('');
   };
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -1172,11 +1193,13 @@ export function NewProjectView({
               rows={4}
               value={prompt}
               onChange={(e) => setPrompt(e.target.value)}
+              onPaste={handlePromptPaste}
               placeholder="Describe the application, key features, data entities, auth rules and target users…"
               className="field resize-y leading-relaxed"
               required
             />
             <p className="mt-1 font-mono text-[10px] text-subtle">{prompt.trim().length} characters</p>
+            <p className="mt-1 text-[11px] text-muted">Pasting a prompt fills the project name, architecture template, build profile, and concurrency.</p>
           </div>
         </section>
 

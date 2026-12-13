@@ -7,6 +7,7 @@ import {
   verifyComposioApprovalToken,
   createComposioConnectLink,
   executeComposioTool,
+  getComposioTools,
   getComposioToolkits,
   isComposioToolkit,
   resolveComposioApiKey,
@@ -27,7 +28,15 @@ test('only supported toolkits and non-placeholder server credentials resolve', (
   assert.equal(resolveComposioApiKey({ COMPOSIO_API_KEY: 'server-secret' }), 'server-secret');
   assert.equal(resolveComposioAuthConfig('github', { COMPOSIO_AUTH_CONFIG_GITHUB: 'your-config-id' }), '');
   assert.equal(resolveComposioAuthConfig('github', { COMPOSIO_AUTH_CONFIG_GITHUB: 'ac_github' }), 'ac_github');
-  assert.equal(getComposioToolkits({ COMPOSIO_AUTH_CONFIG_GITHUB: 'ac_github' })[0].configured, true);
+  assert.equal(getComposioToolkits({
+    COMPOSIO_API_KEY: 'server-secret',
+    COMPOSIO_AUTH_CONFIG_GITHUB: 'ac_github',
+    APP_URL: 'https://app.example',
+  })[0].configured, true);
+  assert.equal(getComposioToolkits({
+    COMPOSIO_API_KEY: 'server-secret',
+    COMPOSIO_AUTH_CONFIG_GITHUB: 'ac_github',
+  })[0].configured, false);
 });
 
 test('approval tokens bind exact user, toolkit, action, arguments, and expiry', () => {
@@ -63,6 +72,7 @@ test('connect link accepts only Composio HTTPS hosted URLs', async () => {
       assert.equal(init?.method, 'POST');
       const body = JSON.parse(String(init?.body)) as Record<string, string>;
       assert.equal(body.user_id, 'opaque-user');
+      assert.equal(body.callback_url, 'https://app.example/deployment');
       return Response.json({ redirect_url: 'https://connect.composio.dev/link/abc' });
     }) as typeof fetch,
   });
@@ -88,4 +98,43 @@ test('execution rejects a tool slug not supplied by the selected toolkit before 
     apiKey: 'key', userId: 'user', toolkit: 'github', toolSlug: 'GITHUB_DELETE_REPO', arguments: {}, fetchImpl,
   }), /not available/);
   assert.equal(urls.some((url) => url.endsWith('/execute')), false);
+});
+
+test('tool discovery scopes sessions to the selected toolkit and filters other toolkits', async () => {
+  const requests: Array<{ url: string; body?: Record<string, unknown> }> = [];
+  const fetchImpl = (async (input, init) => {
+    const url = String(input);
+    const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : undefined;
+    requests.push({ url, body });
+    if (url.endsWith('/tool_router/session')) return Response.json({ session_id: 'session-2' });
+    return Response.json({ items: [
+      { slug: 'GITHUB_LIST_REPOSITORIES', name: 'List repositories', input_parameters: { type: 'object' } },
+      { slug: 'SLACK_SEND_MESSAGE', name: 'Send message' },
+    ] });
+  }) as typeof fetch;
+
+  const result = await getComposioTools({ apiKey: 'key', userId: 'user', toolkit: 'github', fetchImpl });
+  assert.equal(result.sessionId, 'session-2');
+  assert.deepEqual(result.tools.map((tool) => tool.slug), ['GITHUB_LIST_REPOSITORIES']);
+  assert.deepEqual(requests[0]?.body, { user_id: 'user', toolkits: { enable: ['github'] } });
+});
+
+test('execution runs an available selected-tool action and returns provider data', async () => {
+  const requests: Array<{ url: string; body?: Record<string, unknown> }> = [];
+  const fetchImpl = (async (input, init) => {
+    const url = String(input);
+    const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : undefined;
+    requests.push({ url, body });
+    if (url.endsWith('/tool_router/session')) return Response.json({ session_id: 'session-3' });
+    if (url.includes('/tools?')) return Response.json({ items: [{ slug: 'GITHUB_LIST_REPOSITORIES', name: 'List repositories' }] });
+    return Response.json({ result_type: 'success', data: { repositories: ['demo'] } });
+  }) as typeof fetch;
+
+  const result = await executeComposioTool({
+    apiKey: 'key', userId: 'user', toolkit: 'github', toolSlug: 'GITHUB_LIST_REPOSITORIES',
+    arguments: { owner: 'demo-org' }, fetchImpl,
+  });
+  assert.deepEqual(result, { repositories: ['demo'] });
+  const execution = requests.find(({ url }) => url.endsWith('/execute'));
+  assert.deepEqual(execution?.body, { tool_slug: 'GITHUB_LIST_REPOSITORIES', arguments: { owner: 'demo-org' } });
 });

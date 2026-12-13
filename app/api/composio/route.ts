@@ -62,14 +62,17 @@ async function getContext(request: Request) {
 export async function GET(request: Request) {
   const context = await getContext(request);
   if (!context) return errorResponse('Sign in to manage connected services.', 401);
+  const ollamaKey = context.env.OLLAMA_API_KEY?.trim() ?? '';
+  const aiConfigured = Boolean(ollamaKey && ollamaKey !== 'MY_OLLAMA_API_KEY');
   if (!context.apiKey) {
-    return NextResponse.json({ configured: false, toolkits: getComposioToolkits(context.env), accounts: [] }, { headers: { 'Cache-Control': 'no-store' } });
+    return NextResponse.json({ configured: false, aiConfigured, toolkits: getComposioToolkits(context.env), accounts: [] }, { headers: { 'Cache-Control': 'no-store' } });
   }
   try {
     const accounts = await listComposioConnectedAccounts({ apiKey: context.apiKey, userId: context.composioUserId! });
     const supported = new Set(Object.keys(COMPOSIO_TOOLKITS));
     return NextResponse.json({
       configured: true,
+      aiConfigured,
       toolkits: getComposioToolkits(context.env),
       accounts: accounts.filter((account) => supported.has(account.toolkit)),
     }, { headers: { 'Cache-Control': 'no-store' } });
@@ -136,6 +139,8 @@ export async function POST(request: Request) {
     }
 
     if (body.action === 'suggest') {
+      const ollamaKey = context.env.OLLAMA_API_KEY?.trim() ?? '';
+      if (!ollamaKey || ollamaKey === 'MY_OLLAMA_API_KEY') return errorResponse('AI suggestions are not configured on the server. Set OLLAMA_API_KEY.', 503);
       const task = typeof body.task === 'string' ? body.task.trim() : '';
       const projectId = typeof body.projectId === 'string' ? body.projectId : '';
       if (!task || task.length > 2000) return errorResponse('Describe the task in 1–2,000 characters.');
@@ -152,7 +157,9 @@ export async function POST(request: Request) {
           tools: tools.map((tool) => ({ slug: tool.slug, name: tool.name, description: tool.description, inputParameters: tool.inputParameters })),
         }),
         systemPrompt: 'Select at most one action from the supplied connected-service tools. Return only JSON: {"toolSlug":"exact slug","arguments":{},"explanation":"short reason"}. Never invent tools or arguments. If no safe match exists return {"toolSlug":"","arguments":{},"explanation":"No suitable action"}. Do not execute anything.',
-      });
+        format: 'json',
+        think: false,
+      }, { apiKey: ollamaKey });
       if (!modelResult.connected) return errorResponse(modelResult.errorReason || 'AI suggestion is unavailable.', 502);
       const text = modelResult.reply.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
       let suggestion: unknown;

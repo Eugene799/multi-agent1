@@ -41,6 +41,15 @@ export function resolveComposioAuthConfig(
   return value && !/^your[-_ ]|^my_/i.test(value) ? value : '';
 }
 
+function hasValidAppUrl(env: ComposioEnv): boolean {
+  try {
+    const url = new URL((env.APP_URL || '').trim());
+    return url.protocol === 'https:' || (url.protocol === 'http:' && url.hostname === 'localhost');
+  } catch {
+    return false;
+  }
+}
+
 export function isComposioToolkit(value: string): value is ComposioToolkit {
   return Object.prototype.hasOwnProperty.call(COMPOSIO_TOOLKITS, value);
 }
@@ -111,7 +120,7 @@ export function getComposioToolkits(env: ComposioEnv = process.env) {
   return Object.entries(COMPOSIO_TOOLKITS).map(([id, definition]) => ({
     id: id as ComposioToolkit,
     label: definition.label,
-    configured: Boolean(resolveComposioAuthConfig(id, env)),
+    configured: Boolean(resolveComposioApiKey(env) && resolveComposioAuthConfig(id, env) && hasValidAppUrl(env)),
   }));
 }
 
