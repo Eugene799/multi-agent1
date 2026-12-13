@@ -376,13 +376,14 @@ function ComposioIntegrationPanel({ project }: { project?: BuildProject }) {
 
   const suggest = async (event: React.FormEvent) => {
     event.preventDefault();
+    if (!project) return;
     setBusy(true);
     setSuggestion(null);
     setConfirmed(false);
     setMessage('');
     try {
       const data = await callApi({
-        action: 'suggest', toolkit: selectedToolkit, task, projectId: project.id,
+        action: 'suggest', toolkit: selectedToolkit, task, projectId: project?.id,
       });
       if (!data.suggestion) throw new Error('No action suggestion was returned.');
       setSuggestion(data.suggestion);
@@ -394,7 +395,7 @@ function ComposioIntegrationPanel({ project }: { project?: BuildProject }) {
   };
 
   const execute = async () => {
-    if (!suggestion || !confirmed) return;
+    if (!project || !suggestion || !confirmed) return;
     setBusy(true);
     setMessage('');
     try {
@@ -435,7 +436,8 @@ function ComposioIntegrationPanel({ project }: { project?: BuildProject }) {
       {accounts.filter((account) => account.status.toUpperCase() === 'ACTIVE').length > 0 && (
         <div className="flex flex-wrap gap-2">{accounts.filter((account) => account.status.toUpperCase() === 'ACTIVE').map((account) => <span key={account.id} className="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[11px] text-emerald-800">{toolkits.find((item) => item.id === account.toolkit)?.label ?? account.toolkit}{account.displayName ? ` · ${account.displayName}` : ''}</span>)}</div>
       )}
-      {activeConnected && <form onSubmit={(event) => void suggest(event)} className="space-y-2 border-t border-line pt-4">
+      {activeConnected && !project && <p className="border-t border-line pt-4 text-xs text-muted">Connect a project to use AI-suggested actions.</p>}
+      {activeConnected && project && <form onSubmit={(event) => void suggest(event)} className="space-y-2 border-t border-line pt-4">
         <label htmlFor="composio-task" className="text-xs font-semibold text-text">What should the AI do with this connected service?</label>
         <div className="flex flex-col gap-2 sm:flex-row"><input id="composio-task" maxLength={2000} value={task} onChange={(event) => setTask(event.target.value)} className="min-w-0 flex-1 rounded-lg border border-line-strong px-3 py-2 text-xs" placeholder="Describe a task" /><button disabled={busy || task.trim().length === 0} className="inline-flex items-center justify-center gap-2 rounded-lg bg-ink px-4 py-2 text-xs font-semibold text-white disabled:opacity-50"><WandSparkles className="h-3.5 w-3.5" />{busy ? 'Working…' : 'Suggest action'}</button></div>
       </form>}
@@ -448,6 +450,21 @@ function ComposioIntegrationPanel({ project }: { project?: BuildProject }) {
       {message && <p role="status" className="rounded-md bg-surface-2 p-3 text-xs text-text">{message}</p>}
       <p className="text-[11px] text-muted">Provider tokens remain with Composio. AI-suggested actions are limited to the selected connected service and require your confirmation.</p>
     </section>
+  );
+}
+
+export function IntegrationsView({ project }: { project?: BuildProject }) {
+  return (
+    <div className="mx-auto max-w-4xl space-y-6">
+      <header>
+        <p className="eyebrow">Connected services</p>
+        <h1 className="mt-2 text-[28px] font-semibold leading-tight sm:text-[32px]">Integrations</h1>
+        <p className="mt-1.5 max-w-2xl text-sm leading-relaxed text-muted">
+          Connect service accounts and review AI-proposed actions before they run.
+        </p>
+      </header>
+      <ComposioIntegrationPanel project={project} />
+    </div>
   );
 }
 
@@ -617,8 +634,6 @@ export function DeploymentSettingsView({
           Download Complete Source Bundle ({project.files.length} Files)
         </button>
       </div>
-
-      <ComposioIntegrationPanel project={project} />
 
       {deployMessage && (
         <div

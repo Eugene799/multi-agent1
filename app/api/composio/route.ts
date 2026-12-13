@@ -115,7 +115,7 @@ export async function POST(request: Request) {
         return errorResponse('APP_URL must be a valid public URL.', 503);
       }
       if (baseUrl.protocol !== 'https:' && baseUrl.hostname !== 'localhost') return errorResponse('APP_URL must use HTTPS.', 503);
-      const callbackUrl = new URL('/?tab=deployment&composio=connected', baseUrl.origin).toString();
+      const callbackUrl = new URL('/?tab=integrations&composio=connected', baseUrl.origin).toString();
       const link = await createComposioConnectLink({
         apiKey: context.apiKey,
         userId,
