@@ -320,6 +320,7 @@ export function PlatformShell({
   useEffect(() => {
     if (!drawerOpen) return;
     const drawer = drawerRef.current;
+    const menuButton = menuButtonRef.current;
     const focusable = () => drawer?.querySelectorAll<HTMLElement>(
       'button:not([disabled]), a[href], input:not([disabled]), [tabindex]:not([tabindex="-1"])'
     );
@@ -327,7 +328,7 @@ export function PlatformShell({
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setDrawerOpen(false);
-        menuButtonRef.current?.focus();
+        menuButton?.focus();
         return;
       }
       if (e.key !== 'Tab') return;
@@ -348,7 +349,7 @@ export function PlatformShell({
     return () => {
       window.removeEventListener('keydown', onKey);
       document.body.style.overflow = '';
-      menuButtonRef.current?.focus();
+      menuButton?.focus();
     };
   }, [drawerOpen]);
 

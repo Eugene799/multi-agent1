@@ -11,7 +11,7 @@ import type { VerifyCronEnv } from './lib/forgepilot/verify-cron';
  * handler. Cloudflare runs the cron on its own schedule, which does not drop
  * runs the way GitHub's scheduler does.
  */
-export default {
+const workerHandler = {
   fetch: worker.fetch,
   async scheduled(controller: { cron: string }, env: VerifyCronEnv): Promise<void> {
     // The store is passed in, so the cron module itself stays free of the
@@ -38,3 +38,5 @@ export default {
     );
   },
 };
+
+export default workerHandler;

@@ -295,7 +295,18 @@ export async function writePlatformState(
         'SELECT data FROM projects WHERE workspace_id = ? AND id = ? AND deleted_at IS NULL',
         [workspaceId, project.id]
       );
-      const previousProject = previous[0] ? JSON.parse(previous[0].data) as BuildProject : null;
+      let previousProject: BuildProject | null = null;
+      // Deleted rows intentionally have an empty data field until an explicit
+      // restore provides a fresh project object. A damaged record is likewise
+      // replaceable by a valid client save; it must not turn restoration or
+      // repair into a 503 for the whole workspace.
+      if (previous[0]?.data) {
+        try {
+          previousProject = JSON.parse(previous[0].data) as BuildProject;
+        } catch (error) {
+          logError('state.project_unreadable_on_save', error, { projectId: project.id, workspaceId });
+        }
+      }
       if (!previousProject || previousProject.checkpointVersion !== project.checkpointVersion) {
         await tx.run(
           `INSERT INTO checkpoint_snapshots (workspace_id, project_id, checkpoint_version, saved_at, data)

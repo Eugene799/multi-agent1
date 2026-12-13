@@ -234,6 +234,16 @@ test('a stored project that cannot be read is logged, not skipped in silence', a
   assert.equal(sample?.event, 'preview_sweep.project_unreadable');
   assert.equal(sample?.fields.projectId, 'proj-preview-check', 'the log names the project');
   assert.equal(sample?.fields.workspaceId, LEGACY_WORKSPACE_ID);
+
+  // A later valid save can replace the unreadable row instead of inheriting
+  // its parse error and failing every write to this project.
+  await saveProject(pendingRecord({ id: 'dep-recovered', status: 'deployed' }));
+  const recovered = await readPlatformState(LEGACY_WORKSPACE_ID);
+  assert.equal(
+    recovered.projects.find((project) => project.id === 'proj-preview-check')?.deployments[0]?.id,
+    'dep-recovered',
+  );
+  assert.ok(errorSummary().byEvent['state.project_unreadable_on_save'] > 0);
 });
 
 test('a publish that waited too long for its check raises a warning', async () => {
