@@ -102,6 +102,14 @@ test('Phase 4: generateProjectFileTree produces complete file tree with zero har
   assert.ok(files.some((f) => f.path === '.env.example'));
   assert.ok(files.some((f) => f.path === 'src/db/schema.ts'));
   assert.ok(files.some((f) => f.path === 'src/app/page.tsx'));
+  assert.ok(files.some((f) => f.path === 'src/app/layout.tsx'));
+  assert.ok(files.some((f) => f.path === 'src/app/api/health/route.ts'));
+  assert.ok(files.some((f) => f.path === 'src/scripts/migrate.ts'));
+  const manifest = JSON.parse(files.find((f) => f.path === 'package.json')!.content);
+  assert.equal(manifest.scripts.migrate, 'tsx src/scripts/migrate.ts');
+  assert.equal(manifest.scripts.test, 'tsx --test src/tests/*.test.ts');
+  assert.ok(files.find((f) => f.path === 'src/app/api/items/route.ts')!.content.includes('INSERT INTO workspace_items'));
+  assert.ok(files.find((f) => f.path === 'src/tests/app.test.ts')!.content.includes('parseCreateItemInput'));
   assert.ok(files.every((f) => f.secretScanClean === true));
 });
 

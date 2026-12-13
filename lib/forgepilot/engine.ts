@@ -475,20 +475,32 @@ export function generateProjectFileTree(
           version: '1.0.0',
           private: true,
           scripts: {
-            dev: 'next dev -p 3000',
+            dev: 'next dev',
             build: 'next build',
-            start: 'next start -p 3000',
-            lint: 'next lint',
-            test: 'npx --yes tsx --test src/tests/app.test.ts',
+            start: 'next start',
+            lint: 'eslint .',
+            typecheck: 'tsc --noEmit',
+            test: 'tsx --test src/tests/*.test.ts',
+            migrate: 'tsx src/scripts/migrate.ts',
           },
           dependencies: {
             next: '^15.4.9',
             react: '^19.2.1',
             'react-dom': '^19.2.1',
-            'drizzle-orm': '^0.41.0',
             pg: '^8.14.0',
-            'lucide-react': '^0.553.0',
+            dotenv: '^16.4.7',
           },
+          devDependencies: {
+            '@types/node': '^20.19.0',
+            '@types/pg': '^8.15.0',
+            '@types/react': '^19.2.0',
+            '@types/react-dom': '^19.2.0',
+            eslint: '^8.57.1',
+            'eslint-config-next': '^15.4.9',
+            tsx: '^4.20.0',
+            typescript: '^5.9.3',
+          },
+          engines: { node: '>=20.9.0' },
         },
         null,
         2
@@ -499,16 +511,68 @@ export function generateProjectFileTree(
       language: 'env',
       ownerAgentId: 'devops-agent',
       summary: 'Document required server-side environment variables without secrets',
-      content: `# Server-side database connection variables (PostgreSQL)
-SQL_HOST="/cloudsql/instance"
-SQL_DB_NAME="${slug}_db"
-SQL_USER="app_runtime_user"
-SQL_PASSWORD=""
+      content: `# Required server-side PostgreSQL connection string
+DATABASE_URL="postgresql://app_user:change-me@localhost:5432/${slug}"
+# Set true only when your provider requires TLS with a trusted CA
+DATABASE_SSL=false
 
-# Ollama Cloud Provider Configuration (Server-Side Only)
+# Optional server-side Ollama Cloud key
 OLLAMA_API_KEY=""
 OLLAMA_BASE_URL="https://ollama.com/v1"
 `,
+    },
+    {
+      path: 'tsconfig.json',
+      language: 'json',
+      ownerAgentId: 'software-architect',
+      summary: 'Configure strict TypeScript and Next.js path aliases',
+      content: JSON.stringify({
+        compilerOptions: { target: 'ES2017', lib: ['dom', 'dom.iterable', 'esnext'], allowJs: true, skipLibCheck: true, strict: true, noEmit: true, esModuleInterop: true, module: 'esnext', moduleResolution: 'bundler', resolveJsonModule: true, isolatedModules: true, jsx: 'preserve', incremental: true, plugins: [{ name: 'next' }], paths: { '@/*': ['./src/*'] } },
+        include: ['next-env.d.ts', '.next/types/**/*.ts', '**/*.ts', '**/*.tsx'],
+        exclude: ['node_modules'],
+      }, null, 2),
+    },
+    {
+      path: 'next.config.ts',
+      language: 'typescript',
+      ownerAgentId: 'devops-agent',
+      summary: 'Configure a typed Next.js production application',
+      content: `import type { NextConfig } from 'next';\n\nconst nextConfig: NextConfig = { poweredByHeader: false };\n\nexport default nextConfig;\n`,
+    },
+    {
+      path: '.eslintrc.json',
+      language: 'json',
+      ownerAgentId: 'devops-agent',
+      summary: 'Configure Next.js ESLint rules for a reproducible lint command',
+      content: JSON.stringify({ extends: ['next/core-web-vitals', 'next/typescript'] }, null, 2),
+    },
+    {
+      path: 'src/app/api/health/route.ts',
+      language: 'typescript',
+      ownerAgentId: 'backend-engineer',
+      summary: 'Expose a database-aware readiness endpoint for deployment checks',
+      content: `import { NextResponse } from 'next/server';\nimport { getDbPool } from '../../../lib/db';\n\nexport const runtime = 'nodejs';\n\nexport async function GET() {\n  try {\n    await getDbPool().query('SELECT 1');\n    return NextResponse.json({ status: 'ok', database: 'connected' });\n  } catch (error) {\n    console.error('GET /api/health failed', error);\n    return NextResponse.json({ status: 'unavailable', database: 'disconnected' }, { status: 503 });\n  }\n}\n`,
+    },
+    {
+      path: '.gitignore',
+      language: 'markdown',
+      ownerAgentId: 'devops-agent',
+      summary: 'Exclude dependencies, build output, and local secrets',
+      content: `node_modules/\n.next/\nout/\n.env\n.env.*\n!.env.example\n*.tsbuildinfo\n`,
+    },
+    {
+      path: 'src/app/layout.tsx',
+      language: 'tsx',
+      ownerAgentId: 'frontend-engineer',
+      summary: 'Add the required Next.js root layout and metadata',
+      content: `import type { Metadata } from 'next';\nimport './globals.css';\n\nexport const metadata: Metadata = { title: ${JSON.stringify(projectName)}, description: ${JSON.stringify(prompt)} };\n\nexport default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {\n  return <html lang="en"><body>{children}</body></html>;\n}\n`,
+    },
+    {
+      path: 'src/app/globals.css',
+      language: 'css',
+      ownerAgentId: 'ui-ux-designer',
+      summary: 'Provide responsive application styles without undeclared CSS dependencies',
+      content: `:root { font-family: system-ui, sans-serif; color: #172033; background: #f4f6fa; }\n* { box-sizing: border-box; }\nbody { margin: 0; min-height: 100vh; }\nmain { width: min(100% - 32px, 1040px); margin: 0 auto; padding: 40px 0; }\nbutton, input, select { font: inherit; }\n.panel { padding: 20px; border: 1px solid #e0e5ee; border-radius: 12px; background: white; }\nform { display: flex; flex-wrap: wrap; gap: 10px; }\ninput, select { padding: 10px; border: 1px solid #cbd3df; border-radius: 7px; }\nbutton { padding: 10px 16px; border: 0; border-radius: 7px; color: white; background: #2456d7; cursor: pointer; }\n`,
     },
     {
       path: 'src/types/index.ts',
@@ -533,22 +597,66 @@ export interface CreateItemInput {
 `,
     },
     {
+      path: 'src/lib/db.ts',
+      language: 'typescript',
+      ownerAgentId: 'database-engineer',
+      summary: 'Create a bounded PostgreSQL connection pool from server-side configuration',
+      content: `import { Pool } from 'pg';
+
+const globalForDb = globalThis as typeof globalThis & { appPool?: Pool };
+
+export function getDbPool(): Pool {
+  const connectionString = process.env.DATABASE_URL;
+  if (!connectionString) throw new Error('DATABASE_URL is not configured. Copy .env.example to .env.local.');
+  if (!globalForDb.appPool) {
+    globalForDb.appPool = new Pool({
+      connectionString,
+      max: 10,
+      idleTimeoutMillis: 30_000,
+      connectionTimeoutMillis: 5_000,
+      ssl: process.env.DATABASE_SSL === 'true' ? { rejectUnauthorized: true } : undefined,
+    });
+  }
+  return globalForDb.appPool;
+}
+`,
+    },
+    {
+      path: 'src/lib/validation.ts',
+      language: 'typescript',
+      ownerAgentId: 'backend-engineer',
+      summary: 'Validate untrusted create-record input at runtime',
+      content: `import type { CreateItemInput } from '../types';
+
+const priorities = ['high', 'medium', 'low'] as const;
+
+export function parseCreateItemInput(value: unknown): CreateItemInput | null {
+  if (!value || typeof value !== 'object') return null;
+  const body = value as Record<string, unknown>;
+  if (typeof body.title !== 'string' || body.title.trim().length < 3 || body.title.trim().length > 200) return null;
+  if (body.owner !== undefined && (typeof body.owner !== 'string' || body.owner.trim().length > 120)) return null;
+  if (body.priority !== undefined && !priorities.includes(body.priority as typeof priorities[number])) return null;
+  return {
+    title: body.title.trim(),
+    owner: typeof body.owner === 'string' && body.owner.trim() ? body.owner.trim() : 'Workspace Operator',
+    priority: (body.priority as typeof priorities[number] | undefined) ?? 'medium',
+  };
+}
+`,
+    },
+    {
+      path: 'src/scripts/migrate.ts',
+      language: 'typescript',
+      ownerAgentId: 'database-engineer',
+      summary: 'Apply versioned SQL migrations to the configured PostgreSQL database',
+      content: `import { config } from 'dotenv';\nimport { readFile } from 'node:fs/promises';\nimport { resolve } from 'node:path';\nimport { getDbPool } from '../lib/db';\n\nconfig({ path: '.env.local' });\n\nasync function migrate() {\n  const sql = await readFile(resolve(process.cwd(), 'drizzle/0001_initial.sql'), 'utf8');\n  await getDbPool().query(sql);\n  console.info('Database migration applied.');\n  await getDbPool().end();\n}\n\nmigrate().catch((error: unknown) => {\n  console.error('Database migration failed', error);\n  process.exitCode = 1;\n});\n`,
+    },
+    {
       path: 'src/db/schema.ts',
       language: 'typescript',
       ownerAgentId: 'database-engineer',
-      summary: 'Define normalized PostgreSQL tables using Drizzle ORM',
-      content: `import { pgTable, serial, text, integer, timestamp } from 'drizzle-orm/pg-core';
-
-export const workspaceItems = pgTable('workspace_items', {
-  id: serial('id').primaryKey(),
-  externalId: text('external_id').notNull().unique(),
-  title: text('title').notNull(),
-  owner: text('owner').notNull(),
-  status: text('status').notNull().default('active'),
-  priority: text('priority').notNull().default('medium'),
-  score: integer('score').notNull().default(100),
-  createdAt: timestamp('created_at').defaultNow().notNull(),
-});
+      summary: 'Document the PostgreSQL table used by the SQL migration',
+      content: `export const workspaceItemsTable = 'workspace_items';
 `,
     },
     {
@@ -556,18 +664,17 @@ export const workspaceItems = pgTable('workspace_items', {
       language: 'sql',
       ownerAgentId: 'database-engineer',
       summary: 'Generate initial PostgreSQL DDL migration with index constraints',
-      content: `CREATE TABLE IF NOT EXISTS "workspace_items" (
-  "id" serial PRIMARY KEY NOT NULL,
-  "external_id" text NOT NULL UNIQUE,
-  "title" text NOT NULL,
-  "owner" text NOT NULL,
-  "status" text DEFAULT 'active' NOT NULL,
-  "priority" text DEFAULT 'medium' NOT NULL,
-  "score" integer DEFAULT 100 NOT NULL,
-  "created_at" timestamp DEFAULT now() NOT NULL
+      content: `CREATE TABLE IF NOT EXISTS workspace_items (
+  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  title varchar(200) NOT NULL,
+  owner varchar(120) NOT NULL,
+  status varchar(16) NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'pending', 'archived')),
+  priority varchar(16) NOT NULL DEFAULT 'medium' CHECK (priority IN ('high', 'medium', 'low')),
+  score integer NOT NULL DEFAULT 100 CHECK (score BETWEEN 0 AND 100),
+  created_at timestamptz NOT NULL DEFAULT now()
 );
-
-CREATE INDEX IF NOT EXISTS "idx_workspace_items_status" ON "workspace_items" ("status");
+CREATE INDEX IF NOT EXISTS workspace_items_status_idx ON workspace_items (status);
+CREATE INDEX IF NOT EXISTS workspace_items_created_at_idx ON workspace_items (created_at DESC);
 `,
     },
     {
@@ -575,25 +682,33 @@ CREATE INDEX IF NOT EXISTS "idx_workspace_items_status" ON "workspace_items" ("s
       language: 'typescript',
       ownerAgentId: 'authentication-agent',
       summary: 'Implement server-side bearer token verification and role guard',
-      content: `export interface AuthenticatedSession {
+      content: `import { createHmac, timingSafeEqual } from 'node:crypto';
+
+export interface AuthenticatedSession {
   uid: string;
   email: string;
   role: 'admin' | 'member';
 }
 
 export function verifyBearerHeader(authHeader: string | null): AuthenticatedSession | null {
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+  const secret = process.env.AUTH_SECRET;
+  if (!secret || Buffer.byteLength(secret) < 32 || !authHeader?.startsWith('Bearer ')) return null;
+  const token = authHeader.slice(7).trim();
+  const parts = token.split('.');
+  if (parts.length !== 3) return null;
+  try {
+    const header = JSON.parse(Buffer.from(parts[0], 'base64url').toString('utf8')) as { alg?: string; typ?: string };
+    if (header.alg !== 'HS256' || (header.typ && header.typ !== 'JWT')) return null;
+    const expected = createHmac('sha256', secret).update(parts.slice(0, 2).join('.')).digest();
+    const actual = Buffer.from(parts[2], 'base64url');
+    if (actual.length !== expected.length || !timingSafeEqual(actual, expected)) return null;
+    const claims = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')) as Record<string, unknown>;
+    if (typeof claims.sub !== 'string' || typeof claims.email !== 'string' || typeof claims.exp !== 'number' || claims.exp <= Date.now() / 1000) return null;
+    if (claims.role !== 'admin' && claims.role !== 'member') return null;
+    return { uid: claims.sub, email: claims.email, role: claims.role };
+  } catch {
     return null;
   }
-  const token = authHeader.slice('Bearer '.length).trim();
-  if (!token || token.length < 8) {
-    return null;
-  }
-  return {
-    uid: 'usr_verified_session',
-    email: 'operator@enterprise.internal',
-    role: 'admin',
-  };
 }
 `,
     },
@@ -653,52 +768,41 @@ export async function callOllamaCloud(req: OllamaChatRequest) {
       ownerAgentId: 'backend-engineer',
       summary: 'Implement validated GET and POST handlers for workspace records',
       content: `import { NextResponse } from 'next/server';
-import type { CreateItemInput, WorkspaceItem } from '../../../types';
+import { getDbPool } from '../../../lib/db';
+import { parseCreateItemInput } from '../../../lib/validation';
 
-const IN_MEMORY_ITEMS: WorkspaceItem[] = [
-  {
-    id: 'ITM-101',
-    title: 'Primary SLA Compliance Queue',
-    owner: 'Platform Operations',
-    status: 'active',
-    priority: 'high',
-    score: 98,
-    createdAt: '2026-11-27T18:00:00Z',
-  },
-  {
-    id: 'ITM-102',
-    title: 'Vendor Security Questionnaire Audit',
-    owner: 'Security Architecture',
-    status: 'pending',
-    priority: 'medium',
-    score: 91,
-    createdAt: '2026-11-27T19:15:00Z',
-  },
-];
+export const runtime = 'nodejs';
 
 export async function GET() {
-  return NextResponse.json({ items: IN_MEMORY_ITEMS, count: IN_MEMORY_ITEMS.length });
+  try {
+    const result = await getDbPool().query(
+      'SELECT id, title, owner, status, priority, score, created_at AS "createdAt" FROM workspace_items ORDER BY created_at DESC LIMIT 100'
+    );
+    return NextResponse.json({ items: result.rows, count: result.rowCount ?? 0 });
+  } catch (error) {
+    console.error('GET /api/items failed', error);
+    return NextResponse.json({ error: 'Items are temporarily unavailable.' }, { status: 503 });
+  }
 }
 
 export async function POST(request: Request) {
+  let body: unknown;
   try {
-    const body = (await request.json()) as Partial<CreateItemInput>;
-    if (!body.title || body.title.trim().length < 3) {
-      return NextResponse.json({ error: 'Title must be at least 3 characters.' }, { status: 400 });
-    }
-    const created: WorkspaceItem = {
-      id: \`ITM-\${100 + IN_MEMORY_ITEMS.length + 1}\`,
-      title: body.title.trim(),
-      owner: body.owner?.trim() || 'Operations Lead',
-      status: 'active',
-      priority: body.priority || 'medium',
-      score: 95,
-      createdAt: new Date().toISOString(),
-    };
-    IN_MEMORY_ITEMS.unshift(created);
-    return NextResponse.json({ item: created }, { status: 201 });
+    body = await request.json();
   } catch {
-    return NextResponse.json({ error: 'Invalid request payload' }, { status: 400 });
+    return NextResponse.json({ error: 'Request body must be valid JSON.' }, { status: 400 });
+  }
+  const input = parseCreateItemInput(body);
+  if (!input) return NextResponse.json({ error: 'Provide a valid title, owner, and priority.' }, { status: 400 });
+  try {
+    const result = await getDbPool().query(
+      'INSERT INTO workspace_items (title, owner, priority) VALUES ($1, $2, $3) RETURNING id, title, owner, status, priority, score, created_at AS "createdAt"',
+      [input.title, input.owner, input.priority]
+    );
+    return NextResponse.json({ item: result.rows[0] }, { status: 201 });
+  } catch (error) {
+    console.error('POST /api/items failed', error);
+    return NextResponse.json({ error: 'The item could not be saved.' }, { status: 503 });
   }
 }
 `,
@@ -710,94 +814,73 @@ export async function POST(request: Request) {
       summary: `Create primary interactive interface for ${projectName} (${PROJECT_TYPE_CATALOG[projectType].label})`,
       content: `'use client';
 
-import React, { useState } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import type { WorkspaceItem } from '../types';
 
 export default function GeneratedProjectPage() {
-  const [filter, setFilter] = useState<'all' | 'active' | 'pending'>('all');
+  const [items, setItems] = useState<WorkspaceItem[]>([]);
   const [title, setTitle] = useState('');
-  const [items, setItems] = useState<WorkspaceItem[]>([
-    {
-      id: 'ITM-101',
-      title: 'Primary SLA Compliance Queue',
-      owner: 'Platform Operations',
-      status: 'active',
-      priority: 'high',
-      score: 98,
-      createdAt: '2026-11-27',
-    },
-    {
-      id: 'ITM-102',
-      title: 'Automated Webhook Reconciliation',
-      owner: 'Core Engineering',
-      status: 'pending',
-      priority: 'medium',
-      score: 94,
-      createdAt: '2026-11-27',
-    },
-  ]);
+  const [owner, setOwner] = useState('');
+  const [error, setError] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
 
-  const visible = items.filter((i) => (filter === 'all' ? true : i.status === filter));
+  useEffect(() => {
+    fetch('/api/items')
+      .then(async (response) => {
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || 'Could not load items.');
+        setItems(data.items);
+      })
+      .catch((cause: unknown) => setError(cause instanceof Error ? cause.message : 'Could not load items.'))
+      .finally(() => setLoading(false));
+  }, []);
 
-  const handleAdd = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!title.trim()) return;
-    setItems((prev) => [
-      {
-        id: \`ITM-\${100 + prev.length + 1}\`,
-        title: title.trim(),
-        owner: 'Workspace Operator',
-        status: 'active',
-        priority: 'high',
-        score: 96,
-        createdAt: '2026-11-27',
-      },
-      ...prev,
-    ]);
-    setTitle('');
-  };
+  async function handleAdd(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setError('');
+    setSaving(true);
+    try {
+      const response = await fetch('/api/items', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title, owner }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || 'Could not save item.');
+      setItems((current) => [data.item, ...current]);
+      setTitle('');
+      setOwner('');
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Could not save item.');
+    } finally {
+      setSaving(false);
+    }
+  }
 
   return (
-    <main className="max-w-5xl mx-auto p-8 space-y-6">
-      <header className="flex items-center justify-between border-b border-slate-200 pb-4">
-        <div>
-          <h1 className="text-2xl font-bold text-slate-900">${projectName}</h1>
-          <p className="text-sm text-slate-600">${prompt.replace(/"/g, '\\"')}</p>
-        </div>
+    <main>
+      <header className="panel">
+        <h1>{${JSON.stringify(projectName)}}</h1>
+        <p>{${JSON.stringify(prompt)}}</p>
       </header>
-      <form onSubmit={handleAdd} className="flex gap-3">
-        <input
-          value={title}
-          onChange={(e) => setTitle(e.target.value)}
-          placeholder="Add new operational record..."
-          className="flex-1 rounded-lg border border-slate-300 px-3.5 py-2 text-sm"
-        />
-        <button type="submit" className="rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white">
-          Create Record
-        </button>
-      </form>
-      <div className="flex gap-2">
-        {(['all', 'active', 'pending'] as const).map((tab) => (
-          <button
-            key={tab}
-            onClick={() => setFilter(tab)}
-            className="px-3 py-1.5 text-xs font-medium rounded border border-slate-200"
-          >
-            {tab}
-          </button>
-        ))}
-      </div>
-      <div className="divide-y divide-slate-200 border border-slate-200 rounded-lg">
-        {visible.map((item) => (
-          <div key={item.id} className="p-4 flex items-center justify-between">
-            <div>
-              <div className="font-medium text-slate-900">{item.title}</div>
-              <div className="text-xs text-slate-500">{item.id} · {item.owner} · {item.priority}</div>
-            </div>
-            <div className="font-mono text-sm tabular-nums">{item.score}%</div>
-          </div>
-        ))}
-      </div>
+      <section className="panel" aria-labelledby="create-heading">
+        <h2 id="create-heading">Create a record</h2>
+        <form onSubmit={handleAdd}>
+          <label>Title <input required minLength={3} maxLength={200} value={title} onChange={(event) => setTitle(event.target.value)} /></label>
+          <label>Owner <input maxLength={120} value={owner} onChange={(event) => setOwner(event.target.value)} /></label>
+          <button disabled={saving}>{saving ? 'Saving…' : 'Create record'}</button>
+        </form>
+        {error && <p role="alert">{error}</p>}
+      </section>
+      <section aria-labelledby="records-heading">
+        <h2 id="records-heading">Records</h2>
+        {loading ? <p role="status">Loading records…</p> : items.length === 0 ? <p>No records yet.</p> : (
+          <ul>{items.map((item) => <li className="panel" key={item.id}>
+            <strong>{item.title}</strong><p>{item.owner} · {item.status} · {item.priority}</p>
+          </li>)}</ul>
+        )}
+      </section>
     </main>
   );
 }
@@ -807,20 +890,22 @@ export default function GeneratedProjectPage() {
       path: 'src/tests/app.test.ts',
       language: 'typescript',
       ownerAgentId: 'testing-agent',
-      summary: 'Unit test suite verifying bearer auth guard and record filtering invariants',
+      summary: 'Test runtime input validation and generated project configuration',
       content: `import test from 'node:test';
 import assert from 'node:assert/strict';
-import { verifyBearerHeader } from '../lib/auth/guard';
+import { parseCreateItemInput } from '../lib/validation';
 
-test('verifyBearerHeader rejects missing or short bearer tokens', () => {
-  assert.equal(verifyBearerHeader(null), null);
-  assert.equal(verifyBearerHeader('Bearer short'), null);
+test('create item input is normalized and defaulted', () => {
+  assert.deepEqual(parseCreateItemInput({ title: '  A valid task  ' }), {
+    title: 'A valid task', owner: 'Workspace Operator', priority: 'medium',
+  });
 });
 
-test('verifyBearerHeader accepts valid bearer tokens', () => {
-  const session = verifyBearerHeader('Bearer valid_token_12345');
-  assert.ok(session);
-  assert.equal(session.role, 'admin');
+test('create item input rejects invalid title, owner, and priority', () => {
+  assert.equal(parseCreateItemInput({ title: 'x' }), null);
+  assert.equal(parseCreateItemInput({ title: 'Valid title', owner: 'x'.repeat(121) }), null);
+  assert.equal(parseCreateItemInput({ title: 'Valid title', priority: 'urgent' }), null);
+  assert.equal(parseCreateItemInput(null), null);
 });
 `,
     },
@@ -839,11 +924,14 @@ Generated by **ForgePilot Standalone 16-Agent Platform**.
 ## Project Type
 \`${PROJECT_TYPE_CATALOG[projectType].label}\`
 
-## Setup & Local Execution
-1. Copy \`.env.example\` to \`.env.local\` and provide server-side credentials.
-2. Run \`npm install\`
-3. Run \`npm run dev\` to start on \`http://localhost:3000\`
-4. Run \`npm test\` to execute unit tests.
+## Setup and production checks
+1. Use Node.js 20.9 or newer and provision a PostgreSQL database.
+2. Copy \`.env.example\` to \`.env.local\` and set \`DATABASE_URL\` to that database. Keep secrets server-side.
+3. Run \`npm install\`, then \`npm run migrate\` to create the table.
+4. Run \`npm test\`, \`npm run typecheck\`, \`npm run lint\`, and \`npm run build\` before deployment.
+5. Run \`npm run dev\` locally or \`npm start\` after a successful production build.
+
+This is a PostgreSQL-backed records starter, not a complete authentication system. Add and configure an identity provider, authorization policy, and prompt-specific business workflows before exposing it publicly. Deploy with managed PostgreSQL and configure production environment variables in the hosting platform.
 `,
     },
   ];
