@@ -36,6 +36,8 @@ export interface OllamaCloudChatInput {
 export interface OllamaCloudCallOptions {
   /** Wall-clock deadline for one request. Defaults to DEFAULT_OLLAMA_CHAT_TIMEOUT_MS. */
   timeoutMs?: number;
+  /** Server-only runtime key override for platforms that expose secrets as bindings. */
+  apiKey?: string;
 }
 
 export interface OllamaCloudChatOutput {
@@ -166,7 +168,7 @@ export async function chatWithOllamaCloud(
 ): Promise<OllamaCloudChatOutput> {
   const startedAt = Date.now();
   const timeoutMs = options?.timeoutMs ?? DEFAULT_OLLAMA_CHAT_TIMEOUT_MS;
-  const key = (process.env.OLLAMA_API_KEY ?? '').trim();
+  const key = (options?.apiKey ?? process.env.OLLAMA_API_KEY ?? '').trim();
   const isConfigured = Boolean(key && key !== 'MY_OLLAMA_API_KEY');
   const model = (input.model ?? '').trim() || DEFAULT_OLLAMA_CLOUD_MODEL;
   const messages: Array<{ role: 'system' | 'user'; content: string }> = [];

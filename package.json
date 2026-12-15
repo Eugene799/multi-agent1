@@ -10,6 +10,7 @@
     "start": "next start",
     "backup": "bash scripts/backup.sh",
     "lint": "eslint .",
+    "test": "bun test lib/forgepilot/*.test.ts",
     "clean": "next clean",
     "preview": "bun run build:worker && opennextjs-cloudflare preview",
     "deploy": "bun run build:worker && opennextjs-cloudflare deploy",

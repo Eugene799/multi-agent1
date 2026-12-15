@@ -35,6 +35,12 @@ export async function POST(request: Request) {
       );
     }
     logError('auth.login_failed', error);
+    if (error instanceof Error && error.message.includes('DATABASE_URL is not set')) {
+      return NextResponse.json(
+        { error: 'Sign-in is unavailable until DATABASE_URL is configured for this Cloudflare Worker.', code: 'database_not_configured' },
+        { status: 503 }
+      );
+    }
     return NextResponse.json({ error: 'Could not sign in. Please retry.' }, { status: 503 });
   }
 }

@@ -2,6 +2,7 @@
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { BUILD_PROFILES, PROJECT_TYPE_CATALOG } from '@/lib/forgepilot/config';
+import { inferBuildFormFromPrompt } from '@/lib/forgepilot/build-prompt-autofill';
 import {
   auditAllProjectsBatch,
   buildLastTenExecutionTrends,
@@ -951,70 +952,6 @@ export function DashboardView({
         </section>
       </div>
 
-      {/* Efficiency table */}
-      <section className="surface" aria-label="Build efficiency by project" data-testid="performance-metrics-section">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line px-5 py-4">
-          <div>
-            <h2 className="text-[15px] font-semibold">Build efficiency</h2>
-            <p className="mt-0.5 text-xs text-muted">
-              Verification pass rate and compute cost per project.
-            </p>
-          </div>
-          <div className="flex items-center gap-4 font-mono text-[11px] text-muted tabular-nums">
-            <span>{performanceMetrics.totalComputeHours}h total</span>
-            <span>{performanceMetrics.averageEfficiencyScore}/100 avg score</span>
-          </div>
-        </div>
-        <div className="overflow-x-auto">
-          <table className="data-table min-w-[620px]" data-testid="performance-metrics-table">
-            <thead>
-              <tr>
-                <th scope="col">Project</th>
-                <th scope="col">Profile</th>
-                <th scope="col" className="text-right">Checks</th>
-                <th scope="col" className="text-right">Efficiency</th>
-                <th scope="col" className="text-right">Compute</th>
-                <th scope="col">Status</th>
-              </tr>
-            </thead>
-            <tbody>
-              {performanceMetrics.rows.map((row) => (
-                <tr key={row.projectId}>
-                  <td className="max-w-[280px]">
-                    <button
-                      type="button"
-                      onClick={() => onSelectProject(row.projectId, 'workspace')}
-                      className="block max-w-full truncate text-left font-medium hover:text-accent"
-                    >
-                      {row.projectName}
-                    </button>
-                  </td>
-                  <td className="font-mono text-[11px] uppercase text-muted">{row.profile}</td>
-                  <td className="text-right font-mono text-xs tabular-nums">{row.checkPassPercentage}%</td>
-                  <td className="text-right">
-                    <div className="inline-flex items-center justify-end gap-2">
-                      <span className="h-1 w-14 overflow-hidden rounded-full bg-line">
-                        <span
-                          className={`block h-full rounded-full ${row.efficiencyScore >= 80 ? 'bg-success' : 'bg-warn'}`}
-                          style={{ width: `${row.efficiencyScore}%` }}
-                        />
-                      </span>
-                      <span className="w-6 text-right font-mono text-xs tabular-nums">
-                        {row.efficiencyScore}
-                      </span>
-                    </div>
-                  </td>
-                  <td className="text-right font-mono text-xs tabular-nums">{row.computeHoursConsumed}h</td>
-                  <td>
-                    <StatusPill status={row.status} />
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </section>
-
       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line pt-4 text-[11px] text-subtle">
         <span className="inline-flex items-center gap-1.5">
           <Clock className="h-3.5 w-3.5" />
@@ -1064,7 +1001,27 @@ export function NewProjectView({
 
   const handleSelectType = (type: ProjectType) => {
     setProjectType(type);
-    setPrompt(PROJECT_TYPE_CATALOG[type].samplePrompt);
+    const samplePrompt = PROJECT_TYPE_CATALOG[type].samplePrompt;
+    const autofill = inferBuildFormFromPrompt(samplePrompt);
+    setPrompt(samplePrompt);
+    setName(autofill.name);
+    setProfile(autofill.profile);
+    setConcurrency(autofill.concurrency);
+  };
+
+  const handlePromptPaste = (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const pastedText = event.clipboardData.getData('text');
+    if (!pastedText.trim()) return;
+    const input = event.currentTarget;
+    const nextPrompt = input.value.slice(0, input.selectionStart) + pastedText + input.value.slice(input.selectionEnd);
+    event.preventDefault();
+    const autofill = inferBuildFormFromPrompt(nextPrompt);
+    setPrompt(nextPrompt);
+    setName(autofill.name);
+    setProjectType(autofill.projectType);
+    setProfile(autofill.profile);
+    setConcurrency(autofill.concurrency);
+    setValidationError('');
   };
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -1236,11 +1193,13 @@ export function NewProjectView({
               rows={4}
               value={prompt}
               onChange={(e) => setPrompt(e.target.value)}
+              onPaste={handlePromptPaste}
               placeholder="Describe the application, key features, data entities, auth rules and target users…"
               className="field resize-y leading-relaxed"
               required
             />
             <p className="mt-1 font-mono text-[10px] text-subtle">{prompt.trim().length} characters</p>
+            <p className="mt-1 text-[11px] text-muted">Pasting a prompt fills the project name, architecture template, build profile, and concurrency.</p>
           </div>
         </section>
 

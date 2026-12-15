@@ -249,7 +249,7 @@ test('health counts a publish whose note no longer matches its kept check', asyn
 async function withOutsideRun<T>(conclusion: string, run: () => Promise<T>): Promise<T> {
   const realFetch = globalThis.fetch;
   const savedToken = process.env.GITHUB_ACTIONS_TOKEN;
-  process.env.GITHUB_ACTIONS_TOKEN = 'ghp_health_outside'; 
+  process.env.GITHUB_ACTIONS_TOKEN = 'ghp_health_outside';
   const { resetOutsideCheckCache } = await import('./verify-run-status');
   resetOutsideCheckCache();
   globalThis.fetch = (async () =>

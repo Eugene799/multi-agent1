@@ -34,3 +34,16 @@ The **Run** button executes `.derle/run.sh` (its current command is `npm run dev
 ## Conventions
 - Don't change the build-system flavor (CMake ↔ Makefile, Gradle, Vite, …) unless asked.
 - Keep edits minimal and match the surrounding code style.
+
+<!-- workspace:start -->
+## Workspace: multi-agent1 + Vice City Revival
+
+This project is part of a multi-project workspace. All member projects are
+editable (full read/write):
+
+- `/home/root/projects/multi-agent1` (this project — the workspace primary)
+- `/home/root/projects/vice_city_revival` (reachable from here as `../vice_city_revival/`)
+
+Use the other member projects freely for shared context — read a design project's
+screens as reference, keep shared code in sync, or edit any member directly.
+<!-- workspace:end -->

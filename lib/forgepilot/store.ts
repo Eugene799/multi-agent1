@@ -140,6 +140,34 @@ export async function findProjectsWithPendingRecord(): Promise<
   return found;
 }
 
+export async function listProjectCheckpoints(workspaceId: string, projectId: string): Promise<Array<{ projectId: string; checkpointVersion: number; savedAt: string }>> {
+  const rows = await all<{ project_id: string; checkpoint_version: number; saved_at: string }>(
+    'SELECT project_id, checkpoint_version, saved_at FROM checkpoint_snapshots WHERE workspace_id = ? AND project_id = ? ORDER BY checkpoint_version DESC',
+    [workspaceId, projectId]
+  );
+  return rows.map((row) => ({ projectId: String(row.project_id), checkpointVersion: Number(row.checkpoint_version), savedAt: String(row.saved_at) }));
+}
+
+export async function restoreProjectCheckpoint(workspaceId: string, projectId: string, checkpointVersion: number): Promise<BuildProject | null> {
+  const rows = await all<{ data: string }>(
+    'SELECT data FROM checkpoint_snapshots WHERE workspace_id = ? AND project_id = ? AND checkpoint_version = ?',
+    [workspaceId, projectId, checkpointVersion]
+  );
+  if (!rows[0]) return null;
+  const restored = JSON.parse(rows[0].data) as BuildProject;
+  const state = await readPlatformState(workspaceId);
+  const existing = state.projects.find((project) => project.id === projectId);
+  if (!existing) return null;
+  const project = { ...restored, checkpointVersion: Math.max(existing.checkpointVersion, checkpointVersion) + 1 };
+  await writePlatformState(workspaceId, { ...state, projects: state.projects.map((item) => item.id === projectId ? project : item) });
+  return project;
+}
+
+export async function listDeploymentHistory(workspaceId: string, projectId: string, limit = 30): Promise<Array<DeploymentRecord & { projectId: string }>> {
+  const project = await getProjectById(projectId, workspaceId);
+  return (project?.deployments ?? []).slice(0, limit).map((record) => ({ ...record, projectId }));
+}
+
 export async function listWorkspaceProjectStates(
   workspaceId: string
 ): Promise<Array<{ id: string; deleted: boolean }>> {
@@ -263,6 +291,29 @@ export async function writePlatformState(
     }
 
     for (const project of input.projects) {
+      const previous = await tx.all<{ data: string }>(
+        'SELECT data FROM projects WHERE workspace_id = ? AND id = ? AND deleted_at IS NULL',
+        [workspaceId, project.id]
+      );
+      let previousProject: BuildProject | null = null;
+      // Deleted rows intentionally have an empty data field until an explicit
+      // restore provides a fresh project object. A damaged record is likewise
+      // replaceable by a valid client save; it must not turn restoration or
+      // repair into a 503 for the whole workspace.
+      if (previous[0]?.data) {
+        try {
+          previousProject = JSON.parse(previous[0].data) as BuildProject;
+        } catch (error) {
+          logError('state.project_unreadable_on_save', error, { projectId: project.id, workspaceId });
+        }
+      }
+      if (!previousProject || previousProject.checkpointVersion !== project.checkpointVersion) {
+        await tx.run(
+          `INSERT INTO checkpoint_snapshots (workspace_id, project_id, checkpoint_version, saved_at, data)
+           VALUES (?, ?, ?, ?, ?) ON CONFLICT (workspace_id, project_id, checkpoint_version) DO NOTHING`,
+          [workspaceId, project.id, project.checkpointVersion, updatedAt, JSON.stringify(project)]
+        );
+      }
       await tx.run(
         `INSERT INTO projects (id, name, status, profile, updated_at, data, workspace_id)
          VALUES (?, ?, ?, ?, ?, ?, ?)

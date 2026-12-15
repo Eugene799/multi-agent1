@@ -31,6 +31,7 @@ import {
   NewProjectView,
 } from '@/components/forgepilot/DashboardAndNewProjectView';
 import { BuildWorkspaceView } from '@/components/forgepilot/BuildWorkspaceView';
+import { AnalyticsView } from '@/components/forgepilot/AnalyticsView';
 import { emptyWorkspaceContent } from '@/lib/forgepilot/view-selection';
 import {
   AgentControlCenterView,
@@ -44,6 +45,7 @@ import {
   AccountSettingsView,
   BuildHistoryView,
   DeploymentSettingsView,
+  IntegrationsView,
 } from '@/components/forgepilot/HistoryDeployAccountView';
 import { SoftwareFactoryView } from '@/components/forgepilot/SoftwareFactoryView';
 import { AdvancedEngineeringLabsView } from '@/components/forgepilot/AdvancedEngineeringLabsView';
@@ -879,6 +881,10 @@ export default function ForgePilotPlatformPage() {
             defaultConcurrency={concurrencyLimit}
             onCreateProject={handleCreateProject}
           />
+        ) : emptyWorkspaceContent(activeTab) === 'integrations' ? (
+          <IntegrationsView />
+        ) : emptyWorkspaceContent(activeTab) === 'analytics' ? (
+          <AnalyticsView projects={projects} onSelectProject={handleSelectProject} />
         ) : (
           <EmptyWorkspaceState onCreate={() => setActiveTab('new-project')} />
         )}
@@ -890,6 +896,14 @@ export default function ForgePilotPlatformPage() {
     <div className="min-w-0">
       <div>
         <main>
+          {activeTab === 'analytics' && (
+            <AnalyticsView projects={projects} onSelectProject={handleSelectProject} />
+          )}
+
+          {activeTab === 'integrations' && (
+            <IntegrationsView project={activeProject} />
+          )}
+
           {activeTab === 'dashboard' && (
             <DashboardView
               projects={projects}

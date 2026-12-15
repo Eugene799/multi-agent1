@@ -9,7 +9,7 @@ import { createInitialProjects } from './engine';
 
 export const LEGACY_WORKSPACE_ID = 'ws-default';
 const DEFAULT_RETENTION_DAYS = 90;
-const SCHEMA_VERSION = 5;
+const SCHEMA_VERSION = 6;
 
 export interface Db {
   all<T = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<T[]>;
@@ -247,6 +247,21 @@ const SQLITE_MIGRATIONS: Array<{ version: number; sql: string }> = [
         ON preview_checks (workspace_id, project_id, deployment_id, id);
     `,
   },
+  {
+    version: 6,
+    sql: `
+      CREATE TABLE IF NOT EXISTS checkpoint_snapshots (
+        workspace_id TEXT NOT NULL,
+        project_id TEXT NOT NULL,
+        checkpoint_version INTEGER NOT NULL,
+        saved_at TEXT NOT NULL,
+        data TEXT NOT NULL,
+        PRIMARY KEY (workspace_id, project_id, checkpoint_version)
+      );
+      CREATE INDEX IF NOT EXISTS checkpoint_snapshots_project_idx
+        ON checkpoint_snapshots (workspace_id, project_id, checkpoint_version DESC);
+    `,
+  },
 ];
 
 const POSTGRES_SCHEMA = `
@@ -326,6 +341,16 @@ const POSTGRES_SCHEMA = `
   );
   CREATE INDEX IF NOT EXISTS preview_checks_publish_idx
     ON preview_checks (workspace_id, project_id, deployment_id, id);
+  CREATE TABLE IF NOT EXISTS checkpoint_snapshots (
+    workspace_id TEXT NOT NULL,
+    project_id TEXT NOT NULL,
+    checkpoint_version INTEGER NOT NULL,
+    saved_at TEXT NOT NULL,
+    data TEXT NOT NULL,
+    PRIMARY KEY (workspace_id, project_id, checkpoint_version)
+  );
+  CREATE INDEX IF NOT EXISTS checkpoint_snapshots_project_idx
+    ON checkpoint_snapshots (workspace_id, project_id, checkpoint_version DESC);
   -- An older table carried a url and a reason that nothing read.
   ALTER TABLE preview_checks DROP COLUMN IF EXISTS url;
   ALTER TABLE preview_checks DROP COLUMN IF EXISTS reason;

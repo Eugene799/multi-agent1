@@ -13,6 +13,8 @@ import {
   Hammer,
   History,
   LayoutDashboard,
+  Gauge,
+  Plug,
   Menu,
   Activity,
   Plus,
@@ -37,7 +39,8 @@ const NAV_GROUPS: Array<{
   {
     label: 'Operate',
     items: [
-      { id: 'dashboard', label: 'Command center', icon: LayoutDashboard },
+      { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
+      { id: 'analytics', label: 'Analytics', icon: Gauge },
       { id: 'new-project', label: 'Build studio', icon: Hammer },
       { id: 'workspace', label: 'Workspace', icon: Terminal },
     ],
@@ -59,10 +62,11 @@ const NAV_GROUPS: Array<{
   {
     label: 'Deliver',
     items: [
-      { id: 'history', label: 'Build history', icon: History },
       { id: 'files', label: 'Project files', icon: FileCode2 },
       { id: 'tests', label: 'Test results', icon: ShieldCheck },
       { id: 'deployment', label: 'Deployment', icon: Rocket },
+      { id: 'integrations', label: 'Integrations', icon: Plug },
+      { id: 'history', label: 'Build history', icon: History },
       { id: 'operations', label: 'Operations', icon: Activity },
       { id: 'account', label: 'Settings', icon: Settings },
     ],
@@ -309,18 +313,43 @@ export function PlatformShell({
   children: React.ReactNode;
 }) {
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const menuButtonRef = React.useRef<HTMLButtonElement>(null);
+  const drawerRef = React.useRef<HTMLDivElement>(null);
   const meta = TAB_META[activeTab];
 
   useEffect(() => {
     if (!drawerOpen) return;
+    const drawer = drawerRef.current;
+    const menuButton = menuButtonRef.current;
+    const focusable = () => drawer?.querySelectorAll<HTMLElement>(
+      'button:not([disabled]), a[href], input:not([disabled]), [tabindex]:not([tabindex="-1"])'
+    );
+    focusable()?.[0]?.focus();
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setDrawerOpen(false);
+      if (e.key === 'Escape') {
+        setDrawerOpen(false);
+        menuButton?.focus();
+        return;
+      }
+      if (e.key !== 'Tab') return;
+      const items = focusable();
+      if (!items?.length) return;
+      const first = items[0];
+      const last = items[items.length - 1];
+      if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
+      }
     };
     window.addEventListener('keydown', onKey);
     document.body.style.overflow = 'hidden';
     return () => {
       window.removeEventListener('keydown', onKey);
       document.body.style.overflow = '';
+      menuButton?.focus();
     };
   }, [drawerOpen]);
 
@@ -341,6 +370,7 @@ export function PlatformShell({
       {/* Mobile header */}
       <header className="sticky top-0 z-40 flex h-14 items-center justify-between bg-ink px-4 lg:hidden">
         <button
+          ref={menuButtonRef}
           type="button"
           onClick={() => setDrawerOpen(true)}
           className="inline-flex h-10 w-10 items-center justify-center rounded-control text-white/80 hover:bg-white/10"
@@ -354,8 +384,23 @@ export function PlatformShell({
             {meta.label}
           </span>
         </div>
-        <div className="w-10 text-right">
-          <span className="inline-flex h-2 w-2 rounded-full bg-success" aria-hidden />
+        <div className="flex min-w-10 justify-end">
+          {saveStatus === 'error' ? (
+            <button
+              type="button"
+              onClick={onRetrySave}
+              className="inline-flex items-center gap-1.5 text-[10px] text-white"
+              aria-live="polite"
+            >
+              <StatusDot status={saveStatus} />
+              Retry save
+            </button>
+          ) : (
+            <span className="inline-flex items-center gap-1.5 text-[10px] text-white/75" role="status" aria-live="polite">
+              <StatusDot status={saveStatus} />
+              {saveStatus === 'saving' ? 'Saving' : saveStatus === 'connecting' ? 'Connecting' : 'Saved'}
+            </span>
+          )}
         </div>
       </header>
 
@@ -379,6 +424,7 @@ export function PlatformShell({
             aria-hidden
           />
           <div
+            ref={drawerRef}
             role="dialog"
             aria-modal="true"
             aria-label="Navigation"
@@ -442,12 +488,12 @@ export function PlatformShell({
           </div>
         </div>
 
-        <div
+        <main
           id="main-content"
           className="mx-auto w-full min-w-0 max-w-[1440px] overflow-x-hidden px-4 py-6 sm:px-6 lg:px-8 lg:py-8"
         >
           {children}
-        </div>
+        </main>
       </div>
     </div>
   );
