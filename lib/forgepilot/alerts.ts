@@ -1,12 +1,16 @@
 import { logError, logInfo, logWarn } from './logger';
 
 /**
- * One alert email. Three things are worth an email: a build that failed, a
- * publish that no outside check answered, and an outside check that failed
- * twice in a row. All are rare, so one mail each is enough and nothing here
- * sends on a normal build.
+ * One alert email. Four things are worth an email: a build that failed, a
+ * publish that no outside check answered, an outside check that failed twice in
+ * a row, and an outside check that could not be read at all. All are rare, so
+ * one mail each is enough and nothing here sends on a normal build.
  */
-export type AlertKind = 'build_failed' | 'preview_overdue' | 'outside_check_failed';
+export type AlertKind =
+  | 'build_failed'
+  | 'preview_overdue'
+  | 'outside_check_failed'
+  | 'outside_check_unreadable';
 
 export interface AlertMessage {
   kind: AlertKind;
@@ -123,6 +127,27 @@ export function outsideCheckFailedAlert(
       ...(notice.url ? [notice.url] : []),
       '',
       'A publish it should have checked may have no result. Open the run to see why it stopped.',
+    ].join('\n'),
+  };
+}
+
+/** The check that settles a publish gave no answer at all. */
+export interface OutsideCheckUnreadable {
+  reason: string;
+}
+
+export function outsideCheckUnreadableAlert(
+  notice: OutsideCheckUnreadable,
+  at: string
+): AlertMessage {
+  return {
+    kind: 'outside_check_unreadable',
+    subject: 'Outside check could not be read',
+    text: [
+      `The check that settles a publish could not be read at ${at}.`,
+      `Reason: ${notice.reason}`,
+      '',
+      'A dead token or a GitHub outage stays silent until this is fixed. A publish may have no result.',
     ].join('\n'),
   };
 }

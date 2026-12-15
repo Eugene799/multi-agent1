@@ -2,7 +2,11 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { OVERDUE_ALERT_COOLDOWN_MS, RESEND_ENDPOINT, alertIsDue } from './alerts';
-import { notifyOutsideCheckFailed, type ThrottleStore } from './alerts-store';
+import {
+  notifyOutsideCheckFailed,
+  notifyOutsideCheckUnreadable,
+  type ThrottleStore,
+} from './alerts-store';
 import type { OutsideCheckRead } from './verify-run-status';
 
 // The check runs outside the Worker, so a failure there shows only on GitHub.
@@ -108,4 +112,54 @@ test('a broken store still lets the mail out', async () => {
 
   await notifyOutsideCheckFailed(readWith(2), Date.parse('2026-12-12T06:00:00.000Z'), CONFIG, send, store);
   assert.equal(mails.length, 1, 'a store that cannot say is no reason to stay silent');
+});
+
+const UNREADABLE = {
+  status: null,
+  reason: 'No GITHUB_ACTIONS_TOKEN is set, so the last outside check was not read.',
+  streak: 0,
+};
+
+test('a check that cannot be read sends one mail and nothing inside six hours', async () => {
+  const store = memoryStore();
+  const start = Date.parse('2026-12-12T06:00:00.000Z');
+
+  const first = sender();
+  await notifyOutsideCheckUnreadable(UNREADABLE, start, CONFIG, first.send, store);
+  assert.equal(first.mails.length, 1, 'no token, an error or a timeout reaches a person');
+  assert.match(first.mails[0].subject, /could not be read/);
+  assert.match(store.last() ?? '', /^2026-12-12T06:00:00\.000Z$/);
+
+  const early = sender();
+  await notifyOutsideCheckUnreadable(UNREADABLE, start + 60 * 60 * 1000, CONFIG, early.send, store);
+  assert.deepEqual(early.mails, [], 'one hour later is still inside the window');
+
+  const later = sender();
+  await notifyOutsideCheckUnreadable(
+    UNREADABLE,
+    start + OVERDUE_ALERT_COOLDOWN_MS,
+    CONFIG,
+    later.send,
+    store
+  );
+  assert.equal(later.mails.length, 1, 'the window is open again at six hours');
+});
+
+test('a read that answered sends no unreadable mail, and no answer sends no failure mail', async () => {
+  const store = memoryStore();
+  const start = Date.parse('2026-12-12T06:00:00.000Z');
+
+  const readable = sender();
+  await notifyOutsideCheckUnreadable(
+    { status: readWith(0).status, reason: null },
+    start,
+    CONFIG,
+    readable.send,
+    store
+  );
+  assert.deepEqual(readable.mails, [], 'a read that answered is not unreadable');
+
+  const quiet = sender();
+  await notifyOutsideCheckFailed({ status: null, streak: 0 }, start, CONFIG, quiet.send, store);
+  assert.deepEqual(quiet.mails, [], 'no answer is mailed as unreadable, not as a failure');
 });

@@ -10,6 +10,7 @@ import {
   alertIsDue,
   buildFailedAlert,
   outsideCheckFailedAlert,
+  outsideCheckUnreadableAlert,
   previewOverdueAlert,
   sendAlert,
   type OverdueNotice,
@@ -86,6 +87,17 @@ test('a broken outside check mail names the workflow and the run', () => {
   );
   assert.match(three.subject, /3 runs in a row/);
   assert.match(three.text, /cancelled/);
+});
+
+test('an unreadable outside check mail says why it could not be read', () => {
+  const message = outsideCheckUnreadableAlert(
+    { reason: 'GitHub answered 401, so the last outside check was not read.' },
+    '2026-12-12T06:00:00.000Z'
+  );
+
+  assert.equal(message.kind, 'outside_check_unreadable');
+  assert.match(message.subject, /could not be read/);
+  assert.match(message.text, /GitHub answered 401/);
 });
 
 test('no key or recipient means no mail and no error', async () => {

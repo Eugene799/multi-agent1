@@ -157,14 +157,26 @@ export async function runScheduledVerifyDispatch(
   }
 
   // The check runs outside the Worker, so its failures show only on GitHub.
-  // This heartbeat is the voice that reaches a person, and two failed runs in
-  // a row mean the check is broken rather than one run that hit a flake.
+  // This heartbeat is the voice that reaches a person. Two failed runs in a row
+  // mean the check is broken rather than one run that hit a flake, and a read
+  // that never answers (no token, a GitHub error, a timeout) is mailed too: a
+  // dead token would otherwise stay silent.
   if (notifyOutsideCheck) {
+    let outside: OutsideCheckRead;
     try {
-      const outside = await readOutside();
-      if (outside.status && outside.streak >= 2) await notifyOutsideCheck(outside);
+      outside = await readOutside();
     } catch (error) {
-      logError('alert.outside_check_failed', error, { cron });
+      logError('alert.outside_check_read_failed', error, { cron });
+      const message = error instanceof Error ? error.message : String(error);
+      outside = { status: null, reason: `The read failed: ${message}`, streak: 0 };
+    }
+    const broken = outside.status ? outside.streak >= 2 : true;
+    if (broken) {
+      try {
+        await notifyOutsideCheck(outside);
+      } catch (error) {
+        logError('alert.outside_check_failed', error, { cron });
+      }
     }
   }
 
