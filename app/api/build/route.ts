@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 
 import {
   BUILD_PROFILES,
+  BUILD_PROMPT_MAX_CHARS,
   BUILD_QUOTA,
   INITIAL_AGENTS,
   PLATFORM_CONFIG,
@@ -109,8 +110,11 @@ export async function POST(request: Request) {
   }
 
   const prompt = typeof rawBody.prompt === 'string' ? rawBody.prompt.trim() : '';
-  if (prompt.length < 12 || prompt.length > 4000) {
-    return invalid('invalid_prompt', '"prompt" must be 12-4000 characters.');
+  if (prompt.length < 12 || prompt.length > BUILD_PROMPT_MAX_CHARS) {
+    return invalid(
+      'invalid_prompt',
+      `"prompt" must be 12-${BUILD_PROMPT_MAX_CHARS} characters.`
+    );
   }
 
   const projectType = rawBody.projectType;

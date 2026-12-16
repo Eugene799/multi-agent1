@@ -29,6 +29,11 @@ export function fullStackSchemaName(projectId: string): string {
   return `fp_verify_${normalized || 'app'}`.slice(0, 63).replace(/_+$/, '');
 }
 
+/** True when the name is a valid schema from `fullStackSchemaName`. */
+export function isFullStackSchema(schema: string): boolean {
+  return /^fp_verify_[a-z0-9_]{1,53}$/.test(schema);
+}
+
 export interface ApiProbe {
   /** URL path of the route, for example /api/items. */
   path: string;

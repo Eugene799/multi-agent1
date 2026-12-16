@@ -21,10 +21,29 @@ export interface SandboxCommandResult {
   code?: number | null;
 }
 
+export interface SandboxFullStackResult {
+  /** SQL migrations applied to a real Postgres database. */
+  migrations: SandboxCommandResult;
+  /** The built app started and answered an API call against that database. */
+  api: SandboxCommandResult;
+}
+
 export interface SandboxRunResult {
   tsc: SandboxCommandResult;
   build: SandboxCommandResult;
+  /** The real full-stack check. Older runners sent no result for it. */
+  fullStack?: SandboxFullStackResult;
 }
+
+export const FULL_STACK_CHECK_IDS = [
+  'api-endpoint-checks',
+  'database-schema-checks',
+] as const;
+
+export const FULL_STACK_CHECK_NAMES: Record<string, string> = {
+  'api-endpoint-checks': '7. API Endpoint Contract & Error Sanitization',
+  'database-schema-checks': '8. PostgreSQL Schema & Migration Integrity',
+};
 
 const TSC_LINE = /^(.+?)\((\d+),(\d+)\):\s+error\s+(TS\d+):\s+(.*)$/gm;
 
@@ -66,6 +85,38 @@ function tailLines(output: string, limit = 4): string {
     .filter(Boolean)
     .slice(-limit)
     .join('\n');
+}
+
+function firstLine(output: string): string {
+  return (
+    output
+      .split('\n')
+      .map((line) => line.trim())
+      .find(Boolean) ?? ''
+  ).slice(0, 240);
+}
+
+function fullStackRow(
+  id: (typeof FULL_STACK_CHECK_IDS)[number],
+  command: SandboxCommandResult | undefined,
+  passedDetails: (output: string) => string,
+  failedDetails: (output: string) => string
+): VerificationCheckResult {
+  const isApi = id === 'api-endpoint-checks';
+  return {
+    id,
+    name: FULL_STACK_CHECK_NAMES[id] ?? id,
+    category: isApi ? 'Runtime' : 'Build',
+    agentId: isApi ? 'backend-engineer' : 'database-engineer',
+    status: !command ? 'not-run' : command.ok ? 'passed' : 'failed',
+    durationMs: command?.durationMs ?? 0,
+    details: !command
+      ? 'Not run: the sandbox did not run the real full-stack check for this build.'
+      : command.ok
+        ? passedDetails(firstLine(command.output))
+        : failedDetails(seconds(command.durationMs)),
+    diagnostics: command && !command.ok ? tailLines(command.output) || undefined : undefined,
+  };
 }
 
 /**
@@ -118,6 +169,20 @@ export function sandboxCheckRows(run: SandboxRunResult): VerificationCheckResult
         : `next build finished in ${seconds(run.build.durationMs)}.`,
       diagnostics: buildFailed ? buildFailureSummary(run.build.output) : undefined,
     },
+    fullStackRow(
+      'api-endpoint-checks',
+      run.fullStack?.api,
+      (line) =>
+        `The built app ran and answered its API against Postgres${line ? `: ${line}` : '.'}`,
+      (duration) => `The full-stack app/API check failed in ${duration}.`
+    ),
+    fullStackRow(
+      'database-schema-checks',
+      run.fullStack?.migrations,
+      (line) =>
+        `PostgreSQL migrations were applied for the full-stack check${line ? `: ${line}` : '.'}`,
+      (duration) => `PostgreSQL migrations failed in ${duration}.`
+    ),
   ];
 }
 
@@ -149,6 +214,35 @@ export function sandboxMatchesFiles(
   sandbox?: SandboxVerification
 ): boolean {
   return Boolean(sandbox && sandbox.fingerprint === filesFingerprint(files));
+}
+
+/**
+ * True when a sandbox result recorded an outcome for the real full-stack check.
+ * An old result with only tsc and build rows does not cover it, so the build
+ * goes back in the queue.
+ */
+export function sandboxHasFullStackResult(sandbox?: SandboxVerification): boolean {
+  if (!sandbox) return false;
+  // A failed build never reached the app start, so its run is complete and the
+  // failed production row already blocks the gate. Re-running it on a timer
+  // would only compile the same broken files again.
+  const buildRow = sandbox.rows.find((entry) => entry.id === 'production-build');
+  if (buildRow?.status === 'failed') return true;
+  return FULL_STACK_CHECK_IDS.every((id) => {
+    const row = sandbox.rows.find((entry) => entry.id === id);
+    return Boolean(
+      row && row.status !== 'not-run' && row.status !== 'running' && row.status !== 'pending'
+    );
+  });
+}
+
+/** True when a build needs a sandbox run for its current files or its full-stack check. */
+export function projectNeedsSandboxRun(project: BuildProject): boolean {
+  return (
+    project.files.length > 0 &&
+    (!sandboxMatchesFiles(project.files, project.sandboxVerification) ||
+      !sandboxHasFullStackResult(project.sandboxVerification))
+  );
 }
 
 /**

@@ -4,6 +4,7 @@ import {
   chooseApiProbe,
   collectSqlMigrations,
   fullStackSchemaName,
+  isFullStackSchema,
   scopedVerificationDatabaseUrl,
 } from './full-stack-check';
 import type { GeneratedProjectFile } from './types';
@@ -41,6 +42,8 @@ test('the schema name is isolated, valid and derived from the project id', () =>
   assert.match(fullStackSchemaName('weird id with spaces!'), /^fp_verify_[a-z0-9_]+$/);
   assert.equal(fullStackSchemaName(''), 'fp_verify_app');
   assert.ok(fullStackSchemaName('a'.repeat(120)).length <= 63);
+  assert.equal(isFullStackSchema(fullStackSchemaName('proj-1')), true);
+  assert.equal(isFullStackSchema('fp_app_proj_1'), false);
 });
 
 test('the API probe prefers a static database-backed GET route', () => {

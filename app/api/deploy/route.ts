@@ -18,7 +18,7 @@ import {
 } from '@/lib/forgepilot/preview-sweep';
 import { describeRuntimeClasses, describeStyleGaps } from '@/lib/forgepilot/preview-build';
 import { PREVIEW_QUOTA } from '@/lib/forgepilot/config';
-import { evaluateVerificationGate } from '@/lib/forgepilot/engine';
+import { evaluatePreviewGate } from '@/lib/forgepilot/engine';
 import { canWrite, readSessionCookie, resolveSession } from '@/lib/forgepilot/auth';
 import {
   claimProjectDeploy,
@@ -227,14 +227,24 @@ export async function POST(request: Request) {
       );
     }
 
-    const gate = evaluateVerificationGate(project.checks);
+    const gate = evaluatePreviewGate(project.checks, {
+      files: project.files,
+      sandbox: project.sandboxVerification,
+    });
     if (!gate.open) {
+      if (gate.fullStackMissing || gate.fullStackStale) {
+        await dispatchVerifyRun(user.workspaceId, [project.id]).catch(() => undefined);
+      }
       return NextResponse.json(
         {
           deployed: false,
           error: gate.reason,
           code: 'verification_checks_failed',
           blockingChecks: gate.blockingChecks,
+          fullStackCheck: {
+            missing: gate.fullStackMissing,
+            stale: gate.fullStackStale,
+          },
         },
         { status: 409 }
       );
@@ -473,7 +483,7 @@ export async function POST(request: Request) {
         notes: appVerified
           ? `${verification.detail} Checkpoint v${project.checkpointVersion} (${project.files.length} files) is live on the Worker "${preview.workerName}" behind the verification gate. ${preview.detail}${styleTail}`
           : appPending
-            ? `${verification.detail} Checkpoint v${project.checkpointVersion} (${project.files.length} files) is on the Worker "${preview.workerName}". ${preview.verification?.detail ?? 'The published URL was not read.'} Only a check from outside this Worker can confirm the page.${styleTail}`
+            ? `${verification.detail} Checkpoint v${project.checkpointVersion} (${project.files.length} files) is on the Worker "${preview.workerName}".${preview.apiDetail ?? ''} ${preview.verification?.detail ?? 'The published URL was not read.'} Only a check from outside this Worker can confirm the page.${styleTail}`
             : preview.published
               ? `${verification.detail} The build reached Cloudflare, but it is not a working preview: ${preview.verification?.detail ?? 'the published URL was not verified.'} ${preview.detail}${styleTail}`
               : `${verification.detail} ${preview.detail}${styleTail}`,

@@ -40,6 +40,7 @@ const { cleanUpTestRun, dropTestSchema, isLoopbackUrl } = await import(
 );
 const { run } = await import('./db');
 const { previewWorkerName } = await import('./deploy-publish');
+const { filesFingerprint } = await import('./sandbox-verify');
 const { resetCloudflareTokenVerifyCacheForTests } = await import(
   './deploy-credentials'
 );
@@ -108,7 +109,7 @@ async function withCloudflareStub(
 async function savePassingProject(projectId?: string): Promise<BuildProject> {
   const [seed] = createInitialProjects(INITIAL_AGENTS);
   assert.ok(seed, 'seed project should exist');
-  const passed = withCheckStatus(seed, 'passed');
+  const passed = withFreshVerification(withCheckStatus(seed, 'passed'));
   // A distinct id gives a test its own publish lease and replay marker, so one
   // test's publish cannot replay into the next.
   const savedPassing = projectId
@@ -130,6 +131,29 @@ function withCheckStatus(
   return {
     ...project,
     checks: project.checks.map((check) => ({ ...check, status })),
+  };
+}
+
+/** Gives tests a sandbox run whose full-stack check matches the build files. */
+function withFreshVerification(project: BuildProject): BuildProject {
+  const rows = project.checks.map((check) =>
+    check.id === 'api-endpoint-checks' || check.id === 'database-schema-checks'
+      ? {
+          ...check,
+          status: 'passed' as const,
+          durationMs: 20,
+          details: 'Full-stack check passed against Postgres.',
+        }
+      : { ...check }
+  );
+  return {
+    ...project,
+    checks: rows,
+    sandboxVerification: {
+      ranAt: new Date(0).toISOString(),
+      fingerprint: filesFingerprint(project.files),
+      rows,
+    },
   };
 }
 
@@ -183,15 +207,19 @@ test('POST /api/deploy refuses saved failing checks even when the body claims th
   };
   assert.equal(body.deployed, false);
   assert.equal(body.code, 'verification_checks_failed');
+  const fastChecks = savedFailing.checks.filter(
+    (check) =>
+      check.id !== 'api-endpoint-checks' && check.id !== 'database-schema-checks'
+  );
   assert.equal(
     body.blockingChecks?.length,
-    savedFailing.checks.length,
-    'every saved failing check should be reported as blocking'
+    fastChecks.length,
+    'every saved fast check should be reported as blocking'
   );
-  for (const check of savedFailing.checks) {
+  for (const check of fastChecks) {
     assert.ok(
       body.blockingChecks?.some((blocking) => blocking.id === check.id),
-      `expected saved check ${check.id} to block promotion`
+      `expected saved check ${check.id} to block preview publish`
     );
   }
 
@@ -203,12 +231,79 @@ test('POST /api/deploy refuses saved failing checks even when the body claims th
   );
 });
 
+test('POST /api/deploy publishes a preview without waiting for the full-stack check', async () => {
+  const [seed] = createInitialProjects(INITIAL_AGENTS);
+  assert.ok(seed, 'seed project should exist');
+  const staticOnly = {
+    ...withCheckStatus(seed, 'passed'),
+    id: 'preview-fast-publish-test',
+    name: 'Preview Fast Publish Test',
+  };
+  await writePlatformState(LEGACY_WORKSPACE_ID, {
+    agents: INITIAL_AGENTS,
+    projects: [staticOnly],
+    concurrencyLimit: PLATFORM_CONFIG.defaultConcurrency,
+    retentionDays: 90,
+  });
+
+  const { response, calls } = await withCloudflareStub(publishStub, () =>
+    POST(deployRequest(staticOnly))
+  );
+
+  assert.equal(response.status, 200, 'the preview publishes with fast checks only');
+  const body = (await response.json()) as {
+    deployed?: boolean;
+    record?: { status?: string; environment?: string };
+    code?: string;
+  };
+  assert.equal(body.deployed, true);
+  assert.equal(body.record?.status, 'deployed');
+  assert.equal(body.record?.environment, 'preview');
+  assert.equal(body.code, undefined);
+  assert.equal(uploads(calls), 1, 'the preview Worker is uploaded');
+});
+
+test('POST /api/deploy still refuses a preview when a fast check failed', async () => {
+  const [seed] = createInitialProjects(INITIAL_AGENTS);
+  assert.ok(seed, 'seed project should exist');
+  const failedFast = {
+    ...withCheckStatus(seed, 'passed'),
+    id: 'preview-fast-fail-test',
+    name: 'Preview Fast Fail Test',
+  };
+  failedFast.checks = failedFast.checks.map((check) =>
+    check.id === 'typescript-validation' ? { ...check, status: 'failed' } : check
+  );
+  await writePlatformState(LEGACY_WORKSPACE_ID, {
+    agents: INITIAL_AGENTS,
+    projects: [failedFast],
+    concurrencyLimit: PLATFORM_CONFIG.defaultConcurrency,
+    retentionDays: 90,
+  });
+
+  const { response, calls } = await withCloudflareStub(
+    () => jsonResponse({ success: true, result: {} }),
+    () => POST(deployRequest(failedFast))
+  );
+
+  assert.equal(response.status, 409);
+  const body = (await response.json()) as {
+    deployed?: boolean;
+    code?: string;
+    blockingChecks?: Array<{ id?: string }>;
+  };
+  assert.equal(body.deployed, false);
+  assert.equal(body.code, 'verification_checks_failed');
+  assert.ok(body.blockingChecks?.some((check) => check.id === 'typescript-validation'));
+  assert.equal(calls.length, 0, 'nothing reaches Cloudflare while a fast check fails');
+});
+
 test('POST /api/deploy uses saved passing checks even when the body claims failures', async () => {
   const [seed] = createInitialProjects(INITIAL_AGENTS);
   assert.ok(seed, 'seed project should exist');
   assert.ok(seed.checks.length > 0, 'seed project should carry verification checks');
 
-  const savedPassing = withCheckStatus(seed, 'passed');
+  const savedPassing = withFreshVerification(withCheckStatus(seed, 'passed'));
   const claimedFailing = withCheckStatus(savedPassing, 'failed');
 
   await writePlatformState(LEGACY_WORKSPACE_ID, {
@@ -292,8 +387,21 @@ test('POST /api/deploy publishes a verified build to its own Worker and returns 
   const form = uploaded as FormData;
   const metadata = JSON.parse(String(form.get('metadata'))) as {
     main_module?: string;
+    compatibility_flags?: string[];
+    bindings?: Array<{ type?: string; name?: string; service?: string }>;
   };
   assert.equal(metadata.main_module, 'worker.mjs');
+  assert.ok(
+    metadata.compatibility_flags?.includes('nodejs_compat'),
+    'the Worker keeps Node compatibility for its API runtime'
+  );
+  assert.ok(
+    metadata.bindings?.some(
+      (binding) =>
+        binding.type === 'service' && binding.name === 'PLATFORM' && binding.service === 'multi-agent1'
+    ),
+    'the published Worker can reach the platform database route'
+  );
   const script = form.get('worker.mjs');
   assert.ok(script instanceof Blob, 'the Worker module must be uploaded');
   const source = await script.text();
@@ -353,6 +461,18 @@ test('POST /api/deploy publishes a verified build to its own Worker and returns 
     new Request('https://preview.workers.dev/assets/missing.js')
   );
   assert.equal(missingAsset.status, 404, 'a missing asset is not answered with HTML');
+
+  const api = await worker.default.fetch(
+    new Request('https://preview.workers.dev/api/items')
+  );
+  assert.equal(
+    api.status,
+    500,
+    'the template API fails closed when its published database binding is unavailable'
+  );
+  const apiBody = (await api.json()) as { items?: unknown[]; error?: string };
+  assert.match(apiBody.error ?? '', /Could not read workspace records/);
+  assert.equal(apiBody.items, undefined, 'the API route never returns hardcoded local records');
 });
 
 test('POST /api/deploy requires a signed-in session before publishing', async () => {
@@ -794,7 +914,7 @@ test('the publish record names the classes the preview cannot style', async () =
   const savedPassing = await savePassingProject('preview-style-gap-test');
   const page = savedPassing.files.find((file) => file.path === 'src/app/page.tsx');
   assert.ok(page, 'the generated tree carries a page');
-  const withModelClasses: BuildProject = {
+  const withModelClasses: BuildProject = withFreshVerification({
     ...savedPassing,
     files: savedPassing.files.map((file) =>
       file.path === 'src/app/page.tsx'
@@ -807,7 +927,7 @@ test('the publish record names the classes the preview cannot style', async () =
           }
         : file
     ),
-  };
+  });
   await writePlatformState(LEGACY_WORKSPACE_ID, {
     agents: INITIAL_AGENTS,
     projects: [withModelClasses],
@@ -844,7 +964,7 @@ test('the publish record names a class the page chooses at runtime', async () =>
   const savedPassing = await savePassingProject('preview-runtime-class-test');
   const page = savedPassing.files.find((file) => file.path === 'src/app/page.tsx');
   assert.ok(page, 'the generated tree carries a page');
-  const withRuntimeClass: BuildProject = {
+  const withRuntimeClass: BuildProject = withFreshVerification({
     ...savedPassing,
     files: savedPassing.files.map((file) =>
       file.path === 'src/app/page.tsx'
@@ -857,7 +977,7 @@ test('the publish record names a class the page chooses at runtime', async () =>
           }
         : file
     ),
-  };
+  });
   await writePlatformState(LEGACY_WORKSPACE_ID, {
     agents: INITIAL_AGENTS,
     projects: [withRuntimeClass],
@@ -1062,11 +1182,65 @@ test('an upload whose URL does not answer is not recorded as deployed', async ()
   assert.equal(stored?.deployments[0]?.status, 'pending');
 });
 
+test('a pending publish still records its API routes and DB setup', async () => {
+  const savedPassing = await savePassingProject('preview-pending-api-note-test');
+  const template = savedPassing.files.find((file) => file.path === 'src/app/page.tsx');
+  assert.ok(template, 'the generated tree carries a page');
+  const withApi = withFreshVerification({
+    ...savedPassing,
+    files: [
+      ...savedPassing.files.filter(
+        (file) => !file.path.endsWith('.sql') && file.path !== 'src/app/api/items/route.ts'
+      ),
+      {
+        ...template,
+        path: 'schema.sql',
+        language: 'sql',
+        content: 'CREATE TABLE items (id int);',
+      },
+      {
+        ...template,
+        path: 'src/app/api/items/route.ts',
+        language: 'typescript',
+        content:
+          "import { NextResponse } from 'next/server';\n" +
+          'export async function GET() { return NextResponse.json({ items: [] }); }\n',
+      },
+    ],
+  });
+  await writePlatformState(LEGACY_WORKSPACE_ID, {
+    agents: INITIAL_AGENTS,
+    projects: [withApi],
+    concurrencyLimit: PLATFORM_CONFIG.defaultConcurrency,
+    retentionDays: 90,
+  });
+
+  const { response } = await withCloudflareStub(
+    (url, init) => {
+      if (url.includes('.workers.dev/')) {
+        return new Response('not found', {
+          status: 404,
+          headers: { 'content-type': 'text/plain; charset=utf-8' },
+        });
+      }
+      return publishStub(url, init);
+    },
+    () => POST(deployRequest(withApi))
+  );
+
+  const body = (await response.json()) as {
+    record?: { status?: string; notes?: string };
+  };
+  assert.equal(body.record?.status, 'pending');
+  assert.match(body.record?.notes ?? '', /API routes bundled: \/api\/items\./);
+  assert.match(body.record?.notes ?? '', /1 migration file\(s\) did not run/);
+});
+
 test('the record note starts the style note as a new sentence', async () => {
   const savedPassing = await savePassingProject('preview-note-space-test');
   const page = savedPassing.files.find((file) => file.path === 'src/app/page.tsx');
   assert.ok(page, 'the generated tree carries a page');
-  const withRuntimeClass: BuildProject = {
+  const withRuntimeClass: BuildProject = withFreshVerification({
     ...savedPassing,
     files: savedPassing.files.map((file) =>
       file.path === 'src/app/page.tsx'
@@ -1079,7 +1253,7 @@ test('the record note starts the style note as a new sentence', async () => {
           }
         : file
     ),
-  };
+  });
   await writePlatformState(LEGACY_WORKSPACE_ID, {
     agents: INITIAL_AGENTS,
     projects: [withRuntimeClass],
@@ -1105,7 +1279,7 @@ test('a pending publish still names the class the page chooses at runtime', asyn
   const savedPassing = await savePassingProject('preview-dead-url-runtime-test');
   const page = savedPassing.files.find((file) => file.path === 'src/app/page.tsx');
   assert.ok(page, 'the generated tree carries a page');
-  const withRuntimeClass: BuildProject = {
+  const withRuntimeClass: BuildProject = withFreshVerification({
     ...savedPassing,
     files: savedPassing.files.map((file) =>
       file.path === 'src/app/page.tsx'
@@ -1118,7 +1292,7 @@ test('a pending publish still names the class the page chooses at runtime', asyn
           }
         : file
     ),
-  };
+  });
   await writePlatformState(LEGACY_WORKSPACE_ID, {
     agents: INITIAL_AGENTS,
     projects: [withRuntimeClass],
@@ -1160,13 +1334,13 @@ test('an edited build at the same checkpoint still publishes', async () => {
 
     const firstFile = savedPassing.files[0];
     assert.ok(firstFile, 'the build carries files');
-    const edited: BuildProject = {
+    const edited: BuildProject = withFreshVerification({
       ...savedPassing,
       files: [
         ...savedPassing.files,
         { ...firstFile, path: 'src/edited.ts', content: 'export const edited = true;\n' },
       ],
-    };
+    });
     await writePlatformState(LEGACY_WORKSPACE_ID, {
       agents: INITIAL_AGENTS,
       projects: [edited],

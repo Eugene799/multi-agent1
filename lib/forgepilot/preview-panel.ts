@@ -1,4 +1,4 @@
-import { isPreviewWorkerName } from './deploy-publish';
+import { isPreviewWorkerName } from './preview-names';
 
 export type PreviewPanelState =
   | { kind: 'idle' }

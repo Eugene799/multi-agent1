@@ -2,37 +2,48 @@ import type { BuildProject } from './types';
 import { CLOUDFLARE_API_BASE, CLOUDFLARE_WORKER_NAME } from './deploy-credentials';
 import { describeCloudflareError } from './cloudflare-errors';
 import { compilePreviewApp, type CompiledPreviewApp } from './preview-build';
+import { compilePublishedApi, type CompiledPublishedApi } from './published-api';
+import {
+  applyPublishedMigrations,
+  collectPublishedMigrations,
+  publishedDbSecret,
+  publishedDbToken,
+} from './published-db';
+import {
+  buildPublishedWorkerApiParts,
+  type PublishedWorkerDatabase,
+} from './published-worker';
 import {
   verifyRenderedPreview,
   type RenderedPreview,
   type RenderCredentials,
 } from './preview-render';
 
+import { isPreviewWorkerName, previewWorkerName } from './preview-names';
+export { previewWorkerName, isPreviewWorkerName } from './preview-names';
+
 const WORKER_SCRIPT_FILE = 'worker.mjs';
 const WORKER_COMPATIBILITY_DATE = '2026-12-01';
 const REQUEST_TIMEOUT_MS = 20_000;
 
-/**
- * The Worker a build publishes to. It is derived from the saved project id and
- * prefixed, so a preview never replaces the platform's own Worker.
- */
-export function previewWorkerName(projectId: string): string {
-  const slug = projectId
-    .toLowerCase()
-    .replace(/[^a-z0-9-]+/g, '-')
-    .replace(/^-+|-+$/g, '');
-  return `${CLOUDFLARE_WORKER_NAME}-preview-${slug || 'build'}`
-    .slice(0, 63)
-    .replace(/-+$/, '');
+export interface PreviewWorkerOptions {
+  /** API routes compiled from the same checkpoint, served by the Worker. */
+  api?: CompiledPublishedApi;
+  /** Project id and token for the platform's database route. */
+  database?: PublishedWorkerDatabase | null;
 }
 
 /**
  * Builds the Worker module for a finished build: the compiled app is embedded
  * in the module, `/` serves the page shell and the assets run it in the
  * browser. Unmatched paths return the shell, so a client-side route still
- * loads the app.
+ * loads the app. When the build has API routes, the module also carries their
+ * compiled handlers and the runtime they need.
  */
-export function buildPreviewWorker(app: CompiledPreviewApp): string {
+export function buildPreviewWorker(
+  app: CompiledPreviewApp,
+  options: PreviewWorkerOptions = {}
+): string {
   const assets: Record<string, { body: string; type: string; cache: string }> = {
     '/': { body: app.html, type: 'text/html; charset=utf-8', cache: 'no-store' },
     '/index.html': {
@@ -52,8 +63,18 @@ export function buildPreviewWorker(app: CompiledPreviewApp): string {
     },
   };
 
-  return `const ASSETS = ${JSON.stringify(assets)};
+  const api =
+    options.api && options.api.routes.length > 0 ? options.api : undefined;
+  const apiParts = api
+    ? buildPublishedWorkerApiParts(api, options.database ?? null)
+    : { imports: '', definitions: '' };
+  const hasApi = Boolean(api);
+  const apiDispatch = hasApi
+    ? `    if (pathname === '/api' || pathname.startsWith('/api/')) {\n      return handleApiRequest(request, env, pathname);\n    }\n`
+    : '';
 
+  return `${apiParts.imports ? `${apiParts.imports}\n` : ''}const ASSETS = ${JSON.stringify(assets)};
+${apiParts.definitions}
 function send(request, asset, status) {
   return new Response(request.method === 'HEAD' ? null : asset.body, {
     status: status || 200,
@@ -65,14 +86,14 @@ function send(request, asset, status) {
 }
 
 export default {
-  async fetch(request) {
-    if (request.method !== 'GET' && request.method !== 'HEAD') {
+  async fetch(request, env) {
+    const { pathname } = new URL(request.url);
+${apiDispatch}    if (request.method !== 'GET' && request.method !== 'HEAD') {
       return new Response('Method not allowed', {
         status: 405,
         headers: { allow: 'GET, HEAD' },
       });
     }
-    const { pathname } = new URL(request.url);
     const asset = ASSETS[pathname];
     if (asset) return send(request, asset);
 
@@ -357,26 +378,14 @@ export interface PreviewPublishResult {
   url?: string;
   workerName: string;
   detail: string;
+  /** API routes bundled and database setup for this publish. */
+  apiDetail?: string;
   /** Whether the published URL answered with the app; absent if not published. */
   verification?: PreviewVerification;
   /** Generated classes the shipped stylesheet does not define. */
   styleGaps?: string[];
   /** Class names the page chooses at runtime, as `file: expression`. */
   runtimeClassNames?: string[];
-}
-
-/**
- * True only for a Worker this platform published: the `-preview-` infix is
- * what keeps a delete from reaching the platform's own Worker or a Worker the
- * operator created by hand.
- */
-export function isPreviewWorkerName(name: string): boolean {
-  // A slug is required after the prefix, and the character class also keeps a
-  // name out of the API path: a slash or dot segment could otherwise reach a
-  // Worker this platform never published.
-  return new RegExp(
-    `^${CLOUDFLARE_WORKER_NAME}-preview-[a-z0-9][a-z0-9-]*$`
-  ).test(name);
 }
 
 export interface PreviewListResult {
@@ -502,22 +511,81 @@ export async function publishBuildPreview(
       detail: `The preview was not published because the app did not build: ${built.error}`,
     };
   }
+  const publishedApi = compilePublishedApi(project);
+  if (!publishedApi.ok) {
+    return {
+      published: false,
+      workerName,
+      detail: `The preview was not published because an API route did not build: ${publishedApi.error}`,
+    };
+  }
+
+  const apiRoutes = publishedApi.api.routes.map((route) => route.path);
+  const migrations = collectPublishedMigrations(project);
+  let database: PublishedWorkerDatabase | null = null;
+  let dataDetail = '';
+  if (apiRoutes.length > 0) {
+    const dbSecret = await publishedDbSecret().catch(() => undefined);
+    if (dbSecret) {
+      try {
+        const migrated = await applyPublishedMigrations(project.id, migrations);
+        database = { projectId: project.id, token: publishedDbToken(project.id, dbSecret) };
+        dataDetail =
+          migrations.length > 0
+            ? `The database schema "${migrated.schema}" is ready: ${migrated.applied.length} migration(s) applied, ${migrated.alreadyApplied.length} already applied.`
+            : `The database schema "${migrated.schema}" is ready; the build has no SQL migration files.`;
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error);
+        return {
+          published: false,
+          workerName,
+          detail: `The preview was not published because a database migration failed: ${reason}`,
+        };
+      }
+    } else {
+      dataDetail =
+        migrations.length > 0
+          ? `No database connection is configured here, so ${migrations.length} migration file(s) did not run and database API routes answer with an error.`
+          : 'No database connection is configured here, so database API routes answer with an error.';
+    }
+  }
+  const apiDetail = [
+    apiRoutes.length > 0 ? `API routes bundled: ${apiRoutes.join(', ')}.` : '',
+    dataDetail,
+  ]
+    .filter(Boolean)
+    .map((part) => ` ${part}`)
+    .join('');
+
   const scriptUrl = `${CLOUDFLARE_API_BASE}/accounts/${credentials.accountId}/workers/scripts/${workerName}`;
   const headers = { Authorization: `Bearer ${credentials.token}` };
 
+  const metadata: Record<string, unknown> = {
+    main_module: WORKER_SCRIPT_FILE,
+    compatibility_date: WORKER_COMPATIBILITY_DATE,
+  };
+  if (apiRoutes.length > 0) {
+    // The API runtime imports node:crypto/node:path for generated handlers and
+    // calls the platform's database route over a service binding.
+    metadata.compatibility_flags = ['nodejs_compat'];
+    metadata.bindings = [
+      { type: 'service', name: 'PLATFORM', service: CLOUDFLARE_WORKER_NAME },
+    ];
+  }
+
   const form = new FormData();
-  form.append(
-    'metadata',
-    JSON.stringify({
-      main_module: WORKER_SCRIPT_FILE,
-      compatibility_date: WORKER_COMPATIBILITY_DATE,
-    })
-  );
+  form.append('metadata', JSON.stringify(metadata));
   form.append(
     WORKER_SCRIPT_FILE,
-    new Blob([buildPreviewWorker(built.app)], {
-      type: 'application/javascript+module',
-    }),
+    new Blob(
+      [
+        buildPreviewWorker(built.app, {
+          api: publishedApi.api,
+          database,
+        }),
+      ],
+      { type: 'application/javascript+module' }
+    ),
     WORKER_SCRIPT_FILE
   );
 
@@ -564,7 +632,8 @@ export async function publishBuildPreview(
     published: true,
     workerName,
     url,
-    detail: `${upload.detail} The built ${project.name} app is on the Worker "${workerName}". ${verification.detail}`,
+    detail: `${upload.detail} The built ${project.name} app is on the Worker "${workerName}".${apiDetail} ${verification.detail}`,
+    apiDetail,
     verification,
     styleGaps: built.app.styleGaps,
     runtimeClassNames: built.app.runtimeClassNames,

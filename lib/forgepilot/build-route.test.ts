@@ -38,7 +38,7 @@ const { GET: readWorkspaceState, POST: saveWorkspaceState } = await import(
   '@/app/api/projects/route'
 );
 const { createBuildProject, evaluateVerificationGate } = await import('./engine');
-const { BUILD_QUOTA, INITIAL_AGENTS } = await import('./config');
+const { BUILD_PROMPT_MAX_CHARS, BUILD_QUOTA, INITIAL_AGENTS } = await import('./config');
 
 let cookie = '';
 let workspaceId = '';
@@ -103,6 +103,10 @@ test('POST /api/build rejects a body it cannot trust before building', async () 
   const cases: Array<{ body: unknown; code: string }> = [
     { body: { ...VALID_BODY, name: 'ab' }, code: 'invalid_name' },
     { body: { ...VALID_BODY, prompt: 'too short' }, code: 'invalid_prompt' },
+    {
+      body: { ...VALID_BODY, prompt: 'x'.repeat(BUILD_PROMPT_MAX_CHARS + 1) },
+      code: 'invalid_prompt',
+    },
     { body: { ...VALID_BODY, projectType: 'game-engine' }, code: 'invalid_project_type' },
     { body: { ...VALID_BODY, profile: 'turbo' }, code: 'invalid_profile' },
     { body: { ...VALID_BODY, concurrencyLimit: 99 }, code: 'invalid_concurrency' },
@@ -142,7 +146,11 @@ test('POST /api/build returns the model-backed build behind the 11-point gate', 
   assert.ok(Array.isArray(body.project.files) && body.project.files.length >= 10);
   assert.ok(Array.isArray(body.project.tasks) && body.project.tasks.length > 0);
   assert.equal(body.project.checks.length, 11);
-  assert.equal(evaluateVerificationGate(body.project.checks).open, true);
+  assert.equal(
+    evaluateVerificationGate(body.project.checks).open,
+    false,
+    'the static build is not ready to deploy until the real full-stack check passes'
+  );
   assert.equal(body.generationSource, 'deterministic-fallback');
   assert.match(body.generationNote ?? '', /OLLAMA_API_KEY is not configured/);
 
@@ -182,6 +190,36 @@ test('POST /api/build caps model builds for a workspace in a rolling window', { 
     after.projects.length,
     before.projects.length,
     'a build rejected by the quota creates no project'
+  );
+});
+
+test('POST /api/build accepts a long prompt up to the shared limit', async () => {
+  const builder = await createAccount({
+    email: 'build-long-prompt@example.com',
+    password: 'correct-horse-battery-staple',
+    name: 'Long Prompt Builder',
+  });
+  const token = await createSession(builder.id);
+  const longPrompt = (
+    'Build a full-stack customer onboarding portal. ' +
+    'Each record needs an owner, a status and an SLA deadline. '.repeat(150)
+  ).trim();
+
+  assert.ok(longPrompt.length > 4000, 'the prompt is longer than the old 4000 limit');
+  assert.ok(longPrompt.length <= BUILD_PROMPT_MAX_CHARS, 'the prompt fits the shared limit');
+
+  const response = await POST(
+    buildRequest(
+      { ...VALID_BODY, name: 'Long Prompt Portal', prompt: longPrompt },
+      `${sessionCookieName()}=${token}`
+    )
+  );
+  assert.equal(response.status, 201, 'the route accepts the long prompt');
+  const body = (await response.json()) as { project: BuildProject };
+  assert.equal(body.project.prompt, longPrompt);
+  assert.ok(
+    body.project.files.some((file) => file.path === 'src/app/page.tsx'),
+    'the long-prompt build still produces the page'
   );
 });
 

@@ -32,6 +32,8 @@ import {
   evaluateVerificationGate,
   executeTargetedAgentTask,
   generateProjectFileTree,
+  materializeProjectFiles,
+  repairModelBuildFiles,
   resolveRosterAgentId,
   routeJobWithAutoRouter,
   runFastBuildBenchmarkSuite,
@@ -141,6 +143,36 @@ test('Phase 4: generateProjectFileTree produces complete file tree with zero har
   assert.ok(files.some((f) => f.path === 'src/db/schema.ts'));
   assert.ok(files.some((f) => f.path === 'src/app/page.tsx'));
   assert.ok(files.every((f) => f.secretScanClean === true));
+});
+
+test('the deterministic fallback template seeds preview records and loads them from Postgres', () => {
+  const files = generateProjectFileTree(
+    'SLA Portal',
+    'Track SLA compliance for platform operations',
+    'fullstack-web-app'
+  );
+  const byPath = new Map(files.map((file) => [file.path, file.content]));
+  const migration = byPath.get('drizzle/0001_initial.sql') ?? '';
+  const route = byPath.get('src/app/api/items/route.ts') ?? '';
+  const page = byPath.get('src/app/page.tsx') ?? '';
+  const envExample = byPath.get('.env.example') ?? '';
+  const pkg = byPath.get('package.json') ?? '';
+
+  assert.match(migration, /CREATE TABLE IF NOT EXISTS "workspace_items"/);
+  assert.match(migration, /INSERT INTO "workspace_items"/);
+  assert.match(migration, /ON CONFLICT \("external_id"\) DO NOTHING/);
+  assert.match(route, /from 'pg'/);
+  assert.match(route, /process\.env\.DATABASE_URL/);
+  assert.match(route, /FROM workspace_items/);
+  assert.match(route, /INSERT INTO workspace_items/);
+  assert.doesNotMatch(route, /IN_MEMORY_ITEMS/);
+  assert.match(page, /fetch\('\/api\/items'/);
+  assert.match(page, /method: 'POST'/);
+  assert.match(page, /useState<WorkspaceItem\[]>\(SAMPLE_ITEMS\)/);
+  assert.match(page, /Primary SLA Compliance Queue/);
+  assert.match(envExample, /DATABASE_URL=""/);
+  assert.doesNotMatch(envExample, /SQL_PASSWORD/);
+  assert.match(pkg, /"@types\/pg"/);
 });
 
 test('Phase 4: applyControlledFilePatch detects non-owner edits and applies controlled merge resolution', () => {
@@ -842,7 +874,11 @@ const CF_API_TOKEN_VAR = ['CF', 'API', 'TOKEN'].join('_');
 const FAKE_TOKEN = ['test', 'token', 'value'].join('-');
 
 test('Verification gate: failing checks refuse promotion and name the blockers', () => {
-  const checks = runVerificationPipeline([]);
+  const checks = runVerificationPipeline([]).map((check) =>
+    check.id === 'api-endpoint-checks' || check.id === 'database-schema-checks'
+      ? { ...check, status: 'passed' as const, durationMs: 1, details: 'Full-stack check passed.' }
+      : check
+  );
   const failing = checks.map((check, index) =>
     index === 1 ? { ...check, status: 'failed' as const } : check
   );
@@ -855,7 +891,7 @@ test('Verification gate: failing checks refuse promotion and name the blockers',
   assert.equal(gate.total, checks.length);
   assert.equal(gate.blockingChecks.length, 1);
   assert.equal(gate.blockingChecks[0].id, checks[1].id);
-  assert.match(gate.reason, /Promotion blocked: 1 of \d+ verification check\(s\)/);
+  assert.match(gate.reason, /Promotion blocked: 1 verification check\(s\) are not passing/);
   assert.match(gate.reason, /Repair the build before promoting/);
 });
 
@@ -868,7 +904,17 @@ test('Verification gate: no recorded checks is not a green gate', () => {
 });
 
 test('Verification gate: all passing checks open promotion', () => {
-  const gate = evaluateVerificationGate(runVerificationPipeline([]));
+  const checks = runVerificationPipeline([]);
+  const blocked = evaluateVerificationGate(checks);
+  assert.equal(blocked.open, false, 'static checks alone cannot open the deploy gate');
+  assert.match(blocked.reason, /real full-stack check has not passed/);
+
+  const withFullStack = checks.map((check) =>
+    check.id === 'api-endpoint-checks' || check.id === 'database-schema-checks'
+      ? { ...check, status: 'passed' as const, durationMs: 1, details: 'Full-stack check passed.' }
+      : check
+  );
+  const gate = evaluateVerificationGate(withFullStack);
 
   assert.equal(gate.open, true);
   assert.equal(gate.blockingChecks.length, 0);
@@ -1413,7 +1459,11 @@ test('Model generation: createBuildProjectWithModel ships the model file plan th
     'repair'
   );
   assert.equal(project.checks.length, 11);
-  assert.equal(evaluateVerificationGate(project.checks).open, true);
+  assert.equal(
+    evaluateVerificationGate(project.checks).open,
+    false,
+    'a new build waits for the real full-stack check before it is ready to deploy'
+  );
   assert.ok(project.logs.some((log) => log.message.includes('test-model')));
 });
 
@@ -1497,7 +1547,11 @@ test('Model generation: failures fall back to the template tree, and a missing k
   assert.equal(failed.generationSource, 'deterministic-fallback');
   assert.equal(failed.files.length, expectedTemplateCount);
   assert.match(failed.generationNote ?? '', /429/);
-  assert.equal(evaluateVerificationGate(failed.checks).open, true);
+  assert.equal(
+    evaluateVerificationGate(failed.checks).open,
+    false,
+    'template fallback also waits for the real full-stack check'
+  );
 
   const invalidChat = async () => ({
     ok: true,
@@ -1539,6 +1593,61 @@ test('Model generation: a broken first plan is asked for once more', async () =>
   assert.equal(calls, 2);
   assert.equal(project.generationSource, 'model');
   assert.equal(project.files.length, 8);
+});
+
+test('Model generation: as const and satisfies on middleware config are repaired before the gate', () => {
+  const files = materializeProjectFiles([
+    {
+      path: 'package.json',
+      content: '{}',
+      language: 'json',
+      ownerAgentId: 'software-architect',
+      summary: 'Manifest',
+    },
+    {
+      path: 'src/middleware.ts',
+      content:
+        "const ROLES = ['admin'] as const;\n" +
+        "export const config = { matcher: ['/api/:path*'] } as const;\n",
+      language: 'typescript',
+      ownerAgentId: 'authentication-agent',
+      summary: 'Auth middleware',
+    },
+    {
+      path: 'middleware.ts',
+      content:
+        "export const config = { matcher: ['/admin/:path*'] } satisfies Record<string, unknown>;\n",
+      language: 'typescript',
+      ownerAgentId: 'authentication-agent',
+      summary: 'Root middleware',
+    },
+  ]);
+
+  const repaired = repairModelBuildFiles(files, 'Middleware App');
+  const srcMiddleware = repaired.files.find((file) => file.path === 'src/middleware.ts');
+  const rootMiddleware = repaired.files.find((file) => file.path === 'middleware.ts');
+
+  assert.ok(srcMiddleware);
+  assert.ok(rootMiddleware);
+  assert.match(
+    srcMiddleware.content,
+    /export const config = \{ matcher: \['\/api\/:path\*'\] \};/,
+    'the assertion after the config object is removed'
+  );
+  assert.match(
+    srcMiddleware.content,
+    /const ROLES = \['admin'\] as const;/,
+    'unrelated assertions in the same file are left alone'
+  );
+  assert.match(
+    rootMiddleware.content,
+    /export const config = \{ matcher: \['\/admin\/:path\*'\] \};/,
+    'satisfies is removed too'
+  );
+  assert.ok(
+    repaired.changes.some((change) => /middleware\.ts/.test(change) && /type assertion/.test(change)),
+    'the repair is recorded in the change log'
+  );
 });
 
 test('Model generation: a package version npm cannot install is repaired before the gate', async () => {

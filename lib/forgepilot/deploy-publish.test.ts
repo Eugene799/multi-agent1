@@ -1,6 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { isEmptyStylesheet, verifyPublishedPreview } from './deploy-publish';
+import {
+  applyPublishedMigrations,
+  collectPublishedMigrations,
+  publishedProjectSchema,
+  type MigrationClient,
+} from './published-db';
 
 test('a stylesheet with no bytes is empty', () => {
   assert.equal(isEmptyStylesheet(''), true);
@@ -20,6 +26,87 @@ test('any rule at all means the sheet is not empty', () => {
     isEmptyStylesheet('/* reset */\n*, *::before { box-sizing: border-box; }'),
     false,
     'a comment in front of a rule is not an empty sheet'
+  );
+});
+
+test('published migrations run once in the project schema, in path order', async () => {
+  const migrations = collectPublishedMigrations({
+    name: 'Migrated app',
+    files: [
+      { path: 'drizzle/0001_second.sql', content: 'CREATE TABLE second (id int);' },
+      { path: 'README.md', content: '# not sql' },
+      { path: 'drizzle/0000_first.sql', content: 'CREATE TABLE first (id int);' },
+      { path: 'drizzle/empty.sql', content: '   ' },
+    ],
+  });
+  assert.deepEqual(
+    migrations.map((migration) => migration.path),
+    ['drizzle/0000_first.sql', 'drizzle/0001_second.sql']
+  );
+
+  const queries: Array<{ text: string; values?: unknown[] }> = [];
+  const client: MigrationClient = {
+    async query(text, values) {
+      queries.push({ text, values });
+      return { rows: [] };
+    },
+  };
+  const first = await applyPublishedMigrations('proj-migrate-test', migrations, { client });
+
+  assert.equal(first.schema, publishedProjectSchema('proj-migrate-test'));
+  assert.match(first.schema, /^fp_app_[0-9a-f]{16}_proj_migrate_test$/);
+  assert.deepEqual(first.applied, [
+    'drizzle/0000_first.sql',
+    'drizzle/0001_second.sql',
+  ]);
+  assert.deepEqual(first.alreadyApplied, []);
+  assert.ok(
+    queries.some((entry) => entry.text === `CREATE SCHEMA IF NOT EXISTS "${first.schema}"`)
+  );
+  assert.ok(
+    queries.some(
+      (entry) =>
+        entry.text === "SELECT set_config('search_path', $1, true)" &&
+        Array.isArray(entry.values) &&
+        entry.values[0] === `"${first.schema}"`
+    ),
+    'the schema is selected with a transaction-local search_path'
+  );
+  assert.equal(
+    queries.some((entry) => /^SET search_path/.test(entry.text)),
+    false,
+    'no session-level search_path is left on a pooled connection'
+  );
+  assert.ok(queries.some((entry) => entry.text === 'CREATE TABLE first (id int);'));
+  assert.ok(queries.some((entry) => entry.text === 'CREATE TABLE second (id int);'));
+  assert.ok(
+    queries.some((entry) =>
+      entry.text.includes(`INSERT INTO "${first.schema}"."_forgepilot_migrations"`)
+    )
+  );
+
+  const secondQueries: Array<{ text: string; values?: unknown[] }> = [];
+  const secondClient: MigrationClient = {
+    async query(text, values) {
+      secondQueries.push({ text, values });
+      if (/^SELECT "path" FROM/.test(text)) {
+        return { rows: migrations.map((migration) => ({ path: migration.path })) };
+      }
+      return { rows: [] };
+    },
+  };
+  const second = await applyPublishedMigrations('proj-migrate-test', migrations, {
+    client: secondClient,
+  });
+  assert.deepEqual(second.applied, [], 'an applied migration is not run twice');
+  assert.deepEqual(second.alreadyApplied, [
+    'drizzle/0000_first.sql',
+    'drizzle/0001_second.sql',
+  ]);
+  assert.equal(
+    secondQueries.some((entry) => /CREATE TABLE (first|second)/.test(entry.text)),
+    false,
+    'existing tables are left untouched'
   );
 });
 

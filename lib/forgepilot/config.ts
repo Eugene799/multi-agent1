@@ -18,6 +18,10 @@ export const PLATFORM_CONFIG = {
   deployWorkerName: 'multi-agent1',
 };
 
+// The form and /api/build share one prompt limit, so a long prompt the form
+// accepts is never rejected by the route.
+export const BUILD_PROMPT_MAX_CHARS = 20_000;
+
 // Rolling cap on model-backed builds per workspace. The count lives in the same
 // settings row as the rest of the workspace state, so it is enforced wherever
 // the app's database is (hosted Postgres/Supabase in production).

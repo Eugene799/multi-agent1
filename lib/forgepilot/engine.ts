@@ -31,7 +31,11 @@ import {
 import { PG_TYPES_VERSION, PG_VERSION, SANDBOX_DEPENDENCY_VERSIONS } from './sandbox-manifest';
 import type { ModelFilePayload } from './model-generation';
 import { formatIssues, lintReport, typeScriptSyntaxReport } from './static-checks';
-import { sandboxMatchesFiles } from './sandbox-verify';
+import {
+  FULL_STACK_CHECK_IDS,
+  FULL_STACK_CHECK_NAMES,
+  sandboxMatchesFiles,
+} from './sandbox-verify';
 
 export function selectAgentGroupForBuild(
   projectType: ProjectType,
@@ -638,6 +642,90 @@ function isUiFile(path: string): boolean {
   return /\.[jt]sx?$/.test(path) && /(^|\/)(app|components)\//.test(path);
 }
 
+const MIDDLEWARE_CONFIG_FILE = /^(?:src\/)?middleware\.(?:ts|tsx|js|jsx)$/;
+
+/**
+ * Next.js rejects `as const` or `satisfies` on `export const config` in
+ * middleware: it parses the exported object statically and fails with an
+ * unsupported node type. Only the assertion after the config object is removed;
+ * assertions elsewhere in the file stay.
+ */
+function stripMiddlewareConfigAssertions(content: string): string {
+  const declaration = /\bexport\s+const\s+config\s*=\s*/.exec(content);
+  if (!declaration) return content;
+  let open = declaration.index + declaration[0].length;
+  while (open < content.length && /\s/.test(content[open])) open += 1;
+  if (content[open] !== '{') return content;
+
+  let depth = 0;
+  let quote = '';
+  let index = open;
+  for (; index < content.length; index += 1) {
+    const char = content[index];
+    if (quote) {
+      if (char === '\\') {
+        index += 1;
+        continue;
+      }
+      if (char === quote) quote = '';
+      continue;
+    }
+    if (char === '"' || char === "'" || char === '`') {
+      quote = char;
+      continue;
+    }
+    if (char === '/' && content[index + 1] === '/') {
+      const newline = content.indexOf('\n', index);
+      if (newline === -1) break;
+      index = newline;
+      continue;
+    }
+    if (char === '/' && content[index + 1] === '*') {
+      const close = content.indexOf('*/', index + 2);
+      if (close === -1) break;
+      index = close + 1;
+      continue;
+    }
+    if (char === '{') depth += 1;
+    else if (char === '}') {
+      depth -= 1;
+      if (depth === 0) {
+        index += 1;
+        break;
+      }
+    }
+  }
+  if (depth !== 0) return content;
+
+  const tail = content.slice(index);
+  const assertion = /^\s*(?:as\s+const\b|satisfies\b[^;\n]*)/.exec(tail);
+  if (!assertion) return content;
+  return content.slice(0, index) + tail.slice(assertion[0].length);
+}
+
+function repairMiddlewareConfigAssertions(
+  files: GeneratedProjectFile[],
+  changes: string[]
+): GeneratedProjectFile[] {
+  let updated = files;
+  for (const file of files) {
+    if (!MIDDLEWARE_CONFIG_FILE.test(file.path)) continue;
+    const next = stripMiddlewareConfigAssertions(file.content);
+    if (next === file.content) continue;
+    updated = applyControlledFilePatch(
+      updated,
+      file.path,
+      'review-repair-agent',
+      next,
+      'Remove the type assertion Next.js rejects in middleware config.'
+    ).updatedFiles;
+    changes.push(
+      `${file.path}: removed the type assertion after 'export const config' (Next.js rejects it)`
+    );
+  }
+  return updated;
+}
+
 /**
  * A page fetches `/api/items` while the plan creates only `/api/signals`, so the
  * dashboard loads nothing. One route is a machine-decidable target, so the fetch
@@ -963,6 +1051,7 @@ export function repairModelBuildFiles(
   updated = relative.files;
 
   updated = repairApiFetches(updated, changes);
+  updated = repairMiddlewareConfigAssertions(updated, changes);
 
   recordResponseFieldMismatches(updated, changes);
   recordPreviewFetchDependency(updated, changes);
@@ -1086,6 +1175,7 @@ export function generateProjectFileTree(
           // type checker and the React/Node types must be real dependencies.
           devDependencies: {
             '@types/node': '^20',
+            '@types/pg': '^8.11.10',
             '@types/react': '^19',
             '@types/react-dom': '^19',
             typescript: '^5.9.3',
@@ -1109,11 +1199,8 @@ export function generateProjectFileTree(
       language: 'env',
       ownerAgentId: 'devops-agent',
       summary: 'Document required server-side environment variables without secrets',
-      content: `# Server-side database connection variables (PostgreSQL)
-SQL_HOST="/cloudsql/instance"
-SQL_DB_NAME="${slug}_db"
-SQL_USER="app_runtime_user"
-SQL_PASSWORD=""
+      content: `# Server-side PostgreSQL connection string
+DATABASE_URL=""
 
 # Ollama Cloud Provider Configuration (Server-Side Only)
 OLLAMA_API_KEY=""
@@ -1178,6 +1265,12 @@ export const workspaceItems = pgTable('workspace_items', {
 );
 
 CREATE INDEX IF NOT EXISTS "idx_workspace_items_status" ON "workspace_items" ("status");
+
+INSERT INTO "workspace_items" ("external_id", "title", "owner", "status", "priority", "score")
+VALUES
+  ('ITM-101', 'Primary SLA Compliance Queue', 'Platform Operations', 'active', 'high', 98),
+  ('ITM-102', 'Vendor Security Questionnaire Audit', 'Security Architecture', 'pending', 'medium', 91)
+ON CONFLICT ("external_id") DO NOTHING;
 `,
     },
     {
@@ -1263,9 +1356,132 @@ export async function callOllamaCloud(req: OllamaChatRequest) {
       ownerAgentId: 'backend-engineer',
       summary: 'Implement validated GET and POST handlers for workspace records',
       content: `import { NextResponse } from 'next/server';
+import { Pool } from 'pg';
 import type { CreateItemInput, WorkspaceItem } from '../../../types';
 
-const IN_MEMORY_ITEMS: WorkspaceItem[] = [
+export const dynamic = 'force-dynamic';
+export const runtime = 'nodejs';
+
+interface WorkspaceItemRow {
+  external_id: string;
+  title: string;
+  owner: string;
+  status: string;
+  priority: string;
+  score: number;
+  created_at: Date | string;
+}
+
+function toWorkspaceItem(row: WorkspaceItemRow): WorkspaceItem {
+  const status: WorkspaceItem['status'] =
+    row.status === 'pending' || row.status === 'archived' ? row.status : 'active';
+  const priority: WorkspaceItem['priority'] =
+    row.priority === 'high' || row.priority === 'low' ? row.priority : 'medium';
+  return {
+    id: row.external_id,
+    title: row.title,
+    owner: row.owner,
+    status,
+    priority,
+    score: row.score,
+    createdAt: new Date(row.created_at).toISOString(),
+  };
+}
+
+function databaseUrl(): string | null {
+  const value = process.env.DATABASE_URL;
+  return value && value.trim().length > 0 ? value.trim() : null;
+}
+
+async function withPool<T>(url: string, run: (pool: Pool) => Promise<T>): Promise<T> {
+  const pool = new Pool({ connectionString: url });
+  try {
+    return await run(pool);
+  } finally {
+    await pool.end().catch(() => undefined);
+  }
+}
+
+export async function GET() {
+  const url = databaseUrl();
+  if (!url) {
+    return NextResponse.json({ error: 'DATABASE_URL is not configured.' }, { status: 503 });
+  }
+  try {
+    const result = await withPool(url, (pool) =>
+      pool.query<WorkspaceItemRow>(
+        'SELECT external_id, title, owner, status, priority, score, created_at FROM workspace_items ORDER BY created_at DESC, id DESC'
+      )
+    );
+    return NextResponse.json({ items: result.rows.map(toWorkspaceItem) });
+  } catch {
+    return NextResponse.json({ error: 'Could not read workspace records.' }, { status: 500 });
+  }
+}
+
+export async function POST(request: Request) {
+  const url = databaseUrl();
+  if (!url) {
+    return NextResponse.json({ error: 'DATABASE_URL is not configured.' }, { status: 503 });
+  }
+  let body: Partial<CreateItemInput>;
+  try {
+    const raw = (await request.json()) as unknown;
+    body = typeof raw === 'object' && raw !== null ? (raw as Partial<CreateItemInput>) : {};
+  } catch {
+    return NextResponse.json({ error: 'Invalid request payload' }, { status: 400 });
+  }
+  const title = typeof body.title === 'string' ? body.title.trim() : '';
+  if (title.length < 3) {
+    return NextResponse.json({ error: 'Title must be at least 3 characters.' }, { status: 400 });
+  }
+  const owner =
+    typeof body.owner === 'string' && body.owner.trim().length > 0
+      ? body.owner.trim()
+      : 'Operations Lead';
+  const priority: CreateItemInput['priority'] =
+    body.priority === 'high' || body.priority === 'low' ? body.priority : 'medium';
+  const externalId =
+    'ITM-' +
+    Date.now().toString(36).toUpperCase() +
+    '-' +
+    Math.random().toString(36).slice(2, 6).toUpperCase();
+  try {
+    const result = await withPool(url, (pool) =>
+      pool.query<WorkspaceItemRow>(
+        'INSERT INTO workspace_items (external_id, title, owner, status, priority, score) VALUES ($1, $2, $3, $4, $5, $6) RETURNING external_id, title, owner, status, priority, score, created_at',
+        [externalId, title, owner, 'active', priority, 95]
+      )
+    );
+    const row = result.rows[0];
+    if (!row) {
+      return NextResponse.json({ error: 'Could not save the record.' }, { status: 500 });
+    }
+    return NextResponse.json({ item: toWorkspaceItem(row) }, { status: 201 });
+  } catch {
+    return NextResponse.json({ error: 'Could not save the record.' }, { status: 500 });
+  }
+}
+`,
+    },
+    {
+      path: 'src/app/layout.tsx',
+      language: 'tsx',
+      ownerAgentId: 'frontend-engineer',
+      summary: 'Provide the root layout every App Router page needs',
+      content: TEMPLATE_LAYOUT_CONTENT,
+    },
+    {
+      path: 'src/app/page.tsx',
+      language: 'tsx',
+      ownerAgentId: 'frontend-engineer',
+      summary: `Create primary interactive interface for ${projectName} (${PROJECT_TYPE_CATALOG[projectType].label})`,
+      content: `'use client';
+
+import React, { useEffect, useState } from 'react';
+import type { WorkspaceItem } from '../types';
+
+const SAMPLE_ITEMS: WorkspaceItem[] = [
   {
     id: 'ITM-101',
     title: 'Primary SLA Compliance Queue',
@@ -1286,100 +1502,78 @@ const IN_MEMORY_ITEMS: WorkspaceItem[] = [
   },
 ];
 
-export async function GET() {
-  return NextResponse.json({ items: IN_MEMORY_ITEMS, count: IN_MEMORY_ITEMS.length });
-}
-
-export async function POST(request: Request) {
-  try {
-    const body = (await request.json()) as Partial<CreateItemInput>;
-    if (!body.title || body.title.trim().length < 3) {
-      return NextResponse.json({ error: 'Title must be at least 3 characters.' }, { status: 400 });
-    }
-    const created: WorkspaceItem = {
-      id: \`ITM-\${100 + IN_MEMORY_ITEMS.length + 1}\`,
-      title: body.title.trim(),
-      owner: body.owner?.trim() || 'Operations Lead',
-      status: 'active',
-      priority: body.priority || 'medium',
-      score: 95,
-      createdAt: new Date().toISOString(),
-    };
-    IN_MEMORY_ITEMS.unshift(created);
-    return NextResponse.json({ item: created }, { status: 201 });
-  } catch {
-    return NextResponse.json({ error: 'Invalid request payload' }, { status: 400 });
-  }
-}
-`,
-    },
-    {
-      path: 'src/app/layout.tsx',
-      language: 'tsx',
-      ownerAgentId: 'frontend-engineer',
-      summary: 'Provide the root layout every App Router page needs',
-      content: TEMPLATE_LAYOUT_CONTENT,
-    },
-    {
-      path: 'src/app/page.tsx',
-      language: 'tsx',
-      ownerAgentId: 'frontend-engineer',
-      summary: `Create primary interactive interface for ${projectName} (${PROJECT_TYPE_CATALOG[projectType].label})`,
-      content: `'use client';
-
-import React, { useState } from 'react';
-import type { WorkspaceItem } from '../types';
-
 export default function GeneratedProjectPage() {
   const [filter, setFilter] = useState<'all' | 'active' | 'pending'>('all');
   const [title, setTitle] = useState('');
-  const [items, setItems] = useState<WorkspaceItem[]>([
-    {
-      id: 'ITM-101',
-      title: 'Primary SLA Compliance Queue',
-      owner: 'Platform Operations',
-      status: 'active',
-      priority: 'high',
-      score: 98,
-      createdAt: '2026-11-27',
-    },
-    {
-      id: 'ITM-102',
-      title: 'Automated Webhook Reconciliation',
-      owner: 'Core Engineering',
-      status: 'pending',
-      priority: 'medium',
-      score: 94,
-      createdAt: '2026-11-27',
-    },
-  ]);
+  const [items, setItems] = useState<WorkspaceItem[]>(SAMPLE_ITEMS);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    const loadItems = async () => {
+      try {
+        const response = await fetch('/api/items', { cache: 'no-store' });
+        const data = (await response.json().catch(() => null)) as {
+          items?: WorkspaceItem[];
+          error?: string;
+        } | null;
+        if (!response.ok || !data) {
+          throw new Error(data?.error || 'Could not load records.');
+        }
+        if (active) {
+          setItems(Array.isArray(data.items) ? data.items : []);
+          setError(null);
+        }
+      } catch (loadError) {
+        if (active) {
+          setError(loadError instanceof Error ? loadError.message : 'Could not load records.');
+        }
+      }
+    };
+    void loadItems();
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const visible = items.filter((i) => (filter === 'all' ? true : i.status === filter));
 
-  const handleAdd = (e: React.FormEvent) => {
+  const handleAdd = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!title.trim()) return;
-    setItems((prev) => [
-      {
-        id: \`ITM-\${100 + prev.length + 1}\`,
-        title: title.trim(),
-        owner: 'Workspace Operator',
-        status: 'active',
-        priority: 'high',
-        score: 96,
-        createdAt: '2026-11-27',
-      },
-      ...prev,
-    ]);
-    setTitle('');
+    const trimmed = title.trim();
+    if (trimmed.length < 3 || saving) return;
+    setSaving(true);
+    setError(null);
+    try {
+      const response = await fetch('/api/items', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title: trimmed, owner: 'Workspace Operator', priority: 'high' }),
+      });
+      const data = (await response.json().catch(() => null)) as {
+        item?: WorkspaceItem;
+        error?: string;
+      } | null;
+      if (!response.ok || !data || !data.item) {
+        throw new Error(data?.error || 'Could not save the record.');
+      }
+      const saved = data.item;
+      setItems((prev) => [saved, ...prev]);
+      setTitle('');
+    } catch (saveError) {
+      setError(saveError instanceof Error ? saveError.message : 'Could not save the record.');
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
     <main className="max-w-5xl mx-auto p-8 space-y-6">
       <header className="flex items-center justify-between border-b border-slate-200 pb-4">
         <div>
-          <h1 className="text-2xl font-bold text-slate-900">${projectName}</h1>
-          <p className="text-sm text-slate-600">${prompt.replace(/"/g, '\\"')}</p>
+          <h1 className="text-2xl font-bold text-slate-900">{${JSON.stringify(projectName)}}</h1>
+          <p className="text-sm text-slate-600">{${JSON.stringify(prompt)}}</p>
         </div>
       </header>
       <form onSubmit={handleAdd} className="flex gap-3">
@@ -1389,10 +1583,13 @@ export default function GeneratedProjectPage() {
           placeholder="Add new operational record..."
           className="flex-1 rounded-lg border border-slate-300 px-3.5 py-2 text-sm"
         />
-        <button type="submit" className="rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white">
+        <button type="submit" disabled={saving} className="rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white">
           Create Record
         </button>
       </form>
+      {error ? (
+        <p className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">{error}</p>
+      ) : null}
       <div className="flex gap-2">
         {(['all', 'active', 'pending'] as const).map((tab) => (
           <button
@@ -1405,15 +1602,19 @@ export default function GeneratedProjectPage() {
         ))}
       </div>
       <div className="divide-y divide-slate-200 border border-slate-200 rounded-lg">
-        {visible.map((item) => (
-          <div key={item.id} className="p-4 flex items-center justify-between">
-            <div>
-              <div className="font-medium text-slate-900">{item.title}</div>
-              <div className="text-xs text-slate-500">{item.id} · {item.owner} · {item.priority}</div>
+        {visible.length === 0 ? (
+          <div className="p-4 text-sm text-slate-500">No records match the selected view.</div>
+        ) : (
+          visible.map((item) => (
+            <div key={item.id} className="p-4 flex items-center justify-between">
+              <div>
+                <div className="font-medium text-slate-900">{item.title}</div>
+                <div className="text-xs text-slate-500">{item.id} · {item.owner} · {item.priority}</div>
+              </div>
+              <div className="font-mono text-sm tabular-nums">{item.score}%</div>
             </div>
-            <div className="font-mono text-sm tabular-nums">{item.score}%</div>
-          </div>
-        ))}
+          ))
+        )}
       </div>
     </main>
   );
@@ -1459,8 +1660,9 @@ Generated by **ForgePilot Standalone 16-Agent Platform**.
 ## Setup & Local Execution
 1. Copy \`.env.example\` to \`.env.local\` and provide server-side credentials.
 2. Run \`npm install\`
-3. Run \`npm run dev\` to start on \`http://localhost:3000\`
-4. Run \`npm test\` to execute unit tests.
+3. Apply the SQL migration: \`psql "$DATABASE_URL" -f drizzle/0001_initial.sql\`
+4. Run \`npm run dev\` to start on \`http://localhost:3000\`
+5. Run \`npm test\` to execute unit tests.
 `,
     },
   ];
@@ -1583,6 +1785,14 @@ export function applyControlledFilePatch(
   return { updatedFiles, conflictDetected, resolutionStrategy };
 }
 
+export interface VerificationGateOptions {
+  /** The build's current files; with `sandbox`, they must match the run. */
+  files?: GeneratedProjectFile[];
+  sandbox?: SandboxVerification;
+  /** The ready-to-deploy gate waits for the full-stack check; a preview does not. */
+  requireFullStack?: boolean;
+}
+
 export interface VerificationGateState {
   open: boolean;
   reason: string;
@@ -1590,6 +1800,10 @@ export interface VerificationGateState {
   total: number;
   /** Checks that did not run here; they neither pass nor block. */
   notRun: number;
+  /** The real full-stack check has no recorded outcome for these files. */
+  fullStackMissing: boolean;
+  /** The recorded full-stack check ran on older files. */
+  fullStackStale: boolean;
   blockingChecks: Array<{
     id: VerificationCheckResult['id'];
     name: string;
@@ -1597,65 +1811,137 @@ export interface VerificationGateState {
   }>;
 }
 
+const FULL_STACK_ID_SET = new Set<string>(FULL_STACK_CHECK_IDS);
+
 /**
  * Promotion may only proceed when every verification check is passing or was
- * repaired. The deployment panel and the deploy route share this decision
- * instead of each inventing its own readiness claim.
+ * repaired and the real full-stack check passed on the current files. A
+ * preview Worker only needs the checks that run quickly, so it uses
+ * `evaluatePreviewGate` instead. The ready-to-deploy gate and its callers share
+ * this decision instead of each inventing its own readiness claim.
  */
 export function evaluateVerificationGate(
-  checks: VerificationCheckResult[]
+  checks: VerificationCheckResult[],
+  options: VerificationGateOptions = {}
 ): VerificationGateState {
+  const requireFullStack = options.requireFullStack !== false;
+  const gateName = requireFullStack ? 'Promotion' : 'Preview';
   const ran = checks.filter((check) => check.status !== 'not-run');
   const notRun = checks.length - ran.length;
   const passed = ran.filter(
     (check) => check.status === 'passed' || check.status === 'repaired'
   ).length;
   const total = checks.length;
+  const needsSandboxContext = Boolean(options.files && !options.sandbox);
+  const fullStackStale = Boolean(
+    options.files &&
+      options.sandbox &&
+      !sandboxMatchesFiles(options.files, options.sandbox)
+  );
   const blockingChecks = ran
-    .filter((check) => check.status !== 'passed' && check.status !== 'repaired')
+    .filter(
+      (check) =>
+        check.status !== 'passed' &&
+        check.status !== 'repaired' &&
+        (requireFullStack || !FULL_STACK_ID_SET.has(check.id))
+    )
     .map((check) => ({
       id: check.id,
       name: check.name,
       status: check.status,
     }));
+
+  let fullStackMissing = needsSandboxContext;
+  for (const id of FULL_STACK_CHECK_IDS) {
+    const row = checks.find((check) => check.id === id);
+    const rowPassed = row?.status === 'passed' || row?.status === 'repaired';
+    if (!row || row.status === 'not-run' || row.status === 'running' || row.status === 'pending') {
+      fullStackMissing = true;
+    }
+    if (requireFullStack && (!rowPassed || fullStackStale || needsSandboxContext)) {
+      if (!blockingChecks.some((check) => check.id === id)) {
+        blockingChecks.push({
+          id,
+          name: row?.name ?? FULL_STACK_CHECK_NAMES[id] ?? id,
+          status: fullStackStale || needsSandboxContext ? 'not-run' : row?.status ?? 'not-run',
+        });
+      }
+    }
+  }
+
   const notRunNote =
     notRun > 0
       ? ` ${notRun} check(s) did not run in this environment and are not counted.`
       : '';
+  const base = {
+    passed,
+    total,
+    notRun,
+    fullStackMissing,
+    fullStackStale,
+    blockingChecks,
+  };
 
   if (total === 0) {
     return {
+      ...base,
       open: false,
-      reason:
-        'Promotion blocked: no verification checks have been recorded for this build. Run the checks first.',
-      passed,
-      total,
-      notRun,
-      blockingChecks,
+      reason: `${gateName} blocked: no verification checks have been recorded for this build. Run the checks first.`,
     };
   }
 
   if (blockingChecks.length === 0) {
     return {
+      ...base,
       open: true,
-      reason: `Promotion gate open: ${passed}/${ran.length} verification checks that ran passed.${notRunNote}`,
-      passed,
-      total,
-      notRun,
-      blockingChecks,
+      reason: requireFullStack
+        ? `Promotion gate open: ${passed}/${ran.length} verification checks that ran passed, including the real full-stack check on the current files.${notRunNote}`
+        : `Preview gate open: ${passed}/${ran.length} verification checks that ran passed. The full-stack check is only required before the build is ready to deploy.${notRunNote}`,
     };
   }
 
-  return {
-    open: false,
-    reason: `Promotion blocked: ${blockingChecks.length} of ${ran.length} verification check(s) that ran are not passing (${blockingChecks
+  if (!requireFullStack) {
+    return {
+      ...base,
+      open: false,
+      reason: `Preview blocked: ${blockingChecks.length} verification check(s) are not passing (${blockingChecks
+        .map((check) => check.name)
+        .join('; ')}).${notRunNote} Repair the build before publishing a preview.`,
+    };
+  }
+
+  const fullStackBlocked = blockingChecks.some((check) => FULL_STACK_ID_SET.has(check.id));
+  const failedChecks = ran.filter(
+    (check) => check.status !== 'passed' && check.status !== 'repaired'
+  );
+  const fullStackOnly =
+    fullStackBlocked && failedChecks.every((check) => FULL_STACK_ID_SET.has(check.id));
+
+  let reason: string;
+  if (fullStackOnly) {
+    reason = fullStackStale
+      ? `Promotion blocked: the real full-stack check ran on older files. Run the app, apply its SQL migrations to Postgres, and call its API against Postgres again before this build is ready to deploy.${notRunNote}`
+      : `Promotion blocked: the real full-stack check has not passed. It must run the app, apply its SQL migrations to Postgres, and call its API against Postgres before this build is ready to deploy.${notRunNote}`;
+  } else {
+    reason = `Promotion blocked: ${blockingChecks.length} verification check(s) are not passing (${blockingChecks
       .map((check) => check.name)
-      .join('; ')}).${notRunNote} Repair the build before promoting.`,
-    passed,
-    total,
-    notRun,
-    blockingChecks,
-  };
+      .join('; ')}).${notRunNote} Repair the build before promoting.`;
+    if (fullStackBlocked) {
+      reason += fullStackStale
+        ? ' The real full-stack check also ran on older files and must run again on the current files.'
+        : ' The real full-stack check must also pass before this build is ready to deploy.';
+    }
+  }
+
+  return { ...base, open: false, reason };
+}
+
+/** The gate for publishing a preview Worker: the full-stack check can wait. */
+export function evaluatePreviewGate(
+  checks: VerificationCheckResult[],
+  options: VerificationGateOptions = {}
+): VerificationGateState {
+  return evaluateVerificationGate(checks, { ...options, requireFullStack: false });
 }
 
 export function runVerificationPipeline(

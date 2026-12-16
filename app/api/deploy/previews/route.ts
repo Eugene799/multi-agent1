@@ -18,6 +18,7 @@ import {
   listWorkspaceProjectStates,
   recordAudit,
 } from '@/lib/forgepilot/store';
+import { dropPublishedSchema } from '@/lib/forgepilot/published-db';
 import {
   PREVIEW_MAX_AGE_DAYS,
   selectPreviewSweep,
@@ -82,13 +83,55 @@ async function authorize(request: Request): Promise<Authorized> {
 }
 
 /**
- * The preview Worker names this workspace owns. Cloudflare lists the whole
- * account, and the name prefix is shared by every workspace, so the name is
- * matched back to a project id the caller's workspace actually saved.
+ * The preview Worker names this workspace owns, mapped back to every project
+ * that publishes under that name. Cloudflare lists the whole account and the
+ * name prefix is shared by every workspace, so only saved workspace projects
+ * can own a preview and its database schema.
  */
-async function ownedPreviewNames(workspaceId: string): Promise<Set<string>> {
+async function ownedPreviewProjects(
+  workspaceId: string
+): Promise<Map<string, string[]>> {
   const projectIds = await listWorkspaceProjectIds(workspaceId);
-  return new Set(projectIds.map(previewWorkerName));
+  const owned = new Map<string, string[]>();
+  for (const projectId of projectIds) {
+    const name = previewWorkerName(projectId);
+    const ids = owned.get(name);
+    if (ids) ids.push(projectId);
+    else owned.set(name, [projectId]);
+  }
+  return owned;
+}
+
+/** Drops the published schema of deleted preview projects and reports failures. */
+async function dropPreviewSchemas(
+  projectIds: string[],
+  context: { workspaceId: string; workerName: string; source: 'delete' | 'sweep' }
+): Promise<{ dropped: string[]; failed: string[] }> {
+  const dropped: string[] = [];
+  const failed: string[] = [];
+  for (const projectId of projectIds) {
+    try {
+      const result = await dropPublishedSchema(projectId);
+      if (result.dropped) dropped.push(result.schema);
+    } catch (error) {
+      failed.push(projectId);
+      logError('deploy.preview_schema_drop_failed', error, {
+        ...context,
+        projectId,
+      });
+    }
+  }
+  return { dropped, failed };
+}
+
+function cleanupNote(cleanup: { dropped: string[]; failed: string[] }): string {
+  if (cleanup.failed.length > 0) {
+    return ' The published database schema could not be removed.';
+  }
+  if (cleanup.dropped.length > 0) {
+    return ' The published database schema was removed.';
+  }
+  return '';
 }
 
 export async function GET(request: Request) {
@@ -103,9 +146,9 @@ export async function GET(request: Request) {
     );
   }
 
-  let owned: Set<string>;
+  let owned: Map<string, string[]>;
   try {
-    owned = await ownedPreviewNames(auth.user.workspaceId);
+    owned = await ownedPreviewProjects(auth.user.workspaceId);
   } catch (error) {
     logError('deploy.preview_ownership_failed', error, {
       workspaceId: auth.user.workspaceId,
@@ -151,9 +194,9 @@ export async function DELETE(request: Request) {
   // A preview belongs to the workspace whose project published it. Another
   // workspace's preview is reported as absent, so this route reveals nothing
   // about Workers the caller does not own.
-  let owned: Set<string>;
+  let owned: Map<string, string[]>;
   try {
-    owned = await ownedPreviewNames(auth.user.workspaceId);
+    owned = await ownedPreviewProjects(auth.user.workspaceId);
   } catch (error) {
     logError('deploy.preview_ownership_failed', error, {
       workspaceId: auth.user.workspaceId,
@@ -167,7 +210,8 @@ export async function DELETE(request: Request) {
       { status: 503 }
     );
   }
-  if (!owned.has(name)) {
+  const projectIds = owned.get(name);
+  if (!projectIds) {
     return NextResponse.json(
       {
         error: `No project in this workspace published the preview "${name}".`,
@@ -185,6 +229,14 @@ export async function DELETE(request: Request) {
     );
   }
 
+  // The Worker is gone, so remove its schema even if the audit write fails.
+  const cleanup = await dropPreviewSchemas(projectIds, {
+    workspaceId: auth.user.workspaceId,
+    workerName: name,
+    source: 'delete',
+  });
+  const message = `${result.detail}${cleanupNote(cleanup)}`;
+
   // The delete already happened at Cloudflare, so a failed audit cannot be
   // retried away: report it rather than presenting the delete as clean.
   let auditRecorded = true;
@@ -193,7 +245,7 @@ export async function DELETE(request: Request) {
       auth.user.workspaceId,
       auth.user.id,
       'deploy.preview_deleted',
-      result.detail
+      message
     );
   } catch (error) {
     auditRecorded = false;
@@ -205,7 +257,7 @@ export async function DELETE(request: Request) {
   return NextResponse.json({
     deleted: true,
     workerName: name,
-    message: result.detail,
+    message,
     auditRecorded,
   });
 }
@@ -247,8 +299,16 @@ export async function POST(request: Request) {
     );
   }
 
+  const ownedByWorker = new Map<string, string[]>();
+  for (const project of projects) {
+    const name = previewWorkerName(project.id);
+    const ids = ownedByWorker.get(name);
+    if (ids) ids.push(project.id);
+    else ownedByWorker.set(name, [project.id]);
+  }
+
   const targets = selectPreviewSweep({
-    owned: new Set(projects.map((project) => previewWorkerName(project.id))),
+    owned: new Set(ownedByWorker.keys()),
     live: new Set(
       projects
         .filter((project) => !project.deleted)
@@ -268,6 +328,12 @@ export async function POST(request: Request) {
       continue;
     }
     deleted.push(name);
+    const cleanup = await dropPreviewSchemas(ownedByWorker.get(name) ?? [], {
+      workspaceId: auth.user.workspaceId,
+      workerName: name,
+      source: 'sweep',
+    });
+    const auditDetail = `${result.detail}${cleanupNote(cleanup)}`;
     // Each delete already happened at Cloudflare, so a failed audit is logged
     // and reported instead of stopping the rest of the sweep.
     try {
@@ -275,7 +341,7 @@ export async function POST(request: Request) {
         auth.user.workspaceId,
         auth.user.id,
         'deploy.preview_swept',
-        result.detail
+        auditDetail
       );
     } catch (error) {
       logError('deploy.preview_sweep_audit_failed', error, {

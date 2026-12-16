@@ -6,6 +6,7 @@ import {
   typeScriptSyntaxReport,
 } from './static-checks';
 import {
+  evaluatePreviewGate,
   evaluateVerificationGate,
   generateProjectFileTree,
   runVerificationPipeline,
@@ -195,17 +196,64 @@ test('the rows that run nothing say so and carry no duration', () => {
   assert.match(secretScan?.details ?? '', /Not run: no secret scanner runs here/);
 });
 
-test('the gate opens on the checks that ran and names the ones that did not', () => {
-  const gate = evaluateVerificationGate(
-    runVerificationPipeline([file('src/app/page.tsx', CLEAN_PAGE)])
-  );
+test('the gate stays blocked until the real full-stack check passes', () => {
+  const checks = runVerificationPipeline([file('src/app/page.tsx', CLEAN_PAGE)]);
+  const gate = evaluateVerificationGate(checks);
 
-  assert.equal(gate.open, true);
+  assert.equal(gate.open, false);
   assert.equal(gate.passed, 2);
   assert.equal(gate.notRun, 9);
-  assert.equal(gate.blockingChecks.length, 0);
-  assert.match(gate.reason, /2\/2 verification checks that ran passed/);
-  assert.match(gate.reason, /9 check\(s\) did not run/);
+  assert.equal(gate.fullStackMissing, true);
+  assert.deepEqual(
+    gate.blockingChecks.map((check) => check.id),
+    ['api-endpoint-checks', 'database-schema-checks']
+  );
+  assert.match(gate.reason, /run the app, apply its SQL migrations to Postgres/);
+
+  const withFullStack = checks.map((check) =>
+    check.id === 'api-endpoint-checks' || check.id === 'database-schema-checks'
+      ? { ...check, status: 'passed' as const, durationMs: 1, details: 'Full-stack check passed.' }
+      : check
+  );
+  const open = evaluateVerificationGate(withFullStack);
+  assert.equal(open.open, true);
+  assert.equal(open.notRun, 7);
+  assert.match(open.reason, /including the real full-stack check on the current files/);
+  assert.match(open.reason, /7 check\(s\) did not run/);
+});
+
+test('the preview gate opens before the full-stack check runs', () => {
+  const checks = runVerificationPipeline([file('src/app/page.tsx', CLEAN_PAGE)]);
+  const ready = evaluateVerificationGate(checks, { files: [file('src/app/page.tsx', CLEAN_PAGE)] });
+  const preview = evaluatePreviewGate(checks, {
+    files: [file('src/app/page.tsx', CLEAN_PAGE)],
+  });
+
+  assert.equal(ready.open, false, 'the ready-to-deploy gate still waits');
+  assert.equal(preview.open, true, 'the preview gate does not wait for full-stack checks');
+  assert.equal(preview.fullStackMissing, true);
+  assert.match(preview.reason, /Preview gate open/);
+});
+
+test('the preview gate ignores a failed full-stack row but not a failed fast row', () => {
+  const checks = runVerificationPipeline([file('src/app/page.tsx', CLEAN_PAGE)]);
+  const withFailedFullStack = checks.map((check) =>
+    check.id === 'api-endpoint-checks'
+      ? { ...check, status: 'failed' as const, durationMs: 1, details: 'API check failed.' }
+      : check
+  );
+  assert.equal(evaluatePreviewGate(withFailedFullStack).open, true);
+  assert.equal(evaluateVerificationGate(withFailedFullStack).open, false);
+
+  const withFailedFast = withFailedFullStack.map((check) =>
+    check.id === 'typescript-validation' ? { ...check, status: 'failed' as const } : check
+  );
+  const blocked = evaluatePreviewGate(withFailedFast);
+  assert.equal(blocked.open, false);
+  assert.deepEqual(
+    blocked.blockingChecks.map((check) => check.id),
+    ['typescript-validation']
+  );
 });
 
 test('a real failure still blocks the gate while the other rows are not run', () => {
@@ -216,8 +264,7 @@ test('a real failure still blocks the gate while the other rows are not run', ()
   );
 
   assert.equal(gate.open, false);
-  assert.equal(gate.blockingChecks.length, 1);
-  assert.equal(gate.blockingChecks[0]?.id, 'typescript-validation');
+  assert.ok(gate.blockingChecks.some((check) => check.id === 'typescript-validation'));
 });
 
 test('diagnostics name the file, the line and the rule', () => {

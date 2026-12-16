@@ -161,6 +161,10 @@ test('the runner can read one build and save its real results', async () => {
           output: "src/app/page.tsx(3,5): error TS2322: Type 'string' is not assignable to type 'number'.",
         },
         build: { ok: false, durationMs: 4000, output: "Module not found: Can't resolve 'pg'" },
+        fullStack: {
+          migrations: { ok: false, durationMs: 12, output: 'PostgreSQL migration check failed: syntax error' },
+          api: { ok: false, durationMs: 0, output: 'The app was not started because migrations failed.' },
+        },
       }),
     }),
     params('proj-verify-a')
@@ -176,9 +180,14 @@ test('the runner can read one build and save its real results', async () => {
   );
   const tsc = project?.checks.find((check) => check.id === 'typescript-validation');
   const buildRow = project?.checks.find((check) => check.id === 'production-build');
+  const apiRow = project?.checks.find((check) => check.id === 'api-endpoint-checks');
+  const databaseRow = project?.checks.find((check) => check.id === 'database-schema-checks');
   assert.equal(tsc?.status, 'failed');
   assert.match(tsc?.diagnostics ?? '', /TS2322/);
   assert.equal(buildRow?.status, 'failed');
+  assert.equal(apiRow?.status, 'failed');
+  assert.equal(databaseRow?.status, 'failed');
+  assert.match(databaseRow?.diagnostics ?? '', /syntax error/);
 
   const again = await queue(request('http://localhost/api/verify'));
   const body = (await again.json()) as { pending?: Array<{ id: string }> };
@@ -186,6 +195,62 @@ test('the runner can read one build and save its real results', async () => {
     body.pending?.some((entry) => entry.id === 'proj-verify-a'),
     false,
     'a saved result clears the build from the queue'
+  );
+});
+
+test('a saved result without the full-stack rows stays in the queue until they arrive', async () => {
+  await saveProject('proj-verify-legacy');
+  const project = (await readPlatformState(LEGACY_WORKSPACE_ID)).projects.find(
+    (entry) => entry.id === 'proj-verify-legacy'
+  );
+  assert.ok(project);
+  const legacy = withSandboxVerification(
+    project,
+    sandboxCheckRows({
+      tsc: { ok: true, durationMs: 100, output: '' },
+      build: { ok: true, durationMs: 100, output: '' },
+    })
+  );
+  await writePlatformState(LEGACY_WORKSPACE_ID, {
+    agents: INITIAL_AGENTS,
+    projects: [...saved.filter((entry) => entry.id !== legacy.id), legacy],
+    concurrencyLimit: PLATFORM_CONFIG.defaultConcurrency,
+    retentionDays: 90,
+  });
+
+  const response = await queue(request('http://localhost/api/verify?limit=10'));
+  const body = (await response.json()) as { pending?: Array<{ id: string }> };
+  assert.ok(
+    body.pending?.some((entry) => entry.id === 'proj-verify-legacy'),
+    'an old tsc/build result does not skip the full-stack check'
+  );
+
+  const full = await saveResult(
+    request('http://localhost/api/verify/proj-verify-legacy', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        tsc: { ok: true, durationMs: 100, output: '' },
+        build: { ok: true, durationMs: 200, output: 'Compiled successfully' },
+        fullStack: {
+          migrations: { ok: true, durationMs: 20, output: '1 SQL migration file(s) applied; 1 table(s) present.' },
+          api: { ok: true, durationMs: 400, output: 'Called GET /api/items against Postgres: HTTP 200.' },
+        },
+      }),
+    }),
+    params('proj-verify-legacy')
+  );
+  assert.equal(full.status, 200);
+  const stored = (await readPlatformState(LEGACY_WORKSPACE_ID)).projects.find(
+    (entry) => entry.id === 'proj-verify-legacy'
+  );
+  assert.equal(
+    stored?.checks.find((check) => check.id === 'api-endpoint-checks')?.status,
+    'passed'
+  );
+  assert.equal(
+    stored?.checks.find((check) => check.id === 'database-schema-checks')?.status,
+    'passed'
   );
 });
 
