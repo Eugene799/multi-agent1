@@ -21,6 +21,9 @@ delete process.env.CF_API_TOKEN;
 // A project setting can carry the real account id; the stubs set their own so a
 // test can prove which calls were made.
 delete process.env.CLOUDFLARE_ACCOUNT_ID;
+// The route can ask GitHub for an outside verify run when a full-stack check is
+// missing or a publish is pending; keep these tests off that network too.
+delete process.env.GITHUB_ACTIONS_TOKEN;
 
 const postgresUrl = process.env.DATABASE_URL;
 
@@ -1183,37 +1186,8 @@ test('an upload whose URL does not answer is not recorded as deployed', async ()
 });
 
 test('a pending publish still records its API routes and DB setup', async () => {
+  // The seed project already carries one API route and one SQL migration.
   const savedPassing = await savePassingProject('preview-pending-api-note-test');
-  const template = savedPassing.files.find((file) => file.path === 'src/app/page.tsx');
-  assert.ok(template, 'the generated tree carries a page');
-  const withApi = withFreshVerification({
-    ...savedPassing,
-    files: [
-      ...savedPassing.files.filter(
-        (file) => !file.path.endsWith('.sql') && file.path !== 'src/app/api/items/route.ts'
-      ),
-      {
-        ...template,
-        path: 'schema.sql',
-        language: 'sql',
-        content: 'CREATE TABLE items (id int);',
-      },
-      {
-        ...template,
-        path: 'src/app/api/items/route.ts',
-        language: 'typescript',
-        content:
-          "import { NextResponse } from 'next/server';\n" +
-          'export async function GET() { return NextResponse.json({ items: [] }); }\n',
-      },
-    ],
-  });
-  await writePlatformState(LEGACY_WORKSPACE_ID, {
-    agents: INITIAL_AGENTS,
-    projects: [withApi],
-    concurrencyLimit: PLATFORM_CONFIG.defaultConcurrency,
-    retentionDays: 90,
-  });
 
   const { response } = await withCloudflareStub(
     (url, init) => {
@@ -1225,7 +1199,7 @@ test('a pending publish still records its API routes and DB setup', async () => 
       }
       return publishStub(url, init);
     },
-    () => POST(deployRequest(withApi))
+    () => POST(deployRequest(savedPassing))
   );
 
   const body = (await response.json()) as {

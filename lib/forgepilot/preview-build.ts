@@ -1,4 +1,5 @@
 import { transform } from 'sucrase';
+import { moduleId, resolveModulePath } from './module-paths';
 import { PREVIEW_REACT_RUNTIME } from './preview-runtime.generated';
 import { compilePreviewStyles } from './preview-styles';
 
@@ -16,6 +17,8 @@ export interface CompiledPreviewApp {
   css: string;
   /** Transpiled CommonJS source per module, keyed by module id. */
   modules: Record<string, string>;
+  /** Local imports resolved by the compiler, keyed by module id then request. */
+  moduleImports: Record<string, Record<string, string>>;
   /**
    * Literal class names the generated page writes that the compiler could not
    * express, so the publish can say what renders unstyled instead of letting
@@ -55,40 +58,6 @@ const PROVIDED_MODULES = new Set([
 ]);
 
 const REQUIRE_CALL = /require\(\s*['"]([^'"]+)['"]\s*\)/g;
-
-function moduleId(path: string): string {
-  return `/${path.replace(/^\/+/, '')}`;
-}
-
-/** Joins a relative request onto the importing module's directory. */
-function joinPath(fromFile: string, request: string): string {
-  const directory = moduleId(fromFile).slice(0, moduleId(fromFile).lastIndexOf('/'));
-  const segments: string[] = [];
-  for (const segment of `${directory}/${request}`.split('/')) {
-    if (!segment || segment === '.') continue;
-    if (segment === '..') segments.pop();
-    else segments.push(segment);
-  }
-  return `/${segments.join('/')}`;
-}
-
-function resolveLocal(
-  fromFile: string,
-  request: string,
-  known: Set<string>
-): string | null {
-  const joined = joinPath(fromFile, request);
-  const candidates = [
-    joined,
-    `${joined}.tsx`,
-    `${joined}.ts`,
-    `${joined}.jsx`,
-    `${joined}.js`,
-    `${joined}/index.tsx`,
-    `${joined}/index.ts`,
-  ];
-  return candidates.find((candidate) => known.has(candidate)) ?? null;
-}
 
 function escapeHtml(value: string): string {
   return value.replace(
@@ -230,6 +199,7 @@ export function compilePreviewApp(project: PreviewProject): PreviewBuild {
 
   const known = new Set(sources.keys());
   const modules: Record<string, string> = {};
+  const moduleImports: Record<string, Record<string, string>> = {};
 
   // Only what the page actually reaches is part of the app: the checkpoint's
   // API route, Drizzle schema and auth guard are server code the browser never
@@ -260,7 +230,7 @@ export function compilePreviewApp(project: PreviewProject): PreviewBuild {
     for (const match of code.matchAll(REQUIRE_CALL)) {
       const request = match[1];
       if (request.startsWith('.')) {
-        const resolved = resolveLocal(path, request, known);
+        const resolved = resolveModulePath(path, request, known);
         if (!resolved) {
           return {
             ok: false,
@@ -268,6 +238,7 @@ export function compilePreviewApp(project: PreviewProject): PreviewBuild {
           };
         }
         pending.push(resolved);
+        (moduleImports[path] ??= {})[request] = resolved;
         continue;
       }
       if (!PROVIDED_MODULES.has(request)) {
@@ -327,26 +298,8 @@ ${needsReact ? 'var React = __runtime.React;\n' : ''}${code}
   var __factories = {
 ${factories}
   };
+  var __moduleImports = ${JSON.stringify(moduleImports)};
   var __cache = {};
-
-  function __resolve(from, request) {
-    var directory = from.slice(0, from.lastIndexOf('/'));
-    var parts = (directory + '/' + request).split('/');
-    var segments = [];
-    for (var i = 0; i < parts.length; i++) {
-      var part = parts[i];
-      if (!part || part === '.') continue;
-      if (part === '..') { segments.pop(); continue; }
-      segments.push(part);
-    }
-    var joined = '/' + segments.join('/');
-    var candidates = [joined, joined + '.tsx', joined + '.ts', joined + '.jsx',
-      joined + '.js', joined + '/index.tsx', joined + '/index.ts'];
-    for (var j = 0; j < candidates.length; j++) {
-      if (__factories[candidates[j]]) return candidates[j];
-    }
-    return null;
-  }
 
   function __load(id) {
     if (Object.prototype.hasOwnProperty.call(__cache, id)) return __cache[id].exports;
@@ -356,11 +309,11 @@ ${factories}
       if (Object.prototype.hasOwnProperty.call(__builtins, request)) {
         return __builtins[request];
       }
-      var resolved = __resolve(id, request);
-      if (!resolved) {
+      var imports = __moduleImports[id] || {};
+      if (!Object.prototype.hasOwnProperty.call(imports, request)) {
         throw new Error('missing module "' + request + '" imported by ' + id);
       }
-      return __load(resolved);
+      return __load(imports[request]);
     });
     return module.exports;
   }
@@ -415,6 +368,7 @@ ${factories}
       js: `${PREVIEW_REACT_RUNTIME}\n${js}`,
       css: `${PREVIEW_STYLES}\n${styles.css}`,
       modules,
+      moduleImports,
       styleGaps,
       runtimeClassNames,
     },

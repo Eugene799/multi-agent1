@@ -24,8 +24,13 @@ import {
   chooseApiProbe,
   collectSqlMigrations,
   fullStackSchemaName,
-  scopedVerificationDatabaseUrl,
 } from '../lib/forgepilot/full-stack-check';
+import {
+  applyVerificationMigrations,
+  dropVerificationSchema,
+  prepareVerificationSchema,
+  verificationAppDatabaseUrl,
+} from '../lib/forgepilot/verification-db';
 import { resolvePostgresConnection } from '../lib/forgepilot/db';
 import { pinManifestContent, planUsesPg } from '../lib/forgepilot/sandbox-manifest';
 import type { GeneratedProjectFile } from '../lib/forgepilot/types';
@@ -267,21 +272,6 @@ async function stopApp(child: ReturnType<typeof spawn>): Promise<void> {
   });
 }
 
-async function dropVerificationSchema(databaseUrl: string, schema: string): Promise<void> {
-  try {
-    const client = verificationClient(databaseUrl);
-    await client.connect();
-    try {
-      await client.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
-    } finally {
-      await client.end().catch(() => undefined);
-    }
-  } catch {
-    // The runner's local Postgres is disposable; a cleanup miss never changes
-    // the saved check result.
-  }
-}
-
 /**
  * Runs the real full-stack check: apply every SQL migration to an isolated
  * Postgres schema, start the built app against that schema, and call its API.
@@ -308,7 +298,9 @@ async function runFullStackCheck(
   try {
     return await runFullStackCheckWithSchema(root, files, databaseUrl, schema);
   } finally {
-    await dropVerificationSchema(databaseUrl, schema);
+    // The runner's local Postgres is disposable; a cleanup miss never changes
+    // the saved check result.
+    await dropVerificationSchema(databaseUrl, schema).catch(() => undefined);
   }
 }
 
@@ -322,27 +314,24 @@ async function runFullStackCheckWithSchema(
   const secrets = [databaseUrl];
   const migrationStarted = Date.now();
   let migrationResult: SandboxCommandResult;
+  let appDatabaseUrl = '';
+  let appPassword = '';
 
   try {
     const client = verificationClient(databaseUrl);
     await client.connect();
     try {
       await client.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
-      await client.query(`CREATE SCHEMA "${schema}"`);
-      for (const migration of migrations) {
-        await client.query('BEGIN');
-        try {
-          // Transaction-local search_path: no session-level SET is left behind.
-          await client.query("SELECT set_config('search_path', $1, true)", [
-            `"${schema}"`,
-          ]);
-          await client.query(migration.sql);
-          await client.query('COMMIT');
-        } catch (error) {
-          await client.query('ROLLBACK').catch(() => undefined);
-          throw new Error(`${migration.path}: ${errorMessage(error)}`);
-        }
-      }
+      const prepared = await prepareVerificationSchema(client, schema);
+      await applyVerificationMigrations(client, schema, migrations);
+      appDatabaseUrl = verificationAppDatabaseUrl(
+        databaseUrl,
+        schema,
+        prepared.role,
+        prepared.password
+      );
+      appPassword = prepared.password;
+      secrets.push(appDatabaseUrl, appPassword);
       const tables = await client.query(
         'SELECT table_name FROM information_schema.tables WHERE table_schema = $1',
         [schema]
@@ -383,8 +372,6 @@ async function runFullStackCheckWithSchema(
 
   const started = Date.now();
   const probe = chooseApiProbe(files);
-  const appDatabaseUrl = scopedVerificationDatabaseUrl(databaseUrl, schema);
-  secrets.push(appDatabaseUrl);
   const nextBin = join(root, 'node_modules', '.bin', 'next');
   let apiResult: SandboxCommandResult;
 

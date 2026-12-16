@@ -1,4 +1,5 @@
 import { transform } from 'sucrase';
+import { moduleId, resolveModulePath } from './module-paths';
 import type { PreviewProject } from './preview-build';
 
 /**
@@ -53,53 +54,6 @@ const PROVIDED_SERVER_MODULES = new Set([
   'drizzle-orm/pg-core',
   'drizzle-orm/node-postgres',
 ]);
-
-function moduleId(path: string): string {
-  return `/${path.replace(/^\/+/, '')}`;
-}
-
-function joinPath(fromFile: string, request: string): string {
-  const directory = moduleId(fromFile).slice(0, moduleId(fromFile).lastIndexOf('/'));
-  const segments: string[] = [];
-  for (const segment of `${directory}/${request}`.split('/')) {
-    if (!segment || segment === '.') continue;
-    if (segment === '..') segments.pop();
-    else segments.push(segment);
-  }
-  return `/${segments.join('/')}`;
-}
-
-function localCandidates(joined: string): string[] {
-  return [
-    joined,
-    `${joined}.tsx`,
-    `${joined}.ts`,
-    `${joined}.jsx`,
-    `${joined}.js`,
-    `${joined}.mjs`,
-    `${joined}/index.tsx`,
-    `${joined}/index.ts`,
-    `${joined}/index.js`,
-  ];
-}
-
-function resolveLocal(
-  fromFile: string,
-  request: string,
-  known: Set<string>
-): string | null {
-  const joined = joinPath(fromFile, request);
-  return localCandidates(joined).find((candidate) => known.has(candidate)) ?? null;
-}
-
-function resolveAlias(request: string, known: Set<string>): string | null {
-  const tail = request.replace(/^@\//, '');
-  for (const base of [`/src/${tail}`, `/${tail}`]) {
-    const found = localCandidates(base).find((candidate) => known.has(candidate));
-    if (found) return found;
-  }
-  return null;
-}
 
 /** The URL path of an API route file, or null for any other file. */
 export function apiRouteUrlPath(filePath: string): string | null {
@@ -183,9 +137,7 @@ export function compilePublishedApi(project: PreviewProject): PublishedApiBuild 
     for (const match of code.matchAll(REQUIRE_CALL)) {
       const request = match[1];
       if (request.startsWith('.') || request.startsWith('@/')) {
-        const resolved = request.startsWith('.')
-          ? resolveLocal(current, request, known)
-          : resolveAlias(request, known);
+        const resolved = resolveModulePath(current, request, known);
         if (!resolved) {
           return {
             ok: false,

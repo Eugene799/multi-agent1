@@ -5,6 +5,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { generateProjectFileTree } from './engine';
 import { PREVIEW_REACT_RUNTIME } from './preview-runtime.generated';
 import { buildPreviewWorker } from './deploy-publish';
+import { compilePublishedApi } from './published-api';
 import {
   compilePreviewApp,
   describeRuntimeClasses,
@@ -66,6 +67,33 @@ test('a checkpoint compiles into a runnable browser app', () => {
   assert.ok(app.js.length > 150_000, 'the app carries its own runtime');
 });
 
+test('the Worker runtime uses the compiler import map, not its own path resolver', () => {
+  const built = compilePreviewApp({
+    name: 'Import Map',
+    files: [
+      {
+        path: 'src/app/page.tsx',
+        content:
+          "import React from 'react';\n" +
+          "import { label } from '../lib/label';\n" +
+          'export default function Page() { return <h1>{label}</h1>; }\n',
+      },
+      {
+        path: 'src/lib/label.ts',
+        content: "export const label = 'from map';\n",
+      },
+    ],
+  });
+  if (!built.ok) throw new Error(built.error);
+
+  assert.equal(
+    built.app.moduleImports['/src/app/page.tsx']?.['../lib/label'],
+    '/src/lib/label.ts'
+  );
+  assert.match(built.app.js, /var __moduleImports = /);
+  assert.doesNotMatch(built.app.js, /function __resolve\(/);
+});
+
 test('TypeScript and JSX are gone from the modules that ship', () => {
   const page = build().modules['/src/app/page.tsx'];
 
@@ -83,9 +111,17 @@ test('the compiled page renders the product, not a file listing', () => {
   const markup = renderToStaticMarkup(React.createElement(Page));
 
   assert.match(markup, /<h1[^>]*>SLA Portal<\/h1>/, 'the project heading is rendered');
-  assert.match(markup, /Primary SLA Compliance Queue/, 'the generated records are rendered');
+  assert.match(markup, /Primary SLA Compliance Queue/, 'the sample record renders before the API answers');
   assert.match(markup, /Create Record/, 'the interactive form is rendered');
   assert.doesNotMatch(markup, /\.tsx/, 'the source tree is not what a visitor sees');
+});
+
+test('the compiled page loads and saves records through /api/items', () => {
+  const page = build().modules['/src/app/page.tsx'];
+
+  assert.match(page, /fetch\(['"]\/api\/items['"]/);
+  assert.match(page, /method:\s*['"]POST['"]/);
+  assert.match(page, /Primary SLA Compliance Queue/);
 });
 
 test('the inlined runtime provides React and a client root', () => {
@@ -307,6 +343,385 @@ test('a syntax error is reported instead of publishing a broken page', () => {
 
   assert.equal(built.ok, false);
   assert.match(built.ok ? '' : built.error, /did not compile/);
+});
+
+test('a prompt with braces, quotes and newlines renders as text, not as code', () => {
+  const prompt =
+    'Ship {"alerts": true} and "quotes" & <tags>\n' +
+    'Second line has `backticks` and ${notJavaScript}.\n' +
+    'Third line closes with a brace }';
+  const projectName = 'Edge {Portal}';
+  const files = generateProjectFileTree(projectName, prompt, 'fullstack-web-app').map(
+    (file) => ({ path: file.path, content: file.content })
+  );
+  const built = compilePreviewApp({ name: projectName, files });
+  assert.equal(built.ok, true, built.ok ? '' : built.error);
+  if (!built.ok) return;
+
+  const exported = loadApp(built.app.modules, built.app.entry);
+  const markup = renderToStaticMarkup(
+    React.createElement(exported.default as React.ComponentType)
+  );
+  assert.match(markup, /<h1[^>]*>Edge \{Portal\}<\/h1>/);
+  assert.ok(markup.includes('Second line has `backticks` and ${notJavaScript}.'));
+  assert.ok(markup.includes('Third line closes with a brace }'));
+});
+
+test('the published Worker serves the API routes compiled from the checkpoint', async () => {
+  const files = [
+    {
+      path: 'src/app/page.tsx',
+      content: 'export default function Page() { return <main>API</main>; }\n',
+    },
+    {
+      path: 'src/lib/data.ts',
+      content:
+        "import { Pool } from 'pg';\n" +
+        'const pool = new Pool({ connectionString: process.env.DATABASE_URL });\n' +
+        'export async function listItems() {\n' +
+        "  const result = await pool.query('SELECT id, title FROM items ORDER BY id');\n" +
+        '  return result.rows;\n' +
+        '}\n',
+    },
+    {
+      path: 'src/app/api/items/route.ts',
+      content:
+        "import { NextResponse } from 'next/server';\n" +
+        "import { listItems } from '@/lib/data';\n" +
+        'export async function GET() {\n' +
+        '  if (!process.env.DATABASE_URL) {\n' +
+        "    return NextResponse.json({ error: 'Database not configured' }, { status: 503 });\n" +
+        '  }\n' +
+        '  const items = await listItems();\n' +
+        '  return NextResponse.json({ items });\n' +
+        '}\n' +
+        'export async function POST(request: Request) {\n' +
+        '  const body = await request.json();\n' +
+        "  return NextResponse.json({ item: body }, { status: 201 });\n" +
+        '}\n',
+    },
+    {
+      path: 'src/app/api/items/[id]/route.ts',
+      content:
+        "import { NextResponse } from 'next/server';\n" +
+        'export async function DELETE(_request: Request, context: { params: { id: string } }) {\n' +
+        '  return NextResponse.json({ deleted: context.params.id });\n' +
+        '}\n',
+    },
+  ];
+  const compiledApi = compilePublishedApi({ name: 'API', files });
+  if (!compiledApi.ok) throw new Error(compiledApi.error);
+  assert.deepEqual(
+    compiledApi.api.routes.map((route) => route.path),
+    ['/api/items', '/api/items/[id]']
+  );
+  assert.deepEqual(
+    compiledApi.api.routes[0].methods,
+    ['GET', 'POST'],
+    'the route methods are read from the compiled module'
+  );
+
+  const source = buildPreviewWorker(build(), {
+    api: compiledApi.api,
+    database: { projectId: 'proj-api-test', token: 'test-token' },
+  });
+  const worker = new Function(source.replace('export default', 'return'))() as {
+    fetch: (request: Request, env?: unknown) => Promise<Response>;
+  };
+
+  const dbCalls: Array<{
+    url: string;
+    token: string | null;
+    projectId: string;
+    sql: string;
+    params: unknown[];
+  }> = [];
+  const env = {
+    PLATFORM: {
+      fetch: async (request: Request) => {
+        const body = (await request.json()) as {
+          projectId: string;
+          sql: string;
+          params: unknown[];
+        };
+        dbCalls.push({
+          url: request.url,
+          token: request.headers.get('x-forgepilot-db-token'),
+          projectId: body.projectId,
+          sql: body.sql,
+          params: body.params,
+        });
+        return new Response(
+          JSON.stringify({ rows: [{ id: 1, title: 'Alpha' }], rowCount: 1 }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      },
+    },
+  };
+
+  const response = await worker.fetch(
+    new Request('https://preview.workers.dev/api/items'),
+    env
+  );
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { items: [{ id: 1, title: 'Alpha' }] });
+  assert.equal(dbCalls.length, 1);
+  assert.equal(dbCalls[0].url, 'https://platform.internal/api/deploy/db');
+  assert.equal(dbCalls[0].projectId, 'proj-api-test');
+  assert.equal(dbCalls[0].token, 'test-token');
+  assert.equal(dbCalls[0].sql, 'SELECT id, title FROM items ORDER BY id');
+  assert.deepEqual(dbCalls[0].params, []);
+
+  const created = await worker.fetch(
+    new Request('https://preview.workers.dev/api/items', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ title: 'Beta' }),
+    }),
+    env
+  );
+  assert.equal(created.status, 201);
+  assert.deepEqual(await created.json(), { item: { title: 'Beta' } });
+
+  const dynamic = await worker.fetch(
+    new Request('https://preview.workers.dev/api/items/ITM-42', { method: 'DELETE' }),
+    env
+  );
+  assert.equal(dynamic.status, 200);
+  assert.deepEqual(await dynamic.json(), { deleted: 'ITM-42' });
+
+  const wrongMethod = await worker.fetch(
+    new Request('https://preview.workers.dev/api/items', { method: 'DELETE' }),
+    env
+  );
+  assert.equal(wrongMethod.status, 405);
+  assert.match(wrongMethod.headers.get('allow') ?? '', /GET, POST/);
+
+  const missing = await worker.fetch(
+    new Request('https://preview.workers.dev/api/missing'),
+    env
+  );
+  assert.equal(missing.status, 404);
+});
+
+test('a published API route resolves a root @/ import through the compiler import map', async () => {
+  const files = [
+    {
+      path: 'lib/data.ts',
+      content: "export const value = 'root-ok';\n",
+    },
+    {
+      path: 'src/app/api/root/route.ts',
+      content:
+        "import { NextResponse } from 'next/server';\n" +
+        "import { value } from '@/lib/data';\n" +
+        'export async function GET() { return NextResponse.json({ value }); }\n',
+    },
+  ];
+  const compiledApi = compilePublishedApi({ name: 'Root API', files });
+  if (!compiledApi.ok) throw new Error(compiledApi.error);
+  assert.equal(
+    compiledApi.api.moduleImports['/src/app/api/root/route.ts']?.['@/lib/data'],
+    '/lib/data.ts'
+  );
+
+  const source = buildPreviewWorker(build(), { api: compiledApi.api, database: null });
+  const worker = new Function(source.replace('export default', 'return'))() as {
+    fetch: (request: Request, env?: unknown) => Promise<Response>;
+  };
+  const response = await worker.fetch(new Request('https://preview.workers.dev/api/root'));
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { value: 'root-ok' });
+});
+
+test('a published API route that uses Drizzle runs through the database route', async () => {
+  const files = [
+    {
+      path: 'src/app/page.tsx',
+      content: 'export default function Page() { return <main>Orders</main>; }\n',
+    },
+    {
+      path: 'src/db/schema.ts',
+      content:
+        "import { pgTable, uuid, text, timestamp } from 'drizzle-orm/pg-core';\n" +
+        "export const orders = pgTable('orders', {\n" +
+        "  id: uuid('id').defaultRandom().primaryKey(),\n" +
+        "  tenantId: uuid('tenant_id').notNull(),\n" +
+        "  customer: text('customer').notNull(),\n" +
+        "  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull()\n" +
+        '});\n',
+    },
+    {
+      path: 'src/db/index.ts',
+      content:
+        "import { drizzle } from 'drizzle-orm/node-postgres';\n" +
+        "import { Pool } from 'pg';\n" +
+        "import * as schema from './schema';\n" +
+        "export const db = drizzle(new Pool({}), { schema });\n",
+    },
+    {
+      path: 'src/app/api/orders/route.ts',
+      content:
+        "import { NextResponse } from 'next/server';\n" +
+        "import { desc, eq } from 'drizzle-orm';\n" +
+        "import { db } from '@/db/index';\n" +
+        "import { orders } from '@/db/schema';\n" +
+        'export async function GET(request: Request) {\n' +
+        "  const tenantId = new URL(request.url).searchParams.get('tenant') ?? 't1';\n" +
+        '  const rows = await db.select().from(orders).where(eq(orders.tenantId, tenantId))\n' +
+        '    .orderBy(desc(orders.createdAt)).limit(50);\n' +
+        '  return NextResponse.json({ orders: rows });\n' +
+        '}\n' +
+        'export async function POST(request: Request) {\n' +
+        '  const body = await request.json() as { customer: string };\n' +
+        "  const [row] = await db.insert(orders).values({ tenantId: 't1', customer: body.customer }).onConflictDoNothing().returning();\n" +
+        '  return NextResponse.json({ order: row }, { status: 201 });\n' +
+        '}\n',
+    },
+  ];
+  const compiledApi = compilePublishedApi({ name: 'Drizzle API', files });
+  if (!compiledApi.ok) throw new Error(compiledApi.error);
+  const source = buildPreviewWorker(build(), {
+    api: compiledApi.api,
+    database: { projectId: 'proj-drizzle-test', token: 't' },
+  });
+  const worker = new Function(source.replace('export default', 'return'))() as {
+    fetch: (request: Request, env?: unknown) => Promise<Response>;
+  };
+
+  const calls: Array<{ sql: string; params: unknown[] }> = [];
+  const env = {
+    PLATFORM: {
+      fetch: async (request: Request) => {
+        const body = (await request.json()) as { sql: string; params: unknown[] };
+        calls.push({ sql: body.sql, params: body.params });
+        return new Response(
+          JSON.stringify({ rows: [{ id: 'o1', customer: 'Acme' }], rowCount: 1 }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      },
+    },
+  };
+
+  const listed = await worker.fetch(
+    new Request('https://preview.workers.dev/api/orders?tenant=t9'),
+    env
+  );
+  assert.equal(listed.status, 200);
+  assert.deepEqual(await listed.json(), { orders: [{ id: 'o1', customer: 'Acme' }] });
+  assert.equal(
+    calls[0].sql,
+    'SELECT * FROM "orders" WHERE "tenant_id" = $1 ORDER BY "created_at" DESC LIMIT 50'
+  );
+  assert.deepEqual(calls[0].params, ['t9']);
+
+  const created = await worker.fetch(
+    new Request('https://preview.workers.dev/api/orders', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ customer: 'Acme' }),
+    }),
+    env
+  );
+  assert.equal(created.status, 201);
+  assert.deepEqual(await created.json(), { order: { id: 'o1', customer: 'Acme' } });
+  assert.equal(
+    calls[1].sql,
+    'INSERT INTO "orders" ("tenant_id", "customer") VALUES ($1, $2) ON CONFLICT DO NOTHING RETURNING *'
+  );
+  assert.deepEqual(calls[1].params, ['t1', 'Acme']);
+});
+
+test('the generated fallback API reads and writes workspace_items through the published database', async () => {
+  const compiledApi = compilePublishedApi({ name: 'SLA Portal', files: FILES });
+  if (!compiledApi.ok) throw new Error(compiledApi.error);
+  assert.deepEqual(
+    compiledApi.api.routes.map((route) => route.path),
+    ['/api/items']
+  );
+  assert.deepEqual(compiledApi.api.routes[0].methods, ['GET', 'POST']);
+
+  const source = buildPreviewWorker(build(), {
+    api: compiledApi.api,
+    database: { projectId: 'proj-template-test', token: 'template-token' },
+  });
+  const worker = new Function(source.replace('export default', 'return'))() as {
+    fetch: (request: Request, env?: unknown) => Promise<Response>;
+  };
+
+  const calls: Array<{ sql: string; params: unknown[] }> = [];
+  const seedRows = [
+    {
+      external_id: 'ITM-101',
+      title: 'Primary SLA Compliance Queue',
+      owner: 'Platform Operations',
+      status: 'active',
+      priority: 'high',
+      score: 98,
+      created_at: '2026-12-01T10:00:00.000Z',
+    },
+  ];
+  const env = {
+    PLATFORM: {
+      fetch: async (request: Request) => {
+        const body = (await request.json()) as { sql: string; params: unknown[] };
+        calls.push({ sql: body.sql, params: body.params });
+        const rows = body.sql.startsWith('INSERT INTO workspace_items')
+          ? [
+              {
+                external_id: body.params[0],
+                title: body.params[1],
+                owner: body.params[2],
+                status: body.params[3],
+                priority: body.params[4],
+                score: body.params[5],
+                created_at: '2026-12-16T00:00:00.000Z',
+              },
+            ]
+          : seedRows;
+        return new Response(
+          JSON.stringify({ rows, rowCount: rows.length }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      },
+    },
+  };
+
+  const list = await worker.fetch(
+    new Request('https://preview.workers.dev/api/items'),
+    env
+  );
+  assert.equal(list.status, 200);
+  const listBody = (await list.json()) as {
+    items: Array<{ id: string; createdAt: string; score: number }>;
+  };
+  assert.equal(listBody.items.length, 1);
+  assert.equal(listBody.items[0]?.id, 'ITM-101');
+  assert.equal(listBody.items[0]?.createdAt, '2026-12-01T10:00:00.000Z');
+  assert.equal(listBody.items[0]?.score, 98);
+  assert.match(calls[0].sql, /FROM workspace_items/);
+  assert.deepEqual(calls[0].params, []);
+
+  const created = await worker.fetch(
+    new Request('https://preview.workers.dev/api/items', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ title: 'New SLA Record', owner: 'Operations', priority: 'low' }),
+    }),
+    env
+  );
+  assert.equal(created.status, 201);
+  const createdBody = (await created.json()) as {
+    item: { id: string; title: string; priority: string; owner: string; createdAt: string };
+  };
+  assert.equal(createdBody.item.title, 'New SLA Record');
+  assert.equal(createdBody.item.owner, 'Operations');
+  assert.equal(createdBody.item.priority, 'low');
+  assert.equal(createdBody.item.id, String(calls[1].params[0]));
+  assert.equal(createdBody.item.createdAt, '2026-12-16T00:00:00.000Z');
+  assert.match(calls[1].sql, /INSERT INTO workspace_items/);
+  assert.match(calls[1].sql, /RETURNING external_id/);
+  assert.equal(calls[1].params.length, 6);
 });
 
 test('the published Worker serves the app shell and its assets', async () => {

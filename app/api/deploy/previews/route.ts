@@ -82,16 +82,8 @@ async function authorize(request: Request): Promise<Authorized> {
   };
 }
 
-/**
- * The preview Worker names this workspace owns, mapped back to every project
- * that publishes under that name. Cloudflare lists the whole account and the
- * name prefix is shared by every workspace, so only saved workspace projects
- * can own a preview and its database schema.
- */
-async function ownedPreviewProjects(
-  workspaceId: string
-): Promise<Map<string, string[]>> {
-  const projectIds = await listWorkspaceProjectIds(workspaceId);
+/** Groups project ids under the preview Worker name each publishes to. */
+function previewProjectsByWorker(projectIds: string[]): Map<string, string[]> {
   const owned = new Map<string, string[]>();
   for (const projectId of projectIds) {
     const name = previewWorkerName(projectId);
@@ -102,35 +94,38 @@ async function ownedPreviewProjects(
   return owned;
 }
 
-/** Drops the published schema of deleted preview projects and reports failures. */
+/**
+ * The preview Worker names this workspace owns, mapped back to every project
+ * that publishes under that name. Cloudflare lists the whole account and the
+ * name prefix is shared by every workspace, so only saved workspace projects
+ * can own a preview and its database schema.
+ */
+async function ownedPreviewProjects(
+  workspaceId: string
+): Promise<Map<string, string[]>> {
+  return previewProjectsByWorker(await listWorkspaceProjectIds(workspaceId));
+}
+
+/** Drops each project's published schema and returns the note to append. */
 async function dropPreviewSchemas(
   projectIds: string[],
   context: { workspaceId: string; workerName: string; source: 'delete' | 'sweep' }
-): Promise<{ dropped: string[]; failed: string[] }> {
-  const dropped: string[] = [];
-  const failed: string[] = [];
+): Promise<string> {
+  let dropped = false;
+  let failed = false;
   for (const projectId of projectIds) {
     try {
-      const result = await dropPublishedSchema(projectId);
-      if (result.dropped) dropped.push(result.schema);
+      if ((await dropPublishedSchema(projectId)).dropped) dropped = true;
     } catch (error) {
-      failed.push(projectId);
+      failed = true;
       logError('deploy.preview_schema_drop_failed', error, {
         ...context,
         projectId,
       });
     }
   }
-  return { dropped, failed };
-}
-
-function cleanupNote(cleanup: { dropped: string[]; failed: string[] }): string {
-  if (cleanup.failed.length > 0) {
-    return ' The published database schema could not be removed.';
-  }
-  if (cleanup.dropped.length > 0) {
-    return ' The published database schema was removed.';
-  }
+  if (failed) return ' The published database schema could not be removed.';
+  if (dropped) return ' The published database schema was removed.';
   return '';
 }
 
@@ -230,12 +225,12 @@ export async function DELETE(request: Request) {
   }
 
   // The Worker is gone, so remove its schema even if the audit write fails.
-  const cleanup = await dropPreviewSchemas(projectIds, {
+  const schemaNote = await dropPreviewSchemas(projectIds, {
     workspaceId: auth.user.workspaceId,
     workerName: name,
     source: 'delete',
   });
-  const message = `${result.detail}${cleanupNote(cleanup)}`;
+  const message = `${result.detail}${schemaNote}`;
 
   // The delete already happened at Cloudflare, so a failed audit cannot be
   // retried away: report it rather than presenting the delete as clean.
@@ -299,13 +294,7 @@ export async function POST(request: Request) {
     );
   }
 
-  const ownedByWorker = new Map<string, string[]>();
-  for (const project of projects) {
-    const name = previewWorkerName(project.id);
-    const ids = ownedByWorker.get(name);
-    if (ids) ids.push(project.id);
-    else ownedByWorker.set(name, [project.id]);
-  }
+  const ownedByWorker = previewProjectsByWorker(projects.map((project) => project.id));
 
   const targets = selectPreviewSweep({
     owned: new Set(ownedByWorker.keys()),
@@ -328,12 +317,12 @@ export async function POST(request: Request) {
       continue;
     }
     deleted.push(name);
-    const cleanup = await dropPreviewSchemas(ownedByWorker.get(name) ?? [], {
+    const schemaNote = await dropPreviewSchemas(ownedByWorker.get(name) ?? [], {
       workspaceId: auth.user.workspaceId,
       workerName: name,
       source: 'sweep',
     });
-    const auditDetail = `${result.detail}${cleanupNote(cleanup)}`;
+    const auditDetail = `${result.detail}${schemaNote}`;
     // Each delete already happened at Cloudflare, so a failed audit is logged
     // and reported instead of stopping the rest of the sweep.
     try {

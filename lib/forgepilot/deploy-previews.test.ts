@@ -434,6 +434,21 @@ test(
       },
     ];
 
+    const schemaExists = async (schema: string): Promise<boolean> => {
+      const result = await admin.query(
+        'SELECT to_regnamespace($1) IS NOT NULL AS present',
+        [schema]
+      );
+      return (result.rows[0] as { present: boolean }).present;
+    };
+    const roleExists = async (role: string): Promise<boolean> => {
+      const result = await admin.query(
+        'SELECT count(*)::int AS count FROM pg_roles WHERE rolname = $1',
+        [role]
+      );
+      return (result.rows[0] as { count: number }).count > 0;
+    };
+
     try {
       await saveOwnedProject(deletedId);
       await applyPublishedMigrations(deletedId, migrations, { databaseUrl: baseUrl });
@@ -447,11 +462,8 @@ test(
       assert.equal(removed.response.status, 200);
       const removedBody = (await removed.response.json()) as { message?: string };
       assert.match(removedBody.message ?? '', /published database schema was removed/);
-      const deletedSchemaRow = await admin.query(
-        'SELECT to_regnamespace($1) IS NOT NULL AS present',
-        [deletedSchema]
-      );
-      assert.equal((deletedSchemaRow.rows[0] as { present: boolean }).present, false);
+      assert.equal(await schemaExists(deletedSchema), false);
+      assert.equal(await roleExists(deletedRole), false);
 
       await saveOwnedProject(sweptId);
       await applyPublishedMigrations(sweptId, migrations, { databaseUrl: baseUrl });
@@ -472,18 +484,16 @@ test(
       assert.equal(swept.response.status, 200);
       const sweptBody = (await swept.response.json()) as { deleted?: string[] };
       assert.deepEqual(sweptBody.deleted, [sweptPreview]);
-      const sweptSchemaRow = await admin.query(
-        'SELECT to_regnamespace($1) IS NOT NULL AS present',
-        [sweptSchema]
-      );
-      assert.equal((sweptSchemaRow.rows[0] as { present: boolean }).present, false);
+      assert.equal(await schemaExists(sweptSchema), false);
+      assert.equal(await roleExists(sweptRole), false);
     } finally {
-      await admin.query(`DROP SCHEMA IF EXISTS "${deletedSchema}" CASCADE`).catch(() => undefined);
-      await admin.query(`DROP SCHEMA IF EXISTS "${sweptSchema}" CASCADE`).catch(() => undefined);
-      await admin.query(`REVOKE "${deletedRole}" FROM CURRENT_USER`).catch(() => undefined);
-      await admin.query(`REVOKE "${sweptRole}" FROM CURRENT_USER`).catch(() => undefined);
-      await admin.query(`DROP ROLE IF EXISTS "${deletedRole}"`).catch(() => undefined);
-      await admin.query(`DROP ROLE IF EXISTS "${sweptRole}"`).catch(() => undefined);
+      for (const schema of [deletedSchema, sweptSchema]) {
+        await admin.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`).catch(() => undefined);
+      }
+      for (const role of [deletedRole, sweptRole]) {
+        await admin.query(`REVOKE "${role}" FROM CURRENT_USER`).catch(() => undefined);
+        await admin.query(`DROP ROLE IF EXISTS "${role}"`).catch(() => undefined);
+      }
       await admin.end().catch(() => undefined);
     }
   }

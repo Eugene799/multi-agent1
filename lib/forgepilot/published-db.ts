@@ -404,8 +404,17 @@ export async function ensurePublishedSchemaAccess(
     END
     $$;
   `);
+  // Only a superuser can set SUPERUSER, so the ALTER leaves it out.
+  // Reject an existing superuser role before changing it.
+  const roleInfo = await client.query(
+    `SELECT rolsuper FROM pg_roles WHERE rolname = '${role}'`
+  );
+  const roleRow = roleInfo.rows?.[0] as { rolsuper?: unknown } | undefined;
+  if (roleRow?.rolsuper === true) {
+    throw new Error(`The published database role "${role}" must not be a superuser.`);
+  }
   await client.query(
-    `ALTER ROLE "${role}" NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS`
+    `ALTER ROLE "${role}" NOLOGIN NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS`
   );
   await client.query(`GRANT "${role}" TO CURRENT_USER`);
   // The project role gets access only inside its own schema. Remove any

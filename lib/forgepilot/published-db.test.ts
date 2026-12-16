@@ -5,6 +5,7 @@ import {
   applyPublishedMigrations,
   dropPublishedSchema,
   dropUnusedPublishedRoles,
+  ensurePublishedSchemaAccess,
   publishedDbToken,
   publishedProjectRole,
   publishedProjectSchema,
@@ -222,15 +223,38 @@ test('a migration that reaches another schema is rejected before it runs', async
   const schema = publishedProjectSchema('proj-guard-test');
   const role = publishedProjectRole(schema);
   assert.ok(
-    queries.some(
-      (text) => text.includes(`ALTER ROLE "${role}"`) && text.includes('NOSUPERUSER') && text.includes('NOLOGIN')
+    queries.includes(
+      `ALTER ROLE "${role}" NOLOGIN NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS`
     ),
-    'an existing project role is normalized to restricted attributes'
+    'an existing project role is normalized without the superuser-only flag'
   );
   assert.equal(
     queries.some((text) => text.includes('GRANT EXECUTE ON ALL FUNCTIONS')),
     false,
     'no extra function grant is needed in the project schema'
+  );
+});
+
+test('an existing superuser project role is rejected before it gets access', async () => {
+  const schema = publishedProjectSchema('proj-superuser-test');
+  const role = publishedProjectRole(schema);
+  const queries: string[] = [];
+  const client: MigrationClient = {
+    async query(text) {
+      queries.push(text);
+      if (text.includes('SELECT rolsuper')) return { rows: [{ rolsuper: true }] };
+      return { rows: [] };
+    },
+  };
+
+  await assert.rejects(
+    () => ensurePublishedSchemaAccess(client, schema),
+    new RegExp(`The published database role "${role}" must not be a superuser\\.`)
+  );
+  assert.equal(
+    queries.some((text) => text.startsWith('ALTER ROLE') || text.startsWith('GRANT')),
+    false,
+    'the superuser role is rejected before it is altered or granted access'
   );
 });
 
@@ -497,99 +521,6 @@ test(
       restoreDatabaseUrl();
       if (previousSecret === undefined) delete process.env.FORGEPILOT_PUBLISH_DB_SECRET;
       else process.env.FORGEPILOT_PUBLISH_DB_SECRET = previousSecret;
-    }
-  }
-);
-
-test(
-  'dropping a published schema removes its tables and role from Postgres',
-  { skip: postgresTestSkip, timeout: 30_000 },
-  async () => {
-    const baseUrl = adminUrl(SAVED_DATABASE_URL as string);
-    const suffix = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
-    const projectId = `proj_drop_${suffix}`;
-    const schema = publishedProjectSchema(projectId);
-    const role = publishedProjectRole(schema);
-    const admin = new Client({ connectionString: baseUrl });
-    await admin.connect();
-    try {
-      await applyPublishedMigrations(
-        projectId,
-        [
-          {
-            path: 'drizzle/0001_init.sql',
-            sql: 'CREATE TABLE items (id serial PRIMARY KEY); INSERT INTO items DEFAULT VALUES;',
-          },
-        ],
-        { databaseUrl: baseUrl }
-      );
-      const result = await dropPublishedSchema(projectId, { databaseUrl: baseUrl });
-      assert.equal(result.dropped, true);
-      const schemaLeft = await admin.query(
-        'SELECT to_regnamespace($1) IS NOT NULL AS present',
-        [schema]
-      );
-      assert.equal((schemaLeft.rows[0] as { present: boolean }).present, false);
-      const roleLeft = await admin.query(
-        'SELECT count(*)::int AS count FROM pg_roles WHERE rolname = $1',
-        [role]
-      );
-      assert.equal((roleLeft.rows[0] as { count: number }).count, 0);
-    } finally {
-      await admin.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`).catch(() => undefined);
-      await admin.query(`REVOKE "${role}" FROM CURRENT_USER`).catch(() => undefined);
-      await admin.query(`DROP ROLE IF EXISTS "${role}"`).catch(() => undefined);
-      await admin.end().catch(() => undefined);
-    }
-  }
-);
-
-test(
-  'publishing a new schema drops unused published roles left behind',
-  { skip: postgresTestSkip, timeout: 30_000 },
-  async () => {
-    const baseUrl = adminUrl(SAVED_DATABASE_URL as string);
-    const suffix = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
-    const orphanProject = `proj_orphan_${suffix}`;
-    const orphanSchema = publishedProjectSchema(orphanProject);
-    const orphanRole = publishedProjectRole(orphanSchema);
-    const liveProject = `proj_live_${suffix}`;
-    const liveSchema = publishedProjectSchema(liveProject);
-    const liveRole = publishedProjectRole(liveSchema);
-    const admin = new Client({ connectionString: baseUrl });
-    await admin.connect();
-    try {
-      await admin.query(`CREATE ROLE "${orphanRole}" NOLOGIN`);
-      await admin.query(`GRANT "${orphanRole}" TO CURRENT_USER`);
-      await applyPublishedMigrations(
-        liveProject,
-        [
-          {
-            path: 'drizzle/0001_init.sql',
-            sql: 'CREATE TABLE items (id serial PRIMARY KEY);',
-          },
-        ],
-        { databaseUrl: baseUrl }
-      );
-      const orphanLeft = await admin.query(
-        'SELECT count(*)::int AS count FROM pg_roles WHERE rolname = $1',
-        [orphanRole]
-      );
-      assert.equal((orphanLeft.rows[0] as { count: number }).count, 0);
-      const liveLeft = await admin.query(
-        'SELECT count(*)::int AS count FROM pg_roles WHERE rolname = $1',
-        [liveRole]
-      );
-      assert.equal((liveLeft.rows[0] as { count: number }).count, 1);
-    } finally {
-      for (const schema of [orphanSchema, liveSchema]) {
-        await admin.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`).catch(() => undefined);
-      }
-      for (const role of [orphanRole, liveRole]) {
-        await admin.query(`REVOKE "${role}" FROM CURRENT_USER`).catch(() => undefined);
-        await admin.query(`DROP ROLE IF EXISTS "${role}"`).catch(() => undefined);
-      }
-      await admin.end().catch(() => undefined);
     }
   }
 );
