@@ -41,9 +41,26 @@ concurrency:
 
 jobs:
   sandbox:
-    name: Sandbox tsc and build
+    name: Sandbox tsc, build and full-stack check
     runs-on: ubuntu-latest
     timeout-minutes: 45
+
+    # The full-stack check applies the build's SQL migrations and calls its API
+    # against a real Postgres. Each run uses its own schema and drops it after.
+    services:
+      postgres:
+        image: postgres:19.0
+        env:
+          POSTGRES_USER: forgepilot
+          POSTGRES_PASSWORD: forgepilot
+          POSTGRES_DB: forgepilot
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U forgepilot -d forgepilot"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
 
     steps:
       - uses: actions/checkout@v4
@@ -81,6 +98,7 @@ jobs:
           FORGEPILOT_VERIFY_TOKEN: ${{ secrets.FORGEPILOT_VERIFY_TOKEN }}
           FORGEPILOT_VERIFY_WORKSPACE: ${{ secrets.FORGEPILOT_VERIFY_WORKSPACE }}
           FORGEPILOT_BASE_URL: ${{ vars.FORGEPILOT_BASE_URL }}
+          FORGEPILOT_VERIFY_DATABASE_URL: postgresql://forgepilot:forgepilot@localhost:5432/forgepilot
         run: |
           # A save passes the workspace and the build ids it changed, so the run
           # verifies those builds and not the seeded workspace. A run with no

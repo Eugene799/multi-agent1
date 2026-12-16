@@ -1,8 +1,10 @@
 /**
  * Runs every saved build that needs it in a sandbox: writes its files to a temp
  * folder, installs the dependencies, runs `tsc --noEmit` and `npm run build`,
- * and posts both real results back. The app saves them on the build with the
- * hash of the files they describe.
+ * then runs the real full-stack check (apply SQL migrations to Postgres, start
+ * the built app, call its API against Postgres), and posts all real results
+ * back. The app saves them on the build with the hash of the files they
+ * describe.
  *
  * Usage:
  *   bun scripts/verify-project.ts --all [--base https://...]
@@ -13,12 +15,24 @@
  *          --token <v>   default FORGEPILOT_VERIFY_TOKEN
  *          --workspace <v> default FORGEPILOT_VERIFY_WORKSPACE
  */
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:net';
 import { join } from 'node:path';
+import { Client } from 'pg';
+import {
+  chooseApiProbe,
+  collectSqlMigrations,
+  fullStackSchemaName,
+  scopedVerificationDatabaseUrl,
+} from '../lib/forgepilot/full-stack-check';
+import { resolvePostgresConnection } from '../lib/forgepilot/db';
 import { pinManifestContent, planUsesPg } from '../lib/forgepilot/sandbox-manifest';
 import type { GeneratedProjectFile } from '../lib/forgepilot/types';
-import type { SandboxCommandResult } from '../lib/forgepilot/sandbox-verify';
+import type {
+  SandboxCommandResult,
+  SandboxFullStackResult,
+} from '../lib/forgepilot/sandbox-verify';
 
 interface Args {
   project: string;
@@ -151,6 +165,333 @@ function run(
   };
 }
 
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/** Removes database credentials from text that is posted back as diagnostics. */
+function redactSecrets(text: string, secrets: string[]): string {
+  let out = text;
+  for (const secret of secrets) {
+    if (secret) out = out.split(secret).join('[postgres-url]');
+  }
+  try {
+    const password = decodeURIComponent(new URL(secrets[0] ?? '').password || '');
+    if (password) out = out.split(password).join('[redacted]');
+  } catch {
+    // A value that is not a URL is matched as a whole string only.
+  }
+  return out;
+}
+
+function tailOutput(output: string, limit = 8): string {
+  return output
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .slice(-limit)
+    .join(' ');
+}
+
+function verificationClient(databaseUrl: string): Client {
+  const { connectionString, ssl } = resolvePostgresConnection(databaseUrl);
+  return new Client({ connectionString, ssl });
+}
+
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs: number
+): Promise<Response | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function freePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const server = createServer();
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      const address = server.address();
+      const port = typeof address === 'object' && address ? address.port : 0;
+      server.close(() => resolve(port));
+    });
+  });
+}
+
+async function waitForApp(url: string, timeoutMs: number): Promise<number | null> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const response = await fetchWithTimeout(url, { headers: { accept: 'text/html' } }, 2500);
+    if (response) {
+      await response.body?.cancel().catch(() => undefined);
+      if (response.status < 500) return response.status;
+    }
+    await sleep(500);
+  }
+  return null;
+}
+
+async function stopApp(child: ReturnType<typeof spawn>): Promise<void> {
+  if (child.exitCode !== null) return;
+  try {
+    if (child.pid) process.kill(-child.pid, 'SIGTERM');
+    else child.kill('SIGTERM');
+  } catch {
+    child.kill('SIGTERM');
+  }
+  await new Promise<void>((resolve) => {
+    const timer = setTimeout(() => {
+      try {
+        if (child.pid) process.kill(-child.pid, 'SIGKILL');
+      } catch {
+        // The process already stopped.
+      }
+      resolve();
+    }, 3000);
+    child.once('exit', () => {
+      clearTimeout(timer);
+      resolve();
+    });
+  });
+}
+
+async function dropVerificationSchema(databaseUrl: string, schema: string): Promise<void> {
+  try {
+    const client = verificationClient(databaseUrl);
+    await client.connect();
+    try {
+      await client.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+    } finally {
+      await client.end().catch(() => undefined);
+    }
+  } catch {
+    // The runner's local Postgres is disposable; a cleanup miss never changes
+    // the saved check result.
+  }
+}
+
+/**
+ * Runs the real full-stack check: apply every SQL migration to an isolated
+ * Postgres schema, start the built app against that schema, and call its API.
+ */
+async function runFullStackCheck(
+  root: string,
+  projectId: string,
+  files: GeneratedProjectFile[]
+): Promise<SandboxFullStackResult> {
+  const databaseUrl = (process.env.FORGEPILOT_VERIFY_DATABASE_URL ?? '').trim();
+  if (!databaseUrl) {
+    const missing = 'FORGEPILOT_VERIFY_DATABASE_URL is not set, so the full-stack check cannot reach Postgres.';
+    return {
+      migrations: { ok: false, durationMs: 0, output: missing },
+      api: {
+        ok: false,
+        durationMs: 0,
+        output: 'The app was not started because Postgres is not configured for the sandbox.',
+      },
+    };
+  }
+
+  const schema = fullStackSchemaName(projectId);
+  try {
+    return await runFullStackCheckWithSchema(root, files, databaseUrl, schema);
+  } finally {
+    await dropVerificationSchema(databaseUrl, schema);
+  }
+}
+
+async function runFullStackCheckWithSchema(
+  root: string,
+  files: GeneratedProjectFile[],
+  databaseUrl: string,
+  schema: string
+): Promise<SandboxFullStackResult> {
+  const migrations = collectSqlMigrations(files);
+  const secrets = [databaseUrl];
+  const migrationStarted = Date.now();
+  let migrationResult: SandboxCommandResult;
+
+  try {
+    const client = verificationClient(databaseUrl);
+    await client.connect();
+    try {
+      await client.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+      await client.query(`CREATE SCHEMA "${schema}"`);
+      for (const migration of migrations) {
+        await client.query('BEGIN');
+        try {
+          // Transaction-local search_path: no session-level SET is left behind.
+          await client.query("SELECT set_config('search_path', $1, true)", [
+            `"${schema}"`,
+          ]);
+          await client.query(migration.sql);
+          await client.query('COMMIT');
+        } catch (error) {
+          await client.query('ROLLBACK').catch(() => undefined);
+          throw new Error(`${migration.path}: ${errorMessage(error)}`);
+        }
+      }
+      const tables = await client.query(
+        'SELECT table_name FROM information_schema.tables WHERE table_schema = $1',
+        [schema]
+      );
+      const tableCount = tables.rows?.length ?? 0;
+      migrationResult = {
+        ok: true,
+        durationMs: Date.now() - migrationStarted,
+        output:
+          migrations.length > 0
+            ? `${migrations.length} SQL migration file(s) applied to Postgres schema ${schema}; ${tableCount} table(s) present.`
+            : `No SQL migration files in the build; Postgres schema ${schema} is ready.`,
+      };
+    } finally {
+      await client.end().catch(() => undefined);
+    }
+  } catch (error) {
+    migrationResult = {
+      ok: false,
+      durationMs: Date.now() - migrationStarted,
+      output: redactSecrets(
+        `PostgreSQL migration check failed: ${errorMessage(error)}`,
+        secrets
+      ),
+    };
+  }
+
+  if (!migrationResult.ok) {
+    return {
+      migrations: migrationResult,
+      api: {
+        ok: false,
+        durationMs: 0,
+        output: 'The app was not started because the PostgreSQL migration check failed.',
+      },
+    };
+  }
+
+  const started = Date.now();
+  const probe = chooseApiProbe(files);
+  const appDatabaseUrl = scopedVerificationDatabaseUrl(databaseUrl, schema);
+  secrets.push(appDatabaseUrl);
+  const nextBin = join(root, 'node_modules', '.bin', 'next');
+  let apiResult: SandboxCommandResult;
+
+  if (!existsSync(nextBin)) {
+    return {
+      migrations: migrationResult,
+      api: {
+        ok: false,
+        durationMs: Date.now() - started,
+        output: 'The built app cannot start because next is not installed in the generated project.',
+      },
+    };
+  }
+
+  let port = 0;
+  try {
+    port = await freePort();
+  } catch (error) {
+    return {
+      migrations: migrationResult,
+      api: {
+        ok: false,
+        durationMs: Date.now() - started,
+        output: redactSecrets(`Could not reserve a port for the app: ${errorMessage(error)}`, secrets),
+      },
+    };
+  }
+
+  const child = spawn(nextBin, ['start', '-p', String(port)], {
+    cwd: root,
+    detached: true,
+    env: {
+      ...process.env,
+      CI: '1',
+      NODE_ENV: 'production',
+      NEXT_TELEMETRY_DISABLED: '1',
+      DATABASE_URL: appDatabaseUrl,
+      PORT: String(port),
+      HOSTNAME: '127.0.0.1',
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let appOutput = '';
+  child.stdout?.on('data', (chunk: unknown) => {
+    appOutput = `${appOutput}${String(chunk)}`.slice(-8000);
+  });
+  child.stderr?.on('data', (chunk: unknown) => {
+    appOutput = `${appOutput}${String(chunk)}`.slice(-8000);
+  });
+  child.on('error', (error: unknown) => {
+    appOutput = `${appOutput}\n${errorMessage(error)}`;
+  });
+
+  try {
+    const base = `http://127.0.0.1:${port}`;
+    const pageStatus = await waitForApp(`${base}/`, 45_000);
+    if (pageStatus === null) {
+      apiResult = {
+        ok: false,
+        durationMs: Date.now() - started,
+        output: redactSecrets(
+          `The built app did not answer GET / on port ${port}. ${tailOutput(appOutput)}`.trim(),
+          secrets
+        ),
+      };
+    } else if (pageStatus >= 400) {
+      apiResult = {
+        ok: false,
+        durationMs: Date.now() - started,
+        output: `The built app started, but GET / answered HTTP ${pageStatus}.`,
+      };
+    } else if (!probe) {
+      apiResult = {
+        ok: true,
+        durationMs: Date.now() - started,
+        output: `next start answered GET / with HTTP ${pageStatus}; the build has no static GET API route to call.`,
+      };
+    } else {
+      const response = await fetchWithTimeout(
+        `${base}${probe.path}`,
+        { headers: { accept: 'application/json' } },
+        15_000
+      );
+      const status = response?.status ?? null;
+      if (response) await response.body?.cancel().catch(() => undefined);
+      apiResult = {
+        ok: status !== null && status >= 200 && status < 300,
+        durationMs: Date.now() - started,
+        output:
+          status === null
+            ? `The app started (GET / answered HTTP ${pageStatus}), but GET ${probe.path} did not answer.`
+            : `next start answered GET / with HTTP ${pageStatus}. Called GET ${probe.path} against Postgres: HTTP ${status}.`,
+      };
+    }
+  } catch (error) {
+    apiResult = {
+      ok: false,
+      durationMs: Date.now() - started,
+      output: redactSecrets(`The full-stack app/API check failed: ${errorMessage(error)}`, secrets),
+    };
+  } finally {
+    await stopApp(child);
+  }
+
+  return { migrations: migrationResult, api: apiResult };
+}
+
 function writeProject(files: GeneratedProjectFile[], root: string): void {
   rmSync(root, { recursive: true, force: true });
   mkdirSync(root, { recursive: true });
@@ -210,11 +551,14 @@ async function verifyOne(args: Args, id: string): Promise<boolean> {
         code: null,
       };
   const build = run('npm', ['run', 'build'], root, 600_000);
+  // Only a successful build can start the app. When the build failed, the old
+  // rows show why the full-stack check did not run yet.
+  const fullStack = build.ok ? await runFullStackCheck(root, id, files) : undefined;
 
   const response = await fetch(`${args.base}/api/verify/${id}`, {
     method: 'POST',
     headers: { ...headers(args), 'content-type': 'application/json' },
-    body: JSON.stringify({ tsc, build }),
+    body: JSON.stringify({ tsc, build, ...(fullStack ? { fullStack } : {}) }),
   });
   if (!response.ok) {
     throw new Error(`POST /api/verify/${id} returned ${response.status}.`);
