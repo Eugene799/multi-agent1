@@ -4,6 +4,7 @@ import vm from 'node:vm';
 import {
   countRuleMatches,
   renderProbeCode,
+  runBrowserScript,
   verifyRenderedPreview,
 } from './preview-render';
 
@@ -247,4 +248,30 @@ test('a browser that cannot be reached is reported, not thrown', async () => {
 
   assert.equal(evidence.ran, false);
   assert.match(evidence.reason ?? '', /ECONNREFUSED/);
+});
+
+test('a custom browser script returns its result and closes its session', async () => {
+  const { impl, calls } = stubFetch(() =>
+    renderReply({ success: true, result: { live: 'ok' } }, 200, 'sess-2')
+  );
+
+  const outcome = await runBrowserScript(
+    'async ({ page }) => page.goto("https://preview.example.workers.dev")',
+    { token: 'tkn', accountId: 'acct' },
+    impl
+  );
+
+  assert.deepEqual(outcome, { ok: true, result: { live: 'ok' } });
+  const posted = calls.find((call) => call.method === 'POST');
+  assert.ok(posted, 'the custom script is posted to Browser Run');
+  const body = JSON.parse(String(posted.body)) as { code?: string };
+  assert.match(body.code ?? '', /page\.goto/);
+  assert.ok(
+    calls.some(
+      (call) =>
+        call.method === 'DELETE' &&
+        call.url.endsWith('/browser-run/devtools/browser/sess-2')
+    ),
+    'the session is closed after the script runs'
+  );
 });

@@ -10,3 +10,15 @@ export function emptyWorkspaceContent(activeTab: string): EmptyWorkspaceContent 
   if (activeTab === 'integrations') return 'integrations';
   return 'empty';
 }
+
+const BUILD_FORM_TABS = new Set(['new-project', 'workspace']);
+
+/**
+ * Build studio and Workspace share one build error. Moving between those two
+ * forms starts a new form, so a failure from the other form must not follow.
+ * Switching within the same form, such as opening Workspace from the sidebar
+ * while already there, keeps the current error visible.
+ */
+export function switchesBuildForms(from: string, to: string): boolean {
+  return from !== to && BUILD_FORM_TABS.has(from) && BUILD_FORM_TABS.has(to);
+}

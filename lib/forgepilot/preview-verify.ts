@@ -1,3 +1,4 @@
+import { chooseApiProbe, type ApiProbe } from './full-stack-check';
 import type { BuildProject, DeploymentRecord } from './types';
 
 /**
@@ -5,6 +6,14 @@ import type { BuildProject, DeploymentRecord } from './types';
  * The platform's own fetch never reaches a workers.dev preview, so this
  * evidence is the only way a pending publish can become verified.
  */
+export interface PostPublishApiEvidence {
+  route: string;
+  usesDatabase: boolean;
+  status: number | null;
+  contentType: string;
+  jsonValid: boolean;
+}
+
 export interface PreviewEvidence {
   /** Status of the page request, or null when nothing answered. */
   httpStatus: number | null;
@@ -16,6 +25,8 @@ export interface PreviewEvidence {
   appScriptBoots: boolean;
   stylesheetStatus: number | null;
   stylesheetHasRules: boolean;
+  /** Result of calling a real GET API route, when the build has one. */
+  api?: PostPublishApiEvidence;
 }
 
 /** One publish that waits for a check from outside the platform Worker. */
@@ -25,6 +36,8 @@ export interface PendingPreview {
   url: string;
   /** When the publish was recorded, so a long wait can be seen. */
   queuedAt?: string;
+  /** The GET API route the outside check should call, when the build has one. */
+  api?: ApiProbe;
 }
 
 /**
@@ -62,11 +75,13 @@ export function pendingPreviews(projects: BuildProject[]): PendingPreview[] {
   for (const project of projects) {
     const latest = latestDeployment(project);
     if (!latest || latest.status !== 'pending' || !latest.url) continue;
+    const api = chooseApiProbe(project.files ?? []);
     pending.push({
       projectId: project.id,
       deploymentId: latest.id,
       url: latest.url,
       queuedAt: latest.timestamp,
+      ...(api ? { api } : {}),
     });
   }
   return pending;
@@ -76,6 +91,88 @@ export function pendingPreviews(projects: BuildProject[]): PendingPreview[] {
  * The verdict one sentence of evidence supports, and that sentence. Every rule
  * here is something the runner's bytes can prove; anything finer stays unsaid.
  */
+export interface PostPublishCheckResult {
+  ok: boolean;
+  detail: string;
+}
+
+/** Fetches the chosen API route and records what the response proved. */
+export async function fetchPostPublishApiEvidence(
+  baseUrl: string,
+  api: ApiProbe,
+  fetchImpl: typeof fetch = fetch
+): Promise<PostPublishApiEvidence> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5_000);
+  try {
+    const response = await fetchImpl(`${baseUrl}${api.path}`, {
+      headers: { accept: 'application/json' },
+      cache: 'no-store',
+      signal: controller.signal,
+    });
+    const body = await response.text().catch(() => '');
+    let jsonValid = false;
+    try {
+      JSON.parse(body);
+      jsonValid = true;
+    } catch {
+      jsonValid = false;
+    }
+    return {
+      route: api.path,
+      usesDatabase: api.usesDatabase,
+      status: response.status,
+      contentType: response.headers.get('content-type') ?? '',
+      jsonValid,
+    };
+  } catch {
+    return {
+      route: api.path,
+      usesDatabase: api.usesDatabase,
+      status: null,
+      contentType: '',
+      jsonValid: false,
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * The verdict one API route call supports. A 200 JSON answer from a route that
+ * uses the database confirms the database query worked; a route without a
+ * database still confirms it answered.
+ */
+export function describePostPublishCheck(
+  evidence: PostPublishApiEvidence,
+  checkedAt: string
+): PostPublishCheckResult {
+  if (evidence.status !== 200) {
+    return {
+      ok: false,
+      detail: `GET ${evidence.route} answered ${evidence.status ?? 'nothing'} at ${checkedAt}`,
+    };
+  }
+  if (!/application\/json/i.test(evidence.contentType)) {
+    return {
+      ok: false,
+      detail: `GET ${evidence.route} answered as ${evidence.contentType || 'no content type'}, not JSON at ${checkedAt}`,
+    };
+  }
+  if (!evidence.jsonValid) {
+    return {
+      ok: false,
+      detail: `GET ${evidence.route} answered HTTP 200 with invalid JSON at ${checkedAt}`,
+    };
+  }
+  return {
+    ok: true,
+    detail: evidence.usesDatabase
+      ? `GET ${evidence.route} answered HTTP 200 with JSON and the database query succeeded at ${checkedAt}`
+      : `GET ${evidence.route} answered HTTP 200 with JSON at ${checkedAt}`,
+  };
+}
+
 export function describePreviewCheck(
   evidence: PreviewEvidence,
   checkedAt: string
@@ -131,12 +228,30 @@ export function withPreviewCheck(
   const record = (project.deployments ?? []).find((entry) => entry.id === deploymentId);
   if (!record || record.status !== 'pending') return null;
 
-  const { verified, reason } = describePreviewCheck(evidence, checkedAt);
+  const page = describePreviewCheck(evidence, checkedAt);
+  const api = evidence.api ? describePostPublishCheck(evidence.api, checkedAt) : null;
+  const verified = page.verified && (api ? api.ok : true);
+  const reason = api ? `${page.reason}; ${api.detail}` : page.reason;
+  const databaseNote = record.databaseChanges
+    ? ` ${record.databaseChanges.detail}`
+    : '';
   const updated: DeploymentRecord = {
     ...record,
     status: verified ? 'deployed' : 'failed',
     verifiedAt: verified ? checkedAt : undefined,
-    notes: `${record.notes} Outside check from GitHub Actions: ${reason}.`,
+    notes: `${record.notes} Outside check from GitHub Actions: ${reason}.${databaseNote}`,
+    ...(api && evidence.api
+      ? {
+          postPublishCheck: {
+            route: evidence.api.route,
+            usesDatabase: evidence.api.usesDatabase,
+            ok: api.ok,
+            status: evidence.api.status,
+            checkedAt,
+            detail: api.detail,
+          },
+        }
+      : {}),
   };
 
   return {

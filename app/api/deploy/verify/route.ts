@@ -7,6 +7,8 @@ import {
   overduePreviews,
   pendingPreviews,
   withPreviewCheck,
+  type PendingPreview,
+  type PostPublishApiEvidence,
   type PreviewEvidence,
 } from '@/lib/forgepilot/preview-verify';
 import {
@@ -43,6 +45,19 @@ function denied(request: Request) {
   return null;
 }
 
+function isApiEvidence(value: unknown): value is PostPublishApiEvidence {
+  if (typeof value !== 'object' || value === null) return false;
+  const record = value as Record<string, unknown>;
+  return (
+    typeof record.route === 'string' &&
+    record.route.startsWith('/api') &&
+    typeof record.usesDatabase === 'boolean' &&
+    (record.status === null || typeof record.status === 'number') &&
+    typeof record.contentType === 'string' &&
+    typeof record.jsonValid === 'boolean'
+  );
+}
+
 function isEvidence(value: unknown): value is PreviewEvidence {
   if (typeof value !== 'object' || value === null) return false;
   const record = value as Record<string, unknown>;
@@ -54,7 +69,8 @@ function isEvidence(value: unknown): value is PreviewEvidence {
     status(record.appScriptStatus) &&
     typeof record.appScriptBoots === 'boolean' &&
     status(record.stylesheetStatus) &&
-    typeof record.stylesheetHasRules === 'boolean'
+    typeof record.stylesheetHasRules === 'boolean' &&
+    (record.api === undefined || isApiEvidence(record.api))
   );
 }
 
@@ -72,13 +88,7 @@ export async function GET(request: Request) {
     const candidates = named
       ? (await readPlatformState(named)).projects.map((project) => ({ workspaceId: named, project }))
       : await findProjectsWithPendingRecord();
-    const pending: Array<{
-      projectId: string;
-      deploymentId: string;
-      url: string;
-      queuedAt?: string;
-      workspaceId: string;
-    }> = [];
+    const pending: Array<PendingPreview & { workspaceId: string }> = [];
     for (const { workspaceId, project } of candidates) {
       for (const entry of pendingPreviews([project])) {
         pending.push({ ...entry, workspaceId });

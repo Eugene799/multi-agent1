@@ -1,4 +1,6 @@
-import type { BuildProject } from './types';
+import type { BuildProject, DatabaseChanges, PostPublishCheck } from './types';
+import { chooseApiProbe } from './full-stack-check';
+import { describePostPublishCheck, fetchPostPublishApiEvidence } from './preview-verify';
 import { CLOUDFLARE_API_BASE, CLOUDFLARE_WORKER_NAME } from './deploy-credentials';
 import { describeCloudflareError } from './cloudflare-errors';
 import { compilePreviewApp, type CompiledPreviewApp } from './preview-build';
@@ -8,6 +10,9 @@ import {
   collectPublishedMigrations,
   publishedDbSecret,
   publishedDbToken,
+  PublishedMigrationError,
+  type MigrationRunResult,
+  type PublishedMigration,
 } from './published-db';
 import {
   buildPublishedWorkerApiParts,
@@ -382,10 +387,84 @@ export interface PreviewPublishResult {
   apiDetail?: string;
   /** Whether the published URL answered with the app; absent if not published. */
   verification?: PreviewVerification;
+  /** Result of calling a real API route after the upload, when it could run. */
+  postPublishCheck?: PostPublishCheck;
+  /** Schema and migration changes left behind, including after a failed publish. */
+  databaseChanges?: DatabaseChanges;
   /** Generated classes the shipped stylesheet does not define. */
   styleGaps?: string[];
   /** Class names the page chooses at runtime, as `file: expression`. */
   runtimeClassNames?: string[];
+}
+
+export interface DatabaseChangesInput {
+  schema: string;
+  applied: string[];
+  alreadyApplied: string[];
+  failedMigration?: string;
+  /** True when the publish stopped after the schema work had already run. */
+  publishFailed?: boolean;
+}
+
+/**
+ * Describes what database work remains after a publish attempt. Applied
+ * migrations are recorded in the schema, so a retry keeps the schema and skips
+ * them instead of running the same SQL twice.
+ */
+export function describeDatabaseChanges(
+  input: DatabaseChangesInput
+): DatabaseChanges {
+  const applied = [...input.applied];
+  const alreadyApplied = [...input.alreadyApplied];
+  const parts: string[] = [];
+  if (applied.length > 0) {
+    parts.push(
+      `${applied.length} migration(s) applied by this publish (${applied.join(', ')})`
+    );
+  }
+  if (alreadyApplied.length > 0) {
+    parts.push(
+      `${alreadyApplied.length} already applied (${alreadyApplied.join(', ')})`
+    );
+  }
+  const summary = parts.join(' and ');
+
+  let detail: string;
+  if (input.failedMigration) {
+    detail =
+      applied.length === 0 && alreadyApplied.length === 0
+        ? `The database schema "${input.schema}" remains, but migration "${input.failedMigration}" failed before it completed. No migration from this publish was applied. Retry is safe: completed migrations will not run again.`
+        : `The database schema "${input.schema}" remains with ${summary} before the failure. Migration "${input.failedMigration}" did not complete. Retry is safe: applied migrations will not run again.`;
+  } else if (input.publishFailed) {
+    detail =
+      applied.length === 0 && alreadyApplied.length === 0
+        ? `The publish failed after the database schema "${input.schema}" was prepared. The schema remains. Retry is safe: it will reuse this schema.`
+        : `The publish failed after the database migrations ran. The database schema "${input.schema}" remains with ${summary}; these database changes remain. Retry is safe: it will keep this schema and will not run applied migrations again.`;
+  } else {
+    detail =
+      applied.length === 0 && alreadyApplied.length === 0
+        ? `The database schema "${input.schema}" is ready and has no SQL migration files. These database changes remain, and a retry reuses this schema.`
+        : `The database schema "${input.schema}" is ready with ${summary}. These database changes remain, and a retry will not run applied migrations again.`;
+  }
+
+  return {
+    schema: input.schema,
+    applied,
+    alreadyApplied,
+    ...(input.failedMigration ? { failedMigration: input.failedMigration } : {}),
+    retrySafe: true,
+    detail,
+  };
+}
+
+export interface PublishPreviewOptions {
+  /** Test seam: substitutes the database migration runner. */
+  migrate?: (
+    projectId: string,
+    migrations: PublishedMigration[]
+  ) => Promise<MigrationRunResult>;
+  /** Test seam: resolves the database signing secret. */
+  databaseSecret?: () => Promise<string | undefined>;
 }
 
 export interface PreviewListResult {
@@ -500,7 +579,8 @@ export async function deleteBuildPreview(
 export async function publishBuildPreview(
   project: BuildProject,
   credentials: { token: string; accountId: string },
-  fetchImpl: typeof fetch = fetch
+  fetchImpl: typeof fetch = fetch,
+  options: PublishPreviewOptions = {}
 ): Promise<PreviewPublishResult> {
   const workerName = previewWorkerName(project.id);
   const built = compilePreviewApp(project);
@@ -524,18 +604,46 @@ export async function publishBuildPreview(
   const migrations = collectPublishedMigrations(project);
   let database: PublishedWorkerDatabase | null = null;
   let dataDetail = '';
+  let databaseState:
+    | { schema: string; applied: string[]; alreadyApplied: string[] }
+    | undefined;
+  let databaseChanges: DatabaseChanges | undefined;
   if (apiRoutes.length > 0) {
-    const dbSecret = await publishedDbSecret().catch(() => undefined);
+    const resolveSecret = options.databaseSecret ?? publishedDbSecret;
+    const runMigrations = options.migrate ?? applyPublishedMigrations;
+    const dbSecret = await resolveSecret().catch(() => undefined);
     if (dbSecret) {
       try {
-        const migrated = await applyPublishedMigrations(project.id, migrations);
+        const migrated = await runMigrations(project.id, migrations);
+        databaseState = {
+          schema: migrated.schema,
+          applied: migrated.applied,
+          alreadyApplied: migrated.alreadyApplied,
+        };
+        databaseChanges = describeDatabaseChanges(databaseState);
         database = { projectId: project.id, token: publishedDbToken(project.id, dbSecret) };
         dataDetail =
           migrations.length > 0
-            ? `The database schema "${migrated.schema}" is ready: ${migrated.applied.length} migration(s) applied, ${migrated.alreadyApplied.length} already applied.`
+            ? `The database schema "${migrated.schema}" is ready: ${migrated.applied.length} migration(s) applied, ${migrated.alreadyApplied.length} already applied. Retry reuses this schema and will not run applied migrations again.`
             : `The database schema "${migrated.schema}" is ready; the build has no SQL migration files.`;
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error);
+        if (error instanceof PublishedMigrationError) {
+          databaseChanges = describeDatabaseChanges({
+            schema: error.schema,
+            applied: error.applied,
+            alreadyApplied: error.alreadyApplied,
+            ...(error.failedMigration
+              ? { failedMigration: error.failedMigration }
+              : {}),
+          });
+          return {
+            published: false,
+            workerName,
+            detail: `The preview was not published because a database migration failed: ${reason} ${databaseChanges.detail}`,
+            databaseChanges,
+          };
+        }
         return {
           published: false,
           workerName,
@@ -556,6 +664,22 @@ export async function publishBuildPreview(
     .filter(Boolean)
     .map((part) => ` ${part}`)
     .join('');
+
+  const failed = (detail: string): PreviewPublishResult => {
+    if (databaseState) {
+      databaseChanges = describeDatabaseChanges({
+        ...databaseState,
+        publishFailed: true,
+      });
+    }
+    return {
+      published: false,
+      workerName,
+      detail: databaseChanges ? `${detail} ${databaseChanges.detail}` : detail,
+      apiDetail,
+      ...(databaseChanges ? { databaseChanges } : {}),
+    };
+  };
 
   const scriptUrl = `${CLOUDFLARE_API_BASE}/accounts/${credentials.accountId}/workers/scripts/${workerName}`;
   const headers = { Authorization: `Bearer ${credentials.token}` };
@@ -595,7 +719,7 @@ export async function publishBuildPreview(
     body: form,
   });
   if (!upload.ok) {
-    return { published: false, workerName, detail: upload.detail };
+    return failed(upload.detail);
   }
 
   const enable = await callCloudflare(fetchImpl, `${scriptUrl}/subdomain`, {
@@ -604,11 +728,9 @@ export async function publishBuildPreview(
     body: JSON.stringify({ enabled: true }),
   });
   if (!enable.ok) {
-    return {
-      published: false,
-      workerName,
-      detail: `${upload.detail} Cloudflare did not enable workers.dev: ${enable.detail}`,
-    };
+    return failed(
+      `${upload.detail} Cloudflare did not enable workers.dev: ${enable.detail}`
+    );
   }
 
   const subdomain = await callCloudflare(
@@ -618,23 +740,54 @@ export async function publishBuildPreview(
   );
   const zone = (subdomain.data?.result as { subdomain?: string } | undefined)?.subdomain;
   if (!subdomain.ok || !zone) {
-    return {
-      published: false,
-      workerName,
-      detail: `${upload.detail} Cloudflare reported no workers.dev subdomain: ${subdomain.detail}`,
-    };
+    return failed(
+      `${upload.detail} Cloudflare reported no workers.dev subdomain: ${subdomain.detail}`
+    );
   }
 
   const url = `https://${workerName}.${zone}.workers.dev`;
-  const verification = await verifyPublishedPreview(url, fetchImpl, credentials);
+  let verification = await verifyPublishedPreview(url, fetchImpl, credentials);
+  let postPublishCheck: PostPublishCheck | undefined;
+  const apiProbe = chooseApiProbe(project.files);
+  if (verification.verified && !verification.pending && apiProbe) {
+    const evidence = await fetchPostPublishApiEvidence(url, apiProbe, fetchImpl);
+    const checkedAt = new Date().toISOString();
+    const result = describePostPublishCheck(evidence, checkedAt);
+    postPublishCheck = {
+      route: evidence.route,
+      usesDatabase: evidence.usesDatabase,
+      ok: result.ok,
+      status: evidence.status,
+      checkedAt,
+      detail: result.detail,
+    };
+    verification = {
+      ...verification,
+      verified: result.ok,
+      verifiedAt: checkedAt,
+      detail: `${verification.detail} Post-publish API check: ${result.detail}.`,
+    };
+  }
+
+  const failedVerification = !verification.verified && !verification.pending;
+  if (failedVerification && databaseState) {
+    databaseChanges = describeDatabaseChanges({
+      ...databaseState,
+      publishFailed: true,
+    });
+  }
+  const databaseTail =
+    failedVerification && databaseChanges ? ` ${databaseChanges.detail}` : '';
 
   return {
     published: true,
     workerName,
     url,
-    detail: `${upload.detail} The built ${project.name} app is on the Worker "${workerName}".${apiDetail} ${verification.detail}`,
+    detail: `${upload.detail} The built ${project.name} app is on the Worker "${workerName}".${apiDetail} ${verification.detail}${databaseTail}`,
     apiDetail,
     verification,
+    ...(postPublishCheck ? { postPublishCheck } : {}),
+    ...(databaseChanges ? { databaseChanges } : {}),
     styleGaps: built.app.styleGaps,
     runtimeClassNames: built.app.runtimeClassNames,
   };

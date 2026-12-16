@@ -10,7 +10,10 @@ import type {
   BuildProject,
   NavigationTabId,
 } from '@/lib/forgepilot/types';
-import { evaluateVerificationGate } from '@/lib/forgepilot/engine';
+import {
+  evaluatePreviewGate,
+  evaluateVerificationGate,
+} from '@/lib/forgepilot/engine';
 import { ledgerDetail } from '@/lib/forgepilot/deploy-ledger';
 import {
   canDeletePreview,
@@ -600,7 +603,13 @@ export function DeploymentSettingsView({
   const totalChecks = ranChecks.length;
   const notRunChecks = project.checks.length - totalChecks;
   const allChecksPass = totalChecks > 0 && passedChecks === totalChecks;
-  const verificationGate = evaluateVerificationGate(project.checks);
+  // Preview publish only needs the fast checks; the promotion notice still
+  // waits for the real full-stack check.
+  const previewGate = evaluatePreviewGate(project.checks);
+  const verificationGate = evaluateVerificationGate(project.checks, {
+    files: project.files,
+    sandbox: project.sandboxVerification,
+  });
   const notRunNote =
     notRunChecks > 0 ? ` · ${notRunChecks} did not run in this environment` : '';
   const verificationSummary = allChecksPass
@@ -658,8 +667,8 @@ export function DeploymentSettingsView({
 
   const handleProductionDeployRequest = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!verificationGate.open) {
-      setDeployMessage(verificationGate.reason);
+    if (!previewGate.open) {
+      setDeployMessage(previewGate.reason);
       return;
     }
     setIsDeploying(true);
@@ -937,7 +946,7 @@ export function DeploymentSettingsView({
 
             <button
               type="submit"
-              disabled={isDeploying || !verificationGate.open}
+              disabled={isDeploying || !previewGate.open}
               className="w-full py-2.5 px-4 rounded-lg bg-ink text-white text-xs font-semibold hover:bg-ink-2 disabled:opacity-50 transition-colors"
             >
               {isDeploying

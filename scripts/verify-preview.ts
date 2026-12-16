@@ -11,7 +11,11 @@
  * Options: --token default FORGEPILOT_VERIFY_TOKEN
  *          --workspace default FORGEPILOT_VERIFY_WORKSPACE
  */
-import type { PreviewEvidence } from '../lib/forgepilot/preview-verify';
+import type { ApiProbe } from '../lib/forgepilot/full-stack-check';
+import {
+  fetchPostPublishApiEvidence,
+  type PreviewEvidence,
+} from '../lib/forgepilot/preview-verify';
 
 interface Args {
   base: string;
@@ -54,6 +58,7 @@ interface PendingPreview {
   deploymentId: string;
   url: string;
   workspaceId: string;
+  api?: ApiProbe;
 }
 
 async function readText(url: string): Promise<{ status: number | null; contentType: string; body: string }> {
@@ -74,7 +79,7 @@ async function readText(url: string): Promise<{ status: number | null; contentTy
 }
 
 /** What a page needs before it counts as live: shell, script and rules. */
-async function evidenceFor(url: string): Promise<PreviewEvidence> {
+async function evidenceFor(url: string, api?: ApiProbe): Promise<PreviewEvidence> {
   const base = url.replace(/\/+$/, '');
   const shell = await readText(`${base}/`);
   const script = await readText(`${base}/assets/app.js`);
@@ -88,6 +93,7 @@ async function evidenceFor(url: string): Promise<PreviewEvidence> {
     appScriptBoots: /createRoot/.test(script.body),
     stylesheetStatus: stylesheet.status,
     stylesheetHasRules: stylesheet.body.replace(/\/\*[\s\S]*?\*\//g, '').trim() !== '',
+    ...(api ? { api: await fetchPostPublishApiEvidence(base, api) } : {}),
   };
 }
 
@@ -117,7 +123,7 @@ async function main(): Promise<void> {
 
   let failures = 0;
   for (const entry of pending) {
-    const evidence = await evidenceFor(entry.url);
+    const evidence = await evidenceFor(entry.url, entry.api);
     const saved = await fetch(`${args.base}/api/deploy/verify`, {
       method: 'POST',
       headers: { ...headers(args), 'content-type': 'application/json' },

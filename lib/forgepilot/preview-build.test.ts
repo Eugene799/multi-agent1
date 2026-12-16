@@ -201,6 +201,40 @@ test("a model-generated page's Tailwind classes are compiled into the preview", 
   );
 });
 
+test("a project's custom CSS classes are styled and not reported as gaps", () => {
+  const built = compilePreviewApp({
+    name: 'Reading List',
+    files: [
+      {
+        path: 'src/app/page.tsx',
+        content:
+          "export default function Page() {\n" +
+          '  return <main className="container"><form className="form"><div className="item">Book</div></form></main>;\n' +
+          '}\n',
+      },
+      {
+        path: 'src/app/globals.css',
+        content:
+          '@import "tailwindcss";\n' +
+          '.container { max-width: 48rem; margin: 0 auto; }\n' +
+          '.form { display: flex; gap: 0.5rem; }\n' +
+          '.item { padding: 0.75rem; border: 1px solid #ddd; }\n',
+      },
+    ],
+  });
+
+  if (!built.ok) throw new Error(built.error);
+  assert.deepEqual(built.app.styleGaps, []);
+  assert.match(built.app.css, /\.container \{ max-width: 48rem; margin: 0 auto; \}/);
+  assert.match(built.app.css, /\.form \{ display: flex; gap: 0\.5rem; \}/);
+  assert.match(built.app.css, /\.item \{ padding: 0\.75rem; border: 1px solid #ddd; \}/);
+  assert.equal(
+    built.app.css.includes('@import "tailwindcss"'),
+    false,
+    'the browser does not fetch a Tailwind import the preview cannot resolve'
+  );
+});
+
 test('a class computed at runtime is not claimed to be unstyled', () => {
   const built = compilePreviewApp({
     name: 'Computed class',

@@ -1,7 +1,11 @@
 'use client';
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { BUILD_PROFILES, PROJECT_TYPE_CATALOG } from '@/lib/forgepilot/config';
+import {
+  BUILD_PROFILES,
+  BUILD_PROMPT_MAX_CHARS,
+  PROJECT_TYPE_CATALOG,
+} from '@/lib/forgepilot/config';
 import { inferBuildFormFromPrompt } from '@/lib/forgepilot/build-prompt-autofill';
 import {
   auditAllProjectsBatch,
@@ -974,6 +978,8 @@ interface NewProjectViewProps {
   agents: AgentDefinition[];
   defaultConcurrency: number;
   isCreatingProject?: boolean;
+  buildError?: string | null;
+  onDismissBuildError?: () => void;
   onCreateProject: (params: {
     name: string;
     prompt: string;
@@ -987,6 +993,8 @@ export function NewProjectView({
   agents,
   defaultConcurrency,
   isCreatingProject = false,
+  buildError = null,
+  onDismissBuildError,
   onCreateProject,
 }: NewProjectViewProps) {
   const [name, setName] = useState('PulseOps Incident & SLA Console');
@@ -995,6 +1003,7 @@ export function NewProjectView({
   const [prompt, setPrompt] = useState(PROJECT_TYPE_CATALOG['fullstack-web-app'].samplePrompt);
   const [concurrency, setConcurrency] = useState(defaultConcurrency);
   const [validationError, setValidationError] = useState('');
+  const errorMessage = validationError || buildError || '';
 
   const plannedAgentIds = selectAgentGroupForBuild(projectType, profile, prompt);
   const plannedAgents = agents.filter((a) => plannedAgentIds.includes(a.id));
@@ -1007,13 +1016,19 @@ export function NewProjectView({
     setName(autofill.name);
     setProfile(autofill.profile);
     setConcurrency(autofill.concurrency);
+    setValidationError('');
+    onDismissBuildError?.();
   };
 
   const handlePromptPaste = (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
     const pastedText = event.clipboardData.getData('text');
     if (!pastedText.trim()) return;
     const input = event.currentTarget;
-    const nextPrompt = input.value.slice(0, input.selectionStart) + pastedText + input.value.slice(input.selectionEnd);
+    const nextPrompt = (
+      input.value.slice(0, input.selectionStart) +
+      pastedText +
+      input.value.slice(input.selectionEnd)
+    ).slice(0, BUILD_PROMPT_MAX_CHARS);
     event.preventDefault();
     const autofill = inferBuildFormFromPrompt(nextPrompt);
     setPrompt(nextPrompt);
@@ -1022,6 +1037,7 @@ export function NewProjectView({
     setProfile(autofill.profile);
     setConcurrency(autofill.concurrency);
     setValidationError('');
+    onDismissBuildError?.();
   };
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -1034,7 +1050,14 @@ export function NewProjectView({
       setValidationError('Please provide a clear architectural prompt (at least 12 characters).');
       return;
     }
+    if (prompt.trim().length > BUILD_PROMPT_MAX_CHARS) {
+      setValidationError(
+        `Please keep the prompt to ${BUILD_PROMPT_MAX_CHARS.toLocaleString()} characters or fewer.`
+      );
+      return;
+    }
     setValidationError('');
+    onDismissBuildError?.();
     onCreateProject({
       name: name.trim(),
       prompt: prompt.trim(),
@@ -1058,13 +1081,25 @@ export function NewProjectView({
       </header>
 
       <form onSubmit={handleSubmit} className="space-y-6">
-        {validationError && (
+        {errorMessage && (
           <div
             role="alert"
-            className="flex items-start gap-3 rounded-card border border-danger/25 bg-danger-soft p-4"
+            className="flex items-start justify-between gap-3 rounded-card border border-danger/25 bg-danger-soft p-4"
           >
-            <CircleAlert className="mt-0.5 h-4 w-4 shrink-0 text-danger" />
-            <p className="text-xs font-medium leading-relaxed text-danger">{validationError}</p>
+            <div className="flex items-start gap-3 min-w-0">
+              <CircleAlert className="mt-0.5 h-4 w-4 shrink-0 text-danger" />
+              <p className="text-xs font-medium leading-relaxed text-danger">{errorMessage}</p>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setValidationError('');
+                onDismissBuildError?.();
+              }}
+              className="shrink-0 text-xs font-medium text-danger underline"
+            >
+              Dismiss
+            </button>
           </div>
         )}
 
@@ -1078,7 +1113,11 @@ export function NewProjectView({
                 id="project-name-input"
                 type="text"
                 value={name}
-                onChange={(e) => setName(e.target.value)}
+                onChange={(e) => {
+                  setName(e.target.value);
+                  setValidationError('');
+                  onDismissBuildError?.();
+                }}
                 placeholder="e.g., Horizon multi-tenant billing portal"
                 className="field"
                 required
@@ -1192,13 +1231,20 @@ export function NewProjectView({
               id="build-prompt-textarea"
               rows={4}
               value={prompt}
-              onChange={(e) => setPrompt(e.target.value)}
+              onChange={(e) => {
+                setPrompt(e.target.value);
+                setValidationError('');
+                onDismissBuildError?.();
+              }}
               onPaste={handlePromptPaste}
               placeholder="Describe the application, key features, data entities, auth rules and target users…"
               className="field resize-y leading-relaxed"
+              maxLength={BUILD_PROMPT_MAX_CHARS}
               required
             />
-            <p className="mt-1 font-mono text-[10px] text-subtle">{prompt.trim().length} characters</p>
+            <p className="mt-1 font-mono text-[10px] text-subtle">
+              {prompt.trim().length.toLocaleString()} / {BUILD_PROMPT_MAX_CHARS.toLocaleString()} characters
+            </p>
             <p className="mt-1 text-[11px] text-muted">Pasting a prompt fills the project name, architecture template, build profile, and concurrency.</p>
           </div>
         </section>

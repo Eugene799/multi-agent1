@@ -8,6 +8,11 @@ import {
 } from './lib/forgepilot/alerts-store';
 import { findProjectsWithPendingRecord } from './lib/forgepilot/store';
 import type { VerifyCronEnv } from './lib/forgepilot/verify-cron';
+import { logError } from './lib/forgepilot/logger';
+import {
+  sweepOrphanPreviewData,
+  type PreviewDataSweepEnv,
+} from './lib/forgepilot/preview-data-sweep';
 
 /**
  * The entry point the deployment bundles. The generated OpenNext worker exports
@@ -17,7 +22,10 @@ import type { VerifyCronEnv } from './lib/forgepilot/verify-cron';
  */
 const workerHandler = {
   fetch: worker.fetch,
-  async scheduled(controller: { cron: string }, env: VerifyCronEnv): Promise<void> {
+  async scheduled(
+    controller: { cron: string },
+    env: VerifyCronEnv & PreviewDataSweepEnv
+  ): Promise<void> {
     // The store is passed in, so the cron module itself stays free of the
     // database layer and its tests need no database.
     await runScheduledVerifyDispatch(
@@ -45,6 +53,15 @@ const workerHandler = {
           : notifyOutsideCheckUnreadable(read, Date.now(), mail);
       }
     );
+
+    // Missed preview deletes can leave a schema and role behind. The sweep
+    // fails closed when it cannot prove a preview is gone, and its failure
+    // must not stop the verify dispatch that already ran.
+    try {
+      await sweepOrphanPreviewData(env);
+    } catch (error) {
+      logError('preview_cleanup.failed', error, { cron: controller.cron });
+    }
   },
 };
 

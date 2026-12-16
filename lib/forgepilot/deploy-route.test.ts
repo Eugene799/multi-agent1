@@ -298,6 +298,11 @@ test('POST /api/deploy still refuses a preview when a fast check failed', async 
   assert.equal(body.deployed, false);
   assert.equal(body.code, 'verification_checks_failed');
   assert.ok(body.blockingChecks?.some((check) => check.id === 'typescript-validation'));
+  assert.equal(
+    'fullStackCheck' in body,
+    false,
+    'a preview refusal reports only the fast checks that block it'
+  );
   assert.equal(calls.length, 0, 'nothing reaches Cloudflare while a fast check fails');
 });
 
@@ -371,6 +376,12 @@ test('POST /api/deploy publishes a verified build to its own Worker and returns 
       environment?: string;
       url?: string;
       verifiedAt?: string;
+      postPublishCheck?: {
+        route?: string;
+        usesDatabase?: boolean;
+        ok?: boolean;
+        status?: number | null;
+      };
     };
   };
   assert.equal(body.deployed, true, 'a verified build must be published');
@@ -381,6 +392,10 @@ test('POST /api/deploy publishes a verified build to its own Worker and returns 
     /^\d{4}-\d{2}-\d{2}T/,
     'a deployed record carries the time the URL was verified'
   );
+  assert.equal(body.record?.postPublishCheck?.route, '/api/items');
+  assert.equal(body.record?.postPublishCheck?.usesDatabase, true);
+  assert.equal(body.record?.postPublishCheck?.ok, true, 'the record stores the passing API and database check');
+  assert.equal(body.record?.postPublishCheck?.status, 200);
 
   const workerName = previewWorkerName(savedPassing.id);
   assert.equal(body.liveUrl, `https://${workerName}.acme-team.workers.dev`);
@@ -476,6 +491,39 @@ test('POST /api/deploy publishes a verified build to its own Worker and returns 
   const apiBody = (await api.json()) as { items?: unknown[]; error?: string };
   assert.match(apiBody.error ?? '', /Could not read workspace records/);
   assert.equal(apiBody.items, undefined, 'the API route never returns hardcoded local records');
+});
+
+test('a failed post-publish API check is recorded on the deployment', async () => {
+  const savedPassing = await savePassingProject('preview-api-check-fail-test');
+
+  const { response } = await withCloudflareStub(
+    (url, init) => {
+      if (url.endsWith('/api/items')) {
+        return jsonResponse({ error: 'database is down' }, 500);
+      }
+      return publishStub(url, init);
+    },
+    () => POST(deployRequest(savedPassing))
+  );
+
+  assert.equal(response.status, 200);
+  const body = (await response.json()) as {
+    deployed?: boolean;
+    record?: {
+      status?: string;
+      verifiedAt?: string;
+      notes?: string;
+      postPublishCheck?: { route?: string; ok?: boolean; status?: number | null; detail?: string };
+    };
+  };
+  assert.equal(body.deployed, false, 'a broken database API is not a working preview');
+  assert.equal(body.record?.status, 'failed');
+  assert.equal(body.record?.verifiedAt, undefined);
+  assert.equal(body.record?.postPublishCheck?.route, '/api/items');
+  assert.equal(body.record?.postPublishCheck?.ok, false);
+  assert.equal(body.record?.postPublishCheck?.status, 500);
+  assert.match(body.record?.postPublishCheck?.detail ?? '', /answered 500/);
+  assert.match(body.record?.notes ?? '', /Post-publish API check/);
 });
 
 test('POST /api/deploy requires a signed-in session before publishing', async () => {
@@ -862,12 +910,24 @@ function publishStub(url: string, init?: RequestInit): Response {
         { status: 200, headers: { 'content-type': 'text/css; charset=utf-8' } }
       );
     }
+    if (url.endsWith('/api/items')) return jsonResponse({ items: [] });
     return new Response('<!doctype html><div id="root"></div>', {
       status: 200,
       headers: { 'content-type': 'text/html; charset=utf-8' },
     });
   }
   return jsonResponse({ success: true, result: { subdomain: 'acme-team' } });
+}
+
+/** Answers the preview URL with 404, so a publish stays pending. */
+function unreachablePreviewStub(url: string, init?: RequestInit): Response {
+  if (url.includes('.workers.dev/')) {
+    return new Response('not found', {
+      status: 404,
+      headers: { 'content-type': 'text/plain; charset=utf-8' },
+    });
+  }
+  return publishStub(url, init);
 }
 
 function uploads(calls: CloudflareCall[]): number {
@@ -911,6 +971,46 @@ test('a second publish of one build reuses the first result instead of uploading
     before + 1,
     'the replayed request does not append a second record'
   );
+});
+
+test('a failed publish after upload stays retryable instead of replaying the failure', async () => {
+  const savedPassing = await savePassingProject('preview-retry-fail-test');
+  let apiCalls = 0;
+
+  const { calls } = await withCloudflareStub(
+    (url, init) => {
+      if (url.endsWith('/api/items')) {
+        apiCalls += 1;
+        return apiCalls === 1
+          ? jsonResponse({ error: 'database warming up' }, 500)
+          : jsonResponse({ items: [] });
+      }
+      return publishStub(url, init);
+    },
+    async () => {
+      const first = await POST(deployRequest(savedPassing));
+      const firstBody = (await first.json()) as {
+        deployed?: boolean;
+        record?: { status?: string; id?: string };
+      };
+      assert.equal(firstBody.deployed, false);
+      assert.equal(firstBody.record?.status, 'failed');
+
+      const second = await POST(deployRequest(savedPassing));
+      const secondBody = (await second.json()) as {
+        deployed?: boolean;
+        replayed?: boolean;
+        record?: { status?: string; id?: string };
+      };
+      assert.equal(secondBody.replayed, undefined, 'a failed result is not replayed');
+      assert.equal(secondBody.deployed, true);
+      assert.equal(secondBody.record?.status, 'deployed');
+      assert.notEqual(secondBody.record?.id, firstBody.record?.id);
+      return jsonResponse({ ok: true });
+    }
+  );
+
+  assert.equal(uploads(calls), 2, 'the failed publish is retried and uploads again');
 });
 
 test('the publish record names the classes the preview cannot style', async () => {
@@ -1139,30 +1239,41 @@ test('a preview whose heading classes are computed still deploys', async () => {
   assert.match(body.record?.verifiedAt ?? '', /^\d{4}-\d{2}-\d{2}T/);
 });
 
-test('an upload whose URL does not answer is not recorded as deployed', async () => {
+test('an upload whose URL does not answer is recorded as pending with its publish details', async () => {
   const savedPassing = await savePassingProject('preview-dead-url-test');
+  const page = savedPassing.files.find((file) => file.path === 'src/app/page.tsx');
+  assert.ok(page, 'the generated tree carries a page');
+  const withRuntimeClass: BuildProject = withFreshVerification({
+    ...savedPassing,
+    files: savedPassing.files.map((file) =>
+      file.path === 'src/app/page.tsx'
+        ? {
+            ...file,
+            content: page.content.replace(
+              'className="max-w-5xl mx-auto p-8 space-y-6"',
+              'className={`max-w-5xl mx-auto p-8 space-y-6 ${["animate-pulse"][0]}`}'
+            ),
+          }
+        : file
+    ),
+  });
+  await writePlatformState(LEGACY_WORKSPACE_ID, {
+    agents: INITIAL_AGENTS,
+    projects: [withRuntimeClass],
+    concurrencyLimit: PLATFORM_CONFIG.defaultConcurrency,
+    retentionDays: 90,
+  });
 
-  const { response } = await withCloudflareStub(
-    (url, init) => {
-      if (url.includes('.workers.dev/')) {
-        return new Response('not found', {
-          status: 404,
-          headers: { 'content-type': 'text/plain; charset=utf-8' },
-        });
-      }
-      return publishStub(url, init);
-    },
-    () => POST(deployRequest(savedPassing))
+  const { response } = await withCloudflareStub(unreachablePreviewStub, () =>
+    POST(deployRequest(withRuntimeClass))
   );
 
   assert.equal(response.status, 200);
   const body = (await response.json()) as {
     deployed?: boolean;
-    liveUrl?: string;
     record?: {
       status?: string;
       notes?: string;
-      url?: string;
       verifiedAt?: string;
     };
   };
@@ -1173,41 +1284,21 @@ test('an upload whose URL does not answer is not recorded as deployed', async ()
     'the platform cannot read the preview, so it waits for an outside check'
   );
   assert.equal(body.record?.verifiedAt, undefined);
+  const notes = body.record?.notes ?? '';
+  // The seed project carries one API route and one SQL migration.
+  assert.match(notes, /API routes bundled: \/api\/items\./);
+  assert.match(notes, /1 migration file\(s\) did not run/);
   assert.match(
-    body.record?.notes ?? '',
+    notes,
     /Only a check from outside this Worker can confirm the page/,
     'the note says what settles the record, in words that still read once it is settled'
   );
-  assert.doesNotMatch(body.record?.notes ?? '', /this publish is pending/);
-  assert.match(body.record?.notes ?? '', /HTTP 404/);
+  assert.doesNotMatch(notes, /this publish is pending/);
+  assert.match(notes, /HTTP 404/);
+  assert.match(notes, /chosen at runtime/, 'a pending record still says why part of the page is plain');
 
   const stored = await getProjectById(savedPassing.id, LEGACY_WORKSPACE_ID);
   assert.equal(stored?.deployments[0]?.status, 'pending');
-});
-
-test('a pending publish still records its API routes and DB setup', async () => {
-  // The seed project already carries one API route and one SQL migration.
-  const savedPassing = await savePassingProject('preview-pending-api-note-test');
-
-  const { response } = await withCloudflareStub(
-    (url, init) => {
-      if (url.includes('.workers.dev/')) {
-        return new Response('not found', {
-          status: 404,
-          headers: { 'content-type': 'text/plain; charset=utf-8' },
-        });
-      }
-      return publishStub(url, init);
-    },
-    () => POST(deployRequest(savedPassing))
-  );
-
-  const body = (await response.json()) as {
-    record?: { status?: string; notes?: string };
-  };
-  assert.equal(body.record?.status, 'pending');
-  assert.match(body.record?.notes ?? '', /API routes bundled: \/api\/items\./);
-  assert.match(body.record?.notes ?? '', /1 migration file\(s\) did not run/);
 });
 
 test('the record note starts the style note as a new sentence', async () => {
@@ -1246,57 +1337,6 @@ test('the record note starts the style note as a new sentence', async () => {
     notes,
     /\S\.\d+ class name/,
     'the style note never runs into the sentence before it'
-  );
-});
-
-test('a pending publish still names the class the page chooses at runtime', async () => {
-  const savedPassing = await savePassingProject('preview-dead-url-runtime-test');
-  const page = savedPassing.files.find((file) => file.path === 'src/app/page.tsx');
-  assert.ok(page, 'the generated tree carries a page');
-  const withRuntimeClass: BuildProject = withFreshVerification({
-    ...savedPassing,
-    files: savedPassing.files.map((file) =>
-      file.path === 'src/app/page.tsx'
-        ? {
-            ...file,
-            content: page.content.replace(
-              'className="max-w-5xl mx-auto p-8 space-y-6"',
-              'className={`max-w-5xl mx-auto p-8 space-y-6 ${\["animate-pulse"\][0]}`}'
-            ),
-          }
-        : file
-    ),
-  });
-  await writePlatformState(LEGACY_WORKSPACE_ID, {
-    agents: INITIAL_AGENTS,
-    projects: [withRuntimeClass],
-    concurrencyLimit: PLATFORM_CONFIG.defaultConcurrency,
-    retentionDays: 90,
-  });
-
-  const { response } = await withCloudflareStub(
-    (url, init) => {
-      if (url.includes('.workers.dev/')) {
-        return new Response('not found', {
-          status: 404,
-          headers: { 'content-type': 'text/plain; charset=utf-8' },
-        });
-      }
-      return publishStub(url, init);
-    },
-    () => POST(deployRequest(withRuntimeClass))
-  );
-
-  const body = (await response.json()) as {
-    deployed?: boolean;
-    record?: { status?: string; notes?: string };
-  };
-  assert.equal(body.deployed, false);
-  assert.equal(body.record?.status, 'pending');
-  assert.match(
-    body.record?.notes ?? '',
-    /chosen at runtime/,
-    'a pending record still says why a part of the page is plain'
   );
 });
 

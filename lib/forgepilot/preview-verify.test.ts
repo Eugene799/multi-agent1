@@ -2,10 +2,13 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { BuildProject, DeploymentRecord } from './types';
 import {
+  describePostPublishCheck,
   describePreviewCheck,
+  fetchPostPublishApiEvidence,
   overduePreviews,
   pendingPreviews,
   withPreviewCheck,
+  type PostPublishApiEvidence,
   type PreviewEvidence,
 } from './preview-verify';
 
@@ -146,6 +149,102 @@ test('a failed check records why, and no verify time', () => {
   assert.equal(saved?.status, 'failed');
   assert.equal(saved?.verifiedAt, undefined);
   assert.match(saved?.notes ?? '', /answered 404/);
+});
+
+const GOOD_API: PostPublishApiEvidence = {
+  route: '/api/items',
+  usesDatabase: true,
+  status: 200,
+  contentType: 'application/json; charset=utf-8',
+  jsonValid: true,
+};
+
+test('a post-publish API check records the database result on the deployment record', () => {
+  const updated = withPreviewCheck(
+    project([record()]),
+    'dep-1',
+    { ...GOOD, api: GOOD_API },
+    '2026-12-11T12:00:00.000Z'
+  );
+
+  const saved = updated?.deployments?.[0];
+  assert.equal(saved?.status, 'deployed');
+  assert.deepEqual(saved?.postPublishCheck, {
+    route: '/api/items',
+    usesDatabase: true,
+    ok: true,
+    status: 200,
+    checkedAt: '2026-12-11T12:00:00.000Z',
+    detail: 'GET /api/items answered HTTP 200 with JSON and the database query succeeded at 2026-12-11T12:00:00.000Z',
+  });
+  assert.match(saved?.notes ?? '', /database query succeeded/);
+});
+
+test('each failed API answer records why and fails the publish', () => {
+  const cases: Array<[Partial<PostPublishApiEvidence>, RegExp]> = [
+    [{ status: 500 }, /answered 500/],
+    [{ status: null }, /answered nothing/],
+    [{ contentType: 'text/html' }, /not JSON/],
+    [{ jsonValid: false }, /invalid JSON/],
+  ];
+
+  for (const [change, reason] of cases) {
+    const updated = withPreviewCheck(
+      project([record()]),
+      'dep-1',
+      { ...GOOD, api: { ...GOOD_API, ...change } },
+      '2026-12-11T12:00:00.000Z'
+    );
+    const saved = updated?.deployments?.[0];
+    assert.equal(saved?.status, 'failed', `expected ${JSON.stringify(change)} to fail`);
+    assert.equal(saved?.verifiedAt, undefined);
+    assert.equal(saved?.postPublishCheck?.ok, false);
+    assert.match(saved?.postPublishCheck?.detail ?? '', reason);
+    const check = describePostPublishCheck({ ...GOOD_API, ...change }, 'now');
+    assert.equal(check.ok, false);
+  }
+});
+
+test('the API probe reads the chosen route and reports what answered', async () => {
+  const calls: string[] = [];
+  const fetchImpl = (async (input: string | URL | Request) => {
+    const url = String(input);
+    calls.push(url);
+    return new Response(JSON.stringify({ items: [] }), {
+      status: 200,
+      headers: { 'content-type': 'application/json; charset=utf-8' },
+    });
+  }) as typeof fetch;
+
+  const evidence = await fetchPostPublishApiEvidence(
+    'https://preview.example.workers.dev',
+    { path: '/api/items', usesDatabase: true },
+    fetchImpl
+  );
+
+  assert.equal(calls[0], 'https://preview.example.workers.dev/api/items');
+  assert.deepEqual(evidence, GOOD_API);
+});
+
+test('a failed outside check keeps the remaining database changes note', () => {
+  const changes = {
+    schema: 'fp_app_demo',
+    applied: ['drizzle/0000_init.sql'],
+    alreadyApplied: [],
+    retrySafe: true,
+    detail: 'The publish failed after the database migrations ran. Retry is safe.',
+  };
+  const updated = withPreviewCheck(
+    project([{ ...record(), databaseChanges: changes }]),
+    'dep-1',
+    { ...GOOD, httpStatus: 500, hasMountPoint: false },
+    '2026-12-11T12:00:00.000Z'
+  );
+
+  const saved = updated?.deployments?.[0];
+  assert.equal(saved?.status, 'failed');
+  assert.deepEqual(saved?.databaseChanges, changes);
+  assert.match(saved?.notes ?? '', /failed after the database migrations ran/);
 });
 
 test('a publish that is no longer pending is not rewritten', () => {

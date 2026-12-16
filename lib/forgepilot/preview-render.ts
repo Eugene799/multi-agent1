@@ -37,6 +37,10 @@ export interface RenderCredentials {
   accountId: string;
 }
 
+export type BrowserScriptResult =
+  | { ok: true; result: unknown }
+  | { ok: false; reason: string };
+
 interface RuleEvidence {
   rules: number;
   matched: number;
@@ -188,20 +192,18 @@ async function closeSession(
 }
 
 /**
- * Renders the published page in Cloudflare's browser and reports what the DOM
- * ended up holding. Any failure to reach the browser is reported as `ran:
- * false` with a reason: verification then keeps the evidence the bytes gave it
- * and says the rendered check did not run, instead of implying it passed.
+ * Runs one Playwright script in Cloudflare's browser and closes the session.
+ * A transport failure, a refusal or a missing result is returned as a reason,
+ * never thrown, so callers can report a check that did not run.
  */
-export async function verifyRenderedPreview(
-  url: string,
+export async function runBrowserScript(
+  code: string,
   credentials: RenderCredentials,
   fetchImpl: typeof fetch = fetch
-): Promise<RenderedPreview> {
+): Promise<BrowserScriptResult> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), CALL_TIMEOUT_MS);
-  let reply: Response;
-  let data: ScriptReply | null;
+  let reply: Response | null = null;
   try {
     reply = await fetchImpl(
       `${CLOUDFLARE_API_BASE}/accounts/${credentials.accountId}/browser-run/script?keep_alive=${KEEP_ALIVE_MS}`,
@@ -212,42 +214,62 @@ export async function verifyRenderedPreview(
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({
-          code: renderProbeCode(url),
+          code,
           library: 'playwright',
           timeout: SCRIPT_TIMEOUT_MS,
         }),
         signal: controller.signal,
       }
     );
-    data = (await reply.json().catch(() => null)) as ScriptReply | null;
+    const data = (await reply.json().catch(() => null)) as ScriptReply | null;
+    if (!reply.ok || !data?.success) {
+      return {
+        ok: false,
+        reason: `Browser Run refused the script: ${describeCloudflareError(data?.errors, reply.status)}`,
+      };
+    }
+    if (data.result === undefined) {
+      return { ok: false, reason: 'Browser Run returned no result.' };
+    }
+    return { ok: true, result: data.result };
   } catch (error) {
-    return unavailable(
-      error instanceof Error
-        ? `Browser Run was not reached: ${error.message}`
-        : 'Browser Run was not reached.'
-    );
+    return {
+      ok: false,
+      reason:
+        error instanceof Error
+          ? `Browser Run was not reached: ${error.message}`
+          : 'Browser Run was not reached.',
+    };
   } finally {
     clearTimeout(timer);
+    // Closed for any outcome that acquired a browser, a refused script included.
+    const sessionId = reply?.headers.get('cf-browser-session-id');
+    if (sessionId) await closeSession(credentials, sessionId, fetchImpl);
   }
+}
 
-  // Closed for any outcome that acquired a browser, a refused script included.
-  const sessionId = reply.headers.get('cf-browser-session-id');
-  if (sessionId) await closeSession(credentials, sessionId, fetchImpl);
-
-  if (!reply.ok || !data?.success) {
-    return unavailable(
-      `Browser Run refused the render: ${describeCloudflareError(data?.errors, reply.status)}`
-    );
-  }
-  if (!isEvidence(data.result)) {
+/**
+ * Renders the published page in Cloudflare's browser and reports what the DOM
+ * ended up holding. Any failure to reach the browser is reported as `ran:
+ * false` with a reason: verification then keeps the evidence the bytes gave it
+ * and says the rendered check did not run, instead of implying it passed.
+ */
+export async function verifyRenderedPreview(
+  url: string,
+  credentials: RenderCredentials,
+  fetchImpl: typeof fetch = fetch
+): Promise<RenderedPreview> {
+  const run = await runBrowserScript(renderProbeCode(url), credentials, fetchImpl);
+  if (!run.ok) return unavailable(run.reason);
+  if (!isEvidence(run.result)) {
     return unavailable('Browser Run returned no page evidence.');
   }
   return {
     ran: true,
-    rootElements: data.result.elements,
-    rootText: data.result.text,
-    rules: data.result.rules,
-    matchedRules: data.result.matched,
-    blanketRules: data.result.blanket,
+    rootElements: run.result.elements,
+    rootText: run.result.text,
+    rules: run.result.rules,
+    matchedRules: run.result.matched,
+    blanketRules: run.result.blanket,
   };
 }

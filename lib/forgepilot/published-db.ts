@@ -394,6 +394,16 @@ export async function ensurePublishedSchemaAccess(
   schema: string
 ): Promise<string> {
   const role = publishedProjectRole(schema);
+  // A managed Postgres role is not a superuser, so ALTER ROLE cannot set
+  // NOSUPERUSER. Reject an existing superuser role before changing anything.
+  const roleInfo = await client.query(
+    'SELECT rolsuper FROM pg_roles WHERE rolname = $1',
+    [role]
+  );
+  const roleRow = roleInfo.rows?.[0] as { rolsuper?: unknown } | undefined;
+  if (roleRow?.rolsuper === true) {
+    throw new Error(`The published database role "${role}" must not be a superuser.`);
+  }
   await client.query(`CREATE SCHEMA IF NOT EXISTS "${schema}"`);
   await client.query(`
     DO $$
@@ -404,15 +414,6 @@ export async function ensurePublishedSchemaAccess(
     END
     $$;
   `);
-  // Only a superuser can set SUPERUSER, so the ALTER leaves it out.
-  // Reject an existing superuser role before changing it.
-  const roleInfo = await client.query(
-    `SELECT rolsuper FROM pg_roles WHERE rolname = '${role}'`
-  );
-  const roleRow = roleInfo.rows?.[0] as { rolsuper?: unknown } | undefined;
-  if (roleRow?.rolsuper === true) {
-    throw new Error(`The published database role "${role}" must not be a superuser.`);
-  }
   await client.query(
     `ALTER ROLE "${role}" NOLOGIN NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS`
   );
@@ -477,11 +478,62 @@ export async function dropUnusedPublishedRoles(
   return dropped;
 }
 
+/** Lists every published preview schema in the database, in name order. */
+export async function listPublishedSchemas(
+  options: { client?: MigrationClient; databaseUrl?: string } = {}
+): Promise<string[]> {
+  let client = options.client;
+  const owned = !client;
+  if (!client) {
+    const url = options.databaseUrl ?? (await getDatabaseUrl());
+    if (!url) return [];
+    client = await connectPostgres(url);
+  }
+
+  try {
+    const result = await client.query(
+      `SELECT nspname FROM pg_namespace WHERE nspname LIKE 'fp_app_%' ORDER BY nspname`
+    );
+    return (result.rows ?? [])
+      .map((row) =>
+        row && typeof row === 'object' ? (row as { nspname?: unknown }).nspname : undefined
+      )
+      .filter((name): name is string => typeof name === 'string' && isPublishedSchema(name))
+      .sort();
+  } finally {
+    if (owned) await client.end?.().catch(() => undefined);
+  }
+}
+
+/** Drops published roles whose matching schema is already gone. */
+export async function cleanupUnusedPublishedRoles(
+  options: { client?: MigrationClient; databaseUrl?: string } = {}
+): Promise<string[]> {
+  let client = options.client;
+  const owned = !client;
+  if (!client) {
+    const url = options.databaseUrl ?? (await getDatabaseUrl());
+    if (!url) return [];
+    client = await connectPostgres(url);
+  }
+
+  try {
+    return await dropUnusedPublishedRoles(client);
+  } finally {
+    if (owned) await client.end?.().catch(() => undefined);
+  }
+}
+
 export type PublishedMigration = SqlMigration;
 
 /** Every non-empty `.sql` file in the checkpoint, in natural path order. */
 export function collectPublishedMigrations(project: PreviewProject): PublishedMigration[] {
   return collectSqlMigrations(project.files);
+}
+
+/** Identifies one migration's exact SQL, so a later edit is detected. */
+export function publishedMigrationFingerprint(sql: string): string {
+  return createHash('sha256').update(sql).digest('hex');
 }
 
 export interface MigrationClient {
@@ -503,6 +555,31 @@ export interface MigrationRunResult {
   schema: string;
   applied: string[];
   alreadyApplied: string[];
+}
+
+/** Records which migrations remain when applying migrations fails. */
+export class PublishedMigrationError extends Error {
+  readonly schema: string;
+  readonly applied: string[];
+  readonly alreadyApplied: string[];
+  readonly failedMigration?: string;
+
+  constructor(
+    message: string,
+    details: {
+      schema: string;
+      applied: string[];
+      alreadyApplied: string[];
+      failedMigration?: string;
+    }
+  ) {
+    super(message);
+    this.name = 'PublishedMigrationError';
+    this.schema = details.schema;
+    this.applied = [...details.applied];
+    this.alreadyApplied = [...details.alreadyApplied];
+    if (details.failedMigration) this.failedMigration = details.failedMigration;
+  }
 }
 
 async function connectPostgres(databaseUrl?: string): Promise<MigrationClient> {
@@ -528,58 +605,96 @@ export async function applyPublishedMigrations(
   const client = options.client ?? (await connectPostgres(options.databaseUrl));
   const owned = !options.client;
 
+  const applied: string[] = [];
+  const alreadyApplied: string[] = [];
+  let currentMigration: string | undefined;
   try {
-    const role = await ensurePublishedSchemaAccess(client, schema);
-    await client.query(
-      `CREATE TABLE IF NOT EXISTS "${schema}"."_forgepilot_migrations" ("path" text PRIMARY KEY, "applied_at" timestamptz NOT NULL DEFAULT now())`
-    );
-    await client.query(
-      `REVOKE ALL ON TABLE "${schema}"."_forgepilot_migrations" FROM PUBLIC`
-    );
-    await client.query(
-      `REVOKE ALL ON TABLE "${schema}"."_forgepilot_migrations" FROM "${role}"`
-    );
+    try {
+      const role = await ensurePublishedSchemaAccess(client, schema);
+      await client.query(
+        `CREATE TABLE IF NOT EXISTS "${schema}"."_forgepilot_migrations" ("path" text PRIMARY KEY, "fingerprint" text, "applied_at" timestamptz NOT NULL DEFAULT now())`
+      );
+      await client.query(
+        `ALTER TABLE "${schema}"."_forgepilot_migrations" ADD COLUMN IF NOT EXISTS "fingerprint" text`
+      );
+      await client.query(
+        `REVOKE ALL ON TABLE "${schema}"."_forgepilot_migrations" FROM PUBLIC`
+      );
+      await client.query(
+        `REVOKE ALL ON TABLE "${schema}"."_forgepilot_migrations" FROM "${role}"`
+      );
 
-    const existingResult = await client.query(
-      `SELECT "path" FROM "${schema}"."_forgepilot_migrations"`
-    );
-    const existing = new Set(
-      (existingResult.rows ?? [])
-        .map((row) => (row && typeof row === 'object' ? (row as { path?: unknown }).path : undefined))
-        .filter((path): path is string => typeof path === 'string')
-    );
-
-    const applied: string[] = [];
-    const alreadyApplied: string[] = [];
-    for (const migration of migrations) {
-      if (existing.has(migration.path)) {
-        alreadyApplied.push(migration.path);
-        continue;
-      }
-      const violation = publishedSqlError(migration.sql, schema, 'migration');
-      if (violation) {
-        throw new Error(`${migration.path}: ${violation}`);
-      }
-      await client.query('BEGIN');
-      try {
-        // Transaction-local search_path and role: a session-level SET leaks
-        // through a transaction pooler and would change the platform's next query.
-        await scopePublishedTransaction(client, schema);
-        await client.query(migration.sql);
-        await client.query('RESET ROLE');
-        await client.query(
-          `INSERT INTO "${schema}"."_forgepilot_migrations" ("path") VALUES ($1) ON CONFLICT ("path") DO NOTHING`,
-          [migration.path]
+      const existingResult = await client.query(
+        `SELECT "path", "fingerprint" FROM "${schema}"."_forgepilot_migrations"`
+      );
+      const existing = new Map<string, string | null>();
+      for (const row of existingResult.rows ?? []) {
+        if (!row || typeof row !== 'object') continue;
+        const record = row as { path?: unknown; fingerprint?: unknown };
+        if (typeof record.path !== 'string') continue;
+        existing.set(
+          record.path,
+          typeof record.fingerprint === 'string' && record.fingerprint.trim()
+            ? record.fingerprint.trim()
+            : null
         );
-        await client.query('COMMIT');
-      } catch (error) {
-        await client.query('ROLLBACK').catch(() => undefined);
-        throw error;
       }
-      applied.push(migration.path);
-    }
 
-    return { schema, applied, alreadyApplied };
+      for (const migration of migrations) {
+        currentMigration = migration.path;
+        const fingerprint = publishedMigrationFingerprint(migration.sql);
+        if (existing.has(migration.path)) {
+          const recorded = existing.get(migration.path);
+          if (recorded === null) {
+            // Rows written before fingerprints existed get one now, so later edits
+            // to this file are still caught.
+            await client.query(
+              `UPDATE "${schema}"."_forgepilot_migrations" SET "fingerprint" = $1 WHERE "path" = $2 AND "fingerprint" IS NULL`,
+              [fingerprint, migration.path]
+            );
+            existing.set(migration.path, fingerprint);
+          } else if (recorded !== fingerprint) {
+            throw new Error(
+              `Migration "${migration.path}" changed after it was applied. Add a new migration file instead of editing an applied one.`
+            );
+          }
+          alreadyApplied.push(migration.path);
+          continue;
+        }
+        const violation = publishedSqlError(migration.sql, schema, 'migration');
+        if (violation) {
+          throw new Error(`${migration.path}: ${violation}`);
+        }
+        await client.query('BEGIN');
+        try {
+          // Transaction-local search_path and role: a session-level SET leaks
+          // through a transaction pooler and would change the platform's next query.
+          await scopePublishedTransaction(client, schema);
+          await client.query(migration.sql);
+          await client.query('RESET ROLE');
+          await client.query(
+            `INSERT INTO "${schema}"."_forgepilot_migrations" ("path", "fingerprint") VALUES ($1, $2) ON CONFLICT ("path") DO NOTHING`,
+            [migration.path, fingerprint]
+          );
+          await client.query('COMMIT');
+        } catch (error) {
+          await client.query('ROLLBACK').catch(() => undefined);
+          throw error;
+        }
+        applied.push(migration.path);
+      }
+
+      return { schema, applied, alreadyApplied };
+    } catch (error) {
+      if (error instanceof PublishedMigrationError) throw error;
+      const reason = error instanceof Error ? error.message : String(error);
+      throw new PublishedMigrationError(reason, {
+        schema,
+        applied,
+        alreadyApplied,
+        ...(currentMigration ? { failedMigration: currentMigration } : {}),
+      });
+    }
   } finally {
     if (owned) await client.end?.().catch(() => undefined);
   }
@@ -592,15 +707,19 @@ export interface PublishedSchemaDropResult {
 }
 
 /**
- * Drops the project schema after its preview Worker is gone, so old builds do
- * not leave tables behind. The role cleanup is best effort after the schema
- * commit, and the next publish or drop retries any role that remains.
+ * Drops one published preview schema by name after its project or preview
+ * Worker is gone, so old builds do not leave tables behind. The name must be a
+ * platform preview schema; any other name is refused before Postgres is called.
+ * The role cleanup is best effort after the schema commit, and the next publish
+ * or drop retries any role that remains.
  */
-export async function dropPublishedSchema(
-  projectId: string,
+export async function dropPublishedSchemaByName(
+  schema: string,
   options: { client?: MigrationClient; databaseUrl?: string } = {}
 ): Promise<PublishedSchemaDropResult> {
-  const schema = publishedProjectSchema(projectId);
+  if (!isPublishedSchema(schema)) {
+    throw new Error(`The schema "${schema}" is not a published project schema.`);
+  }
   const role = publishedProjectRole(schema);
   let client = options.client;
   const owned = !client;
@@ -626,4 +745,12 @@ export async function dropPublishedSchema(
   } finally {
     if (owned) await client.end?.().catch(() => undefined);
   }
+}
+
+/** Drops the schema derived from a project id. */
+export async function dropPublishedSchema(
+  projectId: string,
+  options: { client?: MigrationClient; databaseUrl?: string } = {}
+): Promise<PublishedSchemaDropResult> {
+  return dropPublishedSchemaByName(publishedProjectSchema(projectId), options);
 }

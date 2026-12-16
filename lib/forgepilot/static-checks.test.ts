@@ -225,13 +225,10 @@ test('the gate stays blocked until the real full-stack check passes', () => {
 test('the preview gate opens before the full-stack check runs', () => {
   const checks = runVerificationPipeline([file('src/app/page.tsx', CLEAN_PAGE)]);
   const ready = evaluateVerificationGate(checks, { files: [file('src/app/page.tsx', CLEAN_PAGE)] });
-  const preview = evaluatePreviewGate(checks, {
-    files: [file('src/app/page.tsx', CLEAN_PAGE)],
-  });
+  const preview = evaluatePreviewGate(checks);
 
   assert.equal(ready.open, false, 'the ready-to-deploy gate still waits');
   assert.equal(preview.open, true, 'the preview gate does not wait for full-stack checks');
-  assert.equal(preview.fullStackMissing, true);
   assert.match(preview.reason, /Preview gate open/);
 });
 

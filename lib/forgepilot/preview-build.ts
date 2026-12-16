@@ -20,9 +20,9 @@ export interface CompiledPreviewApp {
   /** Local imports resolved by the compiler, keyed by module id then request. */
   moduleImports: Record<string, Record<string, string>>;
   /**
-   * Literal class names the generated page writes that the compiler could not
-   * express, so the publish can say what renders unstyled instead of letting
-   * a reviewer guess.
+   * Literal class names the generated page writes that neither the compiler
+   * nor the project's CSS defines, so the publish can say what renders
+   * unstyled instead of letting a reviewer guess.
    */
   styleGaps: string[];
   /**
@@ -353,10 +353,13 @@ ${factories}
 </html>`;
 
   // The page's Tailwind utilities are compiled from the modules that actually
-  // ship, so a generated page is styled without a Tailwind build at publish.
-  // Nothing is filtered out first: the reset above carries no class rules, so
-  // every utility the page writes has to come from here.
-  const styles = compilePreviewStyles(literalClasses(Object.values(modules)));
+  // ship, and the project's own CSS is appended for custom class names. The
+  // reset above carries no class rules, so every class the page writes has to
+  // come from one of those two sources.
+  const projectCss = project.files
+    .filter((file) => file.path.toLowerCase().endsWith('.css'))
+    .map((file) => file.content);
+  const styles = compilePreviewStyles(literalClasses(Object.values(modules)), projectCss);
   const styleGaps = styles.gaps;
   const runtimeClassNames = runtimeClassExpressions(modules);
 

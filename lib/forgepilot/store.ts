@@ -168,6 +168,23 @@ export async function listDeploymentHistory(workspaceId: string, projectId: stri
   return (project?.deployments ?? []).slice(0, limit).map((record) => ({ ...record, projectId }));
 }
 
+/**
+ * Every saved project row in every workspace, including deletion stamps. The
+ * scheduled preview cleanup uses this to tell a live preview from one whose
+ * project is gone. A read failure throws, so the caller skips cleanup.
+ */
+export async function listAllProjectStates(): Promise<
+  Array<{ id: string; deleted: boolean }>
+> {
+  const rows = await all<{ id: string; deleted_at: string | null }>(
+    'SELECT id, deleted_at FROM projects'
+  );
+  return rows.map((row) => ({
+    id: String(row.id),
+    deleted: row.deleted_at !== null && row.deleted_at !== undefined,
+  }));
+}
+
 export async function listWorkspaceProjectStates(
   workspaceId: string
 ): Promise<Array<{ id: string; deleted: boolean }>> {
@@ -609,6 +626,9 @@ export async function rememberProjectDeployResult(
   buildKey: string,
   record: DeploymentRecord
 ): Promise<void> {
+  // A failed or pending attempt must stay retryable; only a deployed record is
+  // reused for a rapid second click.
+  if (record.status !== 'deployed') return;
   const value = JSON.stringify({
     buildKey,
     completedAt: Date.now(),

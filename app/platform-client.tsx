@@ -2,13 +2,13 @@
 
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  BUILD_PROMPT_MAX_CHARS,
   CONFIGURABLE_OLLAMA_MODELS,
   INITIAL_AGENTS,
   PLATFORM_CONFIG,
 } from '@/lib/forgepilot/config';
 import {
   applyControlledFilePatch,
-  createBuildProject,
   dispatchAutoRoutedTeam,
   executeAutomaticRepair,
   executeTargetedAgentTask,
@@ -32,7 +32,7 @@ import {
 } from '@/components/forgepilot/DashboardAndNewProjectView';
 import { BuildWorkspaceView } from '@/components/forgepilot/BuildWorkspaceView';
 import { AnalyticsView } from '@/components/forgepilot/AnalyticsView';
-import { emptyWorkspaceContent } from '@/lib/forgepilot/view-selection';
+import { emptyWorkspaceContent, switchesBuildForms } from '@/lib/forgepilot/view-selection';
 import {
   AgentControlCenterView,
   ModelSettingsView,
@@ -123,6 +123,7 @@ export default function ForgePilotPlatformPage() {
   const [liveElapsedSeconds, setLiveElapsedSeconds] = useState(0);
   const timerRef = useRef<NodeJS.Timeout | null>(null);
   const [isCreatingProject, setIsCreatingProject] = useState(false);
+  const [buildError, setBuildError] = useState<string | null>(null);
   // Bumped on cancel or a newer run so a slow response cannot overwrite them.
   const buildRunTokenRef = useRef(0);
   // The latest project list, so an update that finishes late applies to the
@@ -347,18 +348,27 @@ export default function ForgePilotPlatformPage() {
     handleRetryLoad();
   };
 
+  const handleNavigate = (tab: NavigationTabId) => {
+    if (switchesBuildForms(activeTab, tab)) {
+      setBuildError(null);
+    }
+    setActiveTab(tab);
+  };
+
   const handleSelectProject = (
     projectId: string,
     navigateTo?: NavigationTabId
   ) => {
     setActiveProjectId(projectId);
+    setBuildError(null);
     if (navigateTo) {
-      setActiveTab(navigateTo);
+      handleNavigate(navigateTo);
     }
   };
 
-  // Asks the server to generate the project with a model, then falls back to the
-  // local deterministic builder if that route is unavailable.
+  // Asks the server to generate the project with a model. A failed build is
+  // reported to the person as the server explained it; it never becomes a
+  // silent local template build.
   const buildProjectOnServer = async (params: {
     id: string;
     name: string;
@@ -367,11 +377,9 @@ export default function ForgePilotPlatformPage() {
     profile: BuildProfileId;
     concurrencyLimit: number;
   }): Promise<BuildProject> => {
-    const buildLocally = () =>
-      createBuildProject({ ...params, agentsCatalog: agents });
-
+    let response: Response;
     try {
-      const response = await fetch('/api/build', {
+      response = await fetch('/api/build', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -381,23 +389,36 @@ export default function ForgePilotPlatformPage() {
           ),
         }),
       });
-      const payload = (await response.json().catch(() => null)) as
-        | { project?: BuildProject }
-        | null;
-      const project = payload?.project;
-      if (
-        !response.ok ||
-        !project ||
-        !Array.isArray(project.files) ||
-        !Array.isArray(project.tasks) ||
-        !Array.isArray(project.checks)
-      ) {
-        return buildLocally();
-      }
-      return project;
     } catch {
-      return buildLocally();
+      throw new Error(
+        'Could not reach the build service. Check the connection and try again.'
+      );
     }
+
+    const payload = (await response.json().catch(() => null)) as {
+      project?: BuildProject;
+      error?: { message?: string } | string;
+      message?: string;
+    } | null;
+    if (!response.ok) {
+      const message =
+        typeof payload?.error === 'string'
+          ? payload.error
+          : payload?.error?.message ||
+            payload?.message ||
+            `The build service responded with HTTP ${response.status}.`;
+      throw new Error(message);
+    }
+    const project = payload?.project;
+    if (
+      !project ||
+      !Array.isArray(project.files) ||
+      !Array.isArray(project.tasks) ||
+      !Array.isArray(project.checks)
+    ) {
+      throw new Error('The build service returned an unexpected response. Try again.');
+    }
+    return project;
   };
 
   const startNewBuild = async (
@@ -413,17 +434,25 @@ export default function ForgePilotPlatformPage() {
     if (isCreatingProjectRef.current) return;
     isCreatingProjectRef.current = true;
     setIsCreatingProject(true);
+    setBuildError(null);
 
-    let built: BuildProject;
+    let built: BuildProject | null = null;
     try {
       built = await buildProjectOnServer({
         id: `proj-${Date.now().toString(36)}`,
         ...params,
       });
+    } catch (error) {
+      setBuildError(
+        error instanceof Error && error.message
+          ? error.message
+          : 'The build could not start. Try again.'
+      );
     } finally {
       isCreatingProjectRef.current = false;
       setIsCreatingProject(false);
     }
+    if (!built) return;
 
     // Another build or a cancel can finish while this project is generated,
     // so prepend onto the latest list rather than the captured one.
@@ -434,7 +463,7 @@ export default function ForgePilotPlatformPage() {
     setActiveProjectId(built.id);
     setConcurrencyLimit(params.concurrencyLimit);
     if (options?.openWorkspace) {
-      setActiveTab('workspace');
+      handleNavigate('workspace');
     }
   };
 
@@ -454,6 +483,18 @@ export default function ForgePilotPlatformPage() {
     profile: BuildProfileId;
   }) => {
     if (!activeProject) return;
+    const prompt = params.prompt.trim();
+    if (prompt.length < 12) {
+      setBuildError('Please provide a clear architectural prompt (at least 12 characters).');
+      return;
+    }
+    if (prompt.length > BUILD_PROMPT_MAX_CHARS) {
+      setBuildError(
+        `Please keep the prompt to ${BUILD_PROMPT_MAX_CHARS.toLocaleString()} characters or fewer.`
+      );
+      return;
+    }
+    setBuildError(null);
     if (timerRef.current) clearInterval(timerRef.current);
     const runToken = buildRunTokenRef.current + 1;
     buildRunTokenRef.current = runToken;
@@ -467,17 +508,36 @@ export default function ForgePilotPlatformPage() {
     }, 1000);
 
     const projectId = activeProject.id;
-    const rebuilt = await buildProjectOnServer({
-      id: projectId,
-      name: activeProject.name,
-      prompt: params.prompt,
-      projectType: params.projectType,
-      profile: params.profile,
-      concurrencyLimit,
-    });
+    let rebuilt: BuildProject;
+    try {
+      rebuilt = await buildProjectOnServer({
+        id: projectId,
+        name: activeProject.name,
+        prompt,
+        projectType: params.projectType,
+        profile: params.profile,
+        concurrencyLimit,
+      });
+    } catch (error) {
+      if (buildRunTokenRef.current !== runToken) return;
+      if (timerRef.current) {
+        clearInterval(timerRef.current);
+        timerRef.current = null;
+      }
+      setIsRunningBuild(false);
+      setBuildError(
+        error instanceof Error && error.message
+          ? error.message
+          : 'The build failed. Try again.'
+      );
+      return;
+    }
 
-    if (timerRef.current) clearInterval(timerRef.current);
     if (buildRunTokenRef.current !== runToken) return;
+    if (timerRef.current) {
+      clearInterval(timerRef.current);
+      timerRef.current = null;
+    }
     setIsRunningBuild(false);
 
     // A project may have been created while this build ran; update only the
@@ -804,7 +864,7 @@ export default function ForgePilotPlatformPage() {
     return (
       <PlatformShell
         activeTab={activeTab}
-        onNavigate={setActiveTab}
+        onNavigate={handleNavigate}
         activeProject={undefined}
         agentCount={0}
         saveStatus={saveStatus}
@@ -820,7 +880,7 @@ export default function ForgePilotPlatformPage() {
     return (
       <PlatformShell
         activeTab={activeTab}
-        onNavigate={setActiveTab}
+        onNavigate={handleNavigate}
         activeProject={undefined}
         agentCount={0}
         saveStatus={saveStatus}
@@ -840,7 +900,7 @@ export default function ForgePilotPlatformPage() {
     return (
       <PlatformShell
         activeTab={activeTab}
-        onNavigate={setActiveTab}
+        onNavigate={handleNavigate}
         activeProject={undefined}
         agentCount={0}
         saveStatus={saveStatus}
@@ -868,7 +928,7 @@ export default function ForgePilotPlatformPage() {
     return (
       <PlatformShell
         activeTab={activeTab}
-        onNavigate={setActiveTab}
+        onNavigate={handleNavigate}
         activeProject={undefined}
         agentCount={0}
         saveStatus={saveStatus}
@@ -879,6 +939,9 @@ export default function ForgePilotPlatformPage() {
           <NewProjectView
             agents={agents}
             defaultConcurrency={concurrencyLimit}
+            isCreatingProject={isCreatingProject}
+            buildError={buildError}
+            onDismissBuildError={() => setBuildError(null)}
             onCreateProject={handleCreateProject}
           />
         ) : emptyWorkspaceContent(activeTab) === 'integrations' ? (
@@ -886,7 +949,7 @@ export default function ForgePilotPlatformPage() {
         ) : emptyWorkspaceContent(activeTab) === 'analytics' ? (
           <AnalyticsView projects={projects} onSelectProject={handleSelectProject} />
         ) : (
-          <EmptyWorkspaceState onCreate={() => setActiveTab('new-project')} />
+          <EmptyWorkspaceState onCreate={() => handleNavigate('new-project')} />
         )}
       </PlatformShell>
     );
@@ -896,6 +959,21 @@ export default function ForgePilotPlatformPage() {
     <div className="min-w-0">
       <div>
         <main>
+          {activeTab !== 'new-project' && activeTab !== 'workspace' && buildError && (
+            <div
+              role="alert"
+              className="mb-4 flex items-start justify-between gap-3 rounded-card border border-danger/25 bg-danger-soft p-4"
+            >
+              <p className="text-xs font-medium leading-relaxed text-danger">{buildError}</p>
+              <button
+                type="button"
+                onClick={() => setBuildError(null)}
+                className="shrink-0 text-xs font-medium text-danger underline"
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
           {activeTab === 'analytics' && (
             <AnalyticsView projects={projects} onSelectProject={handleSelectProject} />
           )}
@@ -911,7 +989,7 @@ export default function ForgePilotPlatformPage() {
               agents={agents}
               benchmarkRuns={benchmarkRuns}
               onSelectProject={handleSelectProject}
-              onNavigate={setActiveTab}
+              onNavigate={handleNavigate}
               onRunBenchmarks={() =>
                 setBenchmarkRuns(runFastBuildBenchmarkSuite(agents))
               }
@@ -951,11 +1029,11 @@ export default function ForgePilotPlatformPage() {
                 setActiveProjectId(builtProject.id);
                 persistPlatformState({ projects: nextProjects });
                 if (navigateToWorkspace) {
-                  setActiveTab('workspace');
+                  handleNavigate('workspace');
                 }
               }}
               onRunTargetedAgentTask={handleRunTargetedAgentTask}
-              onNavigate={setActiveTab}
+              onNavigate={handleNavigate}
             />
           )}
 
@@ -979,7 +1057,7 @@ export default function ForgePilotPlatformPage() {
                 setActiveProjectId(newProject.id);
                 persistPlatformState({ projects: nextProjects });
                 if (navigateTo) {
-                  setActiveTab(navigateTo);
+                  handleNavigate(navigateTo);
                 }
               }}
               onApplyFrontierRoutingToAgents={(modelMap) => {
@@ -991,7 +1069,7 @@ export default function ForgePilotPlatformPage() {
                 setAgents(updatedAgents);
                 persistPlatformState({ agents: updatedAgents });
               }}
-              onNavigate={setActiveTab}
+              onNavigate={handleNavigate}
             />
           )}
 
@@ -1000,6 +1078,8 @@ export default function ForgePilotPlatformPage() {
               agents={agents}
               defaultConcurrency={concurrencyLimit}
               isCreatingProject={isCreatingProject}
+              buildError={buildError}
+              onDismissBuildError={() => setBuildError(null)}
               onCreateProject={handleCreateProject}
             />
           )}
@@ -1010,10 +1090,12 @@ export default function ForgePilotPlatformPage() {
               agents={agents}
               isRunningBuild={isRunningBuild}
               liveElapsedSeconds={liveElapsedSeconds}
+              buildError={buildError}
+              onDismissBuildError={() => setBuildError(null)}
               onRunBuildFromWorkspace={handleRunBuildFromWorkspace}
               onCancelBuild={handleCancelBuild}
               onRetryBuild={handleRetryBuild}
-              onNavigate={setActiveTab}
+              onNavigate={handleNavigate}
             />
           )}
 
@@ -1172,7 +1254,7 @@ export default function ForgePilotPlatformPage() {
   return (
     <PlatformShell
       activeTab={activeTab}
-      onNavigate={setActiveTab}
+      onNavigate={handleNavigate}
       activeProject={activeProject}
       agentCount={activeProject.selectedAgents.length}
       saveStatus={saveStatus}

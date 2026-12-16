@@ -1789,8 +1789,6 @@ export interface VerificationGateOptions {
   /** The build's current files; with `sandbox`, they must match the run. */
   files?: GeneratedProjectFile[];
   sandbox?: SandboxVerification;
-  /** The ready-to-deploy gate waits for the full-stack check; a preview does not. */
-  requireFullStack?: boolean;
 }
 
 export interface VerificationGateState {
@@ -1820,11 +1818,11 @@ const FULL_STACK_ID_SET = new Set<string>(FULL_STACK_CHECK_IDS);
  * `evaluatePreviewGate` instead. The ready-to-deploy gate and its callers share
  * this decision instead of each inventing its own readiness claim.
  */
-export function evaluateVerificationGate(
+function evaluateGate(
   checks: VerificationCheckResult[],
-  options: VerificationGateOptions = {}
+  options: VerificationGateOptions,
+  requireFullStack: boolean
 ): VerificationGateState {
-  const requireFullStack = options.requireFullStack !== false;
   const gateName = requireFullStack ? 'Promotion' : 'Preview';
   const ran = checks.filter((check) => check.status !== 'not-run');
   const notRun = checks.length - ran.length;
@@ -1936,12 +1934,19 @@ export function evaluateVerificationGate(
   return { ...base, open: false, reason };
 }
 
-/** The gate for publishing a preview Worker: the full-stack check can wait. */
-export function evaluatePreviewGate(
+/** Ready-to-deploy gate: waits for the full-stack check on the current files. */
+export function evaluateVerificationGate(
   checks: VerificationCheckResult[],
   options: VerificationGateOptions = {}
 ): VerificationGateState {
-  return evaluateVerificationGate(checks, { ...options, requireFullStack: false });
+  return evaluateGate(checks, options, true);
+}
+
+/** Preview gate: only the fast checks block; the full-stack check can wait. */
+export function evaluatePreviewGate(
+  checks: VerificationCheckResult[]
+): VerificationGateState {
+  return evaluateGate(checks, {}, false);
 }
 
 export function runVerificationPipeline(

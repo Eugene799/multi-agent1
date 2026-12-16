@@ -223,6 +223,29 @@ export interface RepairAttemptRecord {
   durationMs: number;
 }
 
+export interface PostPublishCheck {
+  route: string;
+  usesDatabase: boolean;
+  ok: boolean;
+  status: number | null;
+  checkedAt: string;
+  detail: string;
+}
+
+export interface DatabaseChanges {
+  schema: string;
+  /** Migration files applied by this publish; they remain in the schema. */
+  applied: string[];
+  /** Migration files already applied before this attempt; they remain too. */
+  alreadyApplied: string[];
+  /** Migration file that failed before completing, when one did. */
+  failedMigration?: string;
+  /** True when a retry keeps the schema and skips applied migrations. */
+  retrySafe: boolean;
+  /** Plain sentence about what remains and what a retry does. */
+  detail: string;
+}
+
 export interface DeploymentRecord {
   id: string;
   environment: 'preview' | 'production';
@@ -241,6 +264,10 @@ export interface DeploymentRecord {
   userAuthorized: boolean;
   credentialsConfigured: boolean;
   notes: string;
+  /** Result of the post-publish API route check, when one ran. */
+  postPublishCheck?: PostPublishCheck;
+  /** Database schema and migration state left by this publish, when it ran. */
+  databaseChanges?: DatabaseChanges;
 }
 
 export interface BuildLogEntry {

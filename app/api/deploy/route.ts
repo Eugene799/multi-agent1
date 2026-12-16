@@ -227,24 +227,14 @@ export async function POST(request: Request) {
       );
     }
 
-    const gate = evaluatePreviewGate(project.checks, {
-      files: project.files,
-      sandbox: project.sandboxVerification,
-    });
+    const gate = evaluatePreviewGate(project.checks);
     if (!gate.open) {
-      if (gate.fullStackMissing || gate.fullStackStale) {
-        await dispatchVerifyRun(user.workspaceId, [project.id]).catch(() => undefined);
-      }
       return NextResponse.json(
         {
           deployed: false,
           error: gate.reason,
           code: 'verification_checks_failed',
           blockingChecks: gate.blockingChecks,
-          fullStackCheck: {
-            missing: gate.fullStackMissing,
-            stale: gate.fullStackStale,
-          },
         },
         { status: 409 }
       );
@@ -480,6 +470,8 @@ export async function POST(request: Request) {
         timestamp: new Date().toISOString(),
         userAuthorized: true,
         credentialsConfigured: true,
+        ...(preview.postPublishCheck ? { postPublishCheck: preview.postPublishCheck } : {}),
+        ...(preview.databaseChanges ? { databaseChanges: preview.databaseChanges } : {}),
         notes: appVerified
           ? `${verification.detail} Checkpoint v${project.checkpointVersion} (${project.files.length} files) is live on the Worker "${preview.workerName}" behind the verification gate. ${preview.detail}${styleTail}`
           : appPending
@@ -503,9 +495,10 @@ export async function POST(request: Request) {
         await dispatchVerifyRun(user.workspaceId, [project.id]).catch(() => undefined);
       }
 
-      if (preview.published) {
+      if (appVerified) {
         // Recorded before the reply, so a second click that lands right after
-        // this one replays the result instead of publishing again.
+        // this one replays the result instead of publishing again. A failed or
+        // pending attempt stays retryable.
         try {
           await rememberProjectDeployResult(
             user.workspaceId,

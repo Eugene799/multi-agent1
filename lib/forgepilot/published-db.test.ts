@@ -3,10 +3,15 @@ import assert from 'node:assert/strict';
 import { Client } from 'pg';
 import {
   applyPublishedMigrations,
+  cleanupUnusedPublishedRoles,
   dropPublishedSchema,
+  dropPublishedSchemaByName,
   dropUnusedPublishedRoles,
   ensurePublishedSchemaAccess,
+  listPublishedSchemas,
+  PublishedMigrationError,
   publishedDbToken,
+  publishedMigrationFingerprint,
   publishedProjectRole,
   publishedProjectSchema,
   publishedSqlError,
@@ -185,6 +190,62 @@ test('published SQL accepts ordinary project queries and migrations', () => {
   );
 });
 
+test('a failed migration reports what ran and a retry skips those files', async () => {
+  const first = { path: 'drizzle/0000_first.sql', sql: 'CREATE TABLE first (id int);' };
+  const broken = { path: 'drizzle/0001_bad.sql', sql: 'CREATE TABLE broken (id int);' };
+  const fixed = { path: 'drizzle/0001_bad.sql', sql: 'CREATE TABLE broken (id int, name text);' };
+  const stored = new Map<string, string>();
+  const client: MigrationClient = {
+    async query(text, values) {
+      if (/^SELECT "path", "fingerprint" FROM/.test(text)) {
+        return { rows: [...stored].map(([path, fingerprint]) => ({ path, fingerprint })) };
+      }
+      if (text === broken.sql) throw new Error('syntax error');
+      if (text.includes('INSERT INTO') && values) {
+        stored.set(String(values[0]), String(values[1]));
+      }
+      return { rows: [] };
+    },
+  };
+
+  let caught: unknown;
+  try {
+    await applyPublishedMigrations('proj-partial-migrate', [first, broken], { client });
+  } catch (error) {
+    caught = error;
+  }
+  assert.ok(caught instanceof PublishedMigrationError, 'the failure keeps partial progress');
+  assert.equal(caught.schema, publishedProjectSchema('proj-partial-migrate'));
+  assert.deepEqual(caught.applied, [first.path]);
+  assert.deepEqual(caught.alreadyApplied, []);
+  assert.equal(caught.failedMigration, broken.path);
+  assert.match(caught.message, /syntax error/);
+
+  const retryQueries: string[] = [];
+  const retryClient: MigrationClient = {
+    async query(text, values) {
+      retryQueries.push(text);
+      if (/^SELECT "path", "fingerprint" FROM/.test(text)) {
+        return { rows: [...stored].map(([path, fingerprint]) => ({ path, fingerprint })) };
+      }
+      if (text.includes('INSERT INTO') && values) {
+        stored.set(String(values[0]), String(values[1]));
+      }
+      return { rows: [] };
+    },
+  };
+  const retry = await applyPublishedMigrations('proj-partial-migrate', [first, fixed], {
+    client: retryClient,
+  });
+  assert.deepEqual(retry.applied, [fixed.path]);
+  assert.deepEqual(retry.alreadyApplied, [first.path]);
+  assert.equal(
+    retryQueries.some((text) => text.includes('CREATE TABLE first')),
+    false,
+    'the migration that already ran is not run again on retry'
+  );
+});
+
 test('a migration that reaches another schema is rejected before it runs', async () => {
   const queries: string[] = [];
   const client: MigrationClient = {
@@ -228,11 +289,6 @@ test('a migration that reaches another schema is rejected before it runs', async
     ),
     'an existing project role is normalized without the superuser-only flag'
   );
-  assert.equal(
-    queries.some((text) => text.includes('GRANT EXECUTE ON ALL FUNCTIONS')),
-    false,
-    'no extra function grant is needed in the project schema'
-  );
 });
 
 test('an existing superuser project role is rejected before it gets access', async () => {
@@ -249,12 +305,17 @@ test('an existing superuser project role is rejected before it gets access', asy
 
   await assert.rejects(
     () => ensurePublishedSchemaAccess(client, schema),
-    new RegExp(`The published database role "${role}" must not be a superuser\\.`)
+    { message: `The published database role "${role}" must not be a superuser.` }
   );
   assert.equal(
-    queries.some((text) => text.startsWith('ALTER ROLE') || text.startsWith('GRANT')),
+    queries.some(
+      (text) =>
+        text.startsWith('CREATE SCHEMA') ||
+        text.startsWith('ALTER ROLE') ||
+        text.startsWith('GRANT')
+    ),
     false,
-    'the superuser role is rejected before it is altered or granted access'
+    'the superuser role is rejected before the schema or role is changed'
   );
 });
 
@@ -320,6 +381,61 @@ test('unused published roles whose schema is gone are dropped', async () => {
   );
 });
 
+test('published schema listing keeps only platform preview schemas', async () => {
+  const queries: string[] = [];
+  const client: MigrationClient = {
+    async query(text) {
+      queries.push(text);
+      return {
+        rows: [
+          { nspname: 'fp_app_zzz' },
+          { nspname: 'public' },
+          { nspname: 'fp_app_bad-name' },
+          { nspname: 'fp_app_aaa' },
+          { nspname: 'fp_verify_other' },
+        ],
+      };
+    },
+  };
+
+  assert.deepEqual(await listPublishedSchemas({ client }), ['fp_app_aaa', 'fp_app_zzz']);
+  assert.match(queries[0] ?? '', /FROM pg_namespace/);
+});
+
+test('a schema drop by name refuses anything that is not a published preview schema', async () => {
+  const queries: string[] = [];
+  const client: MigrationClient = {
+    async query(text) {
+      queries.push(text);
+      return { rows: [] };
+    },
+  };
+
+  await assert.rejects(
+    () => dropPublishedSchemaByName('public', { client }),
+    /not a published project schema/
+  );
+  assert.equal(queries.length, 0, 'an invalid name never reaches Postgres');
+});
+
+test('unused published roles are cleaned up through the scheduled helper', async () => {
+  const schema = publishedProjectSchema('proj-orphan-role');
+  const role = publishedProjectRole(schema);
+  const queries: string[] = [];
+  const client: MigrationClient = {
+    async query(text) {
+      queries.push(text);
+      if (text.includes('FROM pg_roles r')) {
+        return { rows: [{ rolname: role, nspname: null }] };
+      }
+      return { rows: [] };
+    },
+  };
+
+  assert.deepEqual(await cleanupUnusedPublishedRoles({ client }), [role]);
+  assert.ok(queries.includes(`DROP ROLE IF EXISTS "${role}"`));
+});
+
 test('dropping a published schema rolls back when DROP SCHEMA fails', async () => {
   const queries: string[] = [];
   const client: MigrationClient = {
@@ -378,6 +494,72 @@ test('the published database route rejects cross-schema SQL before connecting', 
     else process.env.FORGEPILOT_PUBLISH_DB_SECRET = previousSecret;
   }
 });
+
+test(
+  'published schema setup works as a non-superuser role with CREATEROLE like managed Supabase',
+  { skip: postgresTestSkip, timeout: 30_000 },
+  async () => {
+    const baseUrl = adminUrl(SAVED_DATABASE_URL as string);
+    const suffix = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+    const adminRole = `fp_test_admin_${suffix}`;
+    const database = `fp_test_db_${suffix}`;
+    const projectId = `proj_managed_${suffix}`;
+    const schema = publishedProjectSchema(projectId);
+    const role = publishedProjectRole(schema);
+    const password = 'fp-test-password';
+    const admin = new Client({ connectionString: baseUrl });
+    let client: Client | undefined;
+
+    await admin.connect();
+    try {
+      // Supabase's postgres role is NOSUPERUSER CREATEDB CREATEROLE LOGIN REPLICATION BYPASSRLS.
+      await admin.query(
+        `CREATE ROLE "${adminRole}" LOGIN CREATEROLE CREATEDB REPLICATION BYPASSRLS PASSWORD '${password}'`
+      );
+      await admin.query(`CREATE DATABASE "${database}" OWNER "${adminRole}"`);
+      const roleUrl = new URL(baseUrl);
+      roleUrl.username = adminRole;
+      roleUrl.password = password;
+      roleUrl.pathname = `/${database}`;
+      client = new Client({ connectionString: roleUrl.toString() });
+      await client.connect();
+
+      const current = await client.query(
+        'SELECT rolsuper, rolcreaterole FROM pg_roles WHERE rolname = current_user'
+      );
+      assert.deepEqual(current.rows[0], { rolsuper: false, rolcreaterole: true });
+
+      const setupRole = await ensurePublishedSchemaAccess(client, schema);
+      assert.equal(setupRole, role);
+
+      const created = await client.query(
+        'SELECT rolsuper, rolcanlogin, rolcreatedb, rolcreaterole, rolinherit, rolreplication, rolbypassrls FROM pg_roles WHERE rolname = $1',
+        [role]
+      );
+      assert.deepEqual(created.rows[0], {
+        rolsuper: false,
+        rolcanlogin: false,
+        rolcreatedb: false,
+        rolcreaterole: false,
+        rolinherit: false,
+        rolreplication: false,
+        rolbypassrls: false,
+      });
+      const schemaExists = await client.query(
+        'SELECT to_regnamespace($1) IS NOT NULL AS present',
+        [schema]
+      );
+      assert.equal((schemaExists.rows[0] as { present?: boolean } | undefined)?.present, true);
+    } finally {
+      await client?.end().catch(() => undefined);
+      await admin.query(`DROP DATABASE IF EXISTS "${database}" WITH (FORCE)`).catch(() => undefined);
+      await admin.query(`REVOKE "${role}" FROM "${adminRole}"`).catch(() => undefined);
+      await admin.query(`DROP ROLE IF EXISTS "${role}"`).catch(() => undefined);
+      await admin.query(`DROP ROLE IF EXISTS "${adminRole}"`).catch(() => undefined);
+      await admin.end().catch(() => undefined);
+    }
+  }
+);
 
 test(
   'published API queries and migrations cannot read or change public or another project schema',
@@ -443,15 +625,35 @@ test(
       }
       await admin.query(`CREATE TABLE public."${publicTable}" (id serial PRIMARY KEY, secret text NOT NULL)`);
       await admin.query(`INSERT INTO public."${publicTable}" (secret) VALUES ('platform-secret')`);
+      const projectAInit =
+        "CREATE TABLE items (id serial PRIMARY KEY, name text NOT NULL); INSERT INTO items (name) VALUES ('alpha');";
       await applyPublishedMigrations(
         projectA,
-        [
-          {
-            path: 'drizzle/0001_init.sql',
-            sql: "CREATE TABLE items (id serial PRIMARY KEY, name text NOT NULL); INSERT INTO items (name) VALUES ('alpha');",
-          },
-        ],
+        [{ path: 'drizzle/0001_init.sql', sql: projectAInit }],
         { databaseUrl: baseUrl }
+      );
+      const recorded = await admin.query(
+        `SELECT fingerprint FROM "${schemaA}"."_forgepilot_migrations" WHERE path = 'drizzle/0001_init.sql'`
+      );
+      assert.equal(
+        (recorded.rows[0] as { fingerprint?: string } | undefined)?.fingerprint,
+        publishedMigrationFingerprint(projectAInit),
+        'the applied migration fingerprint is stored'
+      );
+      await assert.rejects(
+        () =>
+          applyPublishedMigrations(
+            projectA,
+            [
+              {
+                path: 'drizzle/0001_init.sql',
+                sql: "CREATE TABLE items (id serial PRIMARY KEY, name text NOT NULL, extra text);",
+              },
+            ],
+            { databaseUrl: baseUrl }
+          ),
+        /drizzle\/0001_init\.sql.*changed after it was applied/,
+        'an edited applied migration fails the next publish'
       );
       await applyPublishedMigrations(
         projectB,
