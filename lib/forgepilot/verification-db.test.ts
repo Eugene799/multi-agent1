@@ -87,7 +87,7 @@ test('verification migrations reject cross-schema SQL before running', async () 
 });
 
 test(
-  'verification migrations and app queries cannot reach public or another schema',
+  'the verification app role cannot reach public or another schema',
   { skip: postgresTestSkip, timeout: 30_000 },
   async () => {
     const baseUrl = adminUrl(SAVED_DATABASE_URL as string);
@@ -163,22 +163,6 @@ test(
       await appClient.end();
       appClient = undefined;
 
-      const setupAgain = new Client({ connectionString: baseUrl });
-      await setupAgain.connect();
-      try {
-        await assert.rejects(
-          () =>
-            applyVerificationMigrations(setupAgain, schema, [
-              {
-                path: 'drizzle/0002_evil.sql',
-                sql: `DROP TABLE public."${publicTable}"`,
-              },
-            ]),
-          /another database schema/
-        );
-      } finally {
-        await setupAgain.end().catch(() => undefined);
-      }
       const publicRows = await admin.query(
         `SELECT secret FROM public."${publicTable}" ORDER BY secret`
       );

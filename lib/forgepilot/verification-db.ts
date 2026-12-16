@@ -9,7 +9,6 @@ import {
 import { publishedSqlError, type MigrationClient } from './published-db';
 
 export interface PreparedVerificationSchema {
-  schema: string;
   role: string;
   password: string;
 }
@@ -47,9 +46,6 @@ export async function prepareVerificationSchema(
   client: MigrationClient,
   schema: string
 ): Promise<PreparedVerificationSchema> {
-  if (!isFullStackSchema(schema)) {
-    throw new Error(`The schema "${schema}" is not a verification schema.`);
-  }
   const role = verificationRoleName(schema);
   const password = randomBytes(24).toString('hex');
 
@@ -79,7 +75,7 @@ export async function prepareVerificationSchema(
     `GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA "${schema}" TO "${role}"`
   );
 
-  return { schema, role, password };
+  return { role, password };
 }
 
 /**

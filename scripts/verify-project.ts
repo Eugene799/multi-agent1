@@ -18,7 +18,8 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { Client } from 'pg';
 import {
   chooseApiProbe,
@@ -276,7 +277,7 @@ async function stopApp(child: ReturnType<typeof spawn>): Promise<void> {
  * Runs the real full-stack check: apply every SQL migration to an isolated
  * Postgres schema, start the built app against that schema, and call its API.
  */
-async function runFullStackCheck(
+export async function runFullStackCheck(
   root: string,
   projectId: string,
   files: GeneratedProjectFile[]
@@ -587,7 +588,12 @@ async function main(): Promise<void> {
   }
 }
 
-main().catch((error: unknown) => {
-  console.error(error instanceof Error ? error.message : String(error));
-  process.exitCode = 1;
-});
+const invokedDirectly =
+  process.argv[1] !== undefined &&
+  resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (invokedDirectly) {
+  main().catch((error: unknown) => {
+    console.error(error instanceof Error ? error.message : String(error));
+    process.exitCode = 1;
+  });
+}
