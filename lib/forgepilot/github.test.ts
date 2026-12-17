@@ -28,8 +28,10 @@ const {
   getGithubConnection,
   getGithubRepoLink,
   recordGithubPush,
+  saveGithubConnection,
   saveGithubRepoLink,
 } = await import('./github-store');
+const { getGithubConnectionForUser } = await import('./github-server');
 const { all } = await import('./db');
 const {
   createAccount,
@@ -1010,17 +1012,15 @@ test('disconnect revokes best effort and removes the stored encrypted token', as
 });
 
 test('disconnect removes a local connection even when GitHub revoke fails', async () => {
-  await import('./github-store').then((store) =>
-    store.saveGithubConnection({
-      workspaceId,
-      userId,
-      githubUserId: '4242',
-      githubLogin: 'octo-tester',
-      accessToken: TOKEN_VALUE,
-      scopes: ['repo'],
-      encryptionSecret: 'github-oauth-client-secret:test-github-client-secret',
-    })
-  );
+  await saveGithubConnection({
+    workspaceId,
+    userId,
+    githubUserId: '4242',
+    githubLogin: 'octo-tester',
+    accessToken: TOKEN_VALUE,
+    scopes: ['repo'],
+    encryptionSecret: 'github-oauth-client-secret:test-github-client-secret',
+  });
   const response = await withFetch(
     async () => new Response('server error', { status: 500 }),
     () =>
@@ -1030,4 +1030,102 @@ test('disconnect removes a local connection even when GitHub revoke fails', asyn
   );
   assert.equal(response.status, 200);
   assert.equal(await getGithubConnection(workspaceId, userId, 'github-oauth-client-secret:test-github-client-secret'), null);
+});
+
+const CONNECTION_SECRET = 'github-oauth-client-secret:test-github-client-secret';
+
+function testOAuthConfig() {
+  const config = resolveGithubOAuthConfig({
+    GITHUB_CLIENT_ID: 'test-github-client',
+    GITHUB_CLIENT_SECRET: 'test-github-client-secret',
+  });
+  assert.ok(config);
+  return config;
+}
+
+test('expiring GitHub tokens refresh and save the new encrypted token', async () => {
+  await saveGithubConnection({
+    workspaceId,
+    userId,
+    githubUserId: '4242',
+    githubLogin: 'octo-tester',
+    accessToken: 'gho_expiring',
+    refreshToken: 'ghr_old',
+    tokenExpiresAt: new Date(Date.now() - 1_000).toISOString(),
+    scopes: ['repo'],
+    encryptionSecret: CONNECTION_SECRET,
+  });
+
+  const seenBodies: string[] = [];
+  const refreshed = await withFetch(
+    async (input, init) => {
+      assert.equal(String(input), 'https://github.com/login/oauth/access_token');
+      assert.equal(init?.method, 'POST');
+      seenBodies.push(String(init?.body ?? ''));
+      return jsonResponse({
+        access_token: 'gho_fresh',
+        refresh_token: 'ghr_new',
+        expires_in: 28800,
+        scope: 'repo read:user',
+      });
+    },
+    () => getGithubConnectionForUser(workspaceId, userId, testOAuthConfig())
+  );
+  assert.equal(refreshed?.accessToken, 'gho_fresh');
+  assert.equal(refreshed?.refreshToken, 'ghr_new');
+  assert.deepEqual(refreshed?.scopes, ['repo', 'read:user']);
+  assert.match(seenBodies[0] ?? '', /grant_type=refresh_token/);
+  assert.match(seenBodies[0] ?? '', /refresh_token=ghr_old/);
+
+  const stored = await getGithubConnection(workspaceId, userId, CONNECTION_SECRET);
+  assert.equal(stored?.accessToken, 'gho_fresh');
+  assert.equal(stored?.refreshToken, 'ghr_new');
+  assert.ok(stored?.tokenExpiresAt);
+
+  const rows = await all<{ token_encrypted: string; refresh_encrypted: string }>(
+    'SELECT token_encrypted, refresh_encrypted FROM github_connections WHERE workspace_id = ? AND user_id = ?',
+    [workspaceId, userId]
+  );
+  assert.equal(rows[0].token_encrypted.includes('gho_fresh'), false);
+  assert.equal(rows[0].refresh_encrypted.includes('ghr_new'), false);
+
+  let called = false;
+  const fresh = await withFetch(
+    async () => {
+      called = true;
+      throw new Error('A fresh token must not refresh');
+    },
+    () => getGithubConnectionForUser(workspaceId, userId, testOAuthConfig())
+  );
+  assert.equal(called, false);
+  assert.equal(fresh?.accessToken, 'gho_fresh');
+});
+
+test('a failed GitHub token refresh keeps the old connection so the user can reconnect', async () => {
+  await saveGithubConnection({
+    workspaceId,
+    userId,
+    githubUserId: '4242',
+    githubLogin: 'octo-tester',
+    accessToken: 'gho_stale',
+    refreshToken: 'ghr_bad',
+    tokenExpiresAt: new Date(Date.now() - 1_000).toISOString(),
+    scopes: ['repo'],
+    encryptionSecret: CONNECTION_SECRET,
+  });
+
+  const fallback = await withFetch(
+    async (input) => {
+      assert.equal(String(input), 'https://github.com/login/oauth/access_token');
+      return jsonResponse({
+        error: 'bad_refresh_token',
+        error_description: 'The refresh token passed is incorrect or expired.',
+      });
+    },
+    () => getGithubConnectionForUser(workspaceId, userId, testOAuthConfig())
+  );
+  assert.equal(fallback?.accessToken, 'gho_stale');
+  const stored = await getGithubConnection(workspaceId, userId, CONNECTION_SECRET);
+  assert.equal(stored?.accessToken, 'gho_stale');
+  assert.equal(stored?.refreshToken, 'ghr_bad');
 });
