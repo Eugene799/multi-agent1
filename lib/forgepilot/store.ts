@@ -383,6 +383,14 @@ export async function writePlatformState(
           )`,
       [workspaceId, expiredBefore, workspaceId, PROJECT_TOMBSTONE_LIMIT]
     );
+    await tx.run(
+      `DELETE FROM github_repo_links
+        WHERE workspace_id = ?
+          AND project_id NOT IN (
+            SELECT id FROM projects WHERE workspace_id = ? AND deleted_at IS NULL
+          )`,
+      [workspaceId, workspaceId]
+    );
 
     for (const [key, value] of [
       ['concurrencyLimit', String(input.concurrencyLimit)],

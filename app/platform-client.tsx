@@ -32,7 +32,11 @@ import {
 } from '@/components/forgepilot/DashboardAndNewProjectView';
 import { BuildWorkspaceView } from '@/components/forgepilot/BuildWorkspaceView';
 import { AnalyticsView } from '@/components/forgepilot/AnalyticsView';
-import { emptyWorkspaceContent, switchesBuildForms } from '@/lib/forgepilot/view-selection';
+import {
+  emptyWorkspaceContent,
+  navigationTabFromSearch,
+  switchesBuildForms,
+} from '@/lib/forgepilot/view-selection';
 import {
   AgentControlCenterView,
   ModelSettingsView,
@@ -94,6 +98,16 @@ function clearPendingSave(body: string) {
 
 export default function ForgePilotPlatformPage() {
   const [activeTab, setActiveTab] = useState<NavigationTabId>('dashboard');
+
+  // OAuth callbacks and shared links name the tab in the URL, for example
+  // ?tab=integrations&github=connected.
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      const tab = navigationTabFromSearch(window.location.search);
+      if (tab) setActiveTab(tab);
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, []);
   const [agents, setAgents] = useState<AgentDefinition[]>(INITIAL_AGENTS);
   const [availableModels, setAvailableModels] = useState<string[]>(
     CONFIGURABLE_OLLAMA_MODELS
@@ -945,7 +959,7 @@ export default function ForgePilotPlatformPage() {
             onCreateProject={handleCreateProject}
           />
         ) : emptyWorkspaceContent(activeTab) === 'integrations' ? (
-          <IntegrationsView />
+          <IntegrationsView role={authUser?.role} />
         ) : emptyWorkspaceContent(activeTab) === 'analytics' ? (
           <AnalyticsView projects={projects} onSelectProject={handleSelectProject} />
         ) : (
@@ -979,7 +993,7 @@ export default function ForgePilotPlatformPage() {
           )}
 
           {activeTab === 'integrations' && (
-            <IntegrationsView project={activeProject} />
+            <IntegrationsView project={activeProject} role={authUser?.role} />
           )}
 
           {activeTab === 'dashboard' && (
@@ -1207,6 +1221,7 @@ export default function ForgePilotPlatformPage() {
               projects={projects}
               agents={agents}
               activeProject={activeProject}
+              onNavigate={handleNavigate}
               onCreateTemplate={(template) => {
                 void startNewBuild({
                   ...template,

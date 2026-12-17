@@ -14,6 +14,12 @@ APP_URL="http://localhost:8787"
 # Optional: external error webhook (JSON POST on warn/error).
 ERROR_REPORT_URL=""
 
+# GitHub OAuth app. The app also accepts GITHUB_CLIENT_ID / GITHUB_CLIENT_SECRET.
+GITHUB_OAUTH_CLIENT_ID=""
+GITHUB_OAUTH_CLIENT_SECRET=""
+# Optional: separate token encryption key. Default derives from the client secret.
+FORGEPILOT_TOKEN_KEY=""
+
 # Production deployment gate: Cloudflare Workers only.
 # The token is verified against the Cloudflare token-verify endpoint by /api/deploy.
 CLOUDFLARE_API_TOKEN=""

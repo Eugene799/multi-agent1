@@ -77,22 +77,25 @@ export type ProjectType =
 
 export type BuildProfileId = 'quick' | 'standard' | 'advanced';
 
-export type NavigationTabId =
-  | 'dashboard'
-  | 'analytics'
-  | 'integrations'
-  | 'software-factory'
-  | 'advanced-labs'
-  | 'new-project'
-  | 'workspace'
-  | 'agents'
-  | 'models'
-  | 'history'
-  | 'files'
-  | 'tests'
-  | 'deployment'
-  | 'operations'
-  | 'account';
+export const NAVIGATION_TAB_IDS = [
+  'dashboard',
+  'analytics',
+  'integrations',
+  'software-factory',
+  'advanced-labs',
+  'new-project',
+  'workspace',
+  'agents',
+  'models',
+  'history',
+  'files',
+  'tests',
+  'deployment',
+  'operations',
+  'account',
+] as const;
+
+export type NavigationTabId = (typeof NAVIGATION_TAB_IDS)[number];
 
 export interface AgentDefinition {
   id: AgentId;

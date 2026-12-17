@@ -9,7 +9,7 @@ import { createInitialProjects } from './engine';
 
 export const LEGACY_WORKSPACE_ID = 'ws-default';
 const DEFAULT_RETENTION_DAYS = 90;
-const SCHEMA_VERSION = 6;
+const SCHEMA_VERSION = 7;
 
 export interface Db {
   all<T = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<T[]>;
@@ -262,6 +262,44 @@ const SQLITE_MIGRATIONS: Array<{ version: number; sql: string }> = [
         ON checkpoint_snapshots (workspace_id, project_id, checkpoint_version DESC);
     `,
   },
+  {
+    version: 7,
+    sql: `
+      CREATE TABLE IF NOT EXISTS github_connections (
+        workspace_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        github_user_id TEXT NOT NULL,
+        github_login TEXT NOT NULL,
+        token_encrypted TEXT NOT NULL,
+        refresh_encrypted TEXT,
+        token_expires_at TEXT,
+        scopes TEXT NOT NULL DEFAULT '',
+        connected_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (workspace_id, user_id)
+      );
+      CREATE TABLE IF NOT EXISTS github_repo_links (
+        workspace_id TEXT NOT NULL,
+        project_id TEXT NOT NULL,
+        repo_id TEXT NOT NULL,
+        owner TEXT NOT NULL,
+        name TEXT NOT NULL,
+        default_branch TEXT NOT NULL,
+        html_url TEXT NOT NULL,
+        private INTEGER NOT NULL DEFAULT 0,
+        linked_by TEXT NOT NULL,
+        linked_at TEXT NOT NULL,
+        branch_name TEXT,
+        last_commit_sha TEXT,
+        last_commit_url TEXT,
+        last_pr_url TEXT,
+        last_pr_number INTEGER,
+        last_pushed_at TEXT,
+        pushed_paths TEXT NOT NULL DEFAULT '[]',
+        PRIMARY KEY (workspace_id, project_id)
+      );
+    `,
+  },
 ];
 
 const POSTGRES_SCHEMA = `
@@ -351,6 +389,39 @@ const POSTGRES_SCHEMA = `
   );
   CREATE INDEX IF NOT EXISTS checkpoint_snapshots_project_idx
     ON checkpoint_snapshots (workspace_id, project_id, checkpoint_version DESC);
+  CREATE TABLE IF NOT EXISTS github_connections (
+    workspace_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    github_user_id TEXT NOT NULL,
+    github_login TEXT NOT NULL,
+    token_encrypted TEXT NOT NULL,
+    refresh_encrypted TEXT,
+    token_expires_at TEXT,
+    scopes TEXT NOT NULL DEFAULT '',
+    connected_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (workspace_id, user_id)
+  );
+  CREATE TABLE IF NOT EXISTS github_repo_links (
+    workspace_id TEXT NOT NULL,
+    project_id TEXT NOT NULL,
+    repo_id TEXT NOT NULL,
+    owner TEXT NOT NULL,
+    name TEXT NOT NULL,
+    default_branch TEXT NOT NULL,
+    html_url TEXT NOT NULL,
+    private INTEGER NOT NULL DEFAULT 0,
+    linked_by TEXT NOT NULL,
+    linked_at TEXT NOT NULL,
+    branch_name TEXT,
+    last_commit_sha TEXT,
+    last_commit_url TEXT,
+    last_pr_url TEXT,
+    last_pr_number INTEGER,
+    last_pushed_at TEXT,
+    pushed_paths TEXT NOT NULL DEFAULT '[]',
+    PRIMARY KEY (workspace_id, project_id)
+  );
   -- An older table carried a url and a reason that nothing read.
   ALTER TABLE preview_checks DROP COLUMN IF EXISTS url;
   ALTER TABLE preview_checks DROP COLUMN IF EXISTS reason;

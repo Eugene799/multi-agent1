@@ -1,4 +1,14 @@
+import { NAVIGATION_TAB_IDS, type NavigationTabId } from './types';
+
 export type EmptyWorkspaceContent = 'new-project' | 'analytics' | 'integrations' | 'empty';
+
+/** Reads a known tab from a URL query string, such as after an OAuth redirect. */
+export function navigationTabFromSearch(search: string): NavigationTabId | null {
+  const value = new URLSearchParams(search).get('tab');
+  return value && (NAVIGATION_TAB_IDS as readonly string[]).includes(value)
+    ? (value as NavigationTabId)
+    : null;
+}
 
 /**
  * Which view the shell shows while the workspace has no active project.

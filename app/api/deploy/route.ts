@@ -159,8 +159,8 @@ export async function POST(request: Request) {
       typeof body.project?.id === 'string' ? body.project.id.trim() : '';
     const userAuthorized = Boolean(body.userAuthorized);
     const gitRepoUrl =
-      body.gitRepoUrl ||
-      `https://github.com/organization/${projectId || 'forgepilot-app'}.git`;
+      typeof body.gitRepoUrl === 'string' ? body.gitRepoUrl.trim() : '';
+    const repoNote = gitRepoUrl ? ` (${gitRepoUrl})` : '';
     const provider = 'Cloudflare Workers' as const;
 
     if (!userAuthorized) {
@@ -252,8 +252,8 @@ export async function POST(request: Request) {
         userAuthorized: true,
         credentialsConfigured: credentials.configured,
         notes: credentials.configured
-          ? `User authorized publishing the verified build (${gitRepoUrl}) to Cloudflare Workers, awaiting CLOUDFLARE_ACCOUNT_ID in the project settings.`
-          : `User authorized publishing the verified build (${gitRepoUrl}) to Cloudflare Workers, awaiting CLOUDFLARE_API_TOKEN in the project settings.`,
+          ? `User authorized publishing the verified build${repoNote} to Cloudflare Workers, awaiting CLOUDFLARE_ACCOUNT_ID in the project settings.`
+          : `User authorized publishing the verified build${repoNote} to Cloudflare Workers, awaiting CLOUDFLARE_API_TOKEN in the project settings.`,
       };
       const saved = await persistOutcome(
         user.workspaceId,

@@ -28,6 +28,7 @@ import {
   resolveTokenBadge,
 } from '@/lib/forgepilot/deploy-badge';
 import { InteractiveProjectPreview } from './InteractiveProjectPreview';
+import { GitHubPanel } from './GitHubPanel';
 import {
   CheckCircle2,
   Download,
@@ -370,8 +371,26 @@ function ComposioIntegrationPanel({ project }: { project?: BuildProject }) {
   );
 }
 
-export function IntegrationsView({ project }: { project?: BuildProject }) {
-  return <div className="mx-auto max-w-4xl space-y-6"><header><p className="eyebrow">Connected services</p><h1 className="mt-2 text-[28px] font-semibold">Integrations</h1><p className="mt-1.5 text-sm text-muted">Connect service accounts and review AI-proposed actions before they run.</p></header><ComposioIntegrationPanel project={project} /></div>;
+export function IntegrationsView({
+  project,
+  role,
+}: {
+  project?: BuildProject;
+  role?: 'owner' | 'admin' | 'member' | 'viewer';
+}) {
+  return (
+    <div className="mx-auto max-w-4xl space-y-6">
+      <header>
+        <p className="eyebrow">Connected services</p>
+        <h1 className="mt-2 text-[28px] font-semibold">Integrations</h1>
+        <p className="mt-1.5 text-sm text-muted">
+          Connect service accounts and review AI-proposed actions before they run.
+        </p>
+      </header>
+      <GitHubPanel project={project} role={role} returnTo="integrations" />
+      <ComposioIntegrationPanel project={project} />
+    </div>
+  );
 }
 
 interface DeploymentSettingsViewProps {
@@ -578,9 +597,11 @@ export function DeploymentSettingsView({
     }
   };
   const provider = 'Cloudflare Workers' as const;
-  const [gitRepoUrl, setGitRepoUrl] = useState(
-    `https://github.com/organization/${project.id}.git`
-  );
+  const [gitRepo, setGitRepo] = useState({ projectId: project.id, url: '' });
+  const gitRepoUrl = gitRepo.projectId === project.id ? gitRepo.url : '';
+  const handleRepoLinkChange = React.useCallback((url: string) => {
+    setGitRepo({ projectId: project.id, url });
+  }, [project.id]);
   const [userAuthorized, setUserAuthorized] = useState(false);
   const [deployMessage, setDeployMessage] = useState('');
   const [isDeploying, setIsDeploying] = useState(false);
@@ -777,28 +798,24 @@ export function DeploymentSettingsView({
           </div>
 
           <div>
-            <label
-              htmlFor="git-export-url"
-              className="block text-xs font-semibold text-text mb-1"
-            >
-              Standalone Git Repository Remote Target
-            </label>
-            <div className="flex gap-2">
-              <input
-                id="git-export-url"
-                type="text"
-                value={gitRepoUrl}
-                onChange={(e) => setGitRepoUrl(e.target.value)}
-                className="flex-1 rounded-lg border border-line-strong px-3 py-2 font-mono text-xs text-text"
-              />
-              <button
-                type="button"
-                onClick={handleDownloadSourceBundle}
-                className="px-3.5 py-2 rounded-lg bg-ink text-white text-xs font-medium hover:bg-ink-2 whitespace-nowrap shrink-0"
+            <span className="block text-xs font-semibold text-text mb-1">
+              GitHub repository
+            </span>
+            {gitRepoUrl ? (
+              <a
+                href={gitRepoUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="block break-all font-mono text-[11px] text-accent underline"
               >
-                Export Git Bundle
-              </button>
-            </div>
+                {gitRepoUrl}
+              </a>
+            ) : (
+              <p className="text-xs text-muted">
+                Link a repository in the GitHub section below to push code or open a
+                pull request.
+              </p>
+            )}
           </div>
 
           <div>
@@ -1027,6 +1044,13 @@ export function DeploymentSettingsView({
           </div>
         </div>
       </div>
+
+      <GitHubPanel
+        project={project}
+        role={role}
+        returnTo="deployment"
+        onRepoLinkChange={handleRepoLinkChange}
+      />
 
       <PublishedPreviewsPanel role={role} refreshKey={previewRefreshKey} />
 
