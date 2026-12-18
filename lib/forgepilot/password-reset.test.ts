@@ -190,6 +190,19 @@ test('the forgot-password route sends one link and the reset route uses it once'
     const token = match[1];
     assert.ok(token);
 
+    const repeated = await forgotPassword(
+      jsonRequest('https://forgepilot.example/api/auth/forgot-password', { email })
+    );
+    assert.equal(repeated.status, 429, 'a second reset request is rate limited');
+    const repeatedBody = (await repeated.json()) as {
+      code?: string;
+      retryAfterSeconds?: number;
+    };
+    assert.equal(repeatedBody.code, 'rate_limited');
+    assert.ok((repeatedBody.retryAfterSeconds ?? 0) >= 1);
+    assert.ok(repeated.headers.get('retry-after'));
+    assert.equal(calls.length, 1, 'the limited request sends no extra reset mail');
+
     const unknown = await forgotPassword(
       jsonRequest('https://forgepilot.example/api/auth/forgot-password', {
         email: 'nobody@team.dev',

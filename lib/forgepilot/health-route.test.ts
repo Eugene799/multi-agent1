@@ -107,23 +107,52 @@ test('health shows alert mail as not configured without a key', async () => {
   }
 });
 
-test('health shows alert mail as configured, with no mail warning', async () => {
+test('health warns when account mail uses the shared onboarding sender', async () => {
   const savedKey = process.env.RESEND_API_KEY;
   const savedTo = process.env.ALERT_EMAIL_TO;
+  const savedFrom = process.env.ALERT_EMAIL_FROM;
   process.env.RESEND_API_KEY = 're_test_key';
   process.env.ALERT_EMAIL_TO = 'owner@example.test';
+  delete process.env.ALERT_EMAIL_FROM;
   try {
     const { body } = await withKey('test-key-not-a-real-secret', health);
 
     assert.equal(body.alertMail.configured, true);
     assert.equal(body.alertMail.hasApiKey, true);
     assert.equal(body.alertMail.hasRecipient, true);
+    assert.equal(body.alertMail.sender, 'onboarding@resend.dev');
+    assert.equal(body.warnings.length, 1);
+    assert.match(body.warnings[0], /onboarding@resend\.dev/);
+    assert.match(body.warnings[0], /ALERT_EMAIL_FROM/);
+  } finally {
+    if (savedKey === undefined) delete process.env.RESEND_API_KEY;
+    else process.env.RESEND_API_KEY = savedKey;
+    if (savedTo === undefined) delete process.env.ALERT_EMAIL_TO;
+    else process.env.ALERT_EMAIL_TO = savedTo;
+    if (savedFrom === undefined) delete process.env.ALERT_EMAIL_FROM;
+    else process.env.ALERT_EMAIL_FROM = savedFrom;
+  }
+});
+
+test('health shows no warning when account mail uses a custom sender', async () => {
+  const savedKey = process.env.RESEND_API_KEY;
+  const savedTo = process.env.ALERT_EMAIL_TO;
+  const savedFrom = process.env.ALERT_EMAIL_FROM;
+  process.env.RESEND_API_KEY = 're_test_key';
+  process.env.ALERT_EMAIL_TO = 'owner@example.test';
+  process.env.ALERT_EMAIL_FROM = 'noreply@example.test';
+  try {
+    const { body } = await withKey('test-key-not-a-real-secret', health);
+
+    assert.equal(body.alertMail.sender, 'noreply@example.test');
     assert.deepEqual(body.warnings, [], 'nothing is missing');
   } finally {
     if (savedKey === undefined) delete process.env.RESEND_API_KEY;
     else process.env.RESEND_API_KEY = savedKey;
     if (savedTo === undefined) delete process.env.ALERT_EMAIL_TO;
     else process.env.ALERT_EMAIL_TO = savedTo;
+    if (savedFrom === undefined) delete process.env.ALERT_EMAIL_FROM;
+    else process.env.ALERT_EMAIL_FROM = savedFrom;
   }
 });
 

@@ -22,7 +22,7 @@ const {
   emailIsVerified,
   verifyEmailWithToken,
 } = await import('./auth');
-const { all } = await import('./db');
+const { all, run } = await import('./db');
 const { listAudit } = await import('./store');
 const { cleanUpTestRun, dropTestSchema } = await import('./test-run');
 
@@ -220,7 +220,7 @@ test('an expired verification token is refused and keeps the account unverified'
   assert.equal(blockedBody.code, 'email_not_verified');
 });
 
-test('signup and resend give one generic reply and mail only unverified accounts', async () => {
+test('account email limits stop repeated mail and keep the newest link valid', async () => {
   const email = 'verify-resend@team.dev';
   const password = 'correct horse battery';
 
@@ -230,15 +230,37 @@ test('signup and resend give one generic reply and mail only unverified accounts
     );
     assert.equal(first.status, 201);
     const firstBody = (await first.json()) as { message?: string };
+    assert.match(firstBody.message ?? '', /verify your account/i);
+    assert.equal(calls.length, 1, 'signup sends one verification email');
     const firstToken = mailToken(calls[0]);
 
+    const repeated = await signup(
+      jsonRequest('https://forgepilot.example/api/auth/signup', { email, password })
+    );
+    assert.equal(repeated.status, 429, 'immediate duplicate signup is rate limited');
+    const repeatedBody = (await repeated.json()) as {
+      code?: string;
+      retryAfterSeconds?: number;
+    };
+    assert.equal(repeatedBody.code, 'rate_limited');
+    assert.ok((repeatedBody.retryAfterSeconds ?? 0) >= 1);
+    assert.ok(repeated.headers.get('retry-after'));
+    assert.equal(calls.length, 1, 'the limited request sends no extra mail');
+
+    const resendTooSoon = await resendVerification(
+      jsonRequest('https://forgepilot.example/api/auth/resend-verification', { email })
+    );
+    assert.equal(resendTooSoon.status, 429, 'resend shares the address cooldown');
+    assert.equal(calls.length, 1, 'resend does not replace the newest link while limited');
+
+    await run('DELETE FROM account_email_limits');
     const second = await signup(
       jsonRequest('https://forgepilot.example/api/auth/signup', { email, password })
     );
     assert.equal(second.status, 201);
     const secondBody = (await second.json()) as { message?: string };
     assert.equal(secondBody.message, firstBody.message, 'duplicate signup keeps the same reply');
-    assert.equal(calls.length, 2, 'an unverified account gets a fresh link');
+    assert.equal(calls.length, 2, 'a fresh link is sent after the cooldown');
     const secondToken = mailToken(calls[1]);
     assert.notEqual(secondToken, firstToken);
 
@@ -252,6 +274,7 @@ test('signup and resend give one generic reply and mail only unverified accounts
     );
     assert.equal(verified.status, 200);
 
+    await run('DELETE FROM account_email_limits');
     const resend = await resendVerification(
       jsonRequest('https://forgepilot.example/api/auth/resend-verification', { email })
     );
@@ -289,6 +312,12 @@ test('signup reports a failed verification email instead of claiming it was sent
     );
     assert.equal(blocked.status, 403);
 
+    const limited = await resendVerification(
+      jsonRequest('https://forgepilot.example/api/auth/resend-verification', { email })
+    );
+    assert.equal(limited.status, 429, 'a failed send still holds the cooldown');
+
+    await run('DELETE FROM account_email_limits');
     const resend = await resendVerification(
       jsonRequest('https://forgepilot.example/api/auth/resend-verification', { email })
     );

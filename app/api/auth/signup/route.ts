@@ -1,4 +1,8 @@
 import { NextResponse } from 'next/server';
+import {
+  consumeAccountEmailRateLimit,
+  rateLimitResponseBody,
+} from '@/lib/forgepilot/account-rate-limit';
 import { AuthError, createAccount } from '@/lib/forgepilot/auth';
 import { DATABASE_NOT_CONFIGURED_MESSAGE, isDatabaseNotConfigured } from '@/lib/forgepilot/db';
 import { issueEmailVerification } from '@/lib/forgepilot/email-verification';
@@ -20,6 +24,17 @@ export async function POST(request: Request) {
   const email = String(body.email ?? '').trim();
 
   try {
+    const limit = await consumeAccountEmailRateLimit(email, { request });
+    if (!limit.allowed) {
+      return NextResponse.json(rateLimitResponseBody(limit.retryAfterSeconds), {
+        status: 429,
+        headers: {
+          'Cache-Control': 'no-store',
+          'Retry-After': String(limit.retryAfterSeconds),
+        },
+      });
+    }
+
     let accountEmail = email;
     try {
       const user = await createAccount({

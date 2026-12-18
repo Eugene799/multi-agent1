@@ -1,4 +1,8 @@
 import { NextResponse } from 'next/server';
+import {
+  consumeAccountEmailRateLimit,
+  rateLimitResponseBody,
+} from '@/lib/forgepilot/account-rate-limit';
 import { createPasswordResetToken } from '@/lib/forgepilot/auth';
 import { DATABASE_NOT_CONFIGURED_MESSAGE, isDatabaseNotConfigured } from '@/lib/forgepilot/db';
 import { logError } from '@/lib/forgepilot/logger';
@@ -32,6 +36,17 @@ export async function POST(request: Request) {
   }
 
   try {
+    const limit = await consumeAccountEmailRateLimit(email, { request });
+    if (!limit.allowed) {
+      return NextResponse.json(rateLimitResponseBody(limit.retryAfterSeconds), {
+        status: 429,
+        headers: {
+          'Cache-Control': 'no-store',
+          'Retry-After': String(limit.retryAfterSeconds),
+        },
+      });
+    }
+
     const env = await loadPasswordResetEnvironment();
     const reset = await createPasswordResetToken(email);
     if (reset) {

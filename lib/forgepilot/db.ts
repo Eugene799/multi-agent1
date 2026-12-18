@@ -9,7 +9,7 @@ import { createInitialProjects } from './engine';
 
 export const LEGACY_WORKSPACE_ID = 'ws-default';
 const DEFAULT_RETENTION_DAYS = 90;
-const SCHEMA_VERSION = 9;
+const SCHEMA_VERSION = 10;
 
 export interface Db {
   all<T = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<T[]>;
@@ -332,6 +332,19 @@ const SQLITE_MIGRATIONS: Array<{ version: number; sql: string }> = [
         ON email_verification_tokens (expires_at);
     `,
   },
+  {
+    version: 10,
+    sql: `
+      CREATE TABLE IF NOT EXISTS account_email_limits (
+        key TEXT PRIMARY KEY,
+        window_started_at INTEGER NOT NULL,
+        window_count INTEGER NOT NULL,
+        last_request_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS account_email_limits_last_idx
+        ON account_email_limits (last_request_at);
+    `,
+  },
 ];
 
 const POSTGRES_SCHEMA = `
@@ -401,6 +414,14 @@ const POSTGRES_SCHEMA = `
     ON email_verification_tokens (user_id);
   CREATE INDEX IF NOT EXISTS email_verification_tokens_expires_idx
     ON email_verification_tokens (expires_at);
+  CREATE TABLE IF NOT EXISTS account_email_limits (
+    key TEXT PRIMARY KEY,
+    window_started_at BIGINT NOT NULL,
+    window_count INTEGER NOT NULL,
+    last_request_at BIGINT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS account_email_limits_last_idx
+    ON account_email_limits (last_request_at);
   CREATE TABLE IF NOT EXISTS workspaces (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,

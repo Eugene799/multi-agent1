@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { accountMailConfig } from '@/lib/forgepilot/account-email';
 import { ALERT_FROM_DEFAULT, alertConfig } from '@/lib/forgepilot/alerts';
 import { databaseKind, pingDatabase, sqliteStoreIsScratch } from '@/lib/forgepilot/db';
 import { errorSummary, logError, logWarn } from '@/lib/forgepilot/logger';
@@ -35,6 +36,14 @@ function modelGenerationStatus() {
 
 const ALERT_MAIL_WARNING =
   'RESEND_API_KEY or ALERT_EMAIL_TO is not set, so no alert mail is sent.';
+const SHARED_ACCOUNT_MAIL_WARNING = `Account mail uses the shared ${ALERT_FROM_DEFAULT} sender. Resend delivers it only to the account owner, so verify a domain and set ALERT_EMAIL_FROM before other users need verification or reset email.`;
+
+function accountMailSenderWarning(): string | null {
+  const config = accountMailConfig();
+  if (!config.apiKey) return null;
+  const sender = (config.from ?? ALERT_FROM_DEFAULT).toLowerCase();
+  return sender.includes(ALERT_FROM_DEFAULT) ? SHARED_ACCOUNT_MAIL_WARNING : null;
+}
 
 /**
  * A missing mail key is silent by design: alerts only appear in the log. This
@@ -84,6 +93,7 @@ export async function GET() {
   const sqliteScratch = database === 'sqlite' ? sqliteStoreIsScratch() : null;
   const model = modelGenerationStatus();
   const mail = alertMailStatus();
+  const accountMailWarning = accountMailSenderWarning();
   const alertMail = {
     configured: mail.configured,
     hasApiKey: mail.hasApiKey,
@@ -121,6 +131,7 @@ export async function GET() {
       ...(damaged !== null && damaged > 0 ? [damagedWarning(damaged)] : []),
       ...(outsideWarning ? [outsideWarning] : []),
       ...(mail.warning ? [mail.warning] : []),
+      ...(accountMailWarning ? [accountMailWarning] : []),
     ];
     return NextResponse.json(
       {
