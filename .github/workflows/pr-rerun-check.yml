@@ -1,0 +1,19 @@
+name: PR rerun check
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/pr-rerun-check.yml'
+
+jobs:
+  rerun-check:
+    name: Rerun check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fail on the first attempt
+        if: github.run_attempt == 1
+        run: |
+          echo "This failure is on purpose for the ForgePilot rerun test."
+          exit 1
+      - name: Pass after rerun
+        run: echo "Passed on attempt ${{ github.run_attempt }}"
