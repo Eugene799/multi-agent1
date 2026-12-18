@@ -46,7 +46,7 @@ ForgePilot is a Next.js 15 app in `app/`, with domain code in `lib/forgepilot/` 
   `nodejs_compat`, OpenNext `assets` at `.open-next/assets` and observability on; the
   compatibility date is 2026-12-01 and `next.config.ts` must not set `output: 'standalone'`.
   Worker name is per-resource: secrets and Worker Builds tokens are not shared across names.
-- Hosted Worker Builds deploys `main` and is live: `https://multi-agent1.eugenemcmillian26.workers.dev`
+- Hosted Worker Builds deploys `main` and is live: `https://network-x-ai.win`
   (first successful build 2026-12-03, commit `d37f31a`, version `7b111de3-e71b-40ef-aa15-c935fec03e18`).
   Until its secrets are set the site serves the shell but is degraded: `GET /api/health` is 503
   with `DATABASE_URL is not set` and signup/login return 503. Verify a release with

@@ -25,7 +25,7 @@ interface Args {
 
 function parseArgs(argv: string[]): Args {
   const args: Args = {
-    base: 'https://multi-agent1.eugenemcmillian26.workers.dev',
+    base: 'https://network-x-ai.win',
     token: process.env.FORGEPILOT_VERIFY_TOKEN?.trim() ?? '',
     workspace: process.env.FORGEPILOT_VERIFY_WORKSPACE?.trim() ?? '',
   };

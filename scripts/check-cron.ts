@@ -17,7 +17,7 @@ import {
 const base =
   process.argv[2]?.trim() ||
   process.env.FORGEPILOT_BASE_URL?.trim() ||
-  'https://multi-agent1.eugenemcmillian26.workers.dev';
+  'https://network-x-ai.win';
 
 const response = await fetch(`${base.replace(/\/$/, '')}/api/health`, {
   headers: { accept: 'application/json' },

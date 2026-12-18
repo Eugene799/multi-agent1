@@ -55,7 +55,7 @@ function parseArgs(argv: string[]): Args {
   const args: Args = {
     project: '',
     all: false,
-    base: 'https://multi-agent1.eugenemcmillian26.workers.dev',
+    base: 'https://network-x-ai.win',
     dir: '/tmp/forgepilot-sandbox',
     limit: 3,
     reuse: false,
