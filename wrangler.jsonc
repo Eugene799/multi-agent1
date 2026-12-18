@@ -7,6 +7,10 @@
 	"compatibility_date": "2026-12-01",
 	"compatibility_flags": ["nodejs_compat"],
 	"assets": { "directory": ".open-next/assets", "binding": "ASSETS" },
+	// The custom domain routes every path to this Worker; Wrangler creates the DNS record and certificate.
+	"routes": [{ "pattern": "network-x-ai.win", "custom_domain": true }],
+	// Public app origin used by account email links and OAuth callbacks.
+	"vars": { "APP_URL": "https://network-x-ai.win" },
 	// The periodic sandbox refresh starts here and not in GitHub: GitHub drops
 	// scheduled runs under load, while this Worker's cron is delivered.
 	"triggers": { "crons": ["*/15 * * * *"] },
