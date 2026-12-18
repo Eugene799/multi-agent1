@@ -67,6 +67,25 @@ async function call(
   return { res, status: res.status, json, text };
 }
 
+async function markVerifiedInScratchDb(email: string) {
+  const dbPath = process.env.FORGEPILOT_DB_PATH;
+  if (!dbPath) {
+    throw new Error('Set FORGEPILOT_DB_PATH for the scratch SQLite server before running this script.');
+  }
+  const sqlite = await import('node:sqlite');
+  const db = new sqlite.DatabaseSync(dbPath) as unknown as {
+    prepare(sql: string): { run(...params: unknown[]): unknown };
+    close(): void;
+  };
+  try {
+    db.prepare(
+      'UPDATE users SET email_verified_at = COALESCE(email_verified_at, ?) WHERE email = ?'
+    ).run(new Date().toISOString(), email);
+  } finally {
+    db.close();
+  }
+}
+
 async function main() {
   const project = createBuildProject({
     id: `proj-e2e-${Date.now().toString(36)}`,
@@ -114,17 +133,30 @@ async function main() {
     check(`${path} rejects signed-out requests`, status === 401, `status ${status}`);
   }
 
-  // 3. Signup + session
+  // 3. Signup + verification + session
   const email = `e2e-${Date.now()}@e2e.local`;
   {
     const { status, json, res } = await call('/api/auth/signup', {
       method: 'POST',
       body: { email, password: 'correct horse battery e2e', name: 'E2E Operator' },
     });
-    const body = json as { user?: { email?: string } } | null;
-    cookie = sessionPair(res);
-    check('signup returns 201 with the created user', status === 201 && body?.user?.email === email, `status ${status} body ${JSON.stringify(body)}`);
-    check('signup sets a session cookie', cookie.includes('='), `set-cookie: ${cookie.slice(0, 30)}`);
+    const body = json as { user?: unknown; verificationRequired?: boolean } | null;
+    check(
+      'signup returns 201 and requires email verification',
+      status === 201 && body?.verificationRequired === true && body?.user === undefined,
+      `status ${status} body ${JSON.stringify(body)}`
+    );
+    check('signup sets no session cookie', sessionPair(res) === '', `set-cookie: ${sessionPair(res).slice(0, 30)}`);
+
+    // Email delivery is external. This script runs on a scratch SQLite store, so
+    // it marks the new account verified there before testing the signed-in flow.
+    await markVerifiedInScratchDb(email);
+    const login = await call('/api/auth/login', {
+      method: 'POST',
+      body: { email, password: 'correct horse battery e2e' },
+    });
+    cookie = sessionPair(login.res);
+    check('login after verification sets a session cookie', login.status === 200 && cookie.includes('='), `status ${login.status}`);
   }
 
   // 4. Session identity

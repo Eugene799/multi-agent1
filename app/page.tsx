@@ -5,6 +5,29 @@ import ForgePilotPlatformPage from './platform-client';
 // dynamic route renders per request and sends no-store.
 export const dynamic = 'force-dynamic';
 
-export default function Page() {
-  return <ForgePilotPlatformPage />;
+type PageProps = {
+  searchParams?: Promise<{
+    reset_token?: string | string[];
+    reset?: string | string[];
+    verify_email_token?: string | string[];
+    verified?: string | string[];
+  }>;
+};
+
+export default async function Page({ searchParams }: PageProps) {
+  const params = searchParams ? await searchParams : {};
+  const resetToken =
+    typeof params.reset_token === 'string' ? params.reset_token : '';
+  const verifyToken =
+    typeof params.verify_email_token === 'string' ? params.verify_email_token : '';
+  const resetDone = params.reset === 'done';
+  const verifiedDone = params.verified === 'done';
+  return (
+    <ForgePilotPlatformPage
+      resetToken={resetToken}
+      resetDone={resetDone}
+      verifyToken={verifyToken}
+      verifiedDone={verifiedDone}
+    />
+  );
 }

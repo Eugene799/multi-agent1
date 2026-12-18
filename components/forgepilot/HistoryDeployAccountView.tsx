@@ -1113,9 +1113,6 @@ export function AccountSettingsView({
   agents,
   account,
 }: AccountSettingsViewProps) {
-  const [selectedTier, setSelectedTier] = useState<
-    'starter' | 'pro-team' | 'enterprise'
-  >('pro-team');
   const [auditRows, setAuditRows] = useState<AuditRow[]>([]);
   const [auditState, setAuditState] = useState<'loading' | 'ready' | 'error'>(
     'loading'
@@ -1311,53 +1308,14 @@ export function AccountSettingsView({
       ? 'text-emerald-700'
       : 'text-amber-700';
 
-  const pricingTiers = [
-    {
-      id: 'starter' as const,
-      name: 'Starter Build Plan',
-      audience: 'For solo builders & rapid MVP validation',
-      price: '$29 / month',
-      limits: [
-        '30 Quick Builds (<180s) per month',
-        'Up to 8 concurrent agent slots',
-        'Full source code export & preview sandbox',
-        'Zero charge for failed or unverified builds',
-      ],
-    },
-    {
-      id: 'pro-team' as const,
-      name: 'Pro Engineering Team',
-      audience: 'For early-stage teams shipping production web apps',
-      price: '$99 / month',
-      limits: [
-        '150 Builds per month (Quick + Standard + Advanced)',
-        'All 16 specialized agents & custom Ollama model routing',
-        '90-day persistent checkpoint memory & auto-repair',
-        'Zero charge for failed or unverified builds',
-      ],
-    },
-    {
-      id: 'enterprise' as const,
-      name: 'Enterprise Swarm',
-      audience: 'For scaling operations requiring dedicated concurrency',
-      price: '$290 / month',
-      limits: [
-        '500 Builds per month + metered pay-per-use credits',
-        '16 simultaneous agent slots & 365-day audit retention',
-        'Custom self-hosted deployment pipelines & RBAC',
-        'Zero charge for failed or unverified builds',
-      ],
-    },
-  ];
-
   return (
     <div className="space-y-8">
       <div className="border-b border-line pb-5">
         <p className="text-xs font-medium text-muted">
-          Phase 9 Final Product Readiness · Launch Audit & Deferred Billing Architecture
+          Phase 9 Final Product Readiness · Launch Audit
         </p>
         <h1 className="text-2xl font-bold tracking-tight text-text mt-1">
-          Final Product Readiness Report & Billing Architecture
+          Final Product Readiness Report
         </h1>
       </div>
 
@@ -1446,66 +1404,22 @@ export function AccountSettingsView({
         </div>
       </div>
 
-      {/* Deferred Billing & Usage Metering Architecture */}
-      <div className="surface p-6 space-y-6">
+      {/* Billing is not active yet, so no plan selector is shown. */}
+      <div className="surface p-6 space-y-3">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pb-4 border-b border-line">
           <div>
-            <h2 className="text-base font-semibold text-text">
-              Deferred Billing & Metered Usage Architecture (Payment Activation Deferred)
-            </h2>
+            <h2 className="text-base font-semibold text-text">Billing</h2>
             <p className="text-xs text-muted mt-0.5">
-              Billing Policy: Users are never charged for failed or unverified operations. Payment collection remains inactive until explicit launch sign-off.
+              Paid plans and payment collection are not active yet.
             </p>
           </div>
           <span className="px-3 py-1.5 rounded bg-surface-2 border border-line font-mono text-xs text-text shrink-0">
-            Billing Status: Standby (No Active Charges)
+            Billing Status: Not Active
           </span>
         </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-          {pricingTiers.map((tier) => {
-            const active = selectedTier === tier.id;
-            return (
-              <div
-                key={tier.id}
-                className={`p-5 rounded-lg border flex flex-col justify-between ${
-                  active
-                    ? 'border-blue-600 bg-blue-50/30'
-                    : 'border-line bg-surface'
-                }`}
-              >
-                <div>
-                  <div className="text-xs font-medium text-muted">
-                    {tier.audience}
-                  </div>
-                  <h3 className="text-base font-bold text-text mt-1">
-                    {tier.name}
-                  </h3>
-                  <div className="text-xl font-bold font-mono text-text mt-2 tabular-nums">
-                    {tier.price}
-                  </div>
-                  <ul className="mt-4 space-y-2 text-xs text-text">
-                    {tier.limits.map((lim, i) => (
-                      <li key={i}>• {lim}</li>
-                    ))}
-                  </ul>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={() => setSelectedTier(tier.id)}
-                  className={`mt-5 w-full py-2 px-3 rounded-lg text-xs font-semibold transition-colors ${
-                    active
-                      ? 'bg-blue-600 text-white'
-                      : 'bg-surface-2 text-text hover:bg-slate-200'
-                  }`}
-                >
-                  {active ? 'Selected Plan Architecture' : 'Select Plan Tier'}
-                </button>
-              </div>
-            );
-          })}
-        </div>
+        <p className="text-xs leading-relaxed text-text">
+          Every workspace uses the current build and preview quotas. No plan can be selected or purchased until billing and enforced plan limits exist.
+        </p>
       </div>
 
       <div className="surface p-6 space-y-4">

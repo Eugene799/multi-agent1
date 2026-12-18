@@ -96,7 +96,17 @@ function clearPendingSave(body: string) {
   }
 }
 
-export default function ForgePilotPlatformPage() {
+export default function ForgePilotPlatformPage({
+  resetToken = '',
+  resetDone = false,
+  verifyToken = '',
+  verifiedDone = false,
+}: {
+  resetToken?: string;
+  resetDone?: boolean;
+  verifyToken?: string;
+  verifiedDone?: boolean;
+}) {
   const [activeTab, setActiveTab] = useState<NavigationTabId>('dashboard');
 
   // OAuth callbacks and shared links name the tab in the URL, for example
@@ -885,7 +895,7 @@ export default function ForgePilotPlatformPage() {
     );
   }
 
-  if (!authUser) {
+  if (!authUser || resetToken || verifyToken) {
     return (
       <AuthScreen
         onSignedIn={(user) => {
@@ -893,6 +903,16 @@ export default function ForgePilotPlatformPage() {
           setAuthChecked(true);
           setStateLoaded(false);
         }}
+        initialMode={verifyToken ? 'verify' : resetToken ? 'reset' : 'signin'}
+        resetToken={resetToken}
+        verifyToken={verifyToken}
+        initialNotice={
+          verifiedDone && !verifyToken
+            ? 'Email verified. Sign in with your password.'
+            : resetDone && !resetToken
+              ? 'Password updated. Sign in with your new password.'
+              : null
+        }
       />
     );
   }

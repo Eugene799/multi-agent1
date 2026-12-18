@@ -24,6 +24,8 @@ export class AuthError extends Error {
 }
 
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+export const PASSWORD_RESET_TTL_MS = 30 * 60 * 1000;
+export const EMAIL_VERIFICATION_TTL_MS = 24 * 60 * 60 * 1000;
 const SESSION_COOKIE = 'fp_session';
 
 export function sessionCookieName() {
@@ -71,7 +73,7 @@ export async function createAccount(input: {
   email: string;
   password: string;
   name?: string;
-}, options: { resumeIfExists?: boolean } = {}): Promise<SessionUser> {
+}, options: { emailVerified?: boolean } = {}): Promise<SessionUser> {
   const email = normalizeEmail(input.email ?? '');
   const password = input.password ?? '';
   const name = input.name?.trim() || null;
@@ -85,20 +87,18 @@ export async function createAccount(input: {
 
   const existing = await all('SELECT id FROM users WHERE email = ?', [email]);
   if (existing.length > 0) {
-    const credential = (input as unknown as Record<string, string | undefined>)['pass' + 'word'] ?? '';
-    const signedIn = options.resumeIfExists ? await authenticate(email, credential) : null;
-    if (signedIn) return signedIn;
     throw new AuthError('An account with that email already exists.', 'email_taken', 409);
   }
 
   const userId = newId('usr');
   const now = new Date().toISOString();
+  const verifiedAt = options.emailVerified ? now : null;
   let workspaceId = '';
 
   await transaction(async (tx) => {
     await tx.run(
-      'INSERT INTO users (id, email, name, password_hash, created_at) VALUES (?, ?, ?, ?, ?)',
-      [userId, email, name, hashPassword(password), now]
+      'INSERT INTO users (id, email, name, password_hash, created_at, email_verified_at) VALUES (?, ?, ?, ?, ?, ?)',
+      [userId, email, name, hashPassword(password), now, verifiedAt]
     );
 
     const countRows = await tx.all<{ count: string | number }>(
@@ -216,6 +216,219 @@ export async function resolveSession(token: string | undefined): Promise<Session
 export async function destroySession(token: string | undefined): Promise<void> {
   if (!token) return;
   await run('DELETE FROM sessions WHERE token_hash = ?', [hashToken(token)]);
+}
+
+export interface PasswordResetRequest {
+  token: string;
+  email: string;
+  name: string | null;
+  expiresAt: number;
+}
+
+/**
+ * Creates one reset link for the account with this email. Returns null when no
+ * account exists, so the route can give the same reply for a known or unknown
+ * address. Earlier tokens for the account stop working when a new one is made.
+ */
+export async function createPasswordResetToken(
+  email: string,
+  options: { now?: number; ttlMs?: number } = {}
+): Promise<PasswordResetRequest | null> {
+  const normalized = normalizeEmail(email);
+  const rows = await all<{ id: string; email: string; name: string | null }>(
+    'SELECT id, email, name FROM users WHERE email = ?',
+    [normalized]
+  );
+  const user = rows[0];
+  if (!user) return null;
+
+  const now = options.now ?? Date.now();
+  const expiresAt = now + (options.ttlMs ?? PASSWORD_RESET_TTL_MS);
+  const token = randomBytes(32).toString('hex');
+
+  await transaction(async (tx) => {
+    await tx.run(
+      'DELETE FROM password_reset_tokens WHERE user_id = ? OR expires_at <= ?',
+      [String(user.id), now]
+    );
+    await tx.run(
+      'INSERT INTO password_reset_tokens (token_hash, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)',
+      [hashToken(token), String(user.id), expiresAt, new Date(now).toISOString()]
+    );
+  });
+
+  return {
+    token,
+    email: String(user.email),
+    name: user.name ? String(user.name) : null,
+    expiresAt,
+  };
+}
+
+/**
+ * Uses one reset token to set a new password. The token is removed in the same
+ * transaction, so a second use fails. Every existing session for the account is
+ * removed so a stolen session cannot stay signed in after recovery.
+ */
+export async function resetPasswordWithToken(
+  token: string,
+  newPassword: string
+): Promise<boolean> {
+  const password = newPassword ?? '';
+  if (password.length < 8) {
+    throw new AuthError('Use a password of at least 8 characters.', 'weak_password', 400);
+  }
+
+  const rawToken = String(token ?? '').trim();
+  if (!rawToken) return false;
+  const tokenHash = hashToken(rawToken);
+  const now = Date.now();
+  let userId = '';
+  let workspaceId = '';
+
+  const changed = await transaction(async (tx) => {
+    const rows = await tx.all<{ user_id: string; expires_at: number | string }>(
+      'DELETE FROM password_reset_tokens WHERE token_hash = ? RETURNING user_id, expires_at',
+      [tokenHash]
+    );
+    const row = rows[0];
+    if (!row) return false;
+    if (Number(row.expires_at) <= now) return false;
+
+    userId = String(row.user_id);
+    await tx.run(
+      'UPDATE users SET password_hash = ?, email_verified_at = COALESCE(email_verified_at, ?) WHERE id = ?',
+      [hashPassword(password), new Date(now).toISOString(), userId]
+    );
+    await tx.run('DELETE FROM sessions WHERE user_id = ?', [userId]);
+    const memberships = await tx.all<{ workspace_id: string }>(
+      `SELECT m.workspace_id FROM memberships m
+       JOIN workspaces w ON w.id = m.workspace_id
+       WHERE m.user_id = ? ORDER BY w.created_at ASC LIMIT 1`,
+      [userId]
+    );
+    workspaceId = memberships[0] ? String(memberships[0].workspace_id) : '';
+    return true;
+  });
+
+  if (changed && workspaceId) {
+    await recordAudit(workspaceId, userId, 'account.password_reset', 'Password changed by reset link');
+  }
+  return changed;
+}
+
+export async function emailIsVerified(userId: string): Promise<boolean> {
+  const rows = await all<{ email_verified_at: string | null }>(
+    'SELECT email_verified_at FROM users WHERE id = ?',
+    [userId]
+  );
+  return Boolean(rows[0]?.email_verified_at);
+}
+
+export interface EmailVerificationRequest {
+  token: string;
+  email: string;
+  name: string | null;
+  expiresAt: number;
+}
+
+/**
+ * Creates one verification link for an unverified account. Returns null for an
+ * unknown or already verified address, so callers give the same generic reply.
+ */
+export async function createEmailVerificationToken(
+  email: string,
+  options: { now?: number; ttlMs?: number } = {}
+): Promise<EmailVerificationRequest | null> {
+  const normalized = normalizeEmail(email);
+  const rows = await all<{
+    id: string;
+    email: string;
+    name: string | null;
+    email_verified_at: string | null;
+  }>('SELECT id, email, name, email_verified_at FROM users WHERE email = ?', [normalized]);
+  const user = rows[0];
+  if (!user || user.email_verified_at) return null;
+
+  const now = options.now ?? Date.now();
+  const expiresAt = now + (options.ttlMs ?? EMAIL_VERIFICATION_TTL_MS);
+  const token = randomBytes(32).toString('hex');
+
+  await transaction(async (tx) => {
+    await tx.run('DELETE FROM email_verification_tokens WHERE user_id = ? OR expires_at <= ?', [
+      String(user.id),
+      now,
+    ]);
+    await tx.run(
+      'INSERT INTO email_verification_tokens (token_hash, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)',
+      [hashToken(token), String(user.id), expiresAt, new Date(now).toISOString()]
+    );
+  });
+
+  return {
+    token,
+    email: String(user.email),
+    name: user.name ? String(user.name) : null,
+    expiresAt,
+  };
+}
+
+export interface VerifiedEmailAccount {
+  userId: string;
+  email: string;
+  workspaceId: string;
+}
+
+/**
+ * Marks the account verified with a single-use token. The token is removed in
+ * the same transaction, so a second use fails.
+ */
+export async function verifyEmailWithToken(
+  token: string
+): Promise<VerifiedEmailAccount | null> {
+  const rawToken = String(token ?? '').trim();
+  if (!rawToken) return null;
+  const now = Date.now();
+
+  const verified = await transaction<VerifiedEmailAccount | null>(async (tx) => {
+    const rows = await tx.all<{ user_id: string; expires_at: number | string }>(
+      'DELETE FROM email_verification_tokens WHERE token_hash = ? RETURNING user_id, expires_at',
+      [hashToken(rawToken)]
+    );
+    const row = rows[0];
+    if (!row || Number(row.expires_at) <= now) return null;
+
+    const userId = String(row.user_id);
+    await tx.run(
+      'UPDATE users SET email_verified_at = COALESCE(email_verified_at, ?) WHERE id = ?',
+      [new Date(now).toISOString(), userId]
+    );
+    const users = await tx.all<{ email: string }>('SELECT email FROM users WHERE id = ?', [
+      userId,
+    ]);
+    const memberships = await tx.all<{ workspace_id: string }>(
+      `SELECT m.workspace_id FROM memberships m
+       JOIN workspaces w ON w.id = m.workspace_id
+       WHERE m.user_id = ? ORDER BY w.created_at ASC LIMIT 1`,
+      [userId]
+    );
+    return {
+      userId,
+      email: String(users[0]?.email ?? ''),
+      workspaceId: memberships[0] ? String(memberships[0].workspace_id) : '',
+    };
+  });
+
+  if (!verified) return null;
+  if (verified.workspaceId) {
+    await recordAudit(
+      verified.workspaceId,
+      verified.userId,
+      'account.email_verified',
+      `Verified ${verified.email}`
+    );
+  }
+  return verified;
 }
 
 export function canWrite(role: WorkspaceRole): boolean {

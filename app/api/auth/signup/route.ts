@@ -1,10 +1,13 @@
 import { NextResponse } from 'next/server';
-import { AuthError, createAccount, createSession, sessionCookieName, sessionCookieOptions } from '@/lib/forgepilot/auth';
-import { logError } from '@/lib/forgepilot/logger';
+import { AuthError, createAccount } from '@/lib/forgepilot/auth';
 import { DATABASE_NOT_CONFIGURED_MESSAGE, isDatabaseNotConfigured } from '@/lib/forgepilot/db';
+import { issueEmailVerification } from '@/lib/forgepilot/email-verification';
+import { logError } from '@/lib/forgepilot/logger';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
+
+const SIGNUP_MESSAGE = 'Check your email to verify your account before signing in.';
 
 export async function POST(request: Request) {
   let body: { email?: string; password?: string; name?: string };
@@ -14,17 +17,61 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: 'Request body must be valid JSON.' }, { status: 400 });
   }
 
-  try {
-    const user = await createAccount({
-      email: String(body.email ?? ''),
-      password: String(body.password ?? ''),
-      name: body.name ? String(body.name) : undefined,
-    }, { resumeIfExists: true });
-    const token = await createSession(user.id);
+  const email = String(body.email ?? '').trim();
 
-    const response = NextResponse.json({ user }, { status: 201 });
-    response.cookies.set(sessionCookieName(), token, sessionCookieOptions(request));
-    return response;
+  try {
+    let accountEmail = email;
+    try {
+      const user = await createAccount({
+        email,
+        password: String(body.password ?? ''),
+        name: body.name ? String(body.name) : undefined,
+      });
+      accountEmail = user.email;
+    } catch (error) {
+      if (!(error instanceof AuthError) || error.code !== 'email_taken') throw error;
+      // Do not reveal whether an account exists. An unverified account gets a
+      // fresh link; a verified account gets no mail but the same reply.
+    }
+
+    let result: Awaited<ReturnType<typeof issueEmailVerification>>;
+    try {
+      result = await issueEmailVerification(request.url, accountEmail);
+    } catch (error) {
+      logError('auth.signup_verification_failed', error);
+      return NextResponse.json(
+        {
+          error:
+            'Your account was created, but we could not send the verification email. Please retry.',
+          code: 'verification_mail_failed',
+        },
+        { status: 503, headers: { 'Cache-Control': 'no-store' } }
+      );
+    }
+
+    if (result.issued && result.mail?.outcome === 'failed') {
+      return NextResponse.json(
+        {
+          error:
+            'Your account was created, but we could not send the verification email. Please retry.',
+          code: 'verification_mail_failed',
+        },
+        { status: 503, headers: { 'Cache-Control': 'no-store' } }
+      );
+    }
+
+    const verificationSent = result.issued ? result.mail?.outcome === 'sent' : true;
+    return NextResponse.json(
+      {
+        ok: true,
+        verificationRequired: true,
+        verificationSent,
+        message: verificationSent
+          ? SIGNUP_MESSAGE
+          : 'Account created, but the verification email was not sent because mail is not configured. Retry after mail settings are fixed.',
+      },
+      { status: 201, headers: { 'Cache-Control': 'no-store' } }
+    );
   } catch (error) {
     if (error instanceof AuthError) {
       return NextResponse.json({ error: error.message, code: error.code }, { status: error.status });
@@ -38,10 +85,17 @@ export async function POST(request: Request) {
     logError('auth.signup_failed', error);
     if (error instanceof Error && error.message.includes('DATABASE_URL is not set')) {
       return NextResponse.json(
-        { error: 'Account creation is unavailable until DATABASE_URL is configured for this Cloudflare Worker.', code: 'database_not_configured' },
+        {
+          error:
+            'Account creation is unavailable until DATABASE_URL is configured for this Cloudflare Worker.',
+          code: 'database_not_configured',
+        },
         { status: 503 }
       );
     }
-    return NextResponse.json({ error: 'Could not create the account. Please retry.' }, { status: 503 });
+    return NextResponse.json(
+      { error: 'Could not create the account. Please retry.' },
+      { status: 503 }
+    );
   }
 }

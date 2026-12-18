@@ -12,34 +12,164 @@ export interface AuthUser {
   role: 'owner' | 'admin' | 'member' | 'viewer';
 }
 
-type Mode = 'signin' | 'signup';
+type Mode = 'signin' | 'signup' | 'forgot' | 'reset' | 'verify' | 'verify-pending';
 
-export function AuthScreen({ onSignedIn }: { onSignedIn: (user: AuthUser) => void }) {
-  const [mode, setMode] = useState<Mode>('signin');
+export interface AuthScreenProps {
+  onSignedIn: (user: AuthUser) => void;
+  initialMode?: Mode;
+  resetToken?: string;
+  verifyToken?: string;
+  initialNotice?: string | null;
+}
+
+export function AuthScreen({
+  onSignedIn,
+  initialMode = 'signin',
+  resetToken = '',
+  verifyToken = '',
+  initialNotice = null,
+}: AuthScreenProps) {
+  const [mode, setMode] = useState<Mode>(
+    initialMode === 'reset' && !resetToken
+      ? 'signin'
+      : initialMode === 'verify' && !verifyToken
+        ? 'signin'
+        : initialMode
+  );
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(initialNotice);
   const [busy, setBusy] = useState(false);
+  const [canResend, setCanResend] = useState(false);
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
     if (busy) return;
+
+    if (mode === 'reset') {
+      if (!resetToken) {
+        setError('This reset link is incomplete. Request a new link.');
+        return;
+      }
+      if (password !== confirmPassword) {
+        setError('The two passwords do not match.');
+        return;
+      }
+    }
+    if (mode === 'verify' && !verifyToken) {
+      setError('This verification link is incomplete. Request a new link.');
+      return;
+    }
+
     setBusy(true);
     setError(null);
+    setNotice(null);
 
     try {
-      const response = await fetch(mode === 'signin' ? '/api/auth/login' : '/api/auth/signup', {
+      if (mode === 'verify') {
+        const response = await fetch('/api/auth/verify-email', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ token: verifyToken }),
+        });
+        const data = (await response.json().catch(() => null)) as
+          | { message?: string; error?: string }
+          | null;
+        if (!response.ok) {
+          setError(data?.error || `The server responded with HTTP ${response.status}.`);
+          return;
+        }
+        window.location.assign('/?verified=done');
+        return;
+      }
+
+      if (mode === 'forgot') {
+        const response = await fetch('/api/auth/forgot-password', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email }),
+        });
+        const data = (await response.json().catch(() => null)) as
+          | { message?: string; error?: string }
+          | null;
+        if (!response.ok) {
+          setError(data?.error || `The server responded with HTTP ${response.status}.`);
+          return;
+        }
+        setNotice(
+          data?.message ||
+            'If an account exists for that email, we sent a password reset link.'
+        );
+        return;
+      }
+
+      if (mode === 'reset') {
+        const response = await fetch('/api/auth/reset-password', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ token: resetToken, password }),
+        });
+        const data = (await response.json().catch(() => null)) as
+          | { message?: string; error?: string }
+          | null;
+        if (!response.ok) {
+          setError(data?.error || `The server responded with HTTP ${response.status}.`);
+          return;
+        }
+        window.location.assign('/?reset=done');
+        return;
+      }
+
+      if (mode === 'signup') {
+        const response = await fetch('/api/auth/signup', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email, password, name: name || undefined }),
+        });
+        const data = (await response.json().catch(() => null)) as
+          | {
+              user?: AuthUser;
+              message?: string;
+              error?: string;
+              code?: string;
+              verificationSent?: boolean;
+            }
+          | null;
+        if (!response.ok) {
+          setError(data?.error || `The server responded with HTTP ${response.status}.`);
+          return;
+        }
+        if (data?.user) {
+          onSignedIn(data.user);
+          return;
+        }
+        setCanResend(false);
+        setPassword('');
+        setConfirmPassword('');
+        if (data?.verificationSent === false) {
+          setNotice(
+            'The account is created, but the verification email was not sent. Ask the site operator to check mail settings, then use Resend verification email.'
+          );
+        }
+        setMode('verify-pending');
+        return;
+      }
+
+      const response = await fetch('/api/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, password, name: name || undefined }),
+        body: JSON.stringify({ email, password }),
       });
       const data = (await response.json().catch(() => null)) as
-        | { user?: AuthUser; error?: string }
+        | { user?: AuthUser; message?: string; error?: string; code?: string }
         | null;
 
       if (!response.ok || !data?.user) {
         setError(data?.error || `The server responded with HTTP ${response.status}.`);
+        setCanResend(response.status === 403 && data?.code === 'email_not_verified');
         return;
       }
       onSignedIn(data.user);
@@ -50,10 +180,82 @@ export function AuthScreen({ onSignedIn }: { onSignedIn: (user: AuthUser) => voi
     }
   };
 
+  const resendVerification = async () => {
+    if (busy) return;
+    if (!email.trim()) {
+      setError('Enter the email for your account first.');
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const response = await fetch('/api/auth/resend-verification', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email }),
+      });
+      const data = (await response.json().catch(() => null)) as
+        | { message?: string; error?: string; verificationSent?: boolean }
+        | null;
+      if (!response.ok) {
+        setError(data?.error || `The server responded with HTTP ${response.status}.`);
+        return;
+      }
+      setNotice(
+        data?.verificationSent === false
+          ? 'The verification email was not sent. Ask the site operator to check mail settings, then retry.'
+          : data?.message ||
+              'If an unverified account exists for that email, we sent a new verification link.'
+      );
+    } catch {
+      setError('Could not reach the server. Check your connection and try again.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const switchMode = (next: Mode) => {
     setMode(next);
     setError(null);
+    setNotice(null);
+    setConfirmPassword('');
+    setCanResend(false);
   };
+
+  const showTabs = mode === 'signin' || mode === 'signup';
+  const showEmail = mode !== 'reset' && mode !== 'verify';
+  const showPassword = mode === 'signin' || mode === 'signup' || mode === 'reset';
+  const showConfirm = mode === 'reset';
+
+  const submitLabel =
+    mode === 'forgot'
+      ? 'Send reset link'
+      : mode === 'reset'
+        ? 'Set new password'
+        : mode === 'verify'
+          ? 'Verify email'
+          : mode === 'signin'
+            ? 'Sign in to workspace'
+            : 'Create workspace';
+
+  const errorBox = error && (
+    <p
+      role="alert"
+      className="rounded-control border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800"
+    >
+      {error}
+    </p>
+  );
+
+  const noticeBox = notice && !error && (
+    <p
+      role="status"
+      className="rounded-control border border-blue-200 bg-blue-50 px-3 py-2 text-xs text-blue-800"
+    >
+      {notice}
+    </p>
+  );
 
   return (
     <main className="flex min-h-screen items-center justify-center bg-canvas px-4 py-10">
@@ -69,123 +271,273 @@ export function AuthScreen({ onSignedIn }: { onSignedIn: (user: AuthUser) => voi
         </div>
 
         <div className="surface p-6">
-          <div className="mb-5 flex rounded-control border border-line bg-surface-2 p-1">
-            <button
-              type="button"
-              onClick={() => switchMode('signin')}
-              aria-pressed={mode === 'signin'}
-              className={`flex-1 rounded-[6px] px-3 py-2 text-sm font-medium transition-colors ${
-                mode === 'signin' ? 'bg-surface text-text shadow-sm' : 'text-muted hover:text-text'
-              }`}
-            >
-              Sign in
-            </button>
-            <button
-              type="button"
-              onClick={() => switchMode('signup')}
-              aria-pressed={mode === 'signup'}
-              className={`flex-1 rounded-[6px] px-3 py-2 text-sm font-medium transition-colors ${
-                mode === 'signup' ? 'bg-surface text-text shadow-sm' : 'text-muted hover:text-text'
-              }`}
-            >
-              Create account
-            </button>
-          </div>
-
-          <form onSubmit={submit} className="space-y-4">
-            {mode === 'signup' && (
+          {mode === 'verify-pending' ? (
+            <div className="space-y-4">
               <div>
-                <label htmlFor="auth-name" className="mb-1 block text-xs font-semibold text-text">
-                  Name <span className="font-normal text-muted">(optional)</span>
-                </label>
-                <div className="relative">
-                  <User
-                    className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted"
-                    aria-hidden="true"
-                  />
-                  <input
-                    id="auth-name"
-                    type="text"
-                    value={name}
-                    onChange={(event) => setName(event.target.value)}
-                    autoComplete="name"
-                    className="field w-full pl-9"
-                    placeholder="Ada Lovelace"
-                  />
-                </div>
+                <h1 className="font-display text-lg font-semibold text-text">Check your email</h1>
+                <p className="mt-1 text-xs leading-relaxed text-muted">
+                  We sent a verification link to{' '}
+                  <span className="font-medium text-text">{email || 'your email'}</span>. Open
+                  the link in that email before you sign in.
+                </p>
               </div>
-            )}
 
-            <div>
-              <label htmlFor="auth-email" className="mb-1 block text-xs font-semibold text-text">
-                Work email
-              </label>
-              <div className="relative">
-                <Mail
-                  className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted"
-                  aria-hidden="true"
-                />
-                <input
-                  id="auth-email"
-                  type="email"
-                  required
-                  value={email}
-                  onChange={(event) => setEmail(event.target.value)}
-                  autoComplete="email"
-                  className="field w-full pl-9"
-                  placeholder="you@team.dev"
-                />
-              </div>
-            </div>
+              {errorBox}
+              {noticeBox}
 
-            <div>
-              <label htmlFor="auth-password" className="mb-1 block text-xs font-semibold text-text">
-                Password
-              </label>
-              <div className="relative">
-                <Lock
-                  className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted"
-                  aria-hidden="true"
-                />
-                <input
-                  id="auth-password"
-                  type="password"
-                  required
-                  minLength={mode === 'signup' ? 8 : undefined}
-                  value={password}
-                  onChange={(event) => setPassword(event.target.value)}
-                  autoComplete={mode === 'signup' ? 'new-password' : 'current-password'}
-                  className="field w-full pl-9"
-                  placeholder={mode === 'signup' ? 'At least 8 characters' : 'Your password'}
-                />
-              </div>
-            </div>
+              <button
+                type="button"
+                onClick={resendVerification}
+                disabled={busy}
+                className="btn-primary w-full justify-center"
+              >
+                {busy ? (
+                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Mail className="h-4 w-4" aria-hidden="true" />
+                )}
+                {busy ? 'Working…' : 'Resend verification email'}
+              </button>
 
-            {error && (
-              <p role="alert" className="rounded-control border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">
-                {error}
+              <button
+                type="button"
+                onClick={() => switchMode('signin')}
+                className="w-full text-center text-xs font-medium text-muted underline hover:text-text"
+              >
+                Back to sign in
+              </button>
+
+              <p className="text-xs leading-relaxed text-muted">
+                If the email does not arrive, check the address and use the resend button.
               </p>
-            )}
-
-            <button type="submit" disabled={busy} className="btn-primary w-full justify-center">
-              {busy ? (
-                <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-              ) : (
-                <ArrowRight className="h-4 w-4" aria-hidden="true" />
+            </div>
+          ) : (
+            <>
+              {showTabs && (
+                <div className="mb-5 flex rounded-control border border-line bg-surface-2 p-1">
+                  <button
+                    type="button"
+                    onClick={() => switchMode('signin')}
+                    aria-pressed={mode === 'signin'}
+                    className={`flex-1 rounded-[6px] px-3 py-2 text-sm font-medium transition-colors ${
+                      mode === 'signin'
+                        ? 'bg-surface text-text shadow-sm'
+                        : 'text-muted hover:text-text'
+                    }`}
+                  >
+                    Sign in
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => switchMode('signup')}
+                    aria-pressed={mode === 'signup'}
+                    className={`flex-1 rounded-[6px] px-3 py-2 text-sm font-medium transition-colors ${
+                      mode === 'signup'
+                        ? 'bg-surface text-text shadow-sm'
+                        : 'text-muted hover:text-text'
+                    }`}
+                  >
+                    Create account
+                  </button>
+                </div>
               )}
-              {busy
-                ? 'Working…'
-                : mode === 'signin'
-                  ? 'Sign in to workspace'
-                  : 'Create workspace'}
-            </button>
-          </form>
 
-          <p className="mt-4 text-xs leading-relaxed text-muted">
-            {mode === 'signup'
-              ? 'Each account gets its own workspace: builds, agent settings and history stay private to it.'
-              : 'Sessions stay signed in for 30 days on this device.'}
-          </p>
+              {mode === 'forgot' && (
+                <div className="mb-5">
+                  <h1 className="font-display text-lg font-semibold text-text">Reset your password</h1>
+                  <p className="mt-1 text-xs leading-relaxed text-muted">
+                    Enter the email for your account. We will send a one-time reset link.
+                  </p>
+                </div>
+              )}
+
+              {mode === 'reset' && (
+                <div className="mb-5">
+                  <h1 className="font-display text-lg font-semibold text-text">
+                    Choose a new password
+                  </h1>
+                  <p className="mt-1 text-xs leading-relaxed text-muted">
+                    Reset links work once and expire after 30 minutes.
+                  </p>
+                </div>
+              )}
+
+              {mode === 'verify' && (
+                <div className="mb-5">
+                  <h1 className="font-display text-lg font-semibold text-text">Verify your email</h1>
+                  <p className="mt-1 text-xs leading-relaxed text-muted">
+                    Use the button below to prove this email address belongs to you.
+                  </p>
+                </div>
+              )}
+
+              <form onSubmit={submit} className="space-y-4">
+                {mode === 'signup' && (
+                  <div>
+                    <label htmlFor="auth-name" className="mb-1 block text-xs font-semibold text-text">
+                      Name <span className="font-normal text-muted">(optional)</span>
+                    </label>
+                    <div className="relative">
+                      <User
+                        className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted"
+                        aria-hidden="true"
+                      />
+                      <input
+                        id="auth-name"
+                        type="text"
+                        value={name}
+                        onChange={(event) => setName(event.target.value)}
+                        autoComplete="name"
+                        className="field w-full pl-9"
+                        placeholder="Ada Lovelace"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {showEmail && (
+                  <div>
+                    <label
+                      htmlFor="auth-email"
+                      className="mb-1 block text-xs font-semibold text-text"
+                    >
+                      Work email
+                    </label>
+                    <div className="relative">
+                      <Mail
+                        className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted"
+                        aria-hidden="true"
+                      />
+                      <input
+                        id="auth-email"
+                        type="email"
+                        required
+                        value={email}
+                        onChange={(event) => setEmail(event.target.value)}
+                        autoComplete="email"
+                        className="field w-full pl-9"
+                        placeholder="you@team.dev"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {showPassword && (
+                  <div>
+                    <label
+                      htmlFor="auth-password"
+                      className="mb-1 block text-xs font-semibold text-text"
+                    >
+                      {mode === 'reset' ? 'New password' : 'Password'}
+                    </label>
+                    <div className="relative">
+                      <Lock
+                        className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted"
+                        aria-hidden="true"
+                      />
+                      <input
+                        id="auth-password"
+                        type="password"
+                        required
+                        minLength={mode === 'signin' ? undefined : 8}
+                        value={password}
+                        onChange={(event) => setPassword(event.target.value)}
+                        autoComplete={mode === 'signin' ? 'current-password' : 'new-password'}
+                        className="field w-full pl-9"
+                        placeholder={
+                          mode === 'signin' ? 'Your password' : 'At least 8 characters'
+                        }
+                      />
+                    </div>
+                    {mode === 'signin' && (
+                      <div className="mt-1.5 flex justify-end">
+                        <button
+                          type="button"
+                          onClick={() => switchMode('forgot')}
+                          className="text-xs font-medium text-muted underline hover:text-text"
+                        >
+                          Forgot password?
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {showConfirm && (
+                  <div>
+                    <label
+                      htmlFor="auth-confirm-password"
+                      className="mb-1 block text-xs font-semibold text-text"
+                    >
+                      Confirm new password
+                    </label>
+                    <div className="relative">
+                      <Lock
+                        className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted"
+                        aria-hidden="true"
+                      />
+                      <input
+                        id="auth-confirm-password"
+                        type="password"
+                        required
+                        minLength={8}
+                        value={confirmPassword}
+                        onChange={(event) => setConfirmPassword(event.target.value)}
+                        autoComplete="new-password"
+                        className="field w-full pl-9"
+                        placeholder="Repeat your new password"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {errorBox}
+                {noticeBox}
+
+                {canResend && mode === 'signin' && (
+                  <button
+                    type="button"
+                    onClick={resendVerification}
+                    disabled={busy}
+                    className="w-full text-center text-xs font-medium text-muted underline hover:text-text"
+                  >
+                    Resend verification email
+                  </button>
+                )}
+
+                <button type="submit" disabled={busy} className="btn-primary w-full justify-center">
+                  {busy ? (
+                    <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <ArrowRight className="h-4 w-4" aria-hidden="true" />
+                  )}
+                  {busy ? 'Working…' : submitLabel}
+                </button>
+              </form>
+
+              {(mode === 'forgot' || mode === 'reset' || mode === 'verify') && (
+                <button
+                  type="button"
+                  onClick={() => switchMode('signin')}
+                  className="mt-4 w-full text-center text-xs font-medium text-muted underline hover:text-text"
+                >
+                  Back to sign in
+                </button>
+              )}
+
+              <p className="mt-4 text-xs leading-relaxed text-muted">
+                {mode === 'signup'
+                  ? 'Each account gets its own workspace after you verify your email: builds, agent settings and history stay private to it.'
+                  : mode === 'forgot'
+                    ? 'We give the same reply for every address so nobody can test which emails have accounts.'
+                    : mode === 'reset'
+                      ? 'After the change, every old session is signed out.'
+                      : mode === 'verify'
+                        ? 'This link works once and expires after 24 hours. After it works, sign in with your password.'
+                        : 'Sessions stay signed in for 30 days on this device.'}
+              </p>
+            </>
+          )}
         </div>
       </div>
     </main>

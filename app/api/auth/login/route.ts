@@ -1,5 +1,11 @@
 import { NextResponse } from 'next/server';
-import { authenticate, createSession, sessionCookieName, sessionCookieOptions } from '@/lib/forgepilot/auth';
+import {
+  authenticate,
+  createSession,
+  emailIsVerified,
+  sessionCookieName,
+  sessionCookieOptions,
+} from '@/lib/forgepilot/auth';
 import { logError } from '@/lib/forgepilot/logger';
 import { DATABASE_NOT_CONFIGURED_MESSAGE, isDatabaseNotConfigured } from '@/lib/forgepilot/db';
 
@@ -23,6 +29,16 @@ export async function POST(request: Request) {
       );
     }
 
+    if (!(await emailIsVerified(user.id))) {
+      return NextResponse.json(
+        {
+          error: 'Verify your email before signing in. Check your inbox for the verification link.',
+          code: 'email_not_verified',
+        },
+        { status: 403, headers: { 'Cache-Control': 'no-store' } }
+      );
+    }
+
     const token = await createSession(user.id);
     const response = NextResponse.json({ user });
     response.cookies.set(sessionCookieName(), token, sessionCookieOptions(request));
@@ -37,7 +53,11 @@ export async function POST(request: Request) {
     logError('auth.login_failed', error);
     if (error instanceof Error && error.message.includes('DATABASE_URL is not set')) {
       return NextResponse.json(
-        { error: 'Sign-in is unavailable until DATABASE_URL is configured for this Cloudflare Worker.', code: 'database_not_configured' },
+        {
+          error:
+            'Sign-in is unavailable until DATABASE_URL is configured for this Cloudflare Worker.',
+          code: 'database_not_configured',
+        },
         { status: 503 }
       );
     }

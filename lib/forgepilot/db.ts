@@ -9,7 +9,7 @@ import { createInitialProjects } from './engine';
 
 export const LEGACY_WORKSPACE_ID = 'ws-default';
 const DEFAULT_RETENTION_DAYS = 90;
-const SCHEMA_VERSION = 7;
+const SCHEMA_VERSION = 9;
 
 export interface Db {
   all<T = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<T[]>;
@@ -300,6 +300,38 @@ const SQLITE_MIGRATIONS: Array<{ version: number; sql: string }> = [
       );
     `,
   },
+  {
+    version: 8,
+    sql: `
+      CREATE TABLE IF NOT EXISTS password_reset_tokens (
+        token_hash TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        expires_at INTEGER NOT NULL,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS password_reset_tokens_user_idx
+        ON password_reset_tokens (user_id);
+      CREATE INDEX IF NOT EXISTS password_reset_tokens_expires_idx
+        ON password_reset_tokens (expires_at);
+    `,
+  },
+  {
+    version: 9,
+    sql: `
+      ALTER TABLE users ADD COLUMN email_verified_at TEXT;
+      UPDATE users SET email_verified_at = created_at WHERE email_verified_at IS NULL;
+      CREATE TABLE IF NOT EXISTS email_verification_tokens (
+        token_hash TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        expires_at INTEGER NOT NULL,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS email_verification_tokens_user_idx
+        ON email_verification_tokens (user_id);
+      CREATE INDEX IF NOT EXISTS email_verification_tokens_expires_idx
+        ON email_verification_tokens (expires_at);
+    `,
+  },
 ];
 
 const POSTGRES_SCHEMA = `
@@ -338,8 +370,10 @@ const POSTGRES_SCHEMA = `
     email TEXT NOT NULL UNIQUE,
     name TEXT,
     password_hash TEXT NOT NULL,
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    email_verified_at TEXT
   );
+  ALTER TABLE users ADD COLUMN IF NOT EXISTS email_verified_at TEXT;
   CREATE TABLE IF NOT EXISTS sessions (
     token_hash TEXT PRIMARY KEY,
     user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -347,6 +381,26 @@ const POSTGRES_SCHEMA = `
     created_at TEXT NOT NULL
   );
   CREATE INDEX IF NOT EXISTS sessions_user_idx ON sessions (user_id);
+  CREATE TABLE IF NOT EXISTS password_reset_tokens (
+    token_hash TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    expires_at BIGINT NOT NULL,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS password_reset_tokens_user_idx
+    ON password_reset_tokens (user_id);
+  CREATE INDEX IF NOT EXISTS password_reset_tokens_expires_idx
+    ON password_reset_tokens (expires_at);
+  CREATE TABLE IF NOT EXISTS email_verification_tokens (
+    token_hash TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    expires_at BIGINT NOT NULL,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS email_verification_tokens_user_idx
+    ON email_verification_tokens (user_id);
+  CREATE INDEX IF NOT EXISTS email_verification_tokens_expires_idx
+    ON email_verification_tokens (expires_at);
   CREATE TABLE IF NOT EXISTS workspaces (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
@@ -629,12 +683,39 @@ async function initPostgres(): Promise<void> {
   if (globalForDb.__forgepilotPgReady) return;
 
   await withPostgresClient(async (client) => {
-    await client.query(POSTGRES_SCHEMA);
-    await client.query(
-      `INSERT INTO meta (key, value) VALUES ('schema_version', $1)
-       ON CONFLICT (key) DO UPDATE SET value = excluded.value`,
-      [String(SCHEMA_VERSION)]
-    );
+    await client.query('BEGIN');
+    try {
+      await client.query(
+        'CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)'
+      );
+      await client.query(
+        `INSERT INTO meta (key, value) VALUES ('schema_version', '0')
+         ON CONFLICT (key) DO NOTHING`
+      );
+      const versionRows = await client.query<{ value: string }>(
+        "SELECT value FROM meta WHERE key = 'schema_version' FOR UPDATE"
+      );
+      const previousVersion = Number(versionRows.rows[0]?.value ?? 0);
+
+      await client.query(POSTGRES_SCHEMA);
+      // Existing accounts keep access when email verification is added. Only
+      // accounts created after this upgrade start without a verified address.
+      // The locked version row runs the backfill once across Worker isolates.
+      if (previousVersion < 9) {
+        await client.query(
+          'UPDATE users SET email_verified_at = created_at WHERE email_verified_at IS NULL'
+        );
+      }
+      await client.query(
+        `INSERT INTO meta (key, value) VALUES ('schema_version', $1)
+         ON CONFLICT (key) DO UPDATE SET value = excluded.value`,
+        [String(SCHEMA_VERSION)]
+      );
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => undefined);
+      throw error;
+    }
   });
 
   globalForDb.__forgepilotInitializing = true;
