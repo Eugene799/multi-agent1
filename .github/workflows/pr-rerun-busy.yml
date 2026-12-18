@@ -1,0 +1,22 @@
+name: PR busy rerun check
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/pr-rerun-busy.yml'
+
+jobs:
+  quick-fail:
+    name: Quick failure
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fail while another job is running
+        run: |
+          echo "failing while another job is still running"
+          exit 1
+  slow:
+    name: Slow job
+    runs-on: ubuntu-latest
+    steps:
+      - name: Wait
+        run: sleep 180
