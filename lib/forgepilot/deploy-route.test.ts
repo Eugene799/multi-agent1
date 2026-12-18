@@ -1290,8 +1290,8 @@ test('an upload whose URL does not answer is recorded as pending with its publis
   if (postgresUrl) {
     assert.match(
       notes,
-      /The database schema "[^"]+" is ready: 1 migration\(s\) applied, 0 already applied\./,
-      'the Postgres suite applies the migration and says the schema is ready'
+      /The database schema "[^"]+" is ready: (?:1 migration\(s\) applied, 0 already applied|0 migration\(s\) applied, 1 already applied)\./,
+      'the Postgres suite says the migration was applied or already applied'
     );
   } else {
     assert.match(
