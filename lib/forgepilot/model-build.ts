@@ -67,9 +67,11 @@ async function ollamaModelChat(request: ModelChatRequest): Promise<ModelChatRepl
  * template tree, so a build is never blocked and never ships unverified files.
  */
 export async function createBuildProjectWithModel(
-  params: Parameters<typeof createBuildProject>[0],
+  params: Parameters<typeof createBuildProject>[0] & { feedback?: string },
   options?: { chat?: ModelChatFn; model?: string }
 ): Promise<BuildProject> {
+  const { feedback: rawFeedback, ...projectParams } = params;
+  const feedback = rawFeedback?.trim() || '';
   const key = (process.env.OLLAMA_API_KEY ?? '').trim();
   const hasOllamaKey = Boolean(key && key !== 'MY_OLLAMA_API_KEY');
 
@@ -79,6 +81,7 @@ export async function createBuildProjectWithModel(
         projectName: params.name,
         prompt: params.prompt,
         projectType: params.projectType,
+        ...(feedback ? { feedback } : {}),
       },
       { chat: options?.chat ?? (hasOllamaKey ? ollamaModelChat : undefined), model: options?.model }
     );
@@ -104,7 +107,7 @@ export async function createBuildProjectWithModel(
       : null;
 
   const project = createBuildProject({
-    ...params,
+    ...projectParams,
     generatedFiles: repaired ? repaired.files : undefined,
   });
 
@@ -136,6 +139,20 @@ export async function createBuildProjectWithModel(
       level: 'info',
       agentId: 'review-repair-agent',
       message: `Repaired the model plan before verification: ${repaired.changes.join('; ')}.`,
+      durationMs: 0,
+    });
+  }
+
+  if (feedback) {
+    project.logs.unshift({
+      id: `log-feedback-${params.id}`,
+      timestamp: new Date().toISOString(),
+      level: outcome.source === 'model' ? 'info' : 'warn',
+      agentId: 'review-repair-agent',
+      message:
+        outcome.source === 'model'
+          ? 'Included GitHub pull request review comments and failed check details in the model prompt.'
+          : 'GitHub pull request feedback was requested, but model generation was unavailable. Review the fallback build before pushing.',
       durationMs: 0,
     });
   }

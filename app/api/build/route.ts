@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 
 import {
+  BUILD_FEEDBACK_MAX_CHARS,
   BUILD_PROFILES,
   BUILD_PROMPT_MAX_CHARS,
   BUILD_QUOTA,
@@ -22,6 +23,7 @@ const ACCEPTED_FIELDS = [
   'id',
   'name',
   'prompt',
+  'feedback',
   'projectType',
   'profile',
   'concurrencyLimit',
@@ -114,6 +116,18 @@ export async function POST(request: Request) {
     return invalid(
       'invalid_prompt',
       `"prompt" must be 12-${BUILD_PROMPT_MAX_CHARS} characters.`
+    );
+  }
+
+  const feedbackRaw = rawBody.feedback;
+  if (feedbackRaw !== undefined && typeof feedbackRaw !== 'string') {
+    return invalid('invalid_feedback', '"feedback" must be a string.');
+  }
+  const feedback = typeof feedbackRaw === 'string' ? feedbackRaw.trim() : '';
+  if (feedback.length > BUILD_FEEDBACK_MAX_CHARS) {
+    return invalid(
+      'invalid_feedback',
+      `"feedback" must be at most ${BUILD_FEEDBACK_MAX_CHARS} characters.`
     );
   }
 
@@ -215,6 +229,7 @@ export async function POST(request: Request) {
       id,
       name,
       prompt,
+      feedback: feedback || undefined,
       projectType: projectType as ProjectType,
       profile: profile as BuildProfileId,
       concurrencyLimit,

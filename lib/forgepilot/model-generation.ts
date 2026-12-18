@@ -96,6 +96,7 @@ export interface ModelGenerationInput {
   projectName: string;
   prompt: string;
   projectType: ProjectType;
+  feedback?: string;
 }
 
 export interface ModelGenerationOutcome {
@@ -124,6 +125,14 @@ export function buildModelGenerationPrompt(input: ModelGenerationInput): string 
     `Project name: "${input.projectName}"`,
     `Project type: ${input.projectType}`,
     `Specification: "${input.prompt}"`,
+    ...(input.feedback?.trim()
+      ? [
+          '',
+          'GitHub pull request feedback to fix in this build:',
+          input.feedback.trim(),
+          'Resolve every item above. Keep existing behavior that already works.',
+        ]
+      : []),
     '',
     'Return JSON with exactly this shape:',
     '{"files":[{"path":"relative/file/path","content":"complete file body","summary":"one short sentence","ownerAgentId":"frontend-engineer"}]}',

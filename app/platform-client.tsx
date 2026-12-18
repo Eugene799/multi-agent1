@@ -387,6 +387,7 @@ export default function ForgePilotPlatformPage() {
     id: string;
     name: string;
     prompt: string;
+    feedback?: string;
     projectType: ProjectType;
     profile: BuildProfileId;
     concurrencyLimit: number;
@@ -398,6 +399,7 @@ export default function ForgePilotPlatformPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           ...params,
+          ...(params.feedback ? { feedback: params.feedback } : {}),
           agentModels: Object.fromEntries(
             agents.map((agent) => [agent.id, agent.assignedModel])
           ),
@@ -495,18 +497,19 @@ export default function ForgePilotPlatformPage() {
     prompt: string;
     projectType: ProjectType;
     profile: BuildProfileId;
-  }) => {
-    if (!activeProject) return;
+    feedback?: string;
+  }): Promise<{ ok: boolean; error?: string; checkpointVersion?: number }> => {
+    if (!activeProject) return { ok: false, error: 'Select a project before starting a build.' };
     const prompt = params.prompt.trim();
     if (prompt.length < 12) {
-      setBuildError('Please provide a clear architectural prompt (at least 12 characters).');
-      return;
+      const error = 'Please provide a clear architectural prompt (at least 12 characters).';
+      setBuildError(error);
+      return { ok: false, error };
     }
     if (prompt.length > BUILD_PROMPT_MAX_CHARS) {
-      setBuildError(
-        `Please keep the prompt to ${BUILD_PROMPT_MAX_CHARS.toLocaleString()} characters or fewer.`
-      );
-      return;
+      const error = `Please keep the prompt to ${BUILD_PROMPT_MAX_CHARS.toLocaleString()} characters or fewer.`;
+      setBuildError(error);
+      return { ok: false, error };
     }
     setBuildError(null);
     if (timerRef.current) clearInterval(timerRef.current);
@@ -528,26 +531,31 @@ export default function ForgePilotPlatformPage() {
         id: projectId,
         name: activeProject.name,
         prompt,
+        feedback: params.feedback,
         projectType: params.projectType,
         profile: params.profile,
         concurrencyLimit,
       });
     } catch (error) {
-      if (buildRunTokenRef.current !== runToken) return;
+      if (buildRunTokenRef.current !== runToken) {
+        return { ok: false, error: 'The build was cancelled or replaced.' };
+      }
       if (timerRef.current) {
         clearInterval(timerRef.current);
         timerRef.current = null;
       }
       setIsRunningBuild(false);
-      setBuildError(
+      const message =
         error instanceof Error && error.message
           ? error.message
-          : 'The build failed. Try again.'
-      );
-      return;
+          : 'The build failed. Try again.';
+      setBuildError(message);
+      return { ok: false, error: message };
     }
 
-    if (buildRunTokenRef.current !== runToken) return;
+    if (buildRunTokenRef.current !== runToken) {
+      return { ok: false, error: 'The build was cancelled or replaced.' };
+    }
     if (timerRef.current) {
       clearInterval(timerRef.current);
       timerRef.current = null;
@@ -556,13 +564,28 @@ export default function ForgePilotPlatformPage() {
 
     // A project may have been created while this build ran; update only the
     // built project so that new one is not dropped.
+    let checkpointVersion = activeProject.checkpointVersion + 1;
     commitProjects((current) =>
-      current.map((p) =>
-        p.id === projectId
-          ? { ...rebuilt, checkpointVersion: p.checkpointVersion + 1 }
-          : p
-      )
+      current.map((p) => {
+        if (p.id !== projectId) return p;
+        checkpointVersion = p.checkpointVersion + 1;
+        return { ...rebuilt, checkpointVersion };
+      })
     );
+    return { ok: true, checkpointVersion };
+  };
+
+  const handleFixGithubFeedback = async (feedback: string) => {
+    if (!activeProject) return { ok: false, error: 'Select a project before starting a build.' };
+    if (isRunningBuild) {
+      return { ok: false, error: 'A build is already running. Wait for it to finish.' };
+    }
+    return handleRunBuildFromWorkspace({
+      prompt: activeProject.prompt,
+      projectType: activeProject.projectType,
+      profile: activeProject.profile,
+      feedback,
+    });
   };
 
   const handleCancelBuild = () => {
@@ -959,7 +982,10 @@ export default function ForgePilotPlatformPage() {
             onCreateProject={handleCreateProject}
           />
         ) : emptyWorkspaceContent(activeTab) === 'integrations' ? (
-          <IntegrationsView role={authUser?.role} />
+          <IntegrationsView
+            role={authUser?.role}
+            onFixGithubFeedback={handleFixGithubFeedback}
+          />
         ) : emptyWorkspaceContent(activeTab) === 'analytics' ? (
           <AnalyticsView projects={projects} onSelectProject={handleSelectProject} />
         ) : (
@@ -993,7 +1019,11 @@ export default function ForgePilotPlatformPage() {
           )}
 
           {activeTab === 'integrations' && (
-            <IntegrationsView project={activeProject} role={authUser?.role} />
+            <IntegrationsView
+              project={activeProject}
+              role={authUser?.role}
+              onFixGithubFeedback={handleFixGithubFeedback}
+            />
           )}
 
           {activeTab === 'dashboard' && (
@@ -1201,6 +1231,7 @@ export default function ForgePilotPlatformPage() {
             <DeploymentSettingsView
               project={activeProject}
               role={authUser?.role}
+              onFixGithubFeedback={handleFixGithubFeedback}
               onTriggerProductionDeploy={handleTriggerProductionDeploy}
               onReloadProjects={async () => {
                 // A rebuild writes on the server, so the panel reads the build

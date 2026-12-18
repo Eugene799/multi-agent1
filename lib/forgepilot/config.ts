@@ -22,6 +22,10 @@ export const PLATFORM_CONFIG = {
 // accepts is never rejected by the route.
 export const BUILD_PROMPT_MAX_CHARS = 20_000;
 
+// GitHub review comments and failed check details are capped before they enter
+// the model prompt, so one noisy pull request cannot fill the context window.
+export const BUILD_FEEDBACK_MAX_CHARS = 8_000;
+
 // Rolling cap on model-backed builds per workspace. The count lives in the same
 // settings row as the rest of the workspace state, so it is enforced wherever
 // the app's database is (hosted Postgres/Supabase in production).

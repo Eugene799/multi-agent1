@@ -53,7 +53,9 @@ const {
   DELETE: unlinkRepo,
 } = await import('@/app/api/projects/[id]/github/route');
 const { POST: pushRoute } = await import('@/app/api/projects/[id]/github/push/route');
-const { GET: pullRequestStatus } = await import('@/app/api/projects/[id]/github/pr/route');
+const { GET: pullRequestStatus, POST: pullRequestAction } = await import(
+  '@/app/api/projects/[id]/github/pr/route'
+);
 
 const PROJECT_ID = 'proj-github-test';
 const REPO_URL = 'https://github.com/octo-tester/demo-app';
@@ -599,9 +601,24 @@ test('pull request status reports open, merged and closed states', async () => {
   for (const item of cases) {
     const response = await withFetch(
       async (input, init) => {
-        assert.equal(String(input), 'https://api.github.com/repos/octo-tester/demo-app/pulls/7');
+        const url = String(input);
         assert.equal(init?.method ?? 'GET', 'GET');
-        return jsonResponse({ state: item.state, merged: item.merged });
+        if (url === 'https://api.github.com/repos/octo-tester/demo-app/pulls/7') {
+          return jsonResponse({ state: item.state, merged: item.merged });
+        }
+        if (
+          url ===
+          'https://api.github.com/repos/octo-tester/demo-app/pulls/7/reviews?per_page=100'
+        ) {
+          return jsonResponse([]);
+        }
+        if (
+          url ===
+          'https://api.github.com/repos/octo-tester/demo-app/pulls/7/comments?per_page=100'
+        ) {
+          return jsonResponse([]);
+        }
+        throw new Error(`Unexpected GitHub call: GET ${url}`);
       },
       () =>
         pullRequestStatus(
@@ -613,6 +630,1232 @@ test('pull request status reports open, merged and closed states', async () => {
     const body = (await response.json()) as { state: string };
     assert.equal(body.state, item.expected);
   }
+});
+
+test('pull request status reports merge conflicts, review state and failed checks', async () => {
+  const calls: string[] = [];
+  const response = await withFetch(
+    async (input, init) => {
+      const url = String(input);
+      calls.push(url);
+      assert.equal(init?.method ?? 'GET', 'GET');
+      if (url === 'https://api.github.com/repos/octo-tester/demo-app/pulls/7') {
+        return jsonResponse({
+          state: 'open',
+          merged: false,
+          draft: false,
+          mergeable: false,
+          mergeable_state: 'dirty',
+          html_url: 'https://github.com/octo-tester/demo-app/pull/7',
+          head: { sha: 'head-sha' },
+        });
+      }
+      if (
+        url ===
+        'https://api.github.com/repos/octo-tester/demo-app/pulls/7/reviews?per_page=100'
+      ) {
+        return jsonResponse([
+          { user: { login: 'alice' }, state: 'CHANGES_REQUESTED' },
+          { user: { login: 'bob' }, state: 'APPROVED' },
+        ]);
+      }
+      if (
+        url ===
+        'https://api.github.com/repos/octo-tester/demo-app/pulls/7/comments?per_page=100'
+      ) {
+        return jsonResponse([]);
+      }
+      if (
+        url ===
+        'https://api.github.com/repos/octo-tester/demo-app/commits/head-sha/check-runs?per_page=100'
+      ) {
+        return jsonResponse({
+          check_runs: [
+            {
+              name: 'build',
+              status: 'completed',
+              conclusion: 'failure',
+              html_url: 'https://github.com/octo-tester/demo-app/actions/runs/1',
+            },
+            { name: 'lint', status: 'completed', conclusion: 'success' },
+            { name: 'tests', status: 'in_progress', conclusion: null },
+          ],
+        });
+      }
+      if (
+        url === 'https://api.github.com/repos/octo-tester/demo-app/commits/head-sha/status'
+      ) {
+        return jsonResponse({
+          state: 'failure',
+          statuses: [
+            {
+              context: 'ci/legacy',
+              state: 'failure',
+              target_url: 'https://ci.example.test/run/1',
+            },
+          ],
+        });
+      }
+      throw new Error(`Unexpected GitHub call: GET ${url}`);
+    },
+    () =>
+      pullRequestStatus(
+        authRequest(`https://app.example.test/api/projects/${PROJECT_ID}/github/pr`),
+        params(PROJECT_ID)
+      )
+  );
+  assert.equal(response.status, 200);
+  const body = (await response.json()) as {
+    state: string;
+    draft: boolean;
+    mergeable: boolean | null;
+    mergeableState: string;
+    conflicts: boolean | null;
+    reviewState: string;
+    checks: {
+      state: string;
+      total: number;
+      passed: number;
+      failed: number;
+      pending: number;
+      items: Array<{ name: string; status: string; conclusion: string; url?: string }>;
+    };
+  };
+  assert.equal(body.state, 'open');
+  assert.equal(body.mergeable, false);
+  assert.equal(body.mergeableState, 'dirty');
+  assert.equal(body.conflicts, true);
+  assert.equal(body.reviewState, 'changes_requested');
+  assert.equal(body.checks.state, 'failure');
+  assert.equal(body.checks.total, 4);
+  assert.equal(body.checks.failed, 2);
+  assert.equal(body.checks.passed, 1);
+  assert.equal(body.checks.pending, 1);
+  assert.deepEqual(
+    body.checks.items.map((item) => item.name),
+    ['build', 'lint', 'tests', 'ci/legacy']
+  );
+  assert.equal(body.checks.items[0]?.url, 'https://github.com/octo-tester/demo-app/actions/runs/1');
+  assert.equal(body.checks.items[3]?.url, 'https://ci.example.test/run/1');
+  assert.equal(calls.length, 5);
+});
+
+test('pull request status reports approved reviews, requested reviewers and passed checks', async () => {
+  const cases = [
+    {
+      reviews: [{ user: { login: 'bob' }, state: 'APPROVED' }],
+      requested: [],
+      expectedReview: 'approved',
+    },
+    {
+      reviews: [],
+      requested: [{ login: 'carol' }],
+      expectedReview: 'review_requested',
+    },
+  ];
+  for (const item of cases) {
+    const response = await withFetch(
+      async (input, init) => {
+        const url = String(input);
+        assert.equal(init?.method ?? 'GET', 'GET');
+        if (url === 'https://api.github.com/repos/octo-tester/demo-app/pulls/7') {
+          return jsonResponse({
+            state: 'open',
+            merged: false,
+            draft: false,
+            mergeable: true,
+            mergeable_state: 'clean',
+            requested_reviewers: item.requested,
+            head: { sha: 'head-sha' },
+          });
+        }
+        if (
+          url ===
+          'https://api.github.com/repos/octo-tester/demo-app/pulls/7/reviews?per_page=100'
+        ) {
+          return jsonResponse(item.reviews);
+        }
+        if (
+          url ===
+          'https://api.github.com/repos/octo-tester/demo-app/pulls/7/comments?per_page=100'
+        ) {
+          return jsonResponse([]);
+        }
+        if (
+          url ===
+          'https://api.github.com/repos/octo-tester/demo-app/commits/head-sha/check-runs?per_page=100'
+        ) {
+          return jsonResponse({
+            check_runs: [
+              { name: 'build', status: 'completed', conclusion: 'success' },
+              { name: 'optional', status: 'completed', conclusion: 'skipped' },
+            ],
+          });
+        }
+        if (
+          url === 'https://api.github.com/repos/octo-tester/demo-app/commits/head-sha/status'
+        ) {
+          return jsonResponse({ state: 'pending', statuses: [] });
+        }
+        throw new Error(`Unexpected GitHub call: GET ${url}`);
+      },
+      () =>
+        pullRequestStatus(
+          authRequest(`https://app.example.test/api/projects/${PROJECT_ID}/github/pr`),
+          params(PROJECT_ID)
+        )
+    );
+    assert.equal(response.status, 200);
+    const body = (await response.json()) as {
+      conflicts: boolean | null;
+      reviewState: string;
+      requestedReviewers: string[];
+      checks: { state: string; total: number; passed: number; failed: number; pending: number };
+    };
+    assert.equal(body.conflicts, false);
+    assert.equal(body.reviewState, item.expectedReview);
+    assert.deepEqual(body.requestedReviewers, item.requested.map((reviewer) => reviewer.login));
+    assert.equal(body.checks.state, 'success');
+    assert.equal(body.checks.total, 2);
+    assert.equal(body.checks.passed, 2);
+    assert.equal(body.checks.failed, 0);
+    assert.equal(body.checks.pending, 0);
+  }
+});
+
+test('pull request status treats a completed check with no conclusion as pending', async () => {
+  const response = await withFetch(
+    async (input, init) => {
+      const url = String(input);
+      assert.equal(init?.method ?? 'GET', 'GET');
+      if (url === 'https://api.github.com/repos/octo-tester/demo-app/pulls/7') {
+        return jsonResponse({
+          state: 'open',
+          merged: false,
+          mergeable: true,
+          mergeable_state: 'clean',
+          head: { sha: 'head-sha' },
+        });
+      }
+      if (
+        url ===
+        'https://api.github.com/repos/octo-tester/demo-app/pulls/7/reviews?per_page=100'
+      ) {
+        return jsonResponse([]);
+      }
+      if (
+        url ===
+        'https://api.github.com/repos/octo-tester/demo-app/pulls/7/comments?per_page=100'
+      ) {
+        return jsonResponse([]);
+      }
+      if (
+        url ===
+        'https://api.github.com/repos/octo-tester/demo-app/commits/head-sha/check-runs?per_page=100'
+      ) {
+        return jsonResponse({
+          check_runs: [{ name: 'slow', status: 'completed', conclusion: null }],
+        });
+      }
+      if (
+        url === 'https://api.github.com/repos/octo-tester/demo-app/commits/head-sha/status'
+      ) {
+        return jsonResponse({ state: 'pending', statuses: [] });
+      }
+      throw new Error(`Unexpected GitHub call: GET ${url}`);
+    },
+    () =>
+      pullRequestStatus(
+        authRequest(`https://app.example.test/api/projects/${PROJECT_ID}/github/pr`),
+        params(PROJECT_ID)
+      )
+  );
+  assert.equal(response.status, 200);
+  const body = (await response.json()) as {
+    checks: { state: string; total: number; passed: number; failed: number; pending: number };
+  };
+  assert.equal(body.checks.state, 'pending');
+  assert.equal(body.checks.total, 1);
+  assert.equal(body.checks.failed, 0);
+  assert.equal(body.checks.pending, 1);
+});
+
+test('pull request status collects review comments and failed check details for the next build', async () => {
+  const response = await withFetch(
+    async (input, init) => {
+      const url = String(input);
+      assert.equal(init?.method ?? 'GET', 'GET');
+      if (url === 'https://api.github.com/repos/octo-tester/demo-app/pulls/7') {
+        return jsonResponse({
+          state: 'open',
+          merged: false,
+          draft: false,
+          mergeable: true,
+          mergeable_state: 'clean',
+          head: { sha: 'head-sha' },
+        });
+      }
+      if (
+        url ===
+        'https://api.github.com/repos/octo-tester/demo-app/pulls/7/reviews?per_page=100'
+      ) {
+        return jsonResponse([
+          {
+            user: { login: 'alice' },
+            state: 'CHANGES_REQUESTED',
+            body: 'Please validate the form before submit.',
+            html_url: 'https://github.com/octo-tester/demo-app/pull/7#pullrequestreview-1',
+          },
+        ]);
+      }
+      if (
+        url ===
+        'https://api.github.com/repos/octo-tester/demo-app/pulls/7/comments?per_page=100'
+      ) {
+        return jsonResponse([
+          {
+            id: 11,
+            user: { login: 'bob' },
+            path: 'src/app/page.tsx',
+            line: 12,
+            body: 'Add a label to the input.',
+            html_url: 'https://github.com/octo-tester/demo-app/pull/7#discussion_r11',
+          },
+        ]);
+      }
+      if (
+        url ===
+        'https://api.github.com/repos/octo-tester/demo-app/commits/head-sha/check-runs?per_page=100'
+      ) {
+        return jsonResponse({
+          check_runs: [
+            {
+              name: 'build',
+              status: 'completed',
+              conclusion: 'failure',
+              html_url: 'https://github.com/octo-tester/demo-app/actions/runs/1',
+              output: {
+                title: 'Build failed',
+                summary: 'Type error in page.tsx',
+                text: 'Line 12: missing input label',
+              },
+            },
+          ],
+        });
+      }
+      if (
+        url === 'https://api.github.com/repos/octo-tester/demo-app/commits/head-sha/status'
+      ) {
+        return jsonResponse({ state: 'success', statuses: [] });
+      }
+      throw new Error(`Unexpected GitHub call: GET ${url}`);
+    },
+    () =>
+      pullRequestStatus(
+        authRequest(`https://app.example.test/api/projects/${PROJECT_ID}/github/pr`),
+        params(PROJECT_ID)
+      )
+  );
+  assert.equal(response.status, 200);
+  const body = (await response.json()) as {
+    feedback: {
+      reviewComments: Array<{
+        author: string;
+        body: string;
+        kind: string;
+        state?: string;
+        path?: string;
+        line?: number;
+        url?: string;
+      }>;
+      failedChecks: Array<{ name: string; conclusion: string; details?: string; url?: string }>;
+      prompt: string;
+    };
+  };
+  assert.equal(body.feedback.reviewComments.length, 2);
+  const inline = body.feedback.reviewComments[0];
+  assert.equal(inline?.author, 'bob');
+  assert.equal(inline?.kind, 'review_comment');
+  assert.equal(inline?.path, 'src/app/page.tsx');
+  assert.equal(inline?.line, 12);
+  assert.equal(inline?.body, 'Add a label to the input.');
+  const review = body.feedback.reviewComments[1];
+  assert.equal(review?.author, 'alice');
+  assert.equal(review?.kind, 'review');
+  assert.equal(review?.state, 'changes_requested');
+  assert.equal(review?.body, 'Please validate the form before submit.');
+  assert.equal(body.feedback.failedChecks.length, 1);
+  assert.equal(body.feedback.failedChecks[0]?.name, 'build');
+  assert.equal(body.feedback.failedChecks[0]?.conclusion, 'failure');
+  assert.match(body.feedback.failedChecks[0]?.details ?? '', /Build failed/);
+  assert.match(body.feedback.failedChecks[0]?.details ?? '', /missing input label/);
+  assert.match(body.feedback.prompt, /GitHub pull request #7 feedback to fix in this build/);
+  assert.match(body.feedback.prompt, /src\/app\/page\.tsx:12 @bob: Add a label to the input\./);
+  assert.match(body.feedback.prompt, /review \(changes requested\) @alice: Please validate/);
+  assert.match(body.feedback.prompt, /build \(failure\): Build failed/);
+  assert.match(body.feedback.prompt, /Fix every item above in this build/);
+});
+
+test('pull request actions require a valid action and explicit confirmation', async () => {
+  let fetched = false;
+  const fetchStub = (async () => {
+    fetched = true;
+    throw new Error('unexpected GitHub call');
+  }) as typeof fetch;
+  const missingConfirm = await withFetch(fetchStub, () =>
+    pullRequestAction(
+      authRequest(`https://app.example.test/api/projects/${PROJECT_ID}/github/pr`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ action: 'merge' }),
+      }),
+      params(PROJECT_ID)
+    )
+  );
+  assert.equal(missingConfirm.status, 400);
+  assert.equal(
+    ((await missingConfirm.json()) as { code: string }).code,
+    'github_confirmation_required'
+  );
+
+  const badAction = await withFetch(fetchStub, () =>
+    pullRequestAction(
+      authRequest(`https://app.example.test/api/projects/${PROJECT_ID}/github/pr`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ action: 'rename', confirm: true }),
+      }),
+      params(PROJECT_ID)
+    )
+  );
+  assert.equal(badAction.status, 400);
+  assert.equal(((await badAction.json()) as { code: string }).code, 'github_invalid_action');
+  assert.equal(fetched, false);
+});
+
+test('merge, close and reopen pull request actions update GitHub and return the new state', async () => {
+  const cases = [
+    {
+      action: 'merge',
+      method: 'PUT',
+      url: 'https://api.github.com/repos/octo-tester/demo-app/pulls/7/merge',
+      requestBody: {},
+      githubBody: { merged: true },
+      expectedState: 'merged',
+      auditAction: 'github.pr.merged',
+    },
+    {
+      action: 'close',
+      method: 'PATCH',
+      url: 'https://api.github.com/repos/octo-tester/demo-app/pulls/7',
+      requestBody: { state: 'closed' },
+      githubBody: { state: 'closed', merged: false },
+      expectedState: 'closed',
+      auditAction: 'github.pr.closed',
+    },
+    {
+      action: 'reopen',
+      method: 'PATCH',
+      url: 'https://api.github.com/repos/octo-tester/demo-app/pulls/7',
+      requestBody: { state: 'open' },
+      githubBody: { state: 'open', merged: false },
+      expectedState: 'open',
+      auditAction: 'github.pr.reopened',
+    },
+  ];
+  for (const item of cases) {
+    let seenBody: unknown = null;
+    const response = await withFetch(
+      async (input, init) => {
+        assert.equal(String(input), item.url);
+        assert.equal((init?.method ?? 'GET').toUpperCase(), item.method);
+        seenBody = typeof init?.body === 'string' ? JSON.parse(init.body) : null;
+        return jsonResponse(item.githubBody);
+      },
+      () =>
+        pullRequestAction(
+          authRequest(`https://app.example.test/api/projects/${PROJECT_ID}/github/pr`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ action: item.action, confirm: true }),
+          }),
+          params(PROJECT_ID)
+        )
+    );
+    assert.equal(response.status, 200);
+    const body = (await response.json()) as { state: string };
+    assert.equal(body.state, item.expectedState);
+    assert.deepEqual(seenBody, item.requestBody);
+    const audit = await listAudit(workspaceId);
+    assert.ok(audit.some((entry) => entry.action === item.auditAction));
+  }
+});
+
+test('merge reports a clear error when GitHub says the pull request cannot merge', async () => {
+  const response = await withFetch(
+    async (input, init) => {
+      assert.equal(String(input), 'https://api.github.com/repos/octo-tester/demo-app/pulls/7/merge');
+      assert.equal((init?.method ?? 'GET').toUpperCase(), 'PUT');
+      return jsonResponse({ message: 'Pull Request is not mergeable' }, 405);
+    },
+    () =>
+      pullRequestAction(
+        authRequest(`https://app.example.test/api/projects/${PROJECT_ID}/github/pr`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ action: 'merge', confirm: true }),
+        }),
+        params(PROJECT_ID)
+      )
+  );
+  assert.equal(response.status, 405);
+  const body = (await response.json()) as { code: string; error: string };
+  assert.equal(body.code, 'github_pull_not_mergeable');
+  assert.match(body.error, /could not merge this pull request/i);
+});
+
+test('update branch action updates an open pull request and records it', async () => {
+  const calls: Array<{ method: string; url: string; body: Record<string, unknown> | null }> = [];
+  const response = await withFetch(
+    async (input, init) => {
+      const url = String(input);
+      const method = (init?.method ?? 'GET').toUpperCase();
+      const body =
+        typeof init?.body === 'string' && init.body
+          ? (JSON.parse(init.body) as Record<string, unknown>)
+          : null;
+      calls.push({ method, url, body });
+      if (url === 'https://api.github.com/repos/octo-tester/demo-app/pulls/7' && method === 'GET') {
+        return jsonResponse({
+          state: 'open',
+          merged: false,
+          head: { sha: 'head-abc' },
+        });
+      }
+      if (
+        url === 'https://api.github.com/repos/octo-tester/demo-app/pulls/7/update-branch' &&
+        method === 'PUT'
+      ) {
+        return jsonResponse(
+          {
+            message: 'Updating pull request branch.',
+            url: 'https://github.com/octo-tester/demo-app/pull/7',
+          },
+          202
+        );
+      }
+      throw new Error(`Unexpected GitHub call: ${method} ${url}`);
+    },
+    () =>
+      pullRequestAction(
+        authRequest(`https://app.example.test/api/projects/${PROJECT_ID}/github/pr`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ action: 'update_branch', confirm: true }),
+        }),
+        params(PROJECT_ID)
+      )
+  );
+  assert.equal(response.status, 200);
+  const body = (await response.json()) as { state: string; updated: boolean };
+  assert.equal(body.state, 'open');
+  assert.equal(body.updated, true);
+  assert.deepEqual(
+    calls.map((call) => `${call.method} ${call.url}`),
+    [
+      'GET https://api.github.com/repos/octo-tester/demo-app/pulls/7',
+      'PUT https://api.github.com/repos/octo-tester/demo-app/pulls/7/update-branch',
+    ]
+  );
+  assert.deepEqual(calls[1]?.body, { expected_head_sha: 'head-abc' });
+  const audit = await listAudit(workspaceId, 100);
+  assert.ok(
+    audit.some(
+      (entry) =>
+        entry.action === 'github.pr.updated' &&
+        entry.detail === 'Updated branch for pull request #7 in octo-tester/demo-app'
+    )
+  );
+});
+
+test('update branch action reports merge conflicts so the panel can offer a fresh branch push', async () => {
+  const response = await withFetch(
+    async (input, init) => {
+      const url = String(input);
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (url === 'https://api.github.com/repos/octo-tester/demo-app/pulls/7' && method === 'GET') {
+        return jsonResponse({
+          state: 'open',
+          merged: false,
+          head: { sha: 'head-abc' },
+        });
+      }
+      if (
+        url === 'https://api.github.com/repos/octo-tester/demo-app/pulls/7/update-branch' &&
+        method === 'PUT'
+      ) {
+        return jsonResponse(
+          {
+            message: 'Validation Failed',
+            errors: [{ message: 'merge conflict between base and head' }],
+          },
+          422
+        );
+      }
+      throw new Error(`Unexpected GitHub call: ${method} ${url}`);
+    },
+    () =>
+      pullRequestAction(
+        authRequest(`https://app.example.test/api/projects/${PROJECT_ID}/github/pr`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ action: 'update_branch', confirm: true }),
+        }),
+        params(PROJECT_ID)
+      )
+  );
+  assert.equal(response.status, 409);
+  const body = (await response.json()) as { code: string; error: string };
+  assert.equal(body.code, 'github_pull_update_conflict');
+  assert.match(body.error, /merge conflicts/i);
+  assert.match(body.error, /fresh branch/i);
+});
+
+test('update branch action treats an up-to-date branch as success', async () => {
+  const response = await withFetch(
+    async (input, init) => {
+      const url = String(input);
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (url === 'https://api.github.com/repos/octo-tester/demo-app/pulls/7' && method === 'GET') {
+        return jsonResponse({ state: 'open', merged: false });
+      }
+      if (
+        url === 'https://api.github.com/repos/octo-tester/demo-app/pulls/7/update-branch' &&
+        method === 'PUT'
+      ) {
+        return jsonResponse(
+          { message: 'There are no new commits on the base branch.' },
+          422
+        );
+      }
+      throw new Error(`Unexpected GitHub call: ${method} ${url}`);
+    },
+    () =>
+      pullRequestAction(
+        authRequest(`https://app.example.test/api/projects/${PROJECT_ID}/github/pr`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ action: 'update_branch', confirm: true }),
+        }),
+        params(PROJECT_ID)
+      )
+  );
+  assert.equal(response.status, 200);
+  const body = (await response.json()) as { state: string; updated: boolean };
+  assert.equal(body.state, 'open');
+  assert.equal(body.updated, false);
+});
+
+test('update branch action refuses a closed pull request without calling GitHub again', async () => {
+  const calls: string[] = [];
+  const response = await withFetch(
+    async (input, init) => {
+      const url = String(input);
+      const method = (init?.method ?? 'GET').toUpperCase();
+      calls.push(`${method} ${url}`);
+      if (url === 'https://api.github.com/repos/octo-tester/demo-app/pulls/7' && method === 'GET') {
+        return jsonResponse({ state: 'closed', merged: false });
+      }
+      throw new Error(`Unexpected GitHub call: ${method} ${url}`);
+    },
+    () =>
+      pullRequestAction(
+        authRequest(`https://app.example.test/api/projects/${PROJECT_ID}/github/pr`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ action: 'update_branch', confirm: true }),
+        }),
+        params(PROJECT_ID)
+      )
+  );
+  assert.equal(response.status, 409);
+  assert.equal(((await response.json()) as { code: string }).code, 'github_pull_not_open');
+  assert.deepEqual(calls, ['GET https://api.github.com/repos/octo-tester/demo-app/pulls/7']);
+});
+
+test('rerun failed checks action reruns each failed workflow run once and records it', async () => {
+  const calls: Array<{ method: string; url: string }> = [];
+  const response = await withFetch(
+    async (input, init) => {
+      const url = String(input);
+      const method = (init?.method ?? 'GET').toUpperCase();
+      calls.push({ method, url });
+      if (url === 'https://api.github.com/repos/octo-tester/demo-app/pulls/7' && method === 'GET') {
+        return jsonResponse({ state: 'open', merged: false, head: { sha: 'head-sha' } });
+      }
+      if (
+        url ===
+          'https://api.github.com/repos/octo-tester/demo-app/commits/head-sha/check-runs?per_page=100' &&
+        method === 'GET'
+      ) {
+        return jsonResponse({
+          check_runs: [
+            {
+              name: 'build',
+              status: 'completed',
+              conclusion: 'failure',
+              html_url: 'https://github.com/octo-tester/demo-app/actions/runs/555/job/1',
+            },
+            {
+              name: 'lint',
+              status: 'completed',
+              conclusion: 'failure',
+              details_url: 'https://github.com/octo-tester/demo-app/actions/runs/555/job/2',
+            },
+            {
+              name: 'ok',
+              status: 'completed',
+              conclusion: 'success',
+              html_url: 'https://github.com/octo-tester/demo-app/actions/runs/555/job/3',
+            },
+            {
+              name: 'deploy',
+              status: 'completed',
+              conclusion: 'timed_out',
+              html_url: 'https://github.com/octo-tester/demo-app/actions/runs/777/job/4',
+            },
+          ],
+        });
+      }
+      if (
+        url === 'https://api.github.com/repos/octo-tester/demo-app/commits/head-sha/status' &&
+        method === 'GET'
+      ) {
+        return jsonResponse({ state: 'success', statuses: [] });
+      }
+      if (url.endsWith('/actions/runs/555/rerun-failed-jobs') && method === 'POST') {
+        return jsonResponse({ message: 'ok' }, 201);
+      }
+      if (url.endsWith('/actions/runs/777/rerun-failed-jobs') && method === 'POST') {
+        return jsonResponse({ message: 'ok' }, 201);
+      }
+      throw new Error(`Unexpected GitHub call: ${method} ${url}`);
+    },
+    () =>
+      pullRequestAction(
+        authRequest(`https://app.example.test/api/projects/${PROJECT_ID}/github/pr`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ action: 'rerun_checks', confirm: true }),
+        }),
+        params(PROJECT_ID)
+      )
+  );
+  assert.equal(response.status, 200);
+  const body = (await response.json()) as { state: string; reruns: number };
+  assert.equal(body.state, 'open');
+  assert.equal(body.reruns, 2);
+  assert.deepEqual(
+    calls.filter((call) => call.method === 'POST').map((call) => call.url),
+    [
+      'https://api.github.com/repos/octo-tester/demo-app/actions/runs/555/rerun-failed-jobs',
+      'https://api.github.com/repos/octo-tester/demo-app/actions/runs/777/rerun-failed-jobs',
+    ]
+  );
+  const audit = await listAudit(workspaceId, 100);
+  assert.ok(
+    audit.some(
+      (entry) =>
+        entry.action === 'github.checks.rerun' &&
+        entry.detail === 'Reran failed checks for pull request #7 in octo-tester/demo-app'
+    )
+  );
+});
+
+test('rerun failed checks action reports a clear error when GitHub refuses', async () => {
+  const response = await withFetch(
+    async (input, init) => {
+      const url = String(input);
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (url === 'https://api.github.com/repos/octo-tester/demo-app/pulls/7' && method === 'GET') {
+        return jsonResponse({ state: 'open', merged: false, head: { sha: 'head-sha' } });
+      }
+      if (
+        url ===
+          'https://api.github.com/repos/octo-tester/demo-app/commits/head-sha/check-runs?per_page=100' &&
+        method === 'GET'
+      ) {
+        return jsonResponse({
+          check_runs: [
+            {
+              name: 'build',
+              status: 'completed',
+              conclusion: 'failure',
+              html_url: 'https://github.com/octo-tester/demo-app/actions/runs/555/job/1',
+            },
+          ],
+        });
+      }
+      if (
+        url === 'https://api.github.com/repos/octo-tester/demo-app/commits/head-sha/status' &&
+        method === 'GET'
+      ) {
+        return jsonResponse({ state: 'success', statuses: [] });
+      }
+      if (url.endsWith('/actions/runs/555/rerun-failed-jobs') && method === 'POST') {
+        return jsonResponse({ message: 'Resource not accessible by integration' }, 403);
+      }
+      throw new Error(`Unexpected GitHub call: ${method} ${url}`);
+    },
+    () =>
+      pullRequestAction(
+        authRequest(`https://app.example.test/api/projects/${PROJECT_ID}/github/pr`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ action: 'rerun_checks', confirm: true }),
+        }),
+        params(PROJECT_ID)
+      )
+  );
+  assert.equal(response.status, 403);
+  const body = (await response.json()) as { code: string; error: string };
+  assert.equal(body.code, 'github_checks_rerun_forbidden');
+  assert.match(body.error, /GitHub refused to rerun the failed checks/i);
+  assert.match(body.error, /Actions/i);
+});
+
+test('rerun failed checks action reports a clear error when GitHub rejects the rerun', async () => {
+  const response = await withFetch(
+    async (input, init) => {
+      const url = String(input);
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (url === 'https://api.github.com/repos/octo-tester/demo-app/pulls/7' && method === 'GET') {
+        return jsonResponse({ state: 'open', merged: false, head: { sha: 'head-sha' } });
+      }
+      if (
+        url ===
+          'https://api.github.com/repos/octo-tester/demo-app/commits/head-sha/check-runs?per_page=100' &&
+        method === 'GET'
+      ) {
+        return jsonResponse({
+          check_runs: [
+            {
+              name: 'build',
+              status: 'completed',
+              conclusion: 'failure',
+              html_url: 'https://github.com/octo-tester/demo-app/actions/runs/555/job/1',
+            },
+          ],
+        });
+      }
+      if (
+        url === 'https://api.github.com/repos/octo-tester/demo-app/commits/head-sha/status' &&
+        method === 'GET'
+      ) {
+        return jsonResponse({ state: 'success', statuses: [] });
+      }
+      if (url.endsWith('/actions/runs/555/rerun-failed-jobs') && method === 'POST') {
+        return jsonResponse({ message: 'This workflow run cannot be rerun' }, 422);
+      }
+      throw new Error(`Unexpected GitHub call: ${method} ${url}`);
+    },
+    () =>
+      pullRequestAction(
+        authRequest(`https://app.example.test/api/projects/${PROJECT_ID}/github/pr`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ action: 'rerun_checks', confirm: true }),
+        }),
+        params(PROJECT_ID)
+      )
+  );
+  assert.equal(response.status, 422);
+  const body = (await response.json()) as { code: string; error: string };
+  assert.equal(body.code, 'github_checks_rerun_failed');
+  assert.match(body.error, /GitHub could not rerun the failed checks/i);
+  assert.match(body.error, /cannot be rerun/i);
+});
+
+test('rerun failed checks action reports a clear error for checks GitHub cannot rerun', async () => {
+  const calls: Array<{ method: string; url: string }> = [];
+  const response = await withFetch(
+    async (input, init) => {
+      const url = String(input);
+      const method = (init?.method ?? 'GET').toUpperCase();
+      calls.push({ method, url });
+      if (url === 'https://api.github.com/repos/octo-tester/demo-app/pulls/7' && method === 'GET') {
+        return jsonResponse({ state: 'open', merged: false, head: { sha: 'head-sha' } });
+      }
+      if (
+        url ===
+          'https://api.github.com/repos/octo-tester/demo-app/commits/head-sha/check-runs?per_page=100' &&
+        method === 'GET'
+      ) {
+        return jsonResponse({
+          check_runs: [
+            {
+              name: 'external check',
+              status: 'completed',
+              conclusion: 'failure',
+              html_url: 'https://checks.example.test/run/1',
+            },
+          ],
+        });
+      }
+      if (
+        url === 'https://api.github.com/repos/octo-tester/demo-app/commits/head-sha/status' &&
+        method === 'GET'
+      ) {
+        return jsonResponse({ state: 'success', statuses: [] });
+      }
+      throw new Error(`Unexpected GitHub call: ${method} ${url}`);
+    },
+    () =>
+      pullRequestAction(
+        authRequest(`https://app.example.test/api/projects/${PROJECT_ID}/github/pr`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ action: 'rerun_checks', confirm: true }),
+        }),
+        params(PROJECT_ID)
+      )
+  );
+  assert.equal(response.status, 409);
+  const body = (await response.json()) as { code: string; error: string };
+  assert.equal(body.code, 'github_checks_not_rerunnable');
+  assert.match(body.error, /does not let ForgePilot rerun these failed checks/i);
+  assert.equal(calls.some((call) => call.method === 'POST'), false);
+});
+
+function createRerunFetch(options: {
+  calls?: Array<{ method: string; url: string }>;
+  pull?: Record<string, unknown>;
+  checkRuns?: unknown[];
+  statuses?: unknown[];
+  rerunResults?: Record<string, { body: unknown; status: number }>;
+}) {
+  return (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input);
+    const method = (init?.method ?? 'GET').toUpperCase();
+    options.calls?.push({ method, url });
+    if (url === 'https://api.github.com/repos/octo-tester/demo-app/pulls/7' && method === 'GET') {
+      return jsonResponse(
+        options.pull ?? { state: 'open', merged: false, head: { sha: 'head-sha' } }
+      );
+    }
+    if (
+      method === 'GET' &&
+      url ===
+        'https://api.github.com/repos/octo-tester/demo-app/commits/head-sha/check-runs?per_page=100'
+    ) {
+      return jsonResponse({ check_runs: options.checkRuns ?? [] });
+    }
+    if (
+      method === 'GET' &&
+      url === 'https://api.github.com/repos/octo-tester/demo-app/commits/head-sha/status'
+    ) {
+      return jsonResponse({ state: 'success', statuses: options.statuses ?? [] });
+    }
+    const rerunMatch = /\/actions\/runs\/(\d+)\/rerun-failed-jobs$/.exec(url);
+    if (method === 'POST' && rerunMatch) {
+      const result = options.rerunResults?.[rerunMatch[1] ?? ''];
+      return result
+        ? jsonResponse(result.body, result.status)
+        : jsonResponse({ message: 'ok' }, 201);
+    }
+    throw new Error(`Unexpected GitHub call: ${method} ${url}`);
+  }) as typeof fetch;
+}
+
+function postRerunChecks() {
+  return pullRequestAction(
+    authRequest(`https://app.example.test/api/projects/${PROJECT_ID}/github/pr`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ action: 'rerun_checks', confirm: true }),
+    }),
+    params(PROJECT_ID)
+  );
+}
+
+test('rerun failed checks action explains when the workflow is already running', async () => {
+  const fetchImpl = createRerunFetch({
+    checkRuns: [
+      {
+        name: 'build',
+        status: 'completed',
+        conclusion: 'failure',
+        html_url: 'https://github.com/octo-tester/demo-app/actions/runs/555/job/1',
+      },
+    ],
+    rerunResults: {
+      '555': { status: 403, body: { message: 'This workflow is already running' } },
+    },
+  });
+  const response = await withFetch(fetchImpl, postRerunChecks);
+  assert.equal(response.status, 409);
+  const body = (await response.json()) as { code: string; error: string };
+  assert.equal(body.code, 'github_checks_rerun_running');
+  assert.match(body.error, /already running/i);
+  assert.match(body.error, /Wait for it to finish/i);
+});
+
+test('rerun failed checks action reports checks that cannot be rerun', async () => {
+  const calls: Array<{ method: string; url: string }> = [];
+  const fetchImpl = createRerunFetch({
+    calls,
+    checkRuns: [
+      {
+        name: 'build',
+        status: 'completed',
+        conclusion: 'failure',
+        html_url: 'https://github.com/octo-tester/demo-app/actions/runs/555/job/1',
+      },
+      {
+        name: 'external check',
+        status: 'completed',
+        conclusion: 'failure',
+        html_url: 'https://checks.example.test/run/1',
+      },
+    ],
+    statuses: [{ context: 'ci/legacy', state: 'failure' }],
+  });
+  const response = await withFetch(fetchImpl, postRerunChecks);
+  assert.equal(response.status, 200);
+  const body = (await response.json()) as {
+    state: string;
+    reruns: number;
+    skipped: number;
+    refusal?: string;
+  };
+  assert.equal(body.state, 'open');
+  assert.equal(body.reruns, 1);
+  assert.equal(body.skipped, 2);
+  assert.equal(body.refusal, undefined);
+  assert.deepEqual(
+    calls.filter((call) => call.method === 'POST').map((call) => call.url),
+    ['https://api.github.com/repos/octo-tester/demo-app/actions/runs/555/rerun-failed-jobs']
+  );
+  const audit = await listAudit(workspaceId, 100);
+  assert.ok(audit.some((entry) => entry.action === 'github.checks.rerun'));
+});
+
+test('rerun failed checks action audits started reruns when a later run is refused', async () => {
+  const calls: Array<{ method: string; url: string }> = [];
+  const fetchImpl = createRerunFetch({
+    calls,
+    checkRuns: [
+      {
+        name: 'build',
+        status: 'completed',
+        conclusion: 'failure',
+        html_url: 'https://github.com/octo-tester/demo-app/actions/runs/555/job/1',
+      },
+      {
+        name: 'deploy',
+        status: 'completed',
+        conclusion: 'failure',
+        html_url: 'https://github.com/octo-tester/demo-app/actions/runs/777/job/1',
+      },
+    ],
+    rerunResults: {
+      '777': { status: 403, body: { message: 'Resource not accessible by integration' } },
+    },
+  });
+  const response = await withFetch(fetchImpl, postRerunChecks);
+  assert.equal(response.status, 200);
+  const body = (await response.json()) as {
+    reruns: number;
+    skipped: number;
+    refusal?: string;
+  };
+  assert.equal(body.reruns, 1);
+  assert.equal(body.skipped, 0);
+  assert.match(body.refusal ?? '', /GitHub refused to rerun the failed checks/i);
+  assert.match(body.refusal ?? '', /Resource not accessible by integration/i);
+  assert.match(body.refusal ?? '', /already asked GitHub to rerun 1 workflow run/i);
+  assert.deepEqual(
+    calls.filter((call) => call.method === 'POST').map((call) => call.url),
+    [
+      'https://api.github.com/repos/octo-tester/demo-app/actions/runs/555/rerun-failed-jobs',
+      'https://api.github.com/repos/octo-tester/demo-app/actions/runs/777/rerun-failed-jobs',
+    ]
+  );
+  const audit = await listAudit(workspaceId, 100);
+  assert.ok(
+    audit.some(
+      (entry) =>
+        entry.action === 'github.checks.rerun' &&
+        entry.detail === 'Reran failed checks for pull request #7 in octo-tester/demo-app'
+    )
+  );
+});
+
+test('rerun failed checks action reports a missing pull request commit clearly', async () => {
+  const calls: Array<{ method: string; url: string }> = [];
+  const fetchImpl = createRerunFetch({
+    calls,
+    pull: { state: 'open', merged: false },
+  });
+  const response = await withFetch(fetchImpl, postRerunChecks);
+  assert.equal(response.status, 502);
+  const body = (await response.json()) as { code: string; error: string };
+  assert.equal(body.code, 'github_incomplete_pull');
+  assert.match(body.error, /did not return the pull request commit/i);
+  assert.equal(calls.length, 1);
+});
+
+test('delete branch action deletes the pull request head branch', async () => {
+  const calls: Array<{ method: string; url: string }> = [];
+  const response = await withFetch(
+    async (input, init) => {
+      const url = String(input);
+      const method = (init?.method ?? 'GET').toUpperCase();
+      calls.push({ method, url });
+      if (url === 'https://api.github.com/repos/octo-tester/demo-app/pulls/7' && method === 'GET') {
+        return jsonResponse({
+          state: 'closed',
+          merged: true,
+          head: {
+            ref: 'forgepilot/proj-github-test-v1',
+            repo: { full_name: 'octo-tester/demo-app' },
+          },
+        });
+      }
+      if (
+        url ===
+          'https://api.github.com/repos/octo-tester/demo-app/git/refs/heads/forgepilot/proj-github-test-v1' &&
+        method === 'DELETE'
+      ) {
+        return new Response(null, { status: 204 });
+      }
+      throw new Error(`Unexpected GitHub call: ${method} ${url}`);
+    },
+    () =>
+      pullRequestAction(
+        authRequest(`https://app.example.test/api/projects/${PROJECT_ID}/github/pr`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ action: 'delete_branch', confirm: true }),
+        }),
+        params(PROJECT_ID)
+      )
+  );
+  assert.equal(response.status, 200);
+  const body = (await response.json()) as { state: string; branch: string };
+  assert.equal(body.state, 'merged');
+  assert.equal(body.branch, 'forgepilot/proj-github-test-v1');
+  assert.deepEqual(calls, [
+    { method: 'GET', url: 'https://api.github.com/repos/octo-tester/demo-app/pulls/7' },
+    {
+      method: 'DELETE',
+      url: 'https://api.github.com/repos/octo-tester/demo-app/git/refs/heads/forgepilot/proj-github-test-v1',
+    },
+  ]);
+  const audit = await listAudit(workspaceId);
+  assert.ok(audit.some((entry) => entry.action === 'github.branch.deleted'));
+});
+
+test('delete branch action can delete an old branch by name', async () => {
+  let deletedUrl = '';
+  const response = await withFetch(
+    async (input, init) => {
+      const url = String(input);
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (method === 'DELETE') {
+        deletedUrl = url;
+        return new Response(null, { status: 204 });
+      }
+      throw new Error(`Unexpected GitHub call: ${method} ${url}`);
+    },
+    () =>
+      pullRequestAction(
+        authRequest(`https://app.example.test/api/projects/${PROJECT_ID}/github/pr`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            action: 'delete_branch',
+            confirm: true,
+            branch: 'forgepilot/proj-github-test-v1-old',
+          }),
+        }),
+        params(PROJECT_ID)
+      )
+  );
+  assert.equal(response.status, 200);
+  assert.equal(
+    deletedUrl,
+    'https://api.github.com/repos/octo-tester/demo-app/git/refs/heads/forgepilot/proj-github-test-v1-old'
+  );
+  const body = (await response.json()) as { branch: string; state?: string };
+  assert.equal(body.branch, 'forgepilot/proj-github-test-v1-old');
+  assert.equal(body.state, undefined);
+  const audit = await listAudit(workspaceId, 100);
+  assert.ok(
+    audit.some(
+      (entry) =>
+        entry.action === 'github.branch.deleted' &&
+        entry.detail ===
+          'Deleted branch forgepilot/proj-github-test-v1-old in octo-tester/demo-app'
+    )
+  );
+});
+
+test('delete branch action refuses a branch outside the project ForgePilot branches', async () => {
+  let fetched = false;
+  const response = await withFetch(
+    async () => {
+      fetched = true;
+      throw new Error('A blocked branch delete must not call GitHub');
+    },
+    () =>
+      pullRequestAction(
+        authRequest(`https://app.example.test/api/projects/${PROJECT_ID}/github/pr`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            action: 'delete_branch',
+            confirm: true,
+            branch: 'release/prod',
+          }),
+        }),
+        params(PROJECT_ID)
+      )
+  );
+  assert.equal(response.status, 400);
+  assert.equal(((await response.json()) as { code: string }).code, 'github_branch_not_owned');
+  assert.equal(fetched, false);
+});
+
+test('delete branch action refuses to delete the default branch', async () => {
+  let deleted = false;
+  const response = await withFetch(
+    async (input, init) => {
+      const url = String(input);
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (url === 'https://api.github.com/repos/octo-tester/demo-app/pulls/7' && method === 'GET') {
+        return jsonResponse({
+          state: 'open',
+          merged: false,
+          head: { ref: 'main', repo: { full_name: 'octo-tester/demo-app' } },
+        });
+      }
+      if (method === 'DELETE') deleted = true;
+      throw new Error(`Unexpected GitHub call: ${method} ${url}`);
+    },
+    () =>
+      pullRequestAction(
+        authRequest(`https://app.example.test/api/projects/${PROJECT_ID}/github/pr`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ action: 'delete_branch', confirm: true }),
+        }),
+        params(PROJECT_ID)
+      )
+  );
+  assert.equal(response.status, 400);
+  assert.equal(((await response.json()) as { code: string }).code, 'github_invalid_input');
+  assert.equal(deleted, false);
 });
 
 test('relinking clears old push history and ignores a late push record', async () => {
@@ -823,6 +2066,9 @@ test('push reuses the saved suffixed branch and its open pull request', async ()
       }
       throw new Error(`Unknown tree ${treeSha}`);
     }
+    if (url.endsWith('/pulls/11') && method === 'GET') {
+      return jsonResponse({ state: 'open', merged: false });
+    }
     if (url.includes('/pulls?state=open') && method === 'GET') {
       const head = new URL(url).searchParams.get('head') ?? '';
       const branch = head.slice('octo-tester:'.length);
@@ -902,6 +2148,7 @@ test('push reuses the saved suffixed branch and its open pull request', async ()
       htmlUrl: REPO_URL,
       branchName: first.branch,
       lastCommitSha: first.commitSha,
+      lastPrNumber: 11,
       pushedPaths: ['src/index.ts'],
     },
     files: [
@@ -942,6 +2189,308 @@ test('push reuses the saved suffixed branch and its open pull request', async ()
     calls.filter((call) => call.method === 'POST' && call.url.endsWith('/pulls')).length,
     1
   );
+});
+
+test('push starts a fresh branch and pull request after the linked pull request is merged or closed', async () => {
+  for (const finished of [
+    { state: 'closed', merged: true, label: 'merged' },
+    { state: 'closed', merged: false, label: 'closed' },
+  ] as const) {
+    const branchRefs = new Map<string, string>([
+      ['forgepilot/proj-finished-v1', 'old-branch-commit'],
+    ]);
+    const calls: Array<{ method: string; url: string; body: Record<string, unknown> | null }> = [];
+    let blobCount = 0;
+    const fetchImpl = (async (input: string | URL | Request, init: RequestInit = {}) => {
+      const url = String(input);
+      const method = (init.method ?? 'GET').toUpperCase();
+      const body =
+        typeof init.body === 'string' && init.body
+          ? (JSON.parse(init.body) as Record<string, unknown>)
+          : null;
+      calls.push({ method, url, body });
+      if (url === 'https://api.github.com/repos/octo-tester/demo-app' && method === 'GET') {
+        return jsonResponse(repoDetail);
+      }
+      if (url.endsWith('/git/ref/heads/main') && method === 'GET') {
+        return jsonResponse({ object: { sha: 'base-commit' } });
+      }
+      if (url.endsWith('/pulls/7') && method === 'GET') {
+        return jsonResponse({ state: finished.state, merged: finished.merged });
+      }
+      if (url.includes('/git/ref/heads/') && method === 'GET') {
+        const branch = url.split('/git/ref/heads/')[1] ?? '';
+        const sha = branchRefs.get(branch);
+        return sha
+          ? jsonResponse({ object: { sha } })
+          : jsonResponse({ message: 'Not Found' }, 404);
+      }
+      if (url.includes('/git/commits/') && method === 'GET') {
+        assert.equal(decodeURIComponent(url.split('/git/commits/')[1] ?? ''), 'base-commit');
+        return jsonResponse({ tree: { sha: 'base-tree' } });
+      }
+      if (url.includes('/git/trees/') && method === 'GET') {
+        assert.match(url, /base-tree/);
+        return jsonResponse({ tree: [], truncated: false });
+      }
+      if (url.endsWith('/git/blobs') && method === 'POST') {
+        blobCount += 1;
+        return jsonResponse({ sha: `blob-${blobCount}` });
+      }
+      if (url.endsWith('/git/trees') && method === 'POST') {
+        return jsonResponse({ sha: 'new-tree' });
+      }
+      if (url.endsWith('/git/commits') && method === 'POST') {
+        return jsonResponse({ sha: 'new-commit' });
+      }
+      if (url.endsWith('/git/refs') && method === 'POST') {
+        return jsonResponse({ ref: body?.ref, object: { sha: body?.sha } });
+      }
+      if (url.endsWith('/pulls') && method === 'POST') {
+        return jsonResponse({
+          number: 8,
+          html_url: 'https://github.com/octo-tester/demo-app/pull/8',
+        });
+      }
+      throw new Error(`Unexpected GitHub call: ${method} ${url}`);
+    }) as typeof fetch;
+
+    const outcome = await pushProjectToGithub({
+      token: 'token',
+      link: {
+        owner: 'octo-tester',
+        name: 'demo-app',
+        defaultBranch: 'main',
+        htmlUrl: REPO_URL,
+        branchName: 'forgepilot/proj-finished-v1',
+        lastCommitSha: 'old-branch-commit',
+        lastPrNumber: 7,
+        pushedPaths: ['src/index.ts'],
+      },
+      project: { id: 'proj-finished', name: 'Finished', checkpointVersion: 1 },
+      files: [
+        {
+          path: 'src/index.ts',
+          content: 'new',
+          blobSha: gitBlobSha('new'),
+        },
+      ],
+      openPullRequest: true,
+      fetchImpl,
+    });
+
+    assert.equal(outcome.pushed, true);
+    assert.equal(outcome.branch, 'forgepilot/proj-finished-v1-2');
+    assert.equal(outcome.prNumber, 8);
+    assert.equal(outcome.prCreated, true);
+    assert.equal(outcome.previousBranch, 'forgepilot/proj-finished-v1');
+    assert.equal(outcome.previousPrNumber, 7);
+    assert.equal(outcome.previousPrState, finished.label);
+    const commitCall = calls.find(
+      (call) => call.method === 'POST' && call.url.endsWith('/git/commits')
+    );
+    assert.deepEqual(commitCall?.body?.parents, ['base-commit']);
+    const refCall = calls.find(
+      (call) => call.method === 'POST' && call.url.endsWith('/git/refs')
+    );
+    assert.equal(refCall?.body?.ref, 'refs/heads/forgepilot/proj-finished-v1-2');
+    assert.equal(
+      calls.some((call) => call.method === 'PATCH' && call.url.includes('/git/refs/heads/')),
+      false
+    );
+    const prCall = calls.find(
+      (call) => call.method === 'POST' && call.url.endsWith('/pulls')
+    );
+    assert.equal(prCall?.body?.head, 'forgepilot/proj-finished-v1-2');
+    assert.equal(prCall?.body?.base, 'main');
+  }
+});
+
+test('push with freshBranch starts a new branch and pull request while the linked pull request is open', async () => {
+  const branchRefs = new Map<string, string>([
+    ['forgepilot/proj-fresh-v1', 'old-branch-commit'],
+  ]);
+  const calls: Array<{ method: string; url: string; body: Record<string, unknown> | null }> = [];
+  let blobCount = 0;
+  const fetchImpl = (async (input: string | URL | Request, init: RequestInit = {}) => {
+    const url = String(input);
+    const method = (init.method ?? 'GET').toUpperCase();
+    const body =
+      typeof init.body === 'string' && init.body
+        ? (JSON.parse(init.body) as Record<string, unknown>)
+        : null;
+    calls.push({ method, url, body });
+    if (url === 'https://api.github.com/repos/octo-tester/demo-app' && method === 'GET') {
+      return jsonResponse(repoDetail);
+    }
+    if (url.endsWith('/git/ref/heads/main') && method === 'GET') {
+      return jsonResponse({ object: { sha: 'base-commit' } });
+    }
+    if (url.endsWith('/pulls/7') && method === 'GET') {
+      return jsonResponse({ state: 'open', merged: false });
+    }
+    if (url.includes('/git/ref/heads/') && method === 'GET') {
+      const branch = url.split('/git/ref/heads/')[1] ?? '';
+      const sha = branchRefs.get(branch);
+      return sha
+        ? jsonResponse({ object: { sha } })
+        : jsonResponse({ message: 'Not Found' }, 404);
+    }
+    if (url.includes('/git/commits/') && method === 'GET') {
+      assert.equal(decodeURIComponent(url.split('/git/commits/')[1] ?? ''), 'base-commit');
+      return jsonResponse({ tree: { sha: 'base-tree' } });
+    }
+    if (url.includes('/git/trees/') && method === 'GET') {
+      assert.match(url, /base-tree/);
+      return jsonResponse({ tree: [], truncated: false });
+    }
+    if (url.endsWith('/git/blobs') && method === 'POST') {
+      blobCount += 1;
+      return jsonResponse({ sha: `blob-${blobCount}` });
+    }
+    if (url.endsWith('/git/trees') && method === 'POST') {
+      return jsonResponse({ sha: 'new-tree' });
+    }
+    if (url.endsWith('/git/commits') && method === 'POST') {
+      return jsonResponse({ sha: 'new-commit' });
+    }
+    if (url.endsWith('/git/refs') && method === 'POST') {
+      return jsonResponse({ ref: body?.ref, object: { sha: body?.sha } });
+    }
+    if (url.endsWith('/pulls') && method === 'POST') {
+      return jsonResponse({
+        number: 8,
+        html_url: 'https://github.com/octo-tester/demo-app/pull/8',
+      });
+    }
+    throw new Error(`Unexpected GitHub call: ${method} ${url}`);
+  }) as typeof fetch;
+
+  const outcome = await pushProjectToGithub({
+    token: 'token',
+    link: {
+      owner: 'octo-tester',
+      name: 'demo-app',
+      defaultBranch: 'main',
+      htmlUrl: REPO_URL,
+      branchName: 'forgepilot/proj-fresh-v1',
+      lastCommitSha: 'old-branch-commit',
+      lastPrNumber: 7,
+      pushedPaths: [],
+    },
+    project: { id: 'proj-fresh', name: 'Fresh', checkpointVersion: 1 },
+    files: [
+      {
+        path: 'src/index.ts',
+        content: 'new',
+        blobSha: gitBlobSha('new'),
+      },
+    ],
+    openPullRequest: true,
+    freshBranch: true,
+    fetchImpl,
+  });
+
+  assert.equal(outcome.pushed, true);
+  assert.equal(outcome.branch, 'forgepilot/proj-fresh-v1-2');
+  assert.equal(outcome.prNumber, 8);
+  assert.equal(outcome.prCreated, true);
+  assert.equal(outcome.previousBranch, undefined);
+  const commitCall = calls.find(
+    (call) => call.method === 'POST' && call.url.endsWith('/git/commits')
+  );
+  assert.deepEqual(commitCall?.body?.parents, ['base-commit']);
+  const refCall = calls.find(
+    (call) => call.method === 'POST' && call.url.endsWith('/git/refs')
+  );
+  assert.equal(refCall?.body?.ref, 'refs/heads/forgepilot/proj-fresh-v1-2');
+  assert.equal(
+    calls.some((call) => call.method === 'PATCH' && call.url.includes('/git/refs/heads/')),
+    false
+  );
+  const prCall = calls.find(
+    (call) => call.method === 'POST' && call.url.endsWith('/pulls')
+  );
+  assert.equal(prCall?.body?.head, 'forgepilot/proj-fresh-v1-2');
+  assert.equal(prCall?.body?.base, 'main');
+});
+
+test('push reports the old branch without creating a branch after a merged pull request has no changes', async () => {
+  const branchRefs = new Map<string, string>([
+    ['forgepilot/proj-finished-v1', 'old-branch-commit'],
+  ]);
+  const fetchImpl = (async (input: string | URL | Request, init: RequestInit = {}) => {
+    const url = String(input);
+    const method = (init.method ?? 'GET').toUpperCase();
+    if (method !== 'GET') {
+      throw new Error(`A no-change push must not call ${method} ${url}`);
+    }
+    if (url === 'https://api.github.com/repos/octo-tester/demo-app') {
+      return jsonResponse(repoDetail);
+    }
+    if (url.endsWith('/git/ref/heads/main')) {
+      return jsonResponse({ object: { sha: 'base-commit' } });
+    }
+    if (url.endsWith('/pulls/7')) {
+      return jsonResponse({ state: 'closed', merged: true });
+    }
+    if (url.includes('/git/ref/heads/')) {
+      const branch = url.split('/git/ref/heads/')[1] ?? '';
+      const sha = branchRefs.get(branch);
+      return sha
+        ? jsonResponse({ object: { sha } })
+        : jsonResponse({ message: 'Not Found' }, 404);
+    }
+    if (url.endsWith('/git/commits/base-commit')) {
+      return jsonResponse({ tree: { sha: 'base-tree' } });
+    }
+    if (url.includes('/git/trees/base-tree?recursive=1')) {
+      return jsonResponse({
+        tree: [
+          {
+            path: 'src/index.ts',
+            type: 'blob',
+            sha: gitBlobSha('same'),
+            mode: '100644',
+          },
+        ],
+        truncated: false,
+      });
+    }
+    throw new Error(`Unexpected GitHub call: GET ${url}`);
+  }) as typeof fetch;
+
+  const outcome = await pushProjectToGithub({
+    token: 'token',
+    link: {
+      owner: 'octo-tester',
+      name: 'demo-app',
+      defaultBranch: 'main',
+      htmlUrl: REPO_URL,
+      branchName: 'forgepilot/proj-finished-v1',
+      lastCommitSha: 'old-branch-commit',
+      lastPrNumber: 7,
+      pushedPaths: ['src/index.ts'],
+    },
+    project: { id: 'proj-finished', name: 'Finished', checkpointVersion: 1 },
+    files: [
+      {
+        path: 'src/index.ts',
+        content: 'same',
+        blobSha: gitBlobSha('same'),
+      },
+    ],
+    openPullRequest: true,
+    fetchImpl,
+  });
+
+  assert.equal(outcome.pushed, false);
+  assert.equal(outcome.noChanges, true);
+  assert.equal(outcome.branch, 'main');
+  assert.equal(outcome.previousBranch, 'forgepilot/proj-finished-v1');
+  assert.equal(outcome.previousPrNumber, 7);
+  assert.equal(outcome.previousPrState, 'merged');
+  assert.equal(outcome.prNumber, undefined);
 });
 
 test('deleting a project removes its repository link', async () => {

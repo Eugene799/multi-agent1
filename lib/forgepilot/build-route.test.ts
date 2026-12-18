@@ -38,7 +38,12 @@ const { GET: readWorkspaceState, POST: saveWorkspaceState } = await import(
   '@/app/api/projects/route'
 );
 const { createBuildProject, evaluateVerificationGate } = await import('./engine');
-const { BUILD_PROMPT_MAX_CHARS, BUILD_QUOTA, INITIAL_AGENTS } = await import('./config');
+const {
+  BUILD_FEEDBACK_MAX_CHARS,
+  BUILD_PROMPT_MAX_CHARS,
+  BUILD_QUOTA,
+  INITIAL_AGENTS,
+} = await import('./config');
 
 let cookie = '';
 let workspaceId = '';
@@ -106,6 +111,11 @@ test('POST /api/build rejects a body it cannot trust before building', async () 
     {
       body: { ...VALID_BODY, prompt: 'x'.repeat(BUILD_PROMPT_MAX_CHARS + 1) },
       code: 'invalid_prompt',
+    },
+    { body: { ...VALID_BODY, feedback: 42 }, code: 'invalid_feedback' },
+    {
+      body: { ...VALID_BODY, feedback: 'x'.repeat(BUILD_FEEDBACK_MAX_CHARS + 1) },
+      code: 'invalid_feedback',
     },
     { body: { ...VALID_BODY, projectType: 'game-engine' }, code: 'invalid_project_type' },
     { body: { ...VALID_BODY, profile: 'turbo' }, code: 'invalid_profile' },
@@ -221,6 +231,47 @@ test('POST /api/build accepts a long prompt up to the shared limit', async () =>
     body.project.files.some((file) => file.path === 'src/app/page.tsx'),
     'the long-prompt build still produces the page'
   );
+});
+
+test('POST /api/build accepts GitHub feedback without replacing the saved prompt', async () => {
+  const builder = await createAccount({
+    email: 'build-feedback@example.com',
+    password: 'correct-horse-battery-staple',
+    name: 'Feedback Builder',
+  });
+  const token = await createSession(builder.id);
+  const response = await POST(
+    buildRequest(
+      {
+        ...VALID_BODY,
+        name: 'Feedback Portal',
+        feedback:
+          'GitHub pull request #7 feedback to fix in this build.\nReview comments:\n- src/app/page.tsx:12 @bob: Add a label.',
+      },
+      `${sessionCookieName()}=${token}`
+    )
+  );
+  assert.equal(response.status, 201);
+  const body = (await response.json()) as { project: BuildProject };
+  assert.equal(body.project.prompt, VALID_BODY.prompt);
+  assert.ok(
+    body.project.logs.some((entry) => /GitHub pull request feedback/.test(entry.message)),
+    'the fallback build logs that GitHub feedback was requested'
+  );
+});
+
+test('model generation prompt includes GitHub feedback for the next build', async () => {
+  const { buildModelGenerationPrompt } = await import('./model-generation');
+  const prompt = buildModelGenerationPrompt({
+    projectName: 'Feedback Portal',
+    projectType: 'fullstack-web-app',
+    prompt: 'Build an order management portal.',
+    feedback:
+      'GitHub pull request #7 feedback to fix in this build.\nReview comments:\n- src/app/page.tsx:12 @bob: Add a label.',
+  });
+  assert.match(prompt, /GitHub pull request feedback to fix in this build:/);
+  assert.match(prompt, /src\/app\/page\.tsx:12 @bob: Add a label\./);
+  assert.match(prompt, /Resolve every item above\./);
 });
 
 test('POST /api/build keeps the build cap per workspace', async () => {
@@ -348,7 +399,7 @@ test('GET /api/projects reports which sandbox secrets are missing', async () => 
   }
 });
 
-test('POST /api/projects deletes only the builds a save names', async () => {
+test('POST /api/projects deletes only the builds a save names', { timeout: 20_000 }, async () => {
   const owner = await createAccount({
     email: 'projects-delete@example.com',
     password: 'correct-horse-battery-staple',

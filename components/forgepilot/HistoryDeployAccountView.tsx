@@ -371,12 +371,18 @@ function ComposioIntegrationPanel({ project }: { project?: BuildProject }) {
   );
 }
 
+type FixGithubFeedbackHandler = (
+  feedback: string
+) => Promise<{ ok: boolean; checkpointVersion?: number; error?: string } | void>;
+
 export function IntegrationsView({
   project,
   role,
+  onFixGithubFeedback,
 }: {
   project?: BuildProject;
   role?: 'owner' | 'admin' | 'member' | 'viewer';
+  onFixGithubFeedback?: FixGithubFeedbackHandler;
 }) {
   return (
     <div className="mx-auto max-w-4xl space-y-6">
@@ -387,7 +393,12 @@ export function IntegrationsView({
           Connect service accounts and review AI-proposed actions before they run.
         </p>
       </header>
-      <GitHubPanel project={project} role={role} returnTo="integrations" />
+      <GitHubPanel
+        project={project}
+        role={role}
+        returnTo="integrations"
+        onFixGithubFeedback={onFixGithubFeedback}
+      />
       <ComposioIntegrationPanel project={project} />
     </div>
   );
@@ -398,6 +409,7 @@ interface DeploymentSettingsViewProps {
   role?: 'owner' | 'admin' | 'member' | 'viewer';
   /** Reads the workspace again after a server-side repair, so the panel shows it. */
   onReloadProjects?: () => Promise<void>;
+  onFixGithubFeedback?: FixGithubFeedbackHandler;
   onTriggerProductionDeploy: (params: {
     provider: 'Cloudflare Workers';
     userAuthorized: boolean;
@@ -546,6 +558,7 @@ export function DeploymentSettingsView({
   role,
   onTriggerProductionDeploy,
   onReloadProjects,
+  onFixGithubFeedback,
 }: DeploymentSettingsViewProps) {
   const [previewRefreshKey, setPreviewRefreshKey] = useState(0);
   // Every outside check keeps its own copy of a settled publish. A row whose note
@@ -1050,6 +1063,7 @@ export function DeploymentSettingsView({
         role={role}
         returnTo="deployment"
         onRepoLinkChange={handleRepoLinkChange}
+        onFixGithubFeedback={onFixGithubFeedback}
       />
 
       <PublishedPreviewsPanel role={role} refreshKey={previewRefreshKey} />

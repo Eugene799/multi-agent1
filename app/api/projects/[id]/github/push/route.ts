@@ -70,6 +70,7 @@ export async function POST(request: Request, context: RouteContext) {
     );
   }
   const openPullRequest = payload.openPullRequest !== false;
+  const freshBranch = payload.freshBranch === true;
   const allowOverwrite = payload.allowOverwrite === true;
 
   try {
@@ -163,6 +164,7 @@ export async function POST(request: Request, context: RouteContext) {
         project,
         files: preparation.files,
         openPullRequest,
+        freshBranch,
         commitMessage,
         allowOverwrite,
         warnings: preparation.warnings,
