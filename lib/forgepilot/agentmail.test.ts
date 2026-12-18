@@ -48,10 +48,11 @@ function fakeFetch(responses: string[]) {
 }
 
 function signedHeaders(body: string) {
-  const signature = new Webhook(SECRET).sign('msg_1', new Date(), body);
+  const timestamp = new Date();
+  const signature = new Webhook(SECRET).sign('msg_1', timestamp, body);
   return {
     'svix-id': 'msg_1',
-    'svix-timestamp': String(Math.floor(Date.now() / 1000)),
+    'svix-timestamp': String(Math.floor(timestamp.getTime() / 1000)),
     'svix-signature': signature,
   };
 }
