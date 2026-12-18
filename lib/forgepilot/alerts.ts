@@ -170,12 +170,13 @@ export function alertIsDue(
 }
 
 export type AlertOutcome = 'sent' | 'skipped' | 'failed';
-
 export interface AlertResult {
   outcome: AlertOutcome;
   id?: string;
   reason?: string;
 }
+
+export type AlertSuppressionCheck = (email: string) => Promise<boolean>;
 
 function sentId(body: string): string | undefined {
   try {
@@ -195,12 +196,30 @@ export async function sendAlert(
   message: AlertMessage,
   config: AlertConfig = alertConfig(),
   send: typeof fetch = fetch,
-  timeoutMs: number = ALERT_TIMEOUT_MS
+  timeoutMs: number = ALERT_TIMEOUT_MS,
+  isSuppressed?: AlertSuppressionCheck
 ): Promise<AlertResult> {
   if (!config.apiKey || !config.to) {
     const reason = 'RESEND_API_KEY or ALERT_EMAIL_TO is not set';
     logWarn('alert.skipped', { kind: message.kind, reason });
     return { outcome: 'skipped', reason };
+  }
+
+  if (isSuppressed) {
+    let blocked = false;
+    try {
+      blocked = await isSuppressed(config.to);
+    } catch (error) {
+      logWarn('alert.suppression_check_failed', {
+        kind: message.kind,
+        reason: error instanceof Error ? error.message : String(error),
+      });
+    }
+    if (blocked) {
+      const reason = 'the alert recipient is blocked after a bounce or complaint';
+      logWarn('alert.skipped', { kind: message.kind, reason });
+      return { outcome: 'skipped', reason };
+    }
   }
 
   // The signal stops a real fetch. The race stops a sender that ignores the

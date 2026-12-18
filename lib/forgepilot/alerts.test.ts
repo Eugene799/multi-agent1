@@ -182,6 +182,21 @@ test('the timeout is logged as a failed send', async () => {
   assert.ok(after > before, 'the timeout reaches the error count');
 });
 
+test('a suppressed alert recipient is skipped without calling the sender', async () => {
+  const { calls, send } = fakeFetch(200, '{"id":"mail-1"}');
+  const result = await sendAlert(
+    previewOverdueAlert([NOTICE], '2026-12-11T09:00:00.000Z'),
+    CONFIG,
+    send,
+    undefined,
+    async (email) => email === 'owner@example.test'
+  );
+
+  assert.equal(result.outcome, 'skipped');
+  assert.match(result.reason ?? '', /blocked after a bounce or complaint/);
+  assert.equal(calls.length, 0, 'a blocked alert recipient gets no mail');
+});
+
 test('the default timeout is short enough to keep a reply quick', () => {
   assert.ok(ALERT_TIMEOUT_MS <= 2_000, 'two seconds or less');
 });

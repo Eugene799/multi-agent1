@@ -62,6 +62,10 @@ ForgePilot is a Next.js 15 app in `app/`, with domain code in `lib/forgepilot/` 
   Supabase pooler fails locally with "invalid peer certificate: UnknownIssuer" even though Node
   reaches it fine.
 - Production secrets on the Worker: `wrangler secret put DATABASE_URL`, `OLLAMA_API_KEY`,
-  `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`.
+  `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, `RESEND_WEBHOOK_SECRET`.
+- Resend webhooks arrive at `POST /api/resend/webhook` and are checked against
+  `RESEND_WEBHOOK_SECRET`. Delivery, bounce, and complaint events go to
+  `email_delivery_events`; hard bounces and complaints also add the address to
+  `email_suppressions`, which blocks later account email sends.
 - Publishing is not done from the shell: `wrangler deploy` is refused by repository policy. A
   hosted release runs through the product's deploy approval or Cloudflare Worker Builds.

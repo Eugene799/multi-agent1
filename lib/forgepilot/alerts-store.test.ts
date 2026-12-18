@@ -1,5 +1,28 @@
-import { test } from 'node:test';
+import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+let dbDir = '';
+// Project settings inject DATABASE_URL into every command. Tests keep their
+// isolated temp SQLite database unless they explicitly opt into Postgres.
+if (!process.env.FORGEPILOT_TEST_DATABASE_URL) {
+  delete process.env.DATABASE_URL;
+}
+
+const { cleanUpTestRun, dropTestSchema } = await import('./test-run');
+
+before(async () => {
+  dbDir = fs.mkdtempSync(path.join(os.tmpdir(), 'forgepilot-alerts-store-'));
+  process.env.FORGEPILOT_DB_PATH = path.join(dbDir, 'test.db');
+  await cleanUpTestRun();
+});
+
+after(async () => {
+  await dropTestSchema();
+  fs.rmSync(dbDir, { recursive: true, force: true });
+});
 
 import { OVERDUE_ALERT_COOLDOWN_MS, RESEND_ENDPOINT, alertIsDue } from './alerts';
 import {

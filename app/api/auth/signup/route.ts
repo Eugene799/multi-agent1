@@ -76,6 +76,7 @@ export async function POST(request: Request) {
     }
 
     const verificationSent = result.issued ? result.mail?.outcome === 'sent' : true;
+    const suppressed = result.issued && result.mail?.outcome === 'suppressed';
     return NextResponse.json(
       {
         ok: true,
@@ -83,7 +84,9 @@ export async function POST(request: Request) {
         verificationSent,
         message: verificationSent
           ? SIGNUP_MESSAGE
-          : 'Account created, but the verification email was not sent because mail is not configured. Retry after mail settings are fixed.',
+          : suppressed
+            ? 'Account created, but the verification email was not sent because this address is blocked after a bounce or complaint.'
+            : 'Account created, but the verification email was not sent because mail is not configured. Retry after mail settings are fixed.',
       },
       { status: 201, headers: { 'Cache-Control': 'no-store' } }
     );

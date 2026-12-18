@@ -1,5 +1,6 @@
 import { getCloudflareContext } from '@opennextjs/cloudflare';
 import { ALERT_FROM_DEFAULT, RESEND_ENDPOINT } from './alerts';
+import { emailSuppressionFor } from './email-delivery';
 import { logError, logInfo, logWarn } from './logger';
 
 export const ACCOUNT_MAIL_TIMEOUT_MS = 5_000;
@@ -10,7 +11,7 @@ export interface AccountMailConfig {
 }
 
 export interface AccountMailResult {
-  outcome: 'sent' | 'skipped' | 'failed';
+  outcome: 'sent' | 'skipped' | 'suppressed' | 'failed';
   id?: string;
   reason?: string;
 }
@@ -102,6 +103,22 @@ export async function sendAccountEmail(
     const reason = 'RESEND_API_KEY is not set';
     logWarn(`${input.kind}.mail_skipped`, { reason });
     return { outcome: 'skipped', reason };
+  }
+
+  let suppression;
+  try {
+    suppression = await emailSuppressionFor(input.to);
+  } catch (error) {
+    const reason = 'the suppression list could not be checked';
+    logError(`${input.kind}.mail_failed`, error, { reason });
+    return { outcome: 'failed', reason };
+  }
+  if (suppression) {
+    const reason = `the address is blocked after ${
+      suppression.reason === 'complaint' ? 'a spam complaint' : 'a hard bounce'
+    }`;
+    logWarn(`${input.kind}.mail_suppressed`, { reason: suppression.reason });
+    return { outcome: 'suppressed', reason };
   }
 
   const controller = new AbortController();

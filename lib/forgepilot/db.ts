@@ -9,7 +9,7 @@ import { createInitialProjects } from './engine';
 
 export const LEGACY_WORKSPACE_ID = 'ws-default';
 const DEFAULT_RETENTION_DAYS = 90;
-const SCHEMA_VERSION = 10;
+const SCHEMA_VERSION = 11;
 
 export interface Db {
   all<T = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<T[]>;
@@ -345,6 +345,38 @@ const SQLITE_MIGRATIONS: Array<{ version: number; sql: string }> = [
         ON account_email_limits (last_request_at);
     `,
   },
+  {
+    version: 11,
+    sql: `
+      CREATE TABLE IF NOT EXISTS email_delivery_events (
+        event_id TEXT NOT NULL,
+        event_type TEXT NOT NULL,
+        email_id TEXT,
+        recipient TEXT NOT NULL,
+        resend_created_at TEXT,
+        received_at TEXT NOT NULL,
+        bounce_type TEXT,
+        bounce_subtype TEXT,
+        bounce_message TEXT,
+        payload TEXT NOT NULL,
+        PRIMARY KEY (event_id, recipient)
+      );
+      CREATE INDEX IF NOT EXISTS email_delivery_events_recipient_idx
+        ON email_delivery_events (recipient);
+      CREATE INDEX IF NOT EXISTS email_delivery_events_email_idx
+        ON email_delivery_events (email_id);
+      CREATE TABLE IF NOT EXISTS email_suppressions (
+        email TEXT PRIMARY KEY,
+        reason TEXT NOT NULL,
+        email_id TEXT,
+        event_id TEXT,
+        detail TEXT,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS email_suppressions_created_idx
+        ON email_suppressions (created_at);
+    `,
+  },
 ];
 
 const POSTGRES_SCHEMA = `
@@ -422,6 +454,33 @@ const POSTGRES_SCHEMA = `
   );
   CREATE INDEX IF NOT EXISTS account_email_limits_last_idx
     ON account_email_limits (last_request_at);
+  CREATE TABLE IF NOT EXISTS email_delivery_events (
+    event_id TEXT NOT NULL,
+    event_type TEXT NOT NULL,
+    email_id TEXT,
+    recipient TEXT NOT NULL,
+    resend_created_at TEXT,
+    received_at TEXT NOT NULL,
+    bounce_type TEXT,
+    bounce_subtype TEXT,
+    bounce_message TEXT,
+    payload TEXT NOT NULL,
+    PRIMARY KEY (event_id, recipient)
+  );
+  CREATE INDEX IF NOT EXISTS email_delivery_events_recipient_idx
+    ON email_delivery_events (recipient);
+  CREATE INDEX IF NOT EXISTS email_delivery_events_email_idx
+    ON email_delivery_events (email_id);
+  CREATE TABLE IF NOT EXISTS email_suppressions (
+    email TEXT PRIMARY KEY,
+    reason TEXT NOT NULL,
+    email_id TEXT,
+    event_id TEXT,
+    detail TEXT,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS email_suppressions_created_idx
+    ON email_suppressions (created_at);
   CREATE TABLE IF NOT EXISTS workspaces (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,

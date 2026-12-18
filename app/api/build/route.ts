@@ -11,6 +11,7 @@ import {
 } from '@/lib/forgepilot/config';
 import { buildFailedAlert, sendAlert } from '@/lib/forgepilot/alerts';
 import { canWrite, readSessionCookie, resolveSession } from '@/lib/forgepilot/auth';
+import { isEmailSuppressed } from '@/lib/forgepilot/email-delivery';
 import { logError, logWarn } from '@/lib/forgepilot/logger';
 import { createBuildProjectWithModel } from '@/lib/forgepilot/model-build';
 import { reserveBuildQuota } from '@/lib/forgepilot/store';
@@ -256,7 +257,11 @@ export async function POST(request: Request) {
         workspaceId: user.workspaceId,
         reason: error instanceof Error ? error.message : String(error),
         at: new Date().toISOString(),
-      })
+      }),
+      undefined,
+      fetch,
+      undefined,
+      isEmailSuppressed
     );
     return NextResponse.json(
       { error: { code: 'build_failed', message: 'Could not build the project. Please retry.' } },

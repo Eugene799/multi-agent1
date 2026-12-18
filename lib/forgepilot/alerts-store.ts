@@ -12,6 +12,7 @@ import {
   type AlertMessage,
   type OverdueNotice,
 } from './alerts';
+import { isEmailSuppressed } from './email-delivery';
 import { logError, logWarn } from './logger';
 import type { OutsideCheckStatus } from './verify-run-status';
 
@@ -57,7 +58,13 @@ export async function notifyOverduePreviews(
   }
 
   const at = new Date(now).toISOString();
-  const result = await sendAlert(previewOverdueAlert(notices, at), config);
+  const result = await sendAlert(
+    previewOverdueAlert(notices, at),
+    config,
+    fetch,
+    undefined,
+    isEmailSuppressed
+  );
   if (result.outcome !== 'sent') return;
 
   try {
@@ -134,7 +141,7 @@ async function sendThrottled(
   }
 
   const at = new Date(now).toISOString();
-  const result = await sendAlert(build(at), config, send);
+  const result = await sendAlert(build(at), config, send, undefined, isEmailSuppressed);
   if (result.outcome !== 'sent') return;
 
   try {
