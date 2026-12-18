@@ -7,9 +7,20 @@ import type {
   GithubPullCheckItem,
   GithubPullFeedbackCheck,
   GithubPullFeedbackComment,
-  GithubPullRequestDetails,
   GithubReviewState,
 } from '@/lib/forgepilot/github-api';
+import { GitHubPullRequestActions } from './GitHubPullRequestActions';
+import { GitHubPullRequestStatus } from './GitHubPullRequestStatus';
+import { GitHubPushCleanup } from './GitHubPushCleanup';
+import {
+  buttonPrimary,
+  buttonSecondary,
+  inputClass,
+  type PullRequestAction,
+  type PullRequestDetails,
+  type PullRequestStatus,
+  type PushResult,
+} from './github-panel-shared';
 
 type WorkspaceRole = 'owner' | 'admin' | 'member' | 'viewer';
 type GithubReturnTab = 'integrations' | 'deployment';
@@ -43,81 +54,10 @@ interface GithubRepoOption {
   privateRepo: boolean;
 }
 
-interface PushResult {
-  noChanges: boolean;
-  branch: string;
-  commitSha?: string;
-  commitUrl?: string;
-  prUrl?: string;
-  prNumber?: number;
-  previousBranch?: string;
-  previousPrNumber?: number;
-  previousPrState?: 'merged' | 'closed';
-  filesChanged?: string[];
-  warnings?: string[];
-  skippedFiles?: string[];
-}
-
-type PullRequestStatus = 'open' | 'merged' | 'closed';
-type PullRequestAction =
-  | 'merge'
-  | 'close'
-  | 'reopen'
-  | 'update_branch'
-  | 'rerun_checks'
-  | 'delete_branch';
-type PullRequestDetails = Omit<GithubPullRequestDetails, 'state'>;
-
-const PULL_REQUEST_LABELS: Record<PullRequestStatus, string> = {
-  open: 'Open',
-  merged: 'Merged',
-  closed: 'Closed',
-};
-
-const PULL_REQUEST_CLASSES: Record<PullRequestStatus, string> = {
-  open: 'border-emerald-200 bg-emerald-50 text-emerald-800',
-  merged: 'border-violet-200 bg-violet-50 text-violet-800',
-  closed: 'border-red-200 bg-red-50 text-red-800',
-};
-
 // Poll an open pull request while the tab is visible so new checks and merge
 // problems show without a manual refresh. Hidden tabs and closed pull requests
 // stop the polling.
 const PULL_REQUEST_REFRESH_INTERVAL_MS = 20_000;
-
-const REVIEW_LABELS: Record<GithubReviewState, string> = {
-  approved: 'Approved',
-  changes_requested: 'Changes requested',
-  review_requested: 'Review requested',
-  commented: 'Commented',
-  none: 'No reviews',
-  unknown: 'Unavailable',
-};
-
-const REVIEW_CLASSES: Record<GithubReviewState, string> = {
-  approved: 'border-emerald-200 bg-emerald-50 text-emerald-800',
-  changes_requested: 'border-red-200 bg-red-50 text-red-800',
-  review_requested: 'border-amber-200 bg-amber-50 text-amber-800',
-  commented: 'border-line bg-surface text-text',
-  none: 'border-line bg-surface text-muted',
-  unknown: 'border-line bg-surface text-muted',
-};
-
-const CHECK_LABELS: Record<GithubChecksState, string> = {
-  success: 'Checks passed',
-  failure: 'Checks failed',
-  pending: 'Checks running',
-  none: 'No checks',
-  unknown: 'Checks unavailable',
-};
-
-const CHECK_CLASSES: Record<GithubChecksState, string> = {
-  success: 'border-emerald-200 bg-emerald-50 text-emerald-800',
-  failure: 'border-red-200 bg-red-50 text-red-800',
-  pending: 'border-amber-200 bg-amber-50 text-amber-800',
-  none: 'border-line bg-surface text-muted',
-  unknown: 'border-line bg-surface text-muted',
-};
 
 const CHECK_STATES: readonly GithubChecksState[] = [
   'success',
@@ -221,157 +161,6 @@ function readPullRequestDetails(data: Record<string, unknown>): PullRequestDetai
       failedChecks,
       prompt: typeof rawFeedback?.prompt === 'string' ? rawFeedback.prompt : '',
     },
-  };
-}
-
-function pullRequestMergeBadge(details: PullRequestDetails): {
-  label: string;
-  className: string;
-} {
-  if (
-    details.conflicts === true ||
-    details.mergeable === false ||
-    details.mergeableState === 'dirty'
-  ) {
-    return { label: 'Merge conflict', className: 'border-red-200 bg-red-50 text-red-800' };
-  }
-  if (details.draft || details.mergeableState === 'draft') {
-    return { label: 'Draft', className: 'border-amber-200 bg-amber-50 text-amber-800' };
-  }
-  if (details.mergeableState === 'blocked') {
-    return { label: 'Blocked', className: 'border-amber-200 bg-amber-50 text-amber-800' };
-  }
-  if (details.mergeableState === 'behind') {
-    return { label: 'Behind base', className: 'border-amber-200 bg-amber-50 text-amber-800' };
-  }
-  if (details.mergeableState === 'unstable') {
-    return { label: 'Unstable checks', className: 'border-amber-200 bg-amber-50 text-amber-800' };
-  }
-  if (details.mergeable === true) {
-    return { label: 'No conflicts', className: 'border-emerald-200 bg-emerald-50 text-emerald-800' };
-  }
-  if (details.mergeable === null) {
-    return {
-      label: 'Checking merge status',
-      className: 'border-line bg-surface text-muted',
-    };
-  }
-  return { label: 'Merge status unknown', className: 'border-line bg-surface text-muted' };
-}
-
-function pullRequestBlockers(details: PullRequestDetails): string[] {
-  const blockers: string[] = [];
-  const hasConflict =
-    details.conflicts === true ||
-    details.mergeable === false ||
-    details.mergeableState === 'dirty';
-  if (hasConflict) {
-    blockers.push('This pull request has merge conflicts with the default branch. Resolve them before merge.');
-  }
-  if (details.draft || details.mergeableState === 'draft') {
-    blockers.push('This pull request is a draft. Mark it ready for review before merge.');
-  }
-  if (details.reviewState === 'changes_requested') {
-    blockers.push('A reviewer requested changes.');
-  }
-  if (details.checks.state === 'failure') {
-    blockers.push(`Failed checks: ${details.checks.failed || details.checks.total}.`);
-  } else if (details.checks.state === 'pending') {
-    blockers.push(`Running checks: ${details.checks.pending || details.checks.total}.`);
-  }
-  if (details.mergeableState === 'blocked') {
-    blockers.push('GitHub reports a merge block. Required reviews or checks may be missing.');
-  }
-  if (details.mergeableState === 'behind') {
-    blockers.push('This branch is behind the default branch. Update the branch before merge.');
-  }
-  if (details.mergeableState === 'unstable' && details.checks.state !== 'failure') {
-    blockers.push('GitHub reports unstable checks for this pull request.');
-  }
-  if (!hasConflict && details.mergeable === null && blockers.length === 0) {
-    blockers.push('GitHub is still checking merge status. Refresh status in a moment.');
-  }
-  return blockers;
-}
-
-function pullRequestCheckBadge(item: GithubPullCheckItem): {
-  label: string;
-  className: string;
-} {
-  if (item.status !== 'completed') {
-    const label =
-      item.status === 'in_progress' ? 'Running' : item.status === 'queued' ? 'Queued' : 'Pending';
-    return { label, className: 'border-amber-200 bg-amber-50 text-amber-800' };
-  }
-  const conclusion = item.conclusion.toLowerCase();
-  if (['success', 'neutral', 'skipped'].includes(conclusion)) {
-    const label =
-      conclusion === 'skipped' ? 'Skipped' : conclusion === 'neutral' ? 'Neutral' : 'Passed';
-    return { label, className: 'border-emerald-200 bg-emerald-50 text-emerald-800' };
-  }
-  if (!conclusion) {
-    return { label: 'Pending', className: 'border-amber-200 bg-amber-50 text-amber-800' };
-  }
-  return {
-    label: conclusion.replace(/_/g, ' '),
-    className: 'border-red-200 bg-red-50 text-red-800',
-  };
-}
-
-const buttonPrimary =
-  'rounded-lg bg-ink px-3 py-2 text-xs font-medium text-white hover:bg-ink-2 disabled:opacity-50';
-const buttonSecondary =
-  'rounded-lg border border-line-strong px-3 py-2 text-xs font-medium text-text hover:bg-surface-2 disabled:opacity-50';
-const buttonDanger =
-  'rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-800 hover:bg-red-100 disabled:opacity-50';
-const inputClass =
-  'w-full rounded-lg border border-line-strong bg-surface px-3 py-2 text-xs text-text';
-
-function pullRequestActionCopy(
-  action: PullRequestAction,
-  prNumber: number,
-  branch?: string
-): { title: string; detail: string; confirm: string } {
-  if (action === 'merge') {
-    return {
-      title: `Merge pull request #${prNumber}?`,
-      detail: 'This merges the pull request into the repository default branch on GitHub.',
-      confirm: 'Confirm merge',
-    };
-  }
-  if (action === 'close') {
-    return {
-      title: `Close pull request #${prNumber}?`,
-      detail: 'This closes the pull request without merging its changes. You can reopen it later.',
-      confirm: 'Confirm close',
-    };
-  }
-  if (action === 'reopen') {
-    return {
-      title: `Reopen pull request #${prNumber}?`,
-      detail: 'This reopens the closed pull request on GitHub.',
-      confirm: 'Confirm reopen',
-    };
-  }
-  if (action === 'update_branch') {
-    return {
-      title: `Update branch for pull request #${prNumber}?`,
-      detail: 'This merges the latest default branch changes into the pull request branch on GitHub.',
-      confirm: 'Confirm update branch',
-    };
-  }
-  if (action === 'rerun_checks') {
-    return {
-      title: `Rerun failed checks for pull request #${prNumber}?`,
-      detail:
-        'This asks GitHub Actions to rerun the failed jobs for the latest commit on this pull request.',
-      confirm: 'Confirm rerun checks',
-    };
-  }
-  return {
-    title: `Delete branch${branch ? ` ${branch}` : ''}?`,
-    detail: 'This permanently deletes the pull request branch on GitHub. This cannot be undone.',
-    confirm: 'Confirm delete branch',
   };
 }
 
@@ -1083,13 +872,6 @@ export function GitHubPanel({
   });
 
   const showRepoPicker = Boolean(projectId && (!link || showPicker));
-  const prActionCopy =
-    pendingPrAction && link?.lastPrNumber
-      ? pullRequestActionCopy(pendingPrAction, link.lastPrNumber, link.branchName)
-      : null;
-  const prMergeBadge =
-    prStatus === 'open' && prDetails ? pullRequestMergeBadge(prDetails) : null;
-  const prBlockers = prStatus === 'open' && prDetails ? pullRequestBlockers(prDetails) : [];
 
   return (
     <section className="surface space-y-4 p-5" aria-labelledby="github-panel-title">
@@ -1314,363 +1096,40 @@ export function GitHubPanel({
                       </a>
                     )}
                   </div>
-                  {link.lastPrNumber && (
-                    <div className="mt-2 flex flex-wrap items-center gap-2">
-                      <span className="text-muted">Pull request status:</span>
-                      <span
-                        className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
-                          prStatus
-                            ? PULL_REQUEST_CLASSES[prStatus]
-                            : 'border-line bg-surface-2 text-muted'
-                        }`}
-                      >
-                        {prStatus
-                          ? PULL_REQUEST_LABELS[prStatus]
-                          : prStatusLoading
-                            ? 'Checking…'
-                            : prStatusError
-                              ? 'Unavailable'
-                              : 'Not checked'}
-                      </span>
-                      <button
-                        type="button"
-                        className="text-accent underline disabled:opacity-50"
-                        disabled={prStatusLoading}
-                        onClick={() => void loadPullRequest()}
-                      >
-                        {prStatusLoading ? 'Refreshing…' : 'Refresh status'}
-                      </button>
-                      {prStatus === 'open' && (
-                        <span className="text-muted">Auto-refresh on</span>
-                      )}
-                    </div>
-                  )}
-                  {prStatusError && (
-                    <p role="alert" className="mt-1 text-red-700">
-                      {prStatusError}
-                    </p>
-                  )}
-                  {prStatus === 'open' && prDetails && prMergeBadge && (
-                    <div className="mt-2 space-y-2 rounded-lg border border-line bg-surface-2 p-3 text-xs">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span
-                          className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${prMergeBadge.className}`}
-                        >
-                          {prMergeBadge.label}
-                        </span>
-                        <span
-                          className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
-                            REVIEW_CLASSES[prDetails.reviewState]
-                          }`}
-                        >
-                          Review: {REVIEW_LABELS[prDetails.reviewState]}
-                        </span>
-                        <span
-                          className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
-                            CHECK_CLASSES[prDetails.checks.state]
-                          }`}
-                        >
-                          {CHECK_LABELS[prDetails.checks.state]}
-                        </span>
-                      </div>
-                      {prDetails.requestedReviewers.length > 0 && (
-                        <p className="text-muted">
-                          Requested reviewers: {prDetails.requestedReviewers.join(', ')}
-                        </p>
-                      )}
-                      {prDetails.checks.total > 0 && (
-                        <p className="text-muted">
-                          Checks: {prDetails.checks.passed} passed · {prDetails.checks.failed}{' '}
-                          failed · {prDetails.checks.pending} pending
-                        </p>
-                      )}
-                      {prBlockers.length > 0 ? (
-                        <div
-                          role="alert"
-                          className="rounded-lg border border-red-200 bg-red-50 p-2.5 text-red-900"
-                        >
-                          <p className="font-semibold">Cannot merge yet</p>
-                          <ul className="mt-1 list-disc space-y-0.5 pl-4">
-                            {prBlockers.map((blocker) => (
-                              <li key={blocker}>{blocker}</li>
-                            ))}
-                          </ul>
-                        </div>
-                      ) : (
-                        <p className="text-emerald-800">
-                          GitHub reports no merge blocks right now.
-                        </p>
-                      )}
-                      {prDetails.checks.items.length > 0 && (
-                        <div className="space-y-1">
-                          <p className="font-medium text-text">Check results</p>
-                          <ul className="max-h-40 space-y-1 overflow-y-auto">
-                            {prDetails.checks.items.map((item, index) => {
-                              const badge = pullRequestCheckBadge(item);
-                              return (
-                                <li
-                                  key={`${item.name}-${index}`}
-                                  className="flex flex-wrap items-center gap-2"
-                                >
-                                  <span
-                                    className={`rounded-full border px-1.5 py-0.5 text-[10px] font-semibold ${badge.className}`}
-                                  >
-                                    {badge.label}
-                                  </span>
-                                  {item.url ? (
-                                    <a
-                                      href={item.url}
-                                      target="_blank"
-                                      rel="noreferrer"
-                                      className="text-accent underline"
-                                    >
-                                      {item.name}
-                                    </a>
-                                  ) : (
-                                    <span className="text-text">{item.name}</span>
-                                  )}
-                                </li>
-                              );
-                            })}
-                          </ul>
-                        </div>
-                      )}
-                      {prDetails.feedback.prompt && (
-                        <div className="space-y-2 border-t border-line pt-2">
-                          <p className="font-medium text-text">
-                            GitHub feedback for the next build
-                          </p>
-                          {prDetails.feedback.reviewComments.length > 0 && (
-                            <ul className="max-h-40 space-y-1 overflow-y-auto">
-                              {prDetails.feedback.reviewComments.map((comment, index) => (
-                                <li
-                                  key={`${comment.author}-${index}`}
-                                  className="whitespace-pre-wrap text-muted"
-                                >
-                                  <span className="font-medium text-text">
-                                    @{comment.author}
-                                  </span>
-                                  {comment.kind === 'review_comment'
-                                    ? ` on ${comment.path ?? 'pull request'}${
-                                        comment.line ? `:${comment.line}` : ''
-                                      }`
-                                    : comment.state
-                                      ? ` (${comment.state.replace(/_/g, ' ')})`
-                                      : ' (review)'}
-                                  : {comment.body}
-                                  {comment.url && (
-                                    <>
-                                      {' '}
-                                      <a
-                                        href={comment.url}
-                                        target="_blank"
-                                        rel="noreferrer"
-                                        className="text-accent underline"
-                                      >
-                                        View comment
-                                      </a>
-                                    </>
-                                  )}
-                                </li>
-                              ))}
-                            </ul>
-                          )}
-                          {prDetails.feedback.failedChecks.length > 0 && (
-                            <ul className="max-h-40 space-y-1 overflow-y-auto">
-                              {prDetails.feedback.failedChecks.map((check, index) => (
-                                <li
-                                  key={`${check.name}-${index}`}
-                                  className="whitespace-pre-wrap text-muted"
-                                >
-                                  <span className="font-medium text-red-800">
-                                    {check.name}
-                                  </span>{' '}
-                                  ({check.conclusion.replace(/_/g, ' ')})
-                                  {check.details ? `: ${check.details}` : ''}
-                                  {check.url && (
-                                    <>
-                                      {' '}
-                                      <a
-                                        href={check.url}
-                                        target="_blank"
-                                        rel="noreferrer"
-                                        className="text-accent underline"
-                                      >
-                                        View check
-                                      </a>
-                                    </>
-                                  )}
-                                </li>
-                              ))}
-                            </ul>
-                          )}
-                          {onFixGithubFeedback && (
-                            <>
-                              <button
-                                type="button"
-                                className={buttonPrimary}
-                                disabled={fixFeedbackBusy}
-                                onClick={() => void handleFixGithubFeedback()}
-                              >
-                                {fixFeedbackBusy
-                                  ? 'Building with feedback…'
-                                  : 'Fix feedback in next build'}
-                              </button>
-                              <p className="text-muted">
-                                ForgePilot will build a new checkpoint with these comments and
-                                failed checks. Push the new checkpoint from this panel when the
-                                build finishes.
-                              </p>
-                              {fixFeedbackError && (
-                                <p role="alert" className="text-red-700">
-                                  {fixFeedbackError}
-                                </p>
-                              )}
-                            </>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  )}
+                  <GitHubPullRequestStatus
+                    prNumber={link.lastPrNumber}
+                    prStatus={prStatus}
+                    prDetails={prDetails}
+                    prStatusError={prStatusError}
+                    prStatusLoading={prStatusLoading}
+                    onRefresh={loadPullRequest}
+                    onFixFeedback={onFixGithubFeedback ? handleFixGithubFeedback : undefined}
+                    fixFeedbackBusy={fixFeedbackBusy}
+                    fixFeedbackError={fixFeedbackError}
+                  />
                   {canWrite && prStatus && (
-                    <div className="mt-2 space-y-2">
-                      <div className="flex flex-wrap gap-2">
-                        {prStatus === 'open' && (
-                          <>
-                            <button
-                              type="button"
-                              className={buttonSecondary}
-                              disabled={Boolean(prActionBusy)}
-                              onClick={() => {
-                                setPendingPrAction('update_branch');
-                                setPrActionError('');
-                              }}
-                            >
-                              Update branch
-                            </button>
-                            {prDetails && prDetails.checks.failed > 0 && (
-                              <button
-                                  type="button"
-                                  className={buttonSecondary}
-                                  disabled={Boolean(prActionBusy)}
-                                  onClick={() => {
-                                    setPendingPrAction('rerun_checks');
-                                    setPrActionError('');
-                                  }}
-                                >
-                                  Rerun failed checks
-                                </button>
-                              )}
-                            <button
-                              type="button"
-                              className={buttonSecondary}
-                              disabled={Boolean(prActionBusy)}
-                              onClick={() => {
-                                setPendingPrAction('merge');
-                                setPrActionError('');
-                              }}
-                            >
-                              Merge pull request
-                            </button>
-                            <button
-                              type="button"
-                              className={buttonSecondary}
-                              disabled={Boolean(prActionBusy)}
-                              onClick={() => {
-                                setPendingPrAction('close');
-                                setPrActionError('');
-                              }}
-                            >
-                              Close pull request
-                            </button>
-                          </>
-                        )}
-                        {prStatus === 'closed' && (
-                          <button
-                            type="button"
-                            className={buttonSecondary}
-                            disabled={Boolean(prActionBusy)}
-                            onClick={() => {
-                              setPendingPrAction('reopen');
-                              setPrActionError('');
-                            }}
-                          >
-                            Reopen pull request
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          className={buttonDanger}
-                          disabled={Boolean(prActionBusy)}
-                          onClick={() => {
-                            setPendingPrAction('delete_branch');
-                            setPrActionError('');
-                          }}
-                        >
-                          Delete branch
-                        </button>
-                      </div>
-                      {pendingPrAction && prActionCopy && (
-                        <div
-                          role="alertdialog"
-                          aria-labelledby="github-pr-confirm-title"
-                          className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-amber-950"
-                        >
-                          <p id="github-pr-confirm-title" className="font-semibold">
-                            {prActionCopy.title}
-                          </p>
-                          <p className="mt-1">{prActionCopy.detail}</p>
-                          <div className="mt-2 flex flex-wrap gap-2">
-                            <button
-                              type="button"
-                              className={buttonPrimary}
-                              disabled={Boolean(prActionBusy)}
-                              onClick={() => void handlePullRequestAction(pendingPrAction)}
-                            >
-                              {prActionBusy === pendingPrAction
-                                ? 'Working…'
-                                : prActionCopy.confirm}
-                            </button>
-                            <button
-                              type="button"
-                              className={buttonSecondary}
-                              disabled={Boolean(prActionBusy)}
-                              onClick={() => {
-                                setPendingPrAction(null);
-                                setPrActionError('');
-                              }}
-                            >
-                              Cancel
-                            </button>
-                          </div>
-                        </div>
-                      )}
-                      {prActionError && (
-                        <p role="alert" className="text-red-700">
-                          {prActionError}
-                        </p>
-                      )}
-                      {prStatus === 'open' && prUpdateConflict && (
-                        <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-950">
-                          <p className="font-semibold">
-                            Merge conflicts blocked the branch update.
-                          </p>
-                          <p className="mt-1">
-                            Push checkpoint v{project.checkpointVersion} to a fresh branch and open
-                            a new pull request instead. Pull request #{link.lastPrNumber} stays open
-                            on GitHub.
-                          </p>
-                          <button
-                            type="button"
-                            className={`${buttonPrimary} mt-2`}
-                            disabled={busy === 'push'}
-                            onClick={() => void handleFreshBranchPush()}
-                          >
-                            {busy === 'push' ? 'Pushing…' : 'Push to a fresh branch'}
-                          </button>
-                        </div>
-                      )}
-                    </div>
+                    <GitHubPullRequestActions
+                      prStatus={prStatus}
+                      prDetails={prDetails}
+                      prNumber={link.lastPrNumber}
+                      branchName={link.branchName}
+                      checkpointVersion={project.checkpointVersion}
+                      busy={busy}
+                      pendingAction={pendingPrAction}
+                      actionBusy={prActionBusy}
+                      actionError={prActionError}
+                      updateConflict={prUpdateConflict}
+                      onRequestAction={(action) => {
+                        setPendingPrAction(action);
+                        setPrActionError('');
+                      }}
+                      onConfirmAction={(action) => void handlePullRequestAction(action)}
+                      onCancelAction={() => {
+                        setPendingPrAction(null);
+                        setPrActionError('');
+                      }}
+                      onFreshBranchPush={handleFreshBranchPush}
+                    />
                   )}
                 </div>
               )}
@@ -1916,140 +1375,21 @@ export function GitHubPanel({
           )}
 
           {canWrite && pushResult && (
-            <>
-              <div
-                role="status"
-                className="space-y-2 rounded-lg border border-line bg-surface-2 p-4 text-xs"
-              >
-                {pushResult.noChanges ? (
-                  <p className="font-semibold text-text">
-                    {pushResult.previousBranch
-                      ? `No file changes to push. Pull request${
-                          pushResult.previousPrNumber
-                            ? ` #${pushResult.previousPrNumber}`
-                            : ''
-                        } was ${pushResult.previousPrState ?? 'closed'}, so no new branch was created.`
-                      : 'No file changes to push. The linked branch is up to date.'}
-                  </p>
-                ) : (
-                  <p className="font-semibold text-text">
-                    Pushed {pushResult.filesChanged?.length ?? 0} file(s) to{' '}
-                    <code>{pushResult.branch}</code>.
-                  </p>
-                )}
-                {pushResult.commitSha && (
-                  <p className="text-muted">
-                    Commit <code>{pushResult.commitSha.slice(0, 12)}</code>
-                  </p>
-                )}
-                <div className="flex flex-wrap gap-3">
-                  {pushResult.commitUrl && (
-                    <a
-                      href={pushResult.commitUrl}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="text-accent underline"
-                    >
-                      View commit on GitHub
-                    </a>
-                  )}
-                  {pushResult.prUrl && (
-                    <a
-                      href={pushResult.prUrl}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="text-accent underline"
-                    >
-                      Open pull request{pushResult.prNumber ? ` #${pushResult.prNumber}` : ''}
-                    </a>
-                  )}
-                </div>
-                {pushResult.skippedFiles && pushResult.skippedFiles.length > 0 && (
-                  <p className="text-muted">
-                    Skipped: {pushResult.skippedFiles.join(', ')}
-                  </p>
-                )}
-                {pushResult.warnings && pushResult.warnings.length > 0 && (
-                  <ul className="list-disc space-y-1 pl-4 text-amber-800">
-                    {pushResult.warnings.map((warning) => (
-                      <li key={warning}>{warning}</li>
-                    ))}
-                  </ul>
-                )}
-              </div>
-              {pushResult.previousBranch && (
-                <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-950">
-                  <p className="font-semibold">
-                    Old branch <code>{pushResult.previousBranch}</code> is still on GitHub.
-                  </p>
-                  <p className="mt-1">
-                    Pull request
-                    {pushResult.previousPrNumber
-                      ? ` #${pushResult.previousPrNumber}`
-                      : ''}{' '}
-                    was {pushResult.previousPrState === 'merged' ? 'merged' : 'closed'}.
-                    {pushResult.noChanges
-                      ? ' No file changes were pushed, so no new branch was created.'
-                      : ` This push started a fresh branch${
-                          pushResult.prNumber
-                            ? ` and pull request #${pushResult.prNumber}`
-                            : ''
-                        }.`}
-                  </p>
-                  {pendingOldBranchDelete ? (
-                    <div
-                      role="alertdialog"
-                      aria-labelledby="github-old-branch-confirm-title"
-                      className="mt-2 rounded-lg border border-amber-300 bg-white/70 p-2.5"
-                    >
-                      <p id="github-old-branch-confirm-title" className="font-semibold">
-                        Delete branch {pushResult.previousBranch}?
-                      </p>
-                      <p className="mt-1">
-                        This permanently deletes the old branch on GitHub. This cannot be undone.
-                      </p>
-                      <div className="mt-2 flex flex-wrap gap-2">
-                        <button
-                          type="button"
-                          className={buttonDanger}
-                          disabled={oldBranchBusy}
-                          onClick={() => void handleDeleteOldBranch(pushResult.previousBranch!)}
-                        >
-                          {oldBranchBusy ? 'Deleting…' : 'Confirm delete old branch'}
-                        </button>
-                        <button
-                          type="button"
-                          className={buttonSecondary}
-                          disabled={oldBranchBusy}
-                          onClick={() => {
-                            setPendingOldBranchDelete(false);
-                            setOldBranchError('');
-                          }}
-                        >
-                          Cancel
-                        </button>
-                      </div>
-                    </div>
-                  ) : (
-                    <button
-                      type="button"
-                      className={`${buttonDanger} mt-2`}
-                      onClick={() => {
-                        setPendingOldBranchDelete(true);
-                        setOldBranchError('');
-                      }}
-                    >
-                      Delete old branch
-                    </button>
-                  )}
-                  {oldBranchError && (
-                    <p role="alert" className="mt-1 text-red-700">
-                      {oldBranchError}
-                    </p>
-                  )}
-                </div>
-              )}
-            </>
+            <GitHubPushCleanup
+              pushResult={pushResult}
+              pendingOldBranchDelete={pendingOldBranchDelete}
+              oldBranchBusy={oldBranchBusy}
+              oldBranchError={oldBranchError}
+              onRequestDelete={() => {
+                setPendingOldBranchDelete(true);
+                setOldBranchError('');
+              }}
+              onCancelDelete={() => {
+                setPendingOldBranchDelete(false);
+                setOldBranchError('');
+              }}
+              onConfirmDelete={handleDeleteOldBranch}
+            />
           )}
         </div>
       )}
