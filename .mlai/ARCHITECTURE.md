@@ -51,9 +51,11 @@ ForgePilot is a Next.js 15 app in `app/`, with domain code in `lib/forgepilot/` 
   Until its secrets are set the site serves the shell but is degraded: `GET /api/health` is 503
   with `DATABASE_URL is not set` and signup/login return 503. Verify a release with
   `curl -s .../api/health` (expect `"status":"ok"`), not just `GET /` 200.
-- `workers_dev` and preview URLs are on by default (wrangler warns each deploy); preview URLs are
-  public and bypass any route or Cloudflare Access rule, so set `"preview_urls": false` when Access
-  or a custom domain is the intended front door.
+- `workers_dev` and preview URLs are off for this Worker: `wrangler.jsonc` declares a custom-domain
+  route and does not set `workers_dev` or `preview_urls`, so Wrangler warns on deploy and the old
+  `*.workers.dev` address returns 404. Preview URLs would be public and bypass the custom-domain
+  route or any Cloudflare Access rule if enabled, so keep them off when a custom domain is the
+  intended front door.
 - Local Workers runtime: `npx opennextjs-cloudflare preview --port 8787`, secrets read from
   `.dev.vars` (`DATABASE_URL`, `OLLAMA_API_KEY`, `CLOUDFLARE_API_TOKEN`). Run it against a local
   Postgres (`sslmode=disable`): workerd does not accept the sandbox proxy CA, so the hosted
