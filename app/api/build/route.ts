@@ -11,6 +11,7 @@ import {
 } from '@/lib/forgepilot/config';
 import { buildFailedAlert, sendAlert } from '@/lib/forgepilot/alerts';
 import { canWrite, readSessionCookie, resolveSession } from '@/lib/forgepilot/auth';
+import { buildLimitForWorkspace } from '@/lib/forgepilot/billing';
 import { isEmailSuppressed } from '@/lib/forgepilot/email-delivery';
 import { logError, logWarn } from '@/lib/forgepilot/logger';
 import { createBuildProjectWithModel } from '@/lib/forgepilot/model-build';
@@ -173,9 +174,10 @@ export async function POST(request: Request) {
   // any request reaches the model provider.
   let quota: Awaited<ReturnType<typeof reserveBuildQuota>>;
   try {
+    const buildLimit = await buildLimitForWorkspace(user.workspaceId);
     quota = await reserveBuildQuota(
       user.workspaceId,
-      BUILD_QUOTA.maxBuildsPerWorkspace,
+      buildLimit,
       BUILD_QUOTA.windowMs
     );
   } catch (error) {

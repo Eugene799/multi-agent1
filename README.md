@@ -216,3 +216,11 @@ not depend on GitHub's scheduler, which drops scheduled runs under load. Keep
 Locally, `npm run preview` reads `.dev.vars` (gitignored; template in `.dev.vars.example`).
 The database layer opens one Postgres connection per query or transaction because Workers forbid
 reusing I/O across requests; moving to Hyperdrive later only changes the connection string.
+
+Paid plans use Stripe Checkout and the Stripe Customer Portal. Set `STRIPE_SECRET_KEY`,
+`STRIPE_PRICE_STARTER`, `STRIPE_PRICE_PRO` and `STRIPE_WEBHOOK_SECRET` as Worker secrets. Point a
+Stripe webhook at `https://<worker-host>/api/billing/webhook` with
+`checkout.session.completed`, `customer.subscription.created`, `customer.subscription.updated`
+and `customer.subscription.deleted`. Until those settings exist, the Account page shows the
+plan limits and marks paid plans as not active. Plan limits live in `lib/forgepilot/plans.ts`
+and are enforced by `/api/build` (builds per hour) and `POST /api/deploy` (live previews).

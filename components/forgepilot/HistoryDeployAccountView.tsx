@@ -29,6 +29,7 @@ import {
 } from '@/lib/forgepilot/deploy-badge';
 import { InteractiveProjectPreview } from './InteractiveProjectPreview';
 import { GitHubPanel } from './GitHubPanel';
+import { BillingPanel } from './BillingPanel';
 import {
   CheckCircle2,
   Download,
@@ -1404,23 +1405,7 @@ export function AccountSettingsView({
         </div>
       </div>
 
-      {/* Billing is not active yet, so no plan selector is shown. */}
-      <div className="surface p-6 space-y-3">
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pb-4 border-b border-line">
-          <div>
-            <h2 className="text-base font-semibold text-text">Billing</h2>
-            <p className="text-xs text-muted mt-0.5">
-              Paid plans and payment collection are not active yet.
-            </p>
-          </div>
-          <span className="px-3 py-1.5 rounded bg-surface-2 border border-line font-mono text-xs text-text shrink-0">
-            Billing Status: Not Active
-          </span>
-        </div>
-        <p className="text-xs leading-relaxed text-text">
-          Every workspace uses the current build and preview quotas. No plan can be selected or purchased until billing and enforced plan limits exist.
-        </p>
-      </div>
+      <BillingPanel role={account?.role} />
 
       <div className="surface p-6 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-line pb-3">

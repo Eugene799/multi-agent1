@@ -17,7 +17,7 @@ import {
   previewCeiling,
 } from '@/lib/forgepilot/preview-sweep';
 import { describeRuntimeClasses, describeStyleGaps } from '@/lib/forgepilot/preview-build';
-import { PREVIEW_QUOTA } from '@/lib/forgepilot/config';
+import { previewLimitForWorkspace } from '@/lib/forgepilot/billing';
 import { evaluatePreviewGate } from '@/lib/forgepilot/engine';
 import { canWrite, readSessionCookie, resolveSession } from '@/lib/forgepilot/auth';
 import {
@@ -304,13 +304,27 @@ export async function POST(request: Request) {
     }
 
     // Cloudflare caps the account's Workers, so one workspace must not fill the
-    // cap and leave every other workspace unable to publish. The count is a
-    // plain check of Cloudflare's list, and a refusal names when a sweep could
-    // free a slot instead of promising an immediate retry.
-    const previewLimit = Number(
-      process.env.FORGEPILOT_PREVIEW_LIMIT ||
-        PREVIEW_QUOTA.maxPreviewsPerWorkspace
-    );
+    // cap and leave every other workspace unable to publish. The plan sets the
+    // ceiling; the count is a plain check of Cloudflare's list, and a refusal
+    // names when a sweep could free a slot instead of promising an immediate
+    // retry.
+    let previewLimit: number;
+    try {
+      previewLimit = await previewLimitForWorkspace(user.workspaceId);
+    } catch (error) {
+      logError('deploy.preview_plan_failed', error, {
+        workspaceId: user.workspaceId,
+      });
+      return NextResponse.json(
+        {
+          deployed: false,
+          code: 'preview_ownership_unavailable',
+          error:
+            'Could not read this workspace\'s plan, so nothing was published. Retry once the database is reachable.',
+        },
+        { status: 503 }
+      );
+    }
     if (previewLimit > 0) {
       let owned: Set<string>;
       try {

@@ -9,7 +9,7 @@ import { createInitialProjects } from './engine';
 
 export const LEGACY_WORKSPACE_ID = 'ws-default';
 const DEFAULT_RETENTION_DAYS = 90;
-const SCHEMA_VERSION = 12;
+const SCHEMA_VERSION = 13;
 
 export interface Db {
   all<T = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<T[]>;
@@ -418,6 +418,31 @@ const SQLITE_MIGRATIONS: Array<{ version: number; sql: string }> = [
         ON dmarc_reports (received_at DESC);
     `,
   },
+  {
+    version: 13,
+    sql: `
+      CREATE TABLE IF NOT EXISTS workspace_billing (
+        workspace_id TEXT PRIMARY KEY,
+        plan TEXT NOT NULL DEFAULT 'free',
+        status TEXT NOT NULL DEFAULT 'inactive',
+        stripe_customer_id TEXT,
+        stripe_subscription_id TEXT,
+        stripe_price_id TEXT,
+        current_period_end TEXT,
+        cancel_at_period_end INTEGER NOT NULL DEFAULT 0,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS workspace_billing_customer_idx
+        ON workspace_billing (stripe_customer_id);
+      CREATE INDEX IF NOT EXISTS workspace_billing_subscription_idx
+        ON workspace_billing (stripe_subscription_id);
+      CREATE TABLE IF NOT EXISTS billing_events (
+        event_id TEXT PRIMARY KEY,
+        event_type TEXT NOT NULL,
+        processed_at TEXT NOT NULL
+      );
+    `,
+  },
 ];
 
 const POSTGRES_SCHEMA = `
@@ -622,6 +647,26 @@ const POSTGRES_SCHEMA = `
     last_pushed_at TEXT,
     pushed_paths TEXT NOT NULL DEFAULT '[]',
     PRIMARY KEY (workspace_id, project_id)
+  );
+  CREATE TABLE IF NOT EXISTS workspace_billing (
+    workspace_id TEXT PRIMARY KEY,
+    plan TEXT NOT NULL DEFAULT 'free',
+    status TEXT NOT NULL DEFAULT 'inactive',
+    stripe_customer_id TEXT,
+    stripe_subscription_id TEXT,
+    stripe_price_id TEXT,
+    current_period_end TEXT,
+    cancel_at_period_end INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS workspace_billing_customer_idx
+    ON workspace_billing (stripe_customer_id);
+  CREATE INDEX IF NOT EXISTS workspace_billing_subscription_idx
+    ON workspace_billing (stripe_subscription_id);
+  CREATE TABLE IF NOT EXISTS billing_events (
+    event_id TEXT PRIMARY KEY,
+    event_type TEXT NOT NULL,
+    processed_at TEXT NOT NULL
   );
   -- An older table carried a url and a reason that nothing read.
   ALTER TABLE preview_checks DROP COLUMN IF EXISTS url;

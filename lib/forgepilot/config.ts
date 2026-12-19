@@ -1,3 +1,4 @@
+import { BUILD_QUOTA_WINDOW_MS, PLANS } from './plans';
 import {
   AgentDefinition,
   AgentId,
@@ -28,17 +29,19 @@ export const BUILD_FEEDBACK_MAX_CHARS = 8_000;
 
 // Rolling cap on model-backed builds per workspace. The count lives in the same
 // settings row as the rest of the workspace state, so it is enforced wherever
-// the app's database is (hosted Postgres/Supabase in production).
+// the app's database is (hosted Postgres/Supabase in production). These are the
+// Free plan limits; paid plans raise them through lib/forgepilot/plans.ts.
 export const BUILD_QUOTA = {
-  windowMs: 60 * 60 * 1000,
-  maxBuildsPerWorkspace: 20,
+  windowMs: BUILD_QUOTA_WINDOW_MS,
+  maxBuildsPerWorkspace: PLANS.free.buildsPerHour,
 } as const;
 
 // How many preview Workers one workspace may keep live at Cloudflare. Cloudflare
 // caps the account's Workers, so a single workspace reaching that cap would
-// silently stop every other workspace from publishing a preview.
+// silently stop every other workspace from publishing a preview. The Free plan
+// limit lives here; paid plans raise it through lib/forgepilot/plans.ts.
 export const PREVIEW_QUOTA = {
-  maxPreviewsPerWorkspace: 20,
+  maxPreviewsPerWorkspace: PLANS.free.livePreviews,
 } as const;
 
 export const AUTO_ROUTER_CONFIG: AutoRouterConfig = {

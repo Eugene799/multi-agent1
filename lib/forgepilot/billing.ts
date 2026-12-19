@@ -1,0 +1,855 @@
+import { createHmac, timingSafeEqual } from 'node:crypto';
+
+import { loadAccountEnvironment } from './account-email';
+import { all, run } from './db';
+import { logInfo, logWarn } from './logger';
+import {
+  PLANS,
+  PLAN_IDS,
+  isPaidPlanId,
+  isPlanId,
+  type BillingPlanView,
+  type BillingStatusPayload,
+  type PaidPlanId,
+  type PlanId,
+} from './plans';
+import { recordAudit } from './store';
+
+export const STRIPE_API_BASE = 'https://api.stripe.com/v1';
+export const STRIPE_WEBHOOK_TOLERANCE_SECONDS = 300;
+const STRIPE_TIMEOUT_MS = 10_000;
+
+function clean(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const value = raw.trim();
+  if (!value) return undefined;
+  if (/^MY_/i.test(value) || /^your[-_ ]/i.test(value) || /^placeholder/i.test(value)) {
+    return undefined;
+  }
+  return value;
+}
+
+export interface BillingConfig {
+  secretKey?: string;
+  webhookSecret?: string;
+  priceStarter?: string;
+  pricePro?: string;
+  /** Names of the server settings that are not set, never their values. */
+  missing: string[];
+}
+
+export function billingConfig(
+  env: Record<string, string | undefined> = process.env as Record<string, string | undefined>
+): BillingConfig {
+  const secretKey = clean(env.STRIPE_SECRET_KEY);
+  const webhookSecret = clean(env.STRIPE_WEBHOOK_SECRET);
+  const priceStarter = clean(env.STRIPE_PRICE_STARTER);
+  const pricePro = clean(env.STRIPE_PRICE_PRO);
+  const missing: string[] = [];
+  if (!secretKey) missing.push('STRIPE_SECRET_KEY');
+  if (!priceStarter) missing.push('STRIPE_PRICE_STARTER');
+  if (!pricePro) missing.push('STRIPE_PRICE_PRO');
+  if (!webhookSecret) missing.push('STRIPE_WEBHOOK_SECRET');
+  return { secretKey, webhookSecret, priceStarter, pricePro, missing };
+}
+
+export async function loadBillingConfig(): Promise<{
+  config: BillingConfig;
+  env: Record<string, string | undefined>;
+}> {
+  const env = await loadAccountEnvironment();
+  return { config: billingConfig(env), env };
+}
+
+export function billingIsConfigured(config: BillingConfig): boolean {
+  return config.missing.length === 0;
+}
+
+export function priceIdForPlan(plan: PaidPlanId, config: BillingConfig): string | undefined {
+  return plan === 'starter' ? config.priceStarter : config.pricePro;
+}
+
+export function planForPriceId(
+  priceId: string | null | undefined,
+  config: BillingConfig
+): PaidPlanId | null {
+  if (!priceId) return null;
+  if (config.priceStarter && priceId === config.priceStarter) return 'starter';
+  if (config.pricePro && priceId === config.pricePro) return 'pro';
+  return null;
+}
+
+/**
+ * A subscription keeps paid limits while it is active or trialing. Past due is
+ * the grace period while Stripe retries the renewal invoice; a canceled,
+ * unpaid, paused or incomplete subscription falls back to the Free plan.
+ */
+const PAID_STATUSES = new Set(['active', 'trialing', 'past_due']);
+
+export function effectivePlanFor(
+  subscribedPlan: PlanId,
+  status: string | null | undefined
+): PlanId {
+  const normalized = String(status ?? '').trim().toLowerCase();
+  return isPaidPlanId(subscribedPlan) && PAID_STATUSES.has(normalized) ? subscribedPlan : 'free';
+}
+
+export interface WorkspaceBillingRecord {
+  workspaceId: string;
+  plan: PlanId;
+  status: string;
+  stripeCustomerId: string | null;
+  stripeSubscriptionId: string | null;
+  stripePriceId: string | null;
+  currentPeriodEnd: string | null;
+  cancelAtPeriodEnd: boolean;
+  updatedAt: string;
+}
+
+interface BillingRow {
+  workspace_id: string;
+  plan: string;
+  status: string;
+  stripe_customer_id: string | null;
+  stripe_subscription_id: string | null;
+  stripe_price_id: string | null;
+  current_period_end: string | null;
+  cancel_at_period_end: number | boolean | string | null;
+  updated_at: string;
+}
+
+function toBillingRecord(row: BillingRow): WorkspaceBillingRecord {
+  return {
+    workspaceId: String(row.workspace_id),
+    plan: isPlanId(row.plan) ? row.plan : 'free',
+    status: String(row.status || 'inactive').toLowerCase(),
+    stripeCustomerId: row.stripe_customer_id ? String(row.stripe_customer_id) : null,
+    stripeSubscriptionId: row.stripe_subscription_id ? String(row.stripe_subscription_id) : null,
+    stripePriceId: row.stripe_price_id ? String(row.stripe_price_id) : null,
+    currentPeriodEnd: row.current_period_end ? String(row.current_period_end) : null,
+    cancelAtPeriodEnd:
+      row.cancel_at_period_end === true ||
+      row.cancel_at_period_end === 1 ||
+      row.cancel_at_period_end === '1',
+    updatedAt: String(row.updated_at),
+  };
+}
+
+export async function readWorkspaceBilling(
+  workspaceId: string
+): Promise<WorkspaceBillingRecord | null> {
+  const rows = await all<BillingRow>(
+    `SELECT workspace_id, plan, status, stripe_customer_id, stripe_subscription_id,
+            stripe_price_id, current_period_end, cancel_at_period_end, updated_at
+     FROM workspace_billing WHERE workspace_id = ?`,
+    [workspaceId]
+  );
+  return rows[0] ? toBillingRecord(rows[0]) : null;
+}
+
+export async function getEffectivePlan(workspaceId: string): Promise<PlanId> {
+  const record = await readWorkspaceBilling(workspaceId);
+  return record ? effectivePlanFor(record.plan, record.status) : 'free';
+}
+
+/** Model-backed builds one workspace may start in the rolling window. */
+export async function buildLimitForWorkspace(workspaceId: string): Promise<number> {
+  return PLANS[await getEffectivePlan(workspaceId)].buildsPerHour;
+}
+
+/**
+ * Live preview Workers one workspace may keep. The env override exists for
+ * operational limits and tests; otherwise the plan sets the ceiling.
+ */
+export async function previewLimitForWorkspace(
+  workspaceId: string,
+  env: Record<string, string | undefined> = process.env as Record<string, string | undefined>
+): Promise<number> {
+  const overrideRaw = (env.FORGEPILOT_PREVIEW_LIMIT ?? '').trim();
+  if (overrideRaw) {
+    const override = Number(overrideRaw);
+    if (Number.isFinite(override) && override >= 0) return override;
+  }
+  return PLANS[await getEffectivePlan(workspaceId)].livePreviews;
+}
+
+interface BillingUpdate {
+  workspaceId: string;
+  plan: PlanId;
+  status: string;
+  stripeCustomerId: string | null;
+  stripeSubscriptionId: string | null;
+  stripePriceId: string | null;
+  currentPeriodEnd: string | null;
+  cancelAtPeriodEnd: boolean;
+}
+
+async function upsertWorkspaceBilling(update: BillingUpdate): Promise<void> {
+  await run(
+    `INSERT INTO workspace_billing
+       (workspace_id, plan, status, stripe_customer_id, stripe_subscription_id, stripe_price_id,
+        current_period_end, cancel_at_period_end, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT (workspace_id) DO UPDATE SET
+       plan = excluded.plan,
+       status = excluded.status,
+       stripe_customer_id = COALESCE(excluded.stripe_customer_id, workspace_billing.stripe_customer_id),
+       stripe_subscription_id = COALESCE(excluded.stripe_subscription_id, workspace_billing.stripe_subscription_id),
+       stripe_price_id = COALESCE(excluded.stripe_price_id, workspace_billing.stripe_price_id),
+       current_period_end = excluded.current_period_end,
+       cancel_at_period_end = excluded.cancel_at_period_end,
+       updated_at = excluded.updated_at`,
+    [
+      update.workspaceId,
+      update.plan,
+      update.status,
+      update.stripeCustomerId,
+      update.stripeSubscriptionId,
+      update.stripePriceId,
+      update.currentPeriodEnd,
+      update.cancelAtPeriodEnd ? 1 : 0,
+      new Date().toISOString(),
+    ]
+  );
+}
+
+async function findWorkspaceByStripeReference(
+  subscriptionId: string | null,
+  customerId: string | null
+): Promise<string | null> {
+  if (subscriptionId) {
+    const rows = await all<{ workspace_id: string }>(
+      'SELECT workspace_id FROM workspace_billing WHERE stripe_subscription_id = ?',
+      [subscriptionId]
+    );
+    if (rows[0]) return String(rows[0].workspace_id);
+  }
+  if (customerId) {
+    const rows = await all<{ workspace_id: string }>(
+      'SELECT workspace_id FROM workspace_billing WHERE stripe_customer_id = ?',
+      [customerId]
+    );
+    if (rows[0]) return String(rows[0].workspace_id);
+  }
+  return null;
+}
+
+async function eventAlreadyProcessed(eventId: string): Promise<boolean> {
+  const rows = await all<{ event_id: string }>(
+    'SELECT event_id FROM billing_events WHERE event_id = ?',
+    [eventId]
+  );
+  return rows.length > 0;
+}
+
+async function rememberEvent(eventId: string, eventType: string): Promise<void> {
+  await run(
+    `INSERT INTO billing_events (event_id, event_type, processed_at)
+     VALUES (?, ?, ?)
+     ON CONFLICT (event_id) DO NOTHING`,
+    [eventId, eventType.slice(0, 120), new Date().toISOString()]
+  );
+}
+
+export class StripeApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+    readonly code?: string
+  ) {
+    super(message);
+    this.name = 'StripeApiError';
+  }
+}
+
+function record(value: unknown): Record<string, unknown> | null {
+  if (typeof value === 'object' && value !== null && !Array.isArray(value)) {
+    return value as Record<string, unknown>;
+  }
+  return null;
+}
+
+function text(value: unknown): string | null {
+  return typeof value === 'string' && value.trim() ? value.trim() : null;
+}
+
+function stripeId(value: unknown): string | null {
+  if (typeof value === 'string' && value.trim()) return value.trim();
+  const object = record(value);
+  return object ? text(object.id) : null;
+}
+
+function epochToIso(value: unknown): string | null {
+  const seconds =
+    typeof value === 'number'
+      ? value
+      : typeof value === 'string' && value.trim() !== ''
+        ? Number(value)
+        : Number.NaN;
+  if (!Number.isFinite(seconds) || seconds <= 0) return null;
+  return new Date(seconds * 1000).toISOString();
+}
+
+export interface ParsedStripeSubscription {
+  id: string;
+  customerId: string | null;
+  workspaceId: string | null;
+  status: string;
+  priceId: string | null;
+  currentPeriodEnd: string | null;
+  cancelAtPeriodEnd: boolean;
+}
+
+/**
+ * Reads only the fields this app uses. Newer Stripe API versions put the
+ * billing period end on the subscription item, while older ones keep it and
+ * the price on the subscription itself, so both shapes are read.
+ */
+export function parseStripeSubscription(value: unknown): ParsedStripeSubscription {
+  const object = record(value) ?? {};
+  const metadata = record(object.metadata) ?? {};
+  const items = record(object.items);
+  const firstItem = Array.isArray(items?.data) ? record(items.data[0]) : null;
+  const itemPrice = record(firstItem?.price);
+  const itemPlan = record(firstItem?.plan);
+  const topPlan = record(object.plan);
+  const priceId = text(itemPrice?.id) ?? text(itemPlan?.id) ?? text(topPlan?.id);
+  const currentPeriodEnd =
+    epochToIso(object.current_period_end) ?? epochToIso(firstItem?.current_period_end);
+  return {
+    id: text(object.id) ?? '',
+    customerId: stripeId(object.customer),
+    workspaceId: text(metadata.workspace_id),
+    status: (text(object.status) ?? '').toLowerCase().slice(0, 40),
+    priceId,
+    currentPeriodEnd,
+    cancelAtPeriodEnd: object.cancel_at_period_end === true,
+  };
+}
+
+async function stripeRequest(
+  method: 'GET' | 'POST',
+  path: string,
+  secretKey: string,
+  params?: URLSearchParams
+): Promise<Record<string, unknown>> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), STRIPE_TIMEOUT_MS);
+  try {
+    const response = await fetch(`${STRIPE_API_BASE}${path}`, {
+      method,
+      headers: {
+        Authorization: `Bearer ${secretKey}`,
+        ...(method === 'POST'
+          ? { 'Content-Type': 'application/x-www-form-urlencoded' }
+          : {}),
+      },
+      body: method === 'POST' ? (params?.toString() ?? '') : undefined,
+      signal: controller.signal,
+    });
+    const raw = await response.text();
+    let parsed: Record<string, unknown> = {};
+    try {
+      const json: unknown = JSON.parse(raw);
+      parsed = record(json) ?? {};
+    } catch {
+      // Keep the empty object so a non-JSON answer is reported by status.
+    }
+    if (!response.ok) {
+      const error = record(parsed.error) ?? {};
+      const message =
+        text(error.message) ?? `Stripe answered HTTP ${response.status}.`;
+      throw new StripeApiError(
+        message,
+        response.status,
+        text(error.code) ?? undefined
+      );
+    }
+    return parsed;
+  } catch (error) {
+    if (error instanceof StripeApiError) throw error;
+    if (controller.signal.aborted) {
+      throw new StripeApiError(
+        `Stripe did not answer in ${STRIPE_TIMEOUT_MS / 1000} s.`,
+        504,
+        'timeout'
+      );
+    }
+    throw new StripeApiError('Stripe could not be reached.', 502, 'network');
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function retrieveSubscription(
+  subscriptionId: string,
+  secretKey: string
+): Promise<Record<string, unknown>> {
+  return stripeRequest(
+    'GET',
+    `/subscriptions/${encodeURIComponent(subscriptionId)}`,
+    secretKey
+  );
+}
+
+export interface CheckoutSessionInput {
+  workspaceId: string;
+  plan: PaidPlanId;
+  userEmail: string;
+  customerId?: string | null;
+  origin: string;
+}
+
+export async function createCheckoutSession(
+  input: CheckoutSessionInput,
+  config: BillingConfig
+): Promise<{ id: string; url: string }> {
+  if (!config.secretKey) {
+    throw new StripeApiError(
+      'Billing is not configured: STRIPE_SECRET_KEY is not set.',
+      503,
+      'billing_not_configured'
+    );
+  }
+  const priceId = priceIdForPlan(input.plan, config);
+  if (!priceId) {
+    throw new StripeApiError(
+      `Billing is not configured: no Stripe price is set for the ${input.plan} plan.`,
+      503,
+      'billing_not_configured'
+    );
+  }
+  const params = new URLSearchParams();
+  params.set('mode', 'subscription');
+  params.set('line_items[0][price]', priceId);
+  params.set('line_items[0][quantity]', '1');
+  params.set(
+    'success_url',
+    `${input.origin}/?tab=account&billing=success&session_id={CHECKOUT_SESSION_ID}`
+  );
+  params.set('cancel_url', `${input.origin}/?tab=account&billing=cancelled`);
+  params.set('client_reference_id', input.workspaceId);
+  params.set('metadata[workspace_id]', input.workspaceId);
+  params.set('metadata[plan]', input.plan);
+  params.set('subscription_data[metadata][workspace_id]', input.workspaceId);
+  params.set('subscription_data[metadata][plan]', input.plan);
+  if (input.customerId) {
+    params.set('customer', input.customerId);
+  } else {
+    params.set('customer_email', input.userEmail);
+  }
+  const session = await stripeRequest(
+    'POST',
+    '/checkout/sessions',
+    config.secretKey,
+    params
+  );
+  const url = text(session.url) ?? '';
+  const id = text(session.id) ?? '';
+  if (!url || !id) {
+    throw new StripeApiError(
+      'Stripe returned a checkout session without a link.',
+      502,
+      'invalid_response'
+    );
+  }
+  return { id, url };
+}
+
+export async function createPortalSession(
+  input: { customerId: string; origin: string },
+  config: BillingConfig
+): Promise<{ url: string }> {
+  if (!config.secretKey) {
+    throw new StripeApiError(
+      'Billing is not configured: STRIPE_SECRET_KEY is not set.',
+      503,
+      'billing_not_configured'
+    );
+  }
+  const params = new URLSearchParams();
+  params.set('customer', input.customerId);
+  params.set('return_url', `${input.origin}/?tab=account&billing=portal`);
+  const session = await stripeRequest(
+    'POST',
+    '/billing_portal/sessions',
+    config.secretKey,
+    params
+  );
+  const url = text(session.url) ?? '';
+  if (!url) {
+    throw new StripeApiError(
+      'Stripe returned a billing portal session without a link.',
+      502,
+      'invalid_response'
+    );
+  }
+  return { url };
+}
+
+export class StripeWebhookError extends Error {
+  constructor(
+    message: string,
+    readonly status: 400 | 401
+  ) {
+    super(message);
+    this.name = 'StripeWebhookError';
+  }
+}
+
+export interface StripeEvent {
+  id: string;
+  type: string;
+  object: Record<string, unknown>;
+}
+
+/**
+ * Checks the Stripe-Signature header (HMAC-SHA256 of "timestamp.payload") and
+ * reads the event. The raw body is required: parsing and re-encoding changes
+ * the bytes and breaks the check.
+ */
+export function verifyStripeWebhook(
+  payload: string,
+  signatureHeader: string | null | undefined,
+  secret: string,
+  options: { now?: number; toleranceSeconds?: number } = {}
+): StripeEvent {
+  const header = String(signatureHeader ?? '').trim();
+  if (!header) {
+    throw new StripeWebhookError('The request has no Stripe-Signature header.', 401);
+  }
+  let timestamp = '';
+  const signatures: string[] = [];
+  for (const part of header.split(',')) {
+    const [key, ...rest] = part.trim().split('=');
+    const value = rest.join('=');
+    if (key === 't') timestamp = value;
+    else if (key === 'v1' && value) signatures.push(value);
+  }
+  if (!timestamp || !/^\d+$/.test(timestamp) || signatures.length === 0) {
+    throw new StripeWebhookError('The Stripe-Signature header is malformed.', 401);
+  }
+  const now = options.now ?? Math.floor(Date.now() / 1000);
+  const tolerance = options.toleranceSeconds ?? STRIPE_WEBHOOK_TOLERANCE_SECONDS;
+  if (Math.abs(now - Number(timestamp)) > tolerance) {
+    throw new StripeWebhookError(
+      'The webhook timestamp is outside the allowed tolerance.',
+      401
+    );
+  }
+  const expected = createHmac('sha256', secret)
+    .update(`${timestamp}.${payload}`)
+    .digest();
+  let valid = false;
+  for (const signature of signatures) {
+    if (!/^[a-f0-9]{64}$/i.test(signature)) continue;
+    const candidate = Buffer.from(signature, 'hex');
+    if (candidate.length === expected.length && timingSafeEqual(candidate, expected)) {
+      valid = true;
+      break;
+    }
+  }
+  if (!valid) {
+    throw new StripeWebhookError('The webhook signature is invalid.', 401);
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(payload);
+  } catch {
+    throw new StripeWebhookError('The webhook body is not valid JSON.', 400);
+  }
+  const event = record(parsed);
+  if (!event) {
+    throw new StripeWebhookError('The webhook body must be a JSON object.', 400);
+  }
+  const data = record(event.data);
+  const object = record(data?.object);
+  const id = text(event.id) ?? '';
+  const type = text(event.type) ?? '';
+  if (!id || !type || !object) {
+    throw new StripeWebhookError(
+      'The webhook event is missing an id, type, or object.',
+      400
+    );
+  }
+  return { id, type, object };
+}
+
+export interface BillingEventResult {
+  action: 'processed' | 'duplicate' | 'ignored';
+  reason?: string;
+  workspaceId?: string;
+  plan?: PlanId;
+  effectivePlan?: PlanId;
+  status?: string;
+}
+
+function checkoutWorkspaceHint(session: Record<string, unknown>): string | null {
+  const metadata = record(session.metadata) ?? {};
+  return text(metadata.workspace_id) ?? text(session.client_reference_id);
+}
+
+async function applySubscriptionUpdate(
+  workspaceId: string,
+  subscription: ParsedStripeSubscription,
+  plan: PlanId,
+  event: { id: string; type: string }
+): Promise<BillingEventResult> {
+  if (await eventAlreadyProcessed(event.id)) {
+    return { action: 'duplicate', workspaceId };
+  }
+  const previous = await readWorkspaceBilling(workspaceId);
+  const status =
+    subscription.status ||
+    (event.type === 'customer.subscription.deleted' ? 'canceled' : 'inactive');
+  await upsertWorkspaceBilling({
+    workspaceId,
+    plan,
+    status,
+    stripeCustomerId: subscription.customerId,
+    stripeSubscriptionId: subscription.id || null,
+    stripePriceId: subscription.priceId,
+    currentPeriodEnd: subscription.currentPeriodEnd,
+    cancelAtPeriodEnd: subscription.cancelAtPeriodEnd,
+  });
+  await rememberEvent(event.id, event.type);
+
+  const effective = effectivePlanFor(plan, status);
+  const previousEffective = previous
+    ? effectivePlanFor(previous.plan, previous.status)
+    : 'free';
+  const changed =
+    !previous ||
+    previousEffective !== effective ||
+    previous.plan !== plan ||
+    previous.status !== status;
+  if (changed) {
+    await recordAudit(
+      workspaceId,
+      'stripe',
+      'billing.subscription_updated',
+      `Stripe ${event.type}: plan ${plan}, status ${status}`
+    );
+  }
+  logInfo('billing.subscription_applied', {
+    workspaceId,
+    plan,
+    status,
+    effectivePlan: effective,
+    eventType: event.type,
+    changed,
+  });
+  return {
+    action: 'processed',
+    workspaceId,
+    plan,
+    effectivePlan: effective,
+    status,
+  };
+}
+
+async function handleCheckoutCompleted(
+  event: StripeEvent,
+  config: BillingConfig
+): Promise<BillingEventResult> {
+  const session = event.object;
+  if (text(session.mode) !== 'subscription') {
+    return { action: 'ignored', reason: 'not_subscription' };
+  }
+  const workspaceId = checkoutWorkspaceHint(session);
+  const subscriptionId = stripeId(session.subscription);
+  if (!workspaceId || !subscriptionId) {
+    logWarn('billing.checkout_incomplete', {
+      eventId: event.id,
+      hasWorkspace: Boolean(workspaceId),
+      hasSubscription: Boolean(subscriptionId),
+    });
+    return { action: 'ignored', reason: 'missing_reference' };
+  }
+  if (!config.secretKey) {
+    throw new StripeApiError(
+      'Billing is not configured: STRIPE_SECRET_KEY is not set.',
+      503,
+      'billing_not_configured'
+    );
+  }
+  const subscription = parseStripeSubscription(
+    await retrieveSubscription(subscriptionId, config.secretKey)
+  );
+  if (!subscription.id) subscription.id = subscriptionId;
+  const plan = planForPriceId(subscription.priceId, config);
+  if (!plan) {
+    logWarn('billing.unknown_price', {
+      eventId: event.id,
+      workspaceId,
+      priceId: subscription.priceId,
+    });
+    return { action: 'ignored', reason: 'unknown_price' };
+  }
+  return applySubscriptionUpdate(workspaceId, subscription, plan, event);
+}
+
+async function handleSubscriptionEvent(
+  event: StripeEvent,
+  config: BillingConfig
+): Promise<BillingEventResult> {
+  const parsed = parseStripeSubscription(event.object);
+  const workspaceId =
+    parsed.workspaceId ??
+    (await findWorkspaceByStripeReference(parsed.id || null, parsed.customerId));
+  if (!workspaceId) {
+    logWarn('billing.subscription_unmatched', {
+      eventId: event.id,
+      eventType: event.type,
+      subscriptionId: parsed.id,
+    });
+    return { action: 'ignored', reason: 'unknown_workspace' };
+  }
+  const deleted = event.type === 'customer.subscription.deleted';
+  const status = deleted ? 'canceled' : parsed.status;
+  let plan: PlanId | null = planForPriceId(parsed.priceId, config);
+  if (!plan) {
+    if (deleted) {
+      plan = (await readWorkspaceBilling(workspaceId))?.plan ?? 'free';
+    } else {
+      logWarn('billing.unknown_price', {
+        eventId: event.id,
+        workspaceId,
+        priceId: parsed.priceId,
+      });
+      return { action: 'ignored', reason: 'unknown_price' };
+    }
+  }
+  return applySubscriptionUpdate(workspaceId, { ...parsed, status }, plan, event);
+}
+
+export async function handleStripeEvent(
+  event: StripeEvent,
+  config: BillingConfig
+): Promise<BillingEventResult> {
+  if (await eventAlreadyProcessed(event.id)) {
+    return { action: 'duplicate' };
+  }
+  switch (event.type) {
+    case 'checkout.session.completed':
+      return handleCheckoutCompleted(event, config);
+    case 'customer.subscription.created':
+    case 'customer.subscription.updated':
+    case 'customer.subscription.deleted':
+      return handleSubscriptionEvent(event, config);
+    default:
+      logInfo('billing.webhook_ignored', {
+        eventId: event.id,
+        eventType: event.type,
+      });
+      return { action: 'ignored', reason: 'unsupported_event' };
+  }
+}
+
+export interface CheckoutSyncResult {
+  synced: boolean;
+  plan: PlanId;
+  status: string;
+  reason?: string;
+}
+
+/**
+ * Confirms a finished Checkout Session straight from Stripe. The webhook is the
+ * main path; this covers a delayed or missed delivery when the buyer returns to
+ * the app.
+ */
+export async function syncCheckoutSession(
+  workspaceId: string,
+  sessionId: string,
+  config: BillingConfig
+): Promise<CheckoutSyncResult> {
+  if (!config.secretKey) {
+    throw new StripeApiError(
+      'Billing is not configured: STRIPE_SECRET_KEY is not set.',
+      503,
+      'billing_not_configured'
+    );
+  }
+  const session = await stripeRequest(
+    'GET',
+    `/checkout/sessions/${encodeURIComponent(sessionId)}`,
+    config.secretKey
+  );
+  const sessionWorkspace = checkoutWorkspaceHint(session);
+  if (!sessionWorkspace || sessionWorkspace !== workspaceId) {
+    throw new StripeApiError(
+      'This checkout session belongs to another workspace.',
+      404,
+      'checkout_session_not_found'
+    );
+  }
+  const subscriptionId = stripeId(session.subscription);
+  if (text(session.mode) !== 'subscription' || !subscriptionId) {
+    return {
+      synced: false,
+      plan: await getEffectivePlan(workspaceId),
+      status: '',
+      reason: 'not_subscription',
+    };
+  }
+  const subscription = parseStripeSubscription(
+    await retrieveSubscription(subscriptionId, config.secretKey)
+  );
+  if (!subscription.id) subscription.id = subscriptionId;
+  const plan = planForPriceId(subscription.priceId, config);
+  if (!plan) {
+    return {
+      synced: false,
+      plan: await getEffectivePlan(workspaceId),
+      status: subscription.status,
+      reason: 'unknown_price',
+    };
+  }
+  const result = await applySubscriptionUpdate(
+    workspaceId,
+    subscription,
+    plan,
+    { id: `checkout-sync:${sessionId}`, type: 'checkout.session.sync' }
+  );
+  return {
+    synced: result.action !== 'ignored',
+    plan: await getEffectivePlan(workspaceId),
+    status: subscription.status,
+    reason: result.reason,
+  };
+}
+
+export async function billingStatus(
+  workspaceId: string,
+  config: BillingConfig
+): Promise<BillingStatusPayload> {
+  const stored = await readWorkspaceBilling(workspaceId);
+  const subscribedPlan = stored ? stored.plan : 'free';
+  const status = stored ? stored.status : 'inactive';
+  const effective = effectivePlanFor(subscribedPlan, status);
+  const plans: BillingPlanView[] = PLAN_IDS.map((id) => ({
+    ...PLANS[id],
+    current: id === effective,
+    checkoutReady:
+      id === 'free'
+        ? false
+        : Boolean(
+            config.secretKey &&
+              config.webhookSecret &&
+              priceIdForPlan(id, config)
+          ),
+  }));
+  return {
+    plan: effective,
+    subscribedPlan,
+    status,
+    currentPeriodEnd: stored?.currentPeriodEnd ?? null,
+    cancelAtPeriodEnd: stored?.cancelAtPeriodEnd ?? false,
+    hasCustomer: Boolean(stored?.stripeCustomerId),
+    billingConfigured: billingIsConfigured(config),
+    webhookConfigured: Boolean(config.webhookSecret),
+    missingConfig: config.missing,
+    plans,
+  };
+}

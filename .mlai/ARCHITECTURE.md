@@ -81,3 +81,27 @@ ForgePilot is a Next.js 15 app in `app/`, with domain code in `lib/forgepilot/` 
   `p=none`; use the sender summary to review sources before tightening it.
 - Publishing is not done from the shell: `wrangler deploy` is refused by repository policy. A
   hosted release runs through the product's deploy approval or Cloudflare Worker Builds.
+
+## Billing
+
+- `lib/forgepilot/plans.ts` is the plan catalog: Free ($0, 5 builds per hour, 3 live
+  previews), Starter ($29 / month, 50 builds per hour, 10 live previews), Pro ($99 /
+  month, 200 builds per hour, 20 live previews). The rolling build window is one hour.
+- `/api/build` reserves quota with the workspace's plan `buildsPerHour`; `POST /api/deploy`
+  caps preview Workers at the plan `livePreviews` (`FORGEPILOT_PREVIEW_LIMIT` still overrides
+  it for operations and tests).
+- `lib/forgepilot/billing.ts` holds the Stripe REST integration (no SDK: fetch plus HMAC
+  webhook verification), the `workspace_billing` entitlement row per workspace and the
+  `billing_events` idempotency table. Entitlement uses the stored plan only while the Stripe
+  status is `active`, `trialing` or `past_due`; every other status falls back to Free.
+- Routes: `GET /api/billing/status` (signed in), `POST /api/billing/checkout` and
+  `POST /api/billing/portal` (owner only), `POST /api/billing/sync` (owner only; confirms a
+  returned Checkout Session directly with Stripe if the webhook is late) and
+  `POST /api/billing/webhook` (Stripe signature checked with `STRIPE_WEBHOOK_SECRET`).
+- Worker secrets: `STRIPE_SECRET_KEY`, `STRIPE_PRICE_STARTER`, `STRIPE_PRICE_PRO`,
+  `STRIPE_WEBHOOK_SECRET`. Missing settings leave paid plans off; the Account page shows which
+  settings are missing and never shows secret values.
+- Stripe dashboard setup: create one recurring monthly Price for Starter and one for Pro, set
+  the webhook endpoint to `https://network-x-ai.win/api/billing/webhook` with the four events
+  above, and configure the Customer Portal so customers can update cards, switch plans and
+  cancel. The Account page's **Billing & plans** section hosts upgrade and Manage billing.
