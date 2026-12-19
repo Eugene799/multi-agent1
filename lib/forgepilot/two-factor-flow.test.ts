@@ -171,12 +171,12 @@ test('two-step sign-in: setup, code login, recovery code and turn off', async ()
   assert.equal(wrongBody.attemptsRemaining, 4);
   assert.equal(wrongCodeResponse.headers.get('set-cookie'), null);
 
-  // A code for the next step is inside the +-1 step window and newer than the
-  // code used to turn the feature on, so it is not a replay.
+  // The first sign-in right after setup accepts the current code, even when
+  // setup used a code from the same 30-second step.
   const totpLogin = await loginTwoFactor(
     jsonRequest('https://forgepilot.example/api/auth/login/2fa', {
       challengeToken: challenge.challengeToken,
-      code: codeAtStep(setup.secret, 1),
+      code: codeAtStep(setup.secret, 0),
     })
   );
   assert.equal(totpLogin.status, 200);
@@ -287,18 +287,18 @@ test('challenge limits, replay protection and expiry hold with fixed times', asy
   if (!afterLimit.ok) assert.equal(afterLimit.code, 'invalid_challenge');
 
   const replay = await createLoginChallenge(user.id, { now: now + 4_000 });
-  const nextCode = totpCodeForStep(secret, step + 1);
-  const firstUse = await verifyLoginChallenge(replay.token, nextCode, { now: now + 5_000 });
-  assert.equal(firstUse.ok, true);
+  const stepCode = totpCodeForStep(secret, step);
+  const firstUse = await verifyLoginChallenge(replay.token, stepCode, { now: now + 5_000 });
+  assert.equal(firstUse.ok, true, 'the first sign-in may use the setup-step code');
   if (firstUse.ok) assert.equal(firstUse.method, 'totp');
 
   const second = await createLoginChallenge(user.id, { now: now + 6_000 });
-  const replayAttempt = await verifyLoginChallenge(second.token, nextCode, { now: now + 7_000 });
+  const replayAttempt = await verifyLoginChallenge(second.token, stepCode, { now: now + 7_000 });
   assert.equal(replayAttempt.ok, false, 'the same authenticator code cannot sign in twice');
   if (!replayAttempt.ok) assert.equal(replayAttempt.code, 'invalid_code');
   const freshStep = await verifyLoginChallenge(
     second.token,
-    totpCodeForStep(secret, step + 2),
+    totpCodeForStep(secret, step + 1),
     { now: now + 30_000 }
   );
   assert.equal(freshStep.ok, true, 'the next 30-second step works later');
@@ -311,6 +311,49 @@ test('challenge limits, replay protection and expiry hold with fixed times', asy
   );
   assert.equal(late.ok, false);
   if (!late.ok) assert.equal(late.code, 'invalid_challenge');
+});
+
+test('parallel code checks keep the attempt cap and the one-use rule', async () => {
+  const email = 'twofactor-parallel@team.dev';
+  const user = await createAccount({ email, password: 'correct horse battery' }, { emailVerified: true });
+  const now = 1_700_300_000_000;
+  const step = totpStepAt(now);
+  const { secret } = await startTwoFactorSetup(user.id);
+  await enableTwoFactor(user.id, totpCodeForStep(secret, step), { now });
+
+  const capped = await createLoginChallenge(user.id, { now });
+  const invalidCode = invalidWindowCode(secret, step);
+  const guesses = await Promise.all(
+    Array.from({ length: 6 }, () =>
+      verifyLoginChallenge(capped.token, invalidCode, { now: now + 1_000 })
+    )
+  );
+  assert.equal(
+    guesses.filter((result) => result.ok).length,
+    0,
+    'no parallel wrong code can succeed'
+  );
+  assert.ok(
+    guesses.some((result) => !result.ok && result.code === 'too_many_attempts'),
+    'the challenge is removed once the shared count reaches five'
+  );
+  const afterCap = await verifyLoginChallenge(capped.token, totpCodeForStep(secret, step), {
+    now: now + 2_000,
+  });
+  assert.equal(afterCap.ok, false);
+
+  const nextCode = totpCodeForStep(secret, step + 1);
+  const one = await createLoginChallenge(user.id, { now });
+  const two = await createLoginChallenge(user.id, { now });
+  const parallelUses = await Promise.all([
+    verifyLoginChallenge(one.token, nextCode, { now: now + 30_000 }),
+    verifyLoginChallenge(two.token, nextCode, { now: now + 30_000 }),
+  ]);
+  assert.equal(
+    parallelUses.filter((result) => result.ok).length,
+    1,
+    'one authenticator code signs in only once even when two requests race'
+  );
 });
 
 test('a password reset does not turn off two-step sign-in', async () => {

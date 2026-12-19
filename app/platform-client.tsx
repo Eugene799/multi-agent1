@@ -66,18 +66,28 @@ import {
 
 const PENDING_SAVE_KEY = 'forgepilot:pending-save';
 
-type PendingSave = { email: string; body: string };
+type PendingSave = { email: string; workspaceId: string; body: string };
 
 function readPendingSave(): PendingSave | null {
   try {
     const raw = window.localStorage.getItem(PENDING_SAVE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<PendingSave>;
-    return typeof parsed.email === 'string' && typeof parsed.body === 'string'
-      ? { email: parsed.email, body: parsed.body }
+    return typeof parsed.email === 'string' &&
+      typeof parsed.workspaceId === 'string' &&
+      typeof parsed.body === 'string'
+      ? { email: parsed.email, workspaceId: parsed.workspaceId, body: parsed.body }
       : null;
   } catch {
     return null;
+  }
+}
+
+function removeAnyPendingSave() {
+  try {
+    window.localStorage.removeItem(PENDING_SAVE_KEY);
+  } catch {
+    // Nothing to clear.
   }
 }
 
@@ -200,7 +210,11 @@ export default function ForgePilotPlatformPage({
 
     const load = async () => {
       const pending = readPendingSave();
-      if (pending && pending.email === authUser.email) {
+      if (
+        pending &&
+        pending.email === authUser.email &&
+        pending.workspaceId === authUser.workspaceId
+      ) {
         try {
           await fetch('/api/projects', {
             method: 'POST',
@@ -290,6 +304,10 @@ export default function ForgePilotPlatformPage({
   };
 
   const handleUserChanged = (user: AuthUser) => {
+    // A save queued for the previous workspace must not be replayed into the
+    // new one, and an in-flight response must not set the new workspace status.
+    removeAnyPendingSave();
+    saveSeqRef.current += 1;
     setAuthUser(user);
     setAuthChecked(true);
     setStateLoaded(false);
@@ -307,7 +325,9 @@ export default function ForgePilotPlatformPage({
     const seq = ++saveSeqRef.current;
     setSaveStatus('saving');
 
-    if (authUser) queuePendingSave({ email: authUser.email, body });
+    if (authUser) {
+      queuePendingSave({ email: authUser.email, workspaceId: authUser.workspaceId, body });
+    }
 
     fetch('/api/projects', {
       method: 'POST',

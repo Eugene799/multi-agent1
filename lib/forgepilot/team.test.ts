@@ -541,6 +541,26 @@ test('invite validation, replacement, revoke, expiry and mail failures', async (
   );
   assert.equal(unknownLookup.status, 404);
 
+  // Two parallel invites for one address leave a single pending invite.
+  await Promise.all([
+    createTeamInvite({
+      workspaceId: owner.workspaceId,
+      invitedBy: owner.id,
+      email: 'race@team.dev',
+      role: 'member',
+    }),
+    createTeamInvite({
+      workspaceId: owner.workspaceId,
+      invitedBy: owner.id,
+      email: 'race@team.dev',
+      role: 'viewer',
+    }),
+  ]);
+  const raceRows = await all<{ id: string }>('SELECT id FROM team_invites WHERE email = ?', [
+    'race@team.dev',
+  ]);
+  assert.equal(raceRows.length, 1, 'parallel invites replace each other instead of duplicating');
+
   // A mail sender error still leaves the invite usable through its link.
   await run('DELETE FROM account_email_limits');
   await withMailStub(async (calls) => {

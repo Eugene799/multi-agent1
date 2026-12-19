@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { AuthError, recordUserAudit, verifyUserPassword } from './auth';
-import { all, run, transaction } from './db';
+import { all, isPostgres, run, transaction } from './db';
 import {
   buildOtpauthUri,
   generateRecoveryCodes,
@@ -129,9 +129,9 @@ export async function enableTwoFactor(
     await tx.run(
       `UPDATE users
        SET two_factor_secret = ?, two_factor_pending_secret = NULL,
-           two_factor_enabled_at = ?, two_factor_last_used_step = ?
+           two_factor_enabled_at = ?, two_factor_last_used_step = NULL
        WHERE id = ?`,
-      [pending, enabledAt, step, userId]
+      [pending, enabledAt, userId]
     );
     await tx.run('DELETE FROM two_factor_recovery_codes WHERE user_id = ?', [userId]);
     await tx.run('DELETE FROM two_factor_challenges WHERE user_id = ?', [userId]);
@@ -224,6 +224,10 @@ export async function verifyLoginChallenge(
   const tokenHash = hashChallengeToken(token);
 
   return transaction(async (tx) => {
+    // Lock the challenge and account rows on Postgres so parallel guesses
+    // share one attempt count and parallel uses of one code see the new step.
+    // SQLite transactions are already serialized by the store queue.
+    const lock = (await isPostgres()) ? ' FOR UPDATE' : '';
     const rows = await tx.all<{
       user_id: string;
       expires_at: number | string;
@@ -234,7 +238,7 @@ export async function verifyLoginChallenge(
       `SELECT c.user_id, c.expires_at, c.attempts, u.two_factor_secret, u.two_factor_last_used_step
        FROM two_factor_challenges c
        JOIN users u ON u.id = c.user_id
-       WHERE c.token_hash = ?`,
+       WHERE c.token_hash = ?${lock}`,
       [tokenHash]
     );
     const row = rows[0];

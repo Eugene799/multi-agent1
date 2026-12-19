@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { all, run, transaction } from './db';
+import { all, isPostgres, run, transaction } from './db';
 import { recordAudit, type WorkspaceRole } from './store';
 
 export const TEAM_INVITE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -134,6 +134,10 @@ export async function createTeamInvite(input: {
   const token = randomBytes(32).toString('hex');
 
   await transaction(async (tx) => {
+    // Serialize invite changes for one workspace on Postgres so two parallel
+    // requests cannot both pass the checks and leave two pending invites.
+    const lock = (await isPostgres()) ? ' FOR UPDATE' : '';
+    await tx.all(`SELECT id FROM workspaces WHERE id = ?${lock}`, [input.workspaceId]);
     const member = await tx.all<{ id: string }>(
       `SELECT u.id FROM memberships m JOIN users u ON u.id = m.user_id
        WHERE m.workspace_id = ? AND LOWER(u.email) = ? LIMIT 1`,
