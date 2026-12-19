@@ -51,24 +51,32 @@ export async function handleDmarcEmail(
     }
 
     if (raw) {
-      try {
-        const result = await ingestDmarcEmail(new Uint8Array(raw), {
-          source: 'email',
-          subject,
-          fromAddress: from,
-          messageId,
-          receivedAt: new Date().toISOString(),
-        });
-        logInfo('dmarc.email_ingested', {
-          subject,
-          total: result.total,
-          stored: result.stored,
-          duplicates: result.duplicates,
-          ignored: result.ignored,
-          errors: result.errors.length,
-        });
-      } catch (error) {
-        logError('dmarc.email_ingest_failed', error, { subject });
+      for (let attempt = 1; attempt <= 3; attempt += 1) {
+        try {
+          const result = await ingestDmarcEmail(new Uint8Array(raw), {
+            source: 'email',
+            subject,
+            fromAddress: from,
+            messageId,
+            receivedAt: new Date().toISOString(),
+          });
+          logInfo('dmarc.email_ingested', {
+            subject,
+            attempt,
+            total: result.total,
+            stored: result.stored,
+            duplicates: result.duplicates,
+            ignored: result.ignored,
+            errors: result.errors.length,
+          });
+          break;
+        } catch (error) {
+          if (attempt < 3) {
+            logWarn('dmarc.email_ingest_retry', { subject, attempt });
+          } else {
+            logError('dmarc.email_ingest_failed', error, { subject });
+          }
+        }
       }
     }
   }
