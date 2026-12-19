@@ -232,8 +232,10 @@ and plan changes read the Stripe Price first and refuse a price that is not that
 USD amount, so the plan shown in the app always matches the bill. Customers with an active
 plan switch between Starter and Pro in the Account page; Stripe charges or credits the
 prorated difference. Until the four Worker secrets exist, the Account page shows the plan
-limits and marks paid plans as not active. Plan limits live in `lib/forgepilot/plans.ts` and
-are enforced by `/api/build` (builds per hour) and `POST /api/deploy` (live previews).
+limits and marks paid plans as not active. With a Stripe test key it also shows a Test mode
+warning, because test-card payments never charge real money. Plan limits live in
+`lib/forgepilot/plans.ts` and are enforced by `/api/build` (builds per hour) and
+`POST /api/deploy` (live previews).
 
 Account security and team basics live in the Account page. **Two-step sign-in** adds an
 authenticator-app code (TOTP) after the password and shows ten single-use recovery codes once;

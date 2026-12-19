@@ -329,6 +329,10 @@ test('billingConfig names the missing settings and ignores placeholder values', 
   });
   assert.deepEqual(full.missing, []);
   assert.equal(billing.billingIsConfigured(full), true);
+  assert.equal(billing.isTestStripeKey('sk_test_abc'), true);
+  assert.equal(billing.isTestStripeKey('rk_test_abc'), true);
+  assert.equal(billing.isTestStripeKey('sk_live_abc'), false);
+  assert.equal(billing.isTestStripeKey(undefined), false);
   assert.equal(billing.planForPriceId(STARTER_PRICE, full), 'starter');
   assert.equal(billing.planForPriceId(PRO_PRICE, full), 'pro');
   assert.equal(billing.planForPriceId('price_other', full), null);
@@ -459,9 +463,20 @@ test('GET /api/billing/status requires a session and reports the Free plan by de
   assert.equal(data.plan, 'free');
   assert.equal(data.status, 'inactive');
   assert.equal(data.billingConfigured, true);
+  assert.equal(data.testMode, true);
   assert.equal(data.webhookConfigured, true);
   assert.deepEqual(data.missingConfig, []);
   assert.equal(data.hasCustomer, false);
+  await withEnv({ STRIPE_SECRET_KEY: 'sk_live_billing_secret' }, async () => {
+    const liveResponse = await billingStatusRoute(
+      new Request('http://localhost/api/billing/status', {
+        headers: { cookie: owner.cookie },
+      })
+    );
+    assert.equal(liveResponse.status, 200);
+    const liveData = (await liveResponse.json()) as BillingStatusPayload;
+    assert.equal(liveData.testMode, false);
+  });
   const free = data.plans.find((plan) => plan.id === 'free');
   assert.equal(free?.current, true);
   assert.equal(free?.buildsPerHour, PLANS.free.buildsPerHour);

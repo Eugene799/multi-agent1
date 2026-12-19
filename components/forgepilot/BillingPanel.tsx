@@ -341,6 +341,15 @@ export function BillingPanel({ role }: { role?: Role }) {
             </div>
           )}
 
+          {status.testMode && (
+            <div role="status" className={noticeClass('warn')}>
+              <strong>Test mode is on.</strong>{' '}
+              {canManage
+                ? 'Payments use Stripe test cards and no real money is charged. Replace STRIPE_SECRET_KEY with a live key and run the billing setup with --live before charging users.'
+                : 'Payments use Stripe test cards and no real money is charged. Ask the workspace owner to switch to a live Stripe key before charging users.'}
+            </div>
+          )}
+
           {!status.billingConfigured && (
             <div
               role="status"

@@ -208,9 +208,10 @@ export async function ensurePlanProductAndPrice(
     log(`Reusing Stripe product: ${setup.productName} (${productId})`);
   }
 
-  // Products created before this setup set a tax code need one before Checkout
-  // can use Managed Payments. Leave a tax code that is already set untouched.
-  if (product && !text(product.tax_code)) {
+  // Products created before this setup, or with another tax code, get
+  // ForgePilot's SaaS business-use code so Checkout works on accounts where
+  // Stripe enables Managed Payments by default.
+  if (product && text(product.tax_code) !== STRIPE_PRODUCT_TAX_CODE) {
     const params = new URLSearchParams();
     params.set('tax_code', STRIPE_PRODUCT_TAX_CODE);
     await stripeCall(
@@ -526,15 +527,22 @@ export async function runStripeSetup(options: StripeSetupOptions): Promise<Strip
     }
   } else {
     for (const [name] of workerSecrets) skippedSecrets.push(name);
+    if (webhook.previousEndpointIds.length > 0) {
+      log(
+        `Kept ${webhook.previousEndpointIds.length} previous webhook endpoint(s) live until the new signing secret is uploaded.`
+      );
+    }
   }
   // The old endpoints for this URL are removed only after the new signing
-  // secret is uploaded. If the upload fails, they keep receiving events that
-  // the Worker can still verify while Stripe retries the new endpoint.
-  await retireOldWebhookEndpoints(
-    options.secretKey,
-    webhook.previousEndpointIds,
-    fetchImpl,
-    log
-  );
+  // secret is uploaded. If the upload fails or is skipped, they keep receiving
+  // events that the Worker can still verify with its current signing secret.
+  if (options.worker) {
+    await retireOldWebhookEndpoints(
+      options.secretKey,
+      webhook.previousEndpointIds,
+      fetchImpl,
+      log
+    );
+  }
   return { starter, pro, webhook, portal, uploadedSecrets, skippedSecrets };
 }

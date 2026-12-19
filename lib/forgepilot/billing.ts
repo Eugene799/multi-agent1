@@ -65,6 +65,11 @@ export function billingIsConfigured(config: BillingConfig): boolean {
   return config.missing.length === 0;
 }
 
+/** True for Stripe test keys (sk_test_ or rk_test_), which never charge real cards. */
+export function isTestStripeKey(secretKey: string | undefined): boolean {
+  return typeof secretKey === 'string' && /^(sk|rk)_test_/.test(secretKey.trim());
+}
+
 export function priceIdForPlan(plan: PaidPlanId, config: BillingConfig): string | undefined {
   return plan === 'starter' ? config.priceStarter : config.pricePro;
 }
@@ -1134,6 +1139,7 @@ export async function billingStatus(
     cancelAtPeriodEnd: stored?.cancelAtPeriodEnd ?? false,
     hasCustomer: Boolean(stored?.stripeCustomerId),
     billingConfigured: billingIsConfigured(config),
+    testMode: isTestStripeKey(config.secretKey),
     webhookConfigured: Boolean(config.webhookSecret),
     missingConfig: config.missing,
     plans,

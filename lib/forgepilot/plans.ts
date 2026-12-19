@@ -71,6 +71,8 @@ export interface BillingStatusPayload {
   cancelAtPeriodEnd: boolean;
   hasCustomer: boolean;
   billingConfigured: boolean;
+  /** True when the server uses a Stripe test key (test cards, no real money). */
+  testMode: boolean;
   webhookConfigured: boolean;
   missingConfig: string[];
   plans: BillingPlanView[];
