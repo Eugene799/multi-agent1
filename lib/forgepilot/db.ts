@@ -9,7 +9,7 @@ import { createInitialProjects } from './engine';
 
 export const LEGACY_WORKSPACE_ID = 'ws-default';
 const DEFAULT_RETENTION_DAYS = 90;
-const SCHEMA_VERSION = 11;
+const SCHEMA_VERSION = 12;
 
 export interface Db {
   all<T = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<T[]>;
@@ -32,6 +32,9 @@ const globalForDb = globalThis as unknown as {
   __forgepilotPgReady?: boolean;
   __forgepilotReady?: Promise<void> | null;
   __forgepilotInitializing?: boolean;
+  // Set by non-request handlers (such as Email Workers), where the usual
+  // request-scoped Cloudflare env is not available.
+  __forgepilotDatabaseUrl?: string;
 };
 
 declare global {
@@ -79,12 +82,19 @@ export const DATABASE_NOT_CONFIGURED_MESSAGE =
 
 export async function getDatabaseUrl(): Promise<string | undefined> {
   if (process.env.DATABASE_URL) return process.env.DATABASE_URL;
+  if (globalForDb.__forgepilotDatabaseUrl) return globalForDb.__forgepilotDatabaseUrl;
   try {
     const context = await getCloudflareContext({ async: true });
     return context.env.DATABASE_URL;
   } catch {
     return undefined;
   }
+}
+
+/** Gives a handler without an HTTP request (for example an Email Worker) the
+ * database binding from its env object. */
+export function setRuntimeDatabaseUrl(url: string | undefined): void {
+  globalForDb.__forgepilotDatabaseUrl = url?.trim() || undefined;
 }
 
 export async function isPostgres(): Promise<boolean> {
@@ -377,6 +387,37 @@ const SQLITE_MIGRATIONS: Array<{ version: number; sql: string }> = [
         ON email_suppressions (created_at);
     `,
   },
+  {
+    version: 12,
+    sql: `
+      CREATE TABLE IF NOT EXISTS dmarc_reports (
+        id TEXT PRIMARY KEY,
+        report_id TEXT NOT NULL,
+        org_name TEXT NOT NULL,
+        org_email TEXT,
+        domain TEXT NOT NULL,
+        date_begin INTEGER NOT NULL,
+        date_end INTEGER NOT NULL,
+        received_at TEXT NOT NULL,
+        source TEXT NOT NULL,
+        subject TEXT,
+        from_address TEXT,
+        message_id TEXT,
+        raw_sha256 TEXT NOT NULL UNIQUE,
+        total_count INTEGER NOT NULL,
+        pass_count INTEGER NOT NULL,
+        fail_count INTEGER NOT NULL,
+        policy_p TEXT,
+        policy_sp TEXT,
+        records_json TEXT NOT NULL,
+        raw_xml TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS dmarc_reports_date_end_idx
+        ON dmarc_reports (date_end DESC);
+      CREATE INDEX IF NOT EXISTS dmarc_reports_received_idx
+        ON dmarc_reports (received_at DESC);
+    `,
+  },
 ];
 
 const POSTGRES_SCHEMA = `
@@ -481,6 +522,32 @@ const POSTGRES_SCHEMA = `
   );
   CREATE INDEX IF NOT EXISTS email_suppressions_created_idx
     ON email_suppressions (created_at);
+  CREATE TABLE IF NOT EXISTS dmarc_reports (
+    id TEXT PRIMARY KEY,
+    report_id TEXT NOT NULL,
+    org_name TEXT NOT NULL,
+    org_email TEXT,
+    domain TEXT NOT NULL,
+    date_begin BIGINT NOT NULL,
+    date_end BIGINT NOT NULL,
+    received_at TEXT NOT NULL,
+    source TEXT NOT NULL,
+    subject TEXT,
+    from_address TEXT,
+    message_id TEXT,
+    raw_sha256 TEXT NOT NULL UNIQUE,
+    total_count INTEGER NOT NULL,
+    pass_count INTEGER NOT NULL,
+    fail_count INTEGER NOT NULL,
+    policy_p TEXT,
+    policy_sp TEXT,
+    records_json TEXT NOT NULL,
+    raw_xml TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS dmarc_reports_date_end_idx
+    ON dmarc_reports (date_end DESC);
+  CREATE INDEX IF NOT EXISTS dmarc_reports_received_idx
+    ON dmarc_reports (received_at DESC);
   CREATE TABLE IF NOT EXISTS workspaces (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,

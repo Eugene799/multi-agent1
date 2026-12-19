@@ -67,5 +67,17 @@ ForgePilot is a Next.js 15 app in `app/`, with domain code in `lib/forgepilot/` 
   `RESEND_WEBHOOK_SECRET`. Delivery, bounce, and complaint events go to
   `email_delivery_events`; hard bounces and complaints also add the address to
   `email_suppressions`, which blocks later account email sends.
+- DMARC reports: `worker.ts` also exports an `email` handler for
+  `dmarc@network-x-ai.win`. It extracts XML reports from plain XML, gzip, or ZIP
+  attachments (`.eml`, `.xml`, `.xml.gz`, `.zip`), stores deduplicated reports in
+  `dmarc_reports`, and forwards the original message to the verified Gmail
+  destination (`DMARC_FORWARD_TO`, default `mcmillianeugene30@gmail.com`). The
+  route in Cloudflare Email Routing must use the `Send to a Worker` action for
+  worker `multi-agent1` (`actions: [{ type: "worker", value: ["multi-agent1"] }]`).
+  The signed-in review page is the **DMARC reports** tab in the app
+  (`GET /api/dmarc/reports`); `POST /api/dmarc/import` accepts a manual report
+  file upload, and `GET /api/dmarc/reports/{id}/xml` returns the original XML.
+  Reports for other domains are ignored. The collector keeps the policy at
+  `p=none`; use the sender summary to review sources before tightening it.
 - Publishing is not done from the shell: `wrangler deploy` is refused by repository policy. A
   hosted release runs through the product's deploy approval or Cloudflare Worker Builds.

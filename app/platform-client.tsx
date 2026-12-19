@@ -55,6 +55,7 @@ import { SoftwareFactoryView } from '@/components/forgepilot/SoftwareFactoryView
 import { AdvancedEngineeringLabsView } from '@/components/forgepilot/AdvancedEngineeringLabsView';
 import { PlatformShell, type SaveStatus } from '@/components/forgepilot/PlatformShell';
 import { OperationsView } from '@/components/forgepilot/OperationsView';
+import { DmarcReportsView } from '@/components/forgepilot/DmarcReportsView';
 import { AuthScreen, type AuthUser } from '@/components/forgepilot/AuthScreen';
 import {
   DashboardSkeleton,
@@ -953,7 +954,7 @@ export default function ForgePilotPlatformPage({
     );
   }
 
-  if (!activeProject && activeTab === 'account') {
+  if (!activeProject && (activeTab === 'dmarc' || activeTab === 'account')) {
     return (
       <PlatformShell
         activeTab={activeTab}
@@ -964,19 +965,23 @@ export default function ForgePilotPlatformPage({
         onRetrySave={handleRetrySave}
         account={account}
       >
-        <AccountSettingsView
-          projects={projects}
-          agents={agents}
-          account={
-            authUser
-              ? {
-                  email: authUser.email,
-                  workspaceName: authUser.workspaceName,
-                  role: authUser.role,
-                }
-              : undefined
-          }
-        />
+        {activeTab === 'dmarc' ? (
+          <DmarcReportsView />
+        ) : (
+          <AccountSettingsView
+            projects={projects}
+            agents={agents}
+            account={
+              authUser
+                ? {
+                    email: authUser.email,
+                    workspaceName: authUser.workspaceName,
+                    role: authUser.role,
+                  }
+                : undefined
+            }
+          />
+        )}
       </PlatformShell>
     );
   }
@@ -1266,6 +1271,8 @@ export default function ForgePilotPlatformPage({
               }}
             />
           )}
+
+          {activeTab === 'dmarc' && <DmarcReportsView />}
 
           {activeTab === 'operations' && (
             <OperationsView

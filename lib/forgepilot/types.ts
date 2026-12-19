@@ -92,6 +92,7 @@ export const NAVIGATION_TAB_IDS = [
   'tests',
   'deployment',
   'operations',
+  'dmarc',
   'account',
 ] as const;
 

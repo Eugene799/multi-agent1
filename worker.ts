@@ -13,12 +13,17 @@ import {
   sweepOrphanPreviewData,
   type PreviewDataSweepEnv,
 } from './lib/forgepilot/preview-data-sweep';
+import {
+  handleDmarcEmail,
+  type DmarcEmailEnv,
+  type DmarcEmailMessage,
+} from './lib/forgepilot/dmarc-inbound';
 
 /**
  * The entry point the deployment bundles. The generated OpenNext worker exports
  * only `fetch`, so this wrapper keeps that handler and adds the Cron Trigger
- * handler. Cloudflare runs the cron on its own schedule, which does not drop
- * runs the way GitHub's scheduler does.
+ * and Email Routing handlers. Cloudflare runs the cron on its own schedule,
+ * which does not drop runs the way GitHub's scheduler does.
  */
 const workerHandler = {
   fetch: worker.fetch,
@@ -62,6 +67,9 @@ const workerHandler = {
     } catch (error) {
       logError('preview_cleanup.failed', error, { cron: controller.cron });
     }
+  },
+  async email(message: DmarcEmailMessage, env: DmarcEmailEnv): Promise<void> {
+    await handleDmarcEmail(message, env);
   },
 };
 
