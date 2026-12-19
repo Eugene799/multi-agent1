@@ -82,14 +82,20 @@ export interface IssueVerificationResult {
 export async function issueEmailVerification(
   requestUrl: string,
   email: string,
-  env?: Record<string, string | undefined>
+  env?: Record<string, string | undefined>,
+  options: { inviteToken?: string } = {}
 ): Promise<IssueVerificationResult> {
   const resolvedEnv = env ?? (await loadAccountEnvironment());
   const verification = await createEmailVerificationToken(email);
   if (!verification) return { issued: false };
 
   const origin = resolveVerificationOrigin(requestUrl, resolvedEnv);
-  const verificationUrl = `${origin}/?verify_email_token=${encodeURIComponent(verification.token)}`;
+  const params = new URLSearchParams({ verify_email_token: verification.token });
+  const inviteToken = String(options.inviteToken ?? '').trim();
+  if (/^[a-f0-9]{32,128}$/i.test(inviteToken)) {
+    params.set('invite_token', inviteToken.toLowerCase());
+  }
+  const verificationUrl = `${origin}/?${params.toString()}`;
   const mail = await sendVerificationEmail(
     { to: verification.email, verificationUrl, expiresAt: verification.expiresAt },
     verificationMailConfig(resolvedEnv)

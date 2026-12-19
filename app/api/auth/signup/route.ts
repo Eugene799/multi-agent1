@@ -14,7 +14,7 @@ export const runtime = 'nodejs';
 const SIGNUP_MESSAGE = 'Check your email to verify your account before signing in.';
 
 export async function POST(request: Request) {
-  let body: { email?: string; password?: string; name?: string };
+  let body: { email?: string; password?: string; name?: string; inviteToken?: string };
   try {
     body = await request.json();
   } catch {
@@ -22,6 +22,10 @@ export async function POST(request: Request) {
   }
 
   const email = String(body.email ?? '').trim();
+  const inviteToken = String(body.inviteToken ?? '').trim();
+  const inviteOption = /^[a-f0-9]{32,128}$/i.test(inviteToken)
+    ? { inviteToken: inviteToken.toLowerCase() }
+    : {};
 
   try {
     const limit = await consumeAccountEmailRateLimit(email, { request });
@@ -51,7 +55,7 @@ export async function POST(request: Request) {
 
     let result: Awaited<ReturnType<typeof issueEmailVerification>>;
     try {
-      result = await issueEmailVerification(request.url, accountEmail);
+      result = await issueEmailVerification(request.url, accountEmail, undefined, inviteOption);
     } catch (error) {
       logError('auth.signup_verification_failed', error);
       return NextResponse.json(

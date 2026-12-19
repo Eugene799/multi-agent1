@@ -63,10 +63,55 @@ async function firstMembership(userId: string) {
   const rows = await all<{ workspace_id: string; role: string; name: string }>(
     `SELECT m.workspace_id, m.role, w.name
      FROM memberships m JOIN workspaces w ON w.id = m.workspace_id
-     WHERE m.user_id = ? ORDER BY w.created_at ASC LIMIT 1`,
-    [userId]
+     WHERE m.user_id = ?
+     ORDER BY CASE WHEN m.workspace_id = (SELECT active_workspace_id FROM users WHERE id = ?) THEN 0 ELSE 1 END,
+              w.created_at ASC, m.workspace_id ASC
+     LIMIT 1`,
+    [userId, userId]
   );
   return rows[0];
+}
+
+/** Builds the signed-in profile for the account's active workspace. */
+export async function findSessionUser(userId: string): Promise<SessionUser | null> {
+  const rows = await all<{ id: string; email: string; name: string | null }>(
+    'SELECT id, email, name FROM users WHERE id = ?',
+    [userId]
+  );
+  const row = rows[0];
+  if (!row) return null;
+  const membership = await firstMembership(userId);
+  if (!membership) return null;
+  return {
+    id: String(row.id),
+    email: String(row.email),
+    name: row.name ? String(row.name) : null,
+    workspaceId: String(membership.workspace_id),
+    workspaceName: String(membership.name),
+    role: String(membership.role) as WorkspaceRole,
+  };
+}
+
+/** Checks an account password without creating a session. */
+export async function verifyUserPassword(userId: string, password: string): Promise<boolean> {
+  const rows = await all<{ password_hash: string }>(
+    'SELECT password_hash FROM users WHERE id = ?',
+    [userId]
+  );
+  const row = rows[0];
+  if (!row) return false;
+  return verifyPassword(password ?? '', String(row.password_hash));
+}
+
+/** Records an account-level audit entry in the account's active workspace. */
+export async function recordUserAudit(
+  userId: string,
+  action: string,
+  detail: string
+): Promise<void> {
+  const membership = await firstMembership(userId);
+  if (!membership) return;
+  await recordAudit(String(membership.workspace_id), userId, action, detail);
 }
 
 export async function createAccount(input: {
@@ -197,7 +242,9 @@ export async function resolveSession(token: string | undefined): Promise<Session
      JOIN memberships m ON m.user_id = u.id
      JOIN workspaces w ON w.id = m.workspace_id
      WHERE s.token_hash = ? AND s.expires_at > ?
-     ORDER BY w.created_at ASC LIMIT 1`,
+     ORDER BY CASE WHEN m.workspace_id = u.active_workspace_id THEN 0 ELSE 1 END,
+              w.created_at ASC, m.workspace_id ASC
+     LIMIT 1`,
     [hashToken(token), Date.now()]
   );
   const row = rows[0];

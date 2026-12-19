@@ -57,6 +57,7 @@ import { PlatformShell, type SaveStatus } from '@/components/forgepilot/Platform
 import { OperationsView } from '@/components/forgepilot/OperationsView';
 import { DmarcReportsView } from '@/components/forgepilot/DmarcReportsView';
 import { AuthScreen, type AuthUser } from '@/components/forgepilot/AuthScreen';
+import { InviteAcceptView } from '@/components/forgepilot/InviteAcceptView';
 import {
   DashboardSkeleton,
   EmptyWorkspaceState,
@@ -102,11 +103,13 @@ export default function ForgePilotPlatformPage({
   resetDone = false,
   verifyToken = '',
   verifiedDone = false,
+  inviteToken = '',
 }: {
   resetToken?: string;
   resetDone?: boolean;
   verifyToken?: string;
   verifiedDone?: boolean;
+  inviteToken?: string;
 }) {
   const [activeTab, setActiveTab] = useState<NavigationTabId>('dashboard');
 
@@ -126,6 +129,7 @@ export default function ForgePilotPlatformPage({
   const [projects, setProjects] = useState<BuildProject[]>([]);
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
   const [authChecked, setAuthChecked] = useState(false);
+  const [pendingInviteToken, setPendingInviteToken] = useState(inviteToken);
   const [stateLoaded, setStateLoaded] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [loadAttempt, setLoadAttempt] = useState(0);
@@ -283,6 +287,16 @@ export default function ForgePilotPlatformPage({
       setLoadError(null);
       setSaveStatus('connecting');
     }
+  };
+
+  const handleUserChanged = (user: AuthUser) => {
+    setAuthUser(user);
+    setAuthChecked(true);
+    setStateLoaded(false);
+    setLoadError(null);
+    setProjects([]);
+    setActiveProjectId('');
+    setSaveStatus('connecting');
   };
 
   const account = authUser
@@ -907,6 +921,7 @@ export default function ForgePilotPlatformPage({
         initialMode={verifyToken ? 'verify' : resetToken ? 'reset' : 'signin'}
         resetToken={resetToken}
         verifyToken={verifyToken}
+        inviteToken={pendingInviteToken}
         initialNotice={
           verifiedDone && !verifyToken
             ? 'Email verified. Sign in with your password.'
@@ -914,6 +929,26 @@ export default function ForgePilotPlatformPage({
               ? 'Password updated. Sign in with your new password.'
               : null
         }
+      />
+    );
+  }
+
+  if (pendingInviteToken) {
+    return (
+      <InviteAcceptView
+        token={pendingInviteToken}
+        user={authUser}
+        onAccepted={(user) => {
+          window.history.replaceState({}, '', '/?tab=account');
+          setPendingInviteToken('');
+          setActiveTab('account');
+          handleUserChanged(user);
+        }}
+        onDismiss={() => {
+          window.history.replaceState({}, '', '/?tab=account');
+          setPendingInviteToken('');
+        }}
+        onSignOut={handleSignOut}
       />
     );
   }
@@ -971,12 +1006,14 @@ export default function ForgePilotPlatformPage({
           <AccountSettingsView
             projects={projects}
             agents={agents}
+            onUserChanged={handleUserChanged}
             account={
               authUser
                 ? {
                     email: authUser.email,
                     workspaceName: authUser.workspaceName,
                     role: authUser.role,
+                    workspaceId: authUser.workspaceId,
                   }
                 : undefined
             }
@@ -1308,12 +1345,14 @@ export default function ForgePilotPlatformPage({
             <AccountSettingsView
               projects={projects}
               agents={agents}
+              onUserChanged={handleUserChanged}
               account={
                 authUser
                   ? {
                       email: authUser.email,
                       workspaceName: authUser.workspaceName,
                       role: authUser.role,
+                      workspaceId: authUser.workspaceId,
                     }
                   : undefined
               }

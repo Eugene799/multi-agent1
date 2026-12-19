@@ -1,7 +1,7 @@
 'use client';
 
-import React, { useState } from 'react';
-import { ArrowRight, Loader2, Lock, Mail, ShieldCheck, User } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { ArrowRight, KeyRound, Loader2, Lock, Mail, ShieldCheck, User } from 'lucide-react';
 
 export interface AuthUser {
   id: string;
@@ -12,14 +12,22 @@ export interface AuthUser {
   role: 'owner' | 'admin' | 'member' | 'viewer';
 }
 
-type Mode = 'signin' | 'signup' | 'forgot' | 'reset' | 'verify' | 'verify-pending';
+type Mode = 'signin' | 'signup' | 'forgot' | 'reset' | 'verify' | 'verify-pending' | 'twofactor';
 
 export interface AuthScreenProps {
   onSignedIn: (user: AuthUser) => void;
   initialMode?: Mode;
   resetToken?: string;
   verifyToken?: string;
+  inviteToken?: string;
   initialNotice?: string | null;
+}
+
+interface InvitePreview {
+  email: string;
+  role: string;
+  workspaceName: string;
+  expiresAt: number;
 }
 
 export function AuthScreen({
@@ -27,6 +35,7 @@ export function AuthScreen({
   initialMode = 'signin',
   resetToken = '',
   verifyToken = '',
+  inviteToken = '',
   initialNotice = null,
 }: AuthScreenProps) {
   const [mode, setMode] = useState<Mode>(
@@ -44,6 +53,37 @@ export function AuthScreen({
   const [notice, setNotice] = useState<string | null>(initialNotice);
   const [busy, setBusy] = useState(false);
   const [canResend, setCanResend] = useState(false);
+  const [challengeToken, setChallengeToken] = useState('');
+  const [code, setCode] = useState('');
+  const [invite, setInvite] = useState<InvitePreview | null>(null);
+  const [inviteLookupFailed, setInviteLookupFailed] = useState(false);
+
+  useEffect(() => {
+    if (!inviteToken) return;
+    let cancelled = false;
+    fetch(`/api/team/invites/lookup?token=${encodeURIComponent(inviteToken)}`, {
+      cache: 'no-store',
+    })
+      .then(async (res) => {
+        const data = (await res.json().catch(() => null)) as
+          | { invite?: InvitePreview }
+          | null;
+        if (cancelled) return;
+        if (!res.ok || !data?.invite) {
+          setInviteLookupFailed(true);
+          return;
+        }
+        setInvite(data.invite);
+        setInviteLookupFailed(false);
+        setEmail((current) => current || data.invite!.email);
+      })
+      .catch(() => {
+        if (!cancelled) setInviteLookupFailed(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [inviteToken]);
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -61,6 +101,11 @@ export function AuthScreen({
     }
     if (mode === 'verify' && !verifyToken) {
       setError('This verification link is incomplete. Request a new link.');
+      return;
+    }
+    if (mode === 'twofactor' && !challengeToken) {
+      setError('This sign-in attempt expired. Sign in with your password again.');
+      setMode('signin');
       return;
     }
 
@@ -82,7 +127,33 @@ export function AuthScreen({
           setError(data?.error || `The server responded with HTTP ${response.status}.`);
           return;
         }
-        window.location.assign('/?verified=done');
+        const next = new URLSearchParams({ verified: 'done' });
+        if (inviteToken) next.set('invite_token', inviteToken);
+        window.location.assign(`/?${next.toString()}`);
+        return;
+      }
+
+      if (mode === 'twofactor') {
+        const response = await fetch('/api/auth/login/2fa', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ challengeToken, code }),
+        });
+        const data = (await response.json().catch(() => null)) as
+          | { user?: AuthUser; error?: string; code?: string }
+          | null;
+        if (!response.ok || !data?.user) {
+          setError(data?.error || `The server responded with HTTP ${response.status}.`);
+          if (data?.code === 'invalid_challenge' || data?.code === 'too_many_attempts') {
+            setChallengeToken('');
+            setCode('');
+            setMode('signin');
+          }
+          return;
+        }
+        setCode('');
+        setChallengeToken('');
+        onSignedIn(data.user);
         return;
       }
 
@@ -127,7 +198,12 @@ export function AuthScreen({
         const response = await fetch('/api/auth/signup', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ email, password, name: name || undefined }),
+          body: JSON.stringify({
+            email,
+            password,
+            name: name || undefined,
+            inviteToken: inviteToken || undefined,
+          }),
         });
         const data = (await response.json().catch(() => null)) as
           | {
@@ -164,12 +240,36 @@ export function AuthScreen({
         body: JSON.stringify({ email, password }),
       });
       const data = (await response.json().catch(() => null)) as
-        | { user?: AuthUser; message?: string; error?: string; code?: string }
+        | {
+            user?: AuthUser;
+            message?: string;
+            error?: string;
+            code?: string;
+            twoFactorRequired?: boolean;
+            challengeToken?: string;
+          }
         | null;
 
-      if (!response.ok || !data?.user) {
+      if (!response.ok) {
         setError(data?.error || `The server responded with HTTP ${response.status}.`);
         setCanResend(response.status === 403 && data?.code === 'email_not_verified');
+        return;
+      }
+      if (data?.twoFactorRequired) {
+        if (!data.challengeToken) {
+          setError('Could not start two-step sign-in. Please retry.');
+          return;
+        }
+        setCanResend(false);
+        setChallengeToken(data.challengeToken);
+        setCode('');
+        setMode('twofactor');
+        setError(null);
+        setNotice(null);
+        return;
+      }
+      if (!data?.user) {
+        setError(data?.error || `The server responded with HTTP ${response.status}.`);
         return;
       }
       onSignedIn(data.user);
@@ -221,23 +321,29 @@ export function AuthScreen({
     setNotice(null);
     setConfirmPassword('');
     setCanResend(false);
+    if (next !== 'twofactor') {
+      setChallengeToken('');
+      setCode('');
+    }
   };
 
   const showTabs = mode === 'signin' || mode === 'signup';
-  const showEmail = mode !== 'reset' && mode !== 'verify';
+  const showEmail = mode !== 'reset' && mode !== 'verify' && mode !== 'twofactor';
   const showPassword = mode === 'signin' || mode === 'signup' || mode === 'reset';
   const showConfirm = mode === 'reset';
 
   const submitLabel =
-    mode === 'forgot'
-      ? 'Send reset link'
-      : mode === 'reset'
-        ? 'Set new password'
-        : mode === 'verify'
-          ? 'Verify email'
-          : mode === 'signin'
-            ? 'Sign in to workspace'
-            : 'Create workspace';
+    mode === 'twofactor'
+      ? 'Verify and sign in'
+      : mode === 'forgot'
+        ? 'Send reset link'
+        : mode === 'reset'
+          ? 'Set new password'
+          : mode === 'verify'
+            ? 'Verify email'
+            : mode === 'signin'
+              ? 'Sign in to workspace'
+              : 'Create workspace';
 
   const errorBox = error && (
     <p
@@ -271,6 +377,23 @@ export function AuthScreen({
         </div>
 
         <div className="surface p-6">
+          {inviteToken && mode !== 'twofactor' && mode !== 'verify-pending' && (
+            <div className="mb-4 rounded-control border border-blue-200 bg-blue-50 px-3 py-2 text-xs leading-relaxed text-blue-900">
+              {invite ? (
+                <>
+                  You are invited to join{' '}
+                  <span className="font-semibold">{invite.workspaceName}</span> as{' '}
+                  <span className="font-semibold">{invite.role}</span>. Sign in or create an
+                  account with <span className="font-medium">{invite.email}</span> to accept.
+                </>
+              ) : inviteLookupFailed ? (
+                'This invite link is invalid or has expired. Ask the workspace owner for a new invite.'
+              ) : (
+                'Checking your invite link…'
+              )}
+            </div>
+          )}
+
           {mode === 'verify-pending' ? (
             <div className="space-y-4">
               <div>
@@ -279,6 +402,9 @@ export function AuthScreen({
                   We sent a verification link to{' '}
                   <span className="font-medium text-text">{email || 'your email'}</span>. Open
                   the link in that email before you sign in.
+                  {inviteToken
+                    ? ' The verification link brings you back to this invite.'
+                    : ''}
                 </p>
               </div>
 
@@ -367,6 +493,18 @@ export function AuthScreen({
                   <h1 className="font-display text-lg font-semibold text-text">Verify your email</h1>
                   <p className="mt-1 text-xs leading-relaxed text-muted">
                     Use the button below to prove this email address belongs to you.
+                  </p>
+                </div>
+              )}
+
+              {mode === 'twofactor' && (
+                <div className="mb-5">
+                  <h1 className="font-display text-lg font-semibold text-text">
+                    Two-step sign-in
+                  </h1>
+                  <p className="mt-1 text-xs leading-relaxed text-muted">
+                    Enter the 6-digit code from your authenticator app. You can also enter one of
+                    your recovery codes.
                   </p>
                 </div>
               )}
@@ -491,6 +629,34 @@ export function AuthScreen({
                   </div>
                 )}
 
+                {mode === 'twofactor' && (
+                  <div>
+                    <label
+                      htmlFor="auth-twofactor-code"
+                      className="mb-1 block text-xs font-semibold text-text"
+                    >
+                      Code
+                    </label>
+                    <div className="relative">
+                      <KeyRound
+                        className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted"
+                        aria-hidden="true"
+                      />
+                      <input
+                        id="auth-twofactor-code"
+                        type="text"
+                        required
+                        value={code}
+                        onChange={(event) => setCode(event.target.value)}
+                        autoComplete="one-time-code"
+                        autoFocus
+                        className="field w-full pl-9 font-mono"
+                        placeholder="123456 or recovery code"
+                      />
+                    </div>
+                  </div>
+                )}
+
                 {errorBox}
                 {noticeBox}
 
@@ -525,6 +691,16 @@ export function AuthScreen({
                 </button>
               )}
 
+              {mode === 'twofactor' && (
+                <button
+                  type="button"
+                  onClick={() => switchMode('signin')}
+                  className="mt-4 w-full text-center text-xs font-medium text-muted underline hover:text-text"
+                >
+                  Use a different account
+                </button>
+              )}
+
               <p className="mt-4 text-xs leading-relaxed text-muted">
                 {mode === 'signup'
                   ? 'Each account gets its own workspace after you verify your email: builds, agent settings and history stay private to it.'
@@ -534,7 +710,9 @@ export function AuthScreen({
                       ? 'After the change, every old session is signed out.'
                       : mode === 'verify'
                         ? 'This link works once and expires after 24 hours. After it works, sign in with your password.'
-                        : 'Sessions stay signed in for 30 days on this device.'}
+                        : mode === 'twofactor'
+                          ? 'An authenticator code works once. Recovery codes work once each.'
+                          : 'Sessions stay signed in for 30 days on this device.'}
               </p>
             </>
           )}

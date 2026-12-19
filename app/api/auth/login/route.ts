@@ -6,6 +6,7 @@ import {
   sessionCookieName,
   sessionCookieOptions,
 } from '@/lib/forgepilot/auth';
+import { createLoginChallenge, twoFactorEnabled } from '@/lib/forgepilot/account-security';
 import { logError } from '@/lib/forgepilot/logger';
 import { DATABASE_NOT_CONFIGURED_MESSAGE, isDatabaseNotConfigured } from '@/lib/forgepilot/db';
 
@@ -36,6 +37,19 @@ export async function POST(request: Request) {
           code: 'email_not_verified',
         },
         { status: 403, headers: { 'Cache-Control': 'no-store' } }
+      );
+    }
+
+    if (await twoFactorEnabled(user.id)) {
+      const challenge = await createLoginChallenge(user.id);
+      return NextResponse.json(
+        {
+          twoFactorRequired: true,
+          challengeToken: challenge.token,
+          expiresAt: challenge.expiresAt,
+          message: 'Enter the 6-digit code from your authenticator app, or one recovery code.',
+        },
+        { headers: { 'Cache-Control': 'no-store' } }
       );
     }
 

@@ -11,6 +11,7 @@ type PageProps = {
     reset?: string | string[];
     verify_email_token?: string | string[];
     verified?: string | string[];
+    invite_token?: string | string[];
   }>;
 };
 
@@ -22,12 +23,15 @@ export default async function Page({ searchParams }: PageProps) {
     typeof params.verify_email_token === 'string' ? params.verify_email_token : '';
   const resetDone = params.reset === 'done';
   const verifiedDone = params.verified === 'done';
+  const inviteToken =
+    typeof params.invite_token === 'string' ? params.invite_token : '';
   return (
     <ForgePilotPlatformPage
       resetToken={resetToken}
       resetDone={resetDone}
       verifyToken={verifyToken}
       verifiedDone={verifiedDone}
+      inviteToken={inviteToken}
     />
   );
 }

@@ -16,6 +16,42 @@ ForgePilot is a Next.js 15 app in `app/`, with domain code in `lib/forgepilot/` 
   `workspace_id`; `lib/forgepilot/auth.ts` holds accounts, sessions and memberships.
   Both are async and must be awaited.
 
+## Accounts and team
+
+- Schema version 15 adds `users.active_workspace_id`, two-factor columns on `users`,
+  `two_factor_recovery_codes`, `two_factor_challenges` and `team_invites`. A session resolves
+  its workspace through the active membership (`users.active_workspace_id` when the account is
+  a member there, otherwise the oldest membership), so one login can belong to several
+  workspaces.
+- Two-step sign-in (`lib/forgepilot/two-factor.ts`, `lib/forgepilot/account-security.ts`) uses
+  TOTP (SHA-1, 6 digits, 30 s period, one step of clock drift) with an authenticator app. The
+  shared secret is created pending and only becomes active after the first code works; the
+  secret is never returned again after setup. Enabling returns 10 single-use recovery codes
+  once; only their keyed SHA-256 hashes are stored. Login with the right password for an
+  account with two-step on returns `twoFactorRequired` and a 10-minute challenge token instead
+  of a session cookie; `POST /api/auth/login/2fa` accepts a code or a recovery code, stops after
+  5 wrong tries, works once, and refuses an authenticator code at or before the last used
+  30-second step. A password reset keeps two-step on. Turning two-step off needs the account
+  password again. Routes: `GET /api/account/two-factor`, `POST /api/account/two-factor/setup`,
+  `/enable`, `/disable` (signed in).
+- Team invites (`lib/forgepilot/team.ts`, `lib/forgepilot/team-email.ts`) let a workspace owner
+  or admin invite an email as `admin`, `member` or `viewer`. Only the token hash is stored;
+  invites expire after 7 days, a new invite for the same address replaces the pending one, and
+  an email that already belongs to a member is refused. The invite reply carries the link as
+  well as mailing it, so it still works when Resend is not set up. The email must match the
+  signed-in account to accept; accepting adds the membership, consumes the invite in the same
+  transaction and makes that workspace active. Signup started from an invite keeps
+  `invite_token` in the verification link so the user returns to the invite. Routes:
+  `GET /api/team`, `POST /api/team/invites`, `POST /api/team/invites/revoke`,
+  `GET /api/team/invites/lookup?token=...` (address, role and workspace only),
+  `POST /api/team/invites/accept`, and `POST /api/team/workspace` to switch the active
+  workspace. Account audit entries: `security.two_factor_enabled`,
+  `security.two_factor_disabled`, `account.two_factor_verified`, `team.invite_created`,
+  `team.invite_revoked`, `team.invite_accepted`.
+- Account page sections: **Billing & plans**, **Two-step sign-in** and **Team** (members,
+  pending invites, invite form and link, workspace switcher when the account belongs to more
+  than one workspace).
+
 ## Operations
 
 - `GET /api/health` pings the database and reports `status`, `database` and latency.

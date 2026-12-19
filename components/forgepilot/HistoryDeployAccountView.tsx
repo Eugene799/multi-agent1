@@ -30,6 +30,8 @@ import {
 import { InteractiveProjectPreview } from './InteractiveProjectPreview';
 import { GitHubPanel } from './GitHubPanel';
 import { BillingPanel } from './BillingPanel';
+import { AccountSecurityPanel, TeamPanel } from './AccountTeamView';
+import type { AuthUser } from './AuthScreen';
 import {
   CheckCircle2,
   Download,
@@ -1099,7 +1101,9 @@ interface AccountSettingsViewProps {
     email: string;
     workspaceName: string;
     role?: 'owner' | 'admin' | 'member' | 'viewer';
+    workspaceId?: string;
   };
+  onUserChanged?: (user: AuthUser) => void;
 }
 
 interface AuditRow {
@@ -1113,6 +1117,7 @@ export function AccountSettingsView({
   projects,
   agents,
   account,
+  onUserChanged,
 }: AccountSettingsViewProps) {
   const [auditRows, setAuditRows] = useState<AuditRow[]>([]);
   const [auditState, setAuditState] = useState<'loading' | 'ready' | 'error'>(
@@ -1406,6 +1411,10 @@ export function AccountSettingsView({
       </div>
 
       <BillingPanel role={account?.role} />
+
+      <AccountSecurityPanel />
+
+      {account && <TeamPanel account={account} onUserChanged={onUserChanged} />}
 
       <div className="surface p-6 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-line pb-3">

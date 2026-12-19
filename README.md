@@ -233,3 +233,12 @@ plan switch between Starter and Pro in the Account page; Stripe charges or credi
 prorated difference. Until the four Worker secrets exist, the Account page shows the plan
 limits and marks paid plans as not active. Plan limits live in `lib/forgepilot/plans.ts` and
 are enforced by `/api/build` (builds per hour) and `POST /api/deploy` (live previews).
+
+Account security and team basics live in the Account page. **Two-step sign-in** adds an
+authenticator-app code (TOTP) after the password and shows ten single-use recovery codes once;
+turning it off asks for the password again. **Team** lists members, lets an owner or admin
+invite an email as admin, member or viewer, shows pending invites and lets them revoke an
+invite. Invite links expire after 7 days and are mailed through Resend when it is set up; the
+invite reply also includes the link so it can be copied when mail is off. The person who
+accepts must sign in with the invited email address. Accounts that belong to more than one
+workspace can switch the active workspace from the Team section.

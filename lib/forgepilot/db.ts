@@ -9,7 +9,7 @@ import { createInitialProjects } from './engine';
 
 export const LEGACY_WORKSPACE_ID = 'ws-default';
 const DEFAULT_RETENTION_DAYS = 90;
-const SCHEMA_VERSION = 14;
+const SCHEMA_VERSION = 15;
 
 export interface Db {
   all<T = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<T[]>;
@@ -451,6 +451,53 @@ const SQLITE_MIGRATIONS: Array<{ version: number; sql: string }> = [
       ALTER TABLE workspace_billing ADD COLUMN last_event_created INTEGER;
     `,
   },
+  {
+    // Accounts: active workspace for people who belong to more than one,
+    // two-step sign-in with single-use recovery codes, and team invites.
+    version: 15,
+    sql: `
+      ALTER TABLE users ADD COLUMN active_workspace_id TEXT;
+      ALTER TABLE users ADD COLUMN two_factor_secret TEXT;
+      ALTER TABLE users ADD COLUMN two_factor_pending_secret TEXT;
+      ALTER TABLE users ADD COLUMN two_factor_enabled_at TEXT;
+      ALTER TABLE users ADD COLUMN two_factor_last_used_step INTEGER;
+      CREATE TABLE IF NOT EXISTS two_factor_recovery_codes (
+        code_hash TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        created_at TEXT NOT NULL,
+        used_at TEXT
+      );
+      CREATE INDEX IF NOT EXISTS two_factor_recovery_codes_user_idx
+        ON two_factor_recovery_codes (user_id);
+      CREATE TABLE IF NOT EXISTS two_factor_challenges (
+        token_hash TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        expires_at INTEGER NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS two_factor_challenges_user_idx
+        ON two_factor_challenges (user_id);
+      CREATE INDEX IF NOT EXISTS two_factor_challenges_expires_idx
+        ON two_factor_challenges (expires_at);
+      CREATE TABLE IF NOT EXISTS team_invites (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        email TEXT NOT NULL,
+        role TEXT NOT NULL CHECK (role IN ('admin', 'member', 'viewer')),
+        token_hash TEXT NOT NULL UNIQUE,
+        invited_by TEXT NOT NULL,
+        expires_at INTEGER NOT NULL,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS team_invites_workspace_idx
+        ON team_invites (workspace_id);
+      CREATE INDEX IF NOT EXISTS team_invites_email_idx
+        ON team_invites (email);
+      CREATE INDEX IF NOT EXISTS team_invites_expires_idx
+        ON team_invites (expires_at);
+    `,
+  },
 ];
 
 const POSTGRES_SCHEMA = `
@@ -682,6 +729,46 @@ const POSTGRES_SCHEMA = `
   -- An older table carried a url and a reason that nothing read.
   ALTER TABLE preview_checks DROP COLUMN IF EXISTS url;
   ALTER TABLE preview_checks DROP COLUMN IF EXISTS reason;
+  ALTER TABLE users ADD COLUMN IF NOT EXISTS active_workspace_id TEXT;
+  ALTER TABLE users ADD COLUMN IF NOT EXISTS two_factor_secret TEXT;
+  ALTER TABLE users ADD COLUMN IF NOT EXISTS two_factor_pending_secret TEXT;
+  ALTER TABLE users ADD COLUMN IF NOT EXISTS two_factor_enabled_at TEXT;
+  ALTER TABLE users ADD COLUMN IF NOT EXISTS two_factor_last_used_step BIGINT;
+  CREATE TABLE IF NOT EXISTS two_factor_recovery_codes (
+    code_hash TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_at TEXT NOT NULL,
+    used_at TEXT
+  );
+  CREATE INDEX IF NOT EXISTS two_factor_recovery_codes_user_idx
+    ON two_factor_recovery_codes (user_id);
+  CREATE TABLE IF NOT EXISTS two_factor_challenges (
+    token_hash TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    expires_at BIGINT NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS two_factor_challenges_user_idx
+    ON two_factor_challenges (user_id);
+  CREATE INDEX IF NOT EXISTS two_factor_challenges_expires_idx
+    ON two_factor_challenges (expires_at);
+  CREATE TABLE IF NOT EXISTS team_invites (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    email TEXT NOT NULL,
+    role TEXT NOT NULL CHECK (role IN ('admin', 'member', 'viewer')),
+    token_hash TEXT NOT NULL UNIQUE,
+    invited_by TEXT NOT NULL,
+    expires_at BIGINT NOT NULL,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS team_invites_workspace_idx
+    ON team_invites (workspace_id);
+  CREATE INDEX IF NOT EXISTS team_invites_email_idx
+    ON team_invites (email);
+  CREATE INDEX IF NOT EXISTS team_invites_expires_idx
+    ON team_invites (expires_at);
 `;
 
 function resolveDatabasePath(): string {
