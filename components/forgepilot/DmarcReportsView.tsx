@@ -176,27 +176,47 @@ export function DmarcReportsView() {
   const [uploadNotice, setUploadNotice] = useState('');
   const fileInputRef = useRef<HTMLInputElement>(null);
 
+  const fetchReports = useCallback(async (): Promise<DmarcReportsPayload> => {
+    const response = await fetch('/api/dmarc/reports', { cache: 'no-store' });
+    const body = (await response.json().catch(() => ({}))) as Partial<DmarcReportsPayload> & {
+      error?: string;
+    };
+    if (!response.ok) {
+      throw new Error(body.error || `The server responded with HTTP ${response.status}.`);
+    }
+    return body as DmarcReportsPayload;
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetchReports()
+      .then((body) => {
+        if (cancelled) return;
+        setData(body);
+        setLoadError('');
+      })
+      .catch((error) => {
+        if (cancelled) return;
+        setLoadError(error instanceof Error ? error.message : 'Could not load DMARC reports.');
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [fetchReports]);
+
   const load = useCallback(async () => {
     setLoadError('');
     try {
-      const response = await fetch('/api/dmarc/reports', { cache: 'no-store' });
-      const body = (await response.json().catch(() => ({}))) as Partial<DmarcReportsPayload> & {
-        error?: string;
-      };
-      if (!response.ok) {
-        throw new Error(body.error || `The server responded with HTTP ${response.status}.`);
-      }
-      setData(body as DmarcReportsPayload);
+      setData(await fetchReports());
     } catch (error) {
       setLoadError(error instanceof Error ? error.message : 'Could not load DMARC reports.');
     } finally {
       setLoading(false);
     }
-  }, []);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
+  }, [fetchReports]);
 
   const handleUpload = async (files: FileList | null) => {
     if (!files || files.length === 0) return;
