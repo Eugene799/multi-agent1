@@ -218,9 +218,13 @@ The database layer opens one Postgres connection per query or transaction becaus
 reusing I/O across requests; moving to Hyperdrive later only changes the connection string.
 
 Paid plans use Stripe Checkout and the Stripe Customer Portal. Set `STRIPE_SECRET_KEY`,
-`STRIPE_PRICE_STARTER`, `STRIPE_PRICE_PRO` and `STRIPE_WEBHOOK_SECRET` as Worker secrets. Point a
-Stripe webhook at `https://<worker-host>/api/billing/webhook` with
-`checkout.session.completed`, `customer.subscription.created`, `customer.subscription.updated`
-and `customer.subscription.deleted`. Until those settings exist, the Account page shows the
-plan limits and marks paid plans as not active. Plan limits live in `lib/forgepilot/plans.ts`
-and are enforced by `/api/build` (builds per hour) and `POST /api/deploy` (live previews).
+`STRIPE_PRICE_STARTER`, `STRIPE_PRICE_PRO` and `STRIPE_WEBHOOK_SECRET` as Worker secrets. Create
+the two Prices as recurring monthly USD prices: $29 for Starter and $99 for Pro. Checkout reads
+the Price first and refuses to charge if it is not that exact monthly USD amount, so the plan
+shown in the app always matches the bill. Point a Stripe webhook at
+`https://<worker-host>/api/billing/webhook` with `checkout.session.completed`,
+`customer.subscription.created`, `customer.subscription.updated` and
+`customer.subscription.deleted`, and enable plan switching in the Customer Portal (customers on
+Starter change to Pro there). Until those settings exist, the Account page shows the plan limits
+and marks paid plans as not active. Plan limits live in `lib/forgepilot/plans.ts` and are
+enforced by `/api/build` (builds per hour) and `POST /api/deploy` (live previews).

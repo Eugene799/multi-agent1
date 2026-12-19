@@ -208,7 +208,7 @@ export async function POST(request: Request) {
       {
         error: {
           code: 'build_quota_exceeded',
-          message: `This workspace has started ${quota.used} model-backed builds in the last ${windowMinutes} minutes (limit ${quota.limit}). Try again in ${quota.retryAfterSeconds}s.`,
+          message: `This workspace has started ${quota.used} model-backed builds in the last ${windowMinutes} minutes (limit ${quota.limit}). Try again in ${quota.retryAfterSeconds}s. The workspace owner can raise this limit with a paid plan in Settings.`,
           details: {
             limit: quota.limit,
             used: quota.used,

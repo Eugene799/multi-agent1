@@ -36,6 +36,29 @@ const STRIPE_SECRET = 'sk_test_billing_secret';
 const WEBHOOK_SECRET = 'whsec_billing_test';
 const STARTER_PRICE = 'price_starter_test';
 const PRO_PRICE = 'price_pro_test';
+let eventClock = 1_900_000_000;
+function nextCreated(): number {
+  eventClock += 1;
+  return eventClock;
+}
+const PRICE_FIXTURES: Record<string, Record<string, unknown>> = {
+  [STARTER_PRICE]: {
+    id: STARTER_PRICE,
+    object: 'price',
+    active: true,
+    currency: 'usd',
+    unit_amount: 2900,
+    recurring: { interval: 'month', interval_count: 1 },
+  },
+  [PRO_PRICE]: {
+    id: PRO_PRICE,
+    object: 'price',
+    active: true,
+    currency: 'usd',
+    unit_amount: 9900,
+    recurring: { interval: 'month', interval_count: 1 },
+  },
+};
 const ENV_KEYS = [
   'STRIPE_SECRET_KEY',
   'STRIPE_WEBHOOK_SECRET',
@@ -214,7 +237,13 @@ function subscriptionObject(options: {
 async function deliverCheckout(
   owner: TestOwner,
   plan: 'starter' | 'pro',
-  ids: { session: string; subscription: string; customer: string; event?: string }
+  ids: {
+    session: string;
+    subscription: string;
+    customer: string;
+    event?: string;
+    created?: number;
+  }
 ): Promise<BillingEventResult> {
   const subscription = subscriptionObject({
     id: ids.subscription,
@@ -236,6 +265,7 @@ async function deliverCheckout(
   const event = {
     id: ids.event ?? `evt_checkout_${ids.session}`,
     type: 'checkout.session.completed',
+    created: ids.created ?? nextCreated(),
     data: { object: session },
   };
   const holder: { response?: Response } = {};
@@ -352,16 +382,28 @@ test('verifyStripeWebhook accepts a signed event and rejects bad signatures and 
   const payload = JSON.stringify({
     id: 'evt_verify_1',
     type: 'customer.subscription.updated',
+    created: 1_800_000_000,
     data: { object: { id: 'sub_verify_1' } },
   });
   const now = 1_800_000_000;
-  const header = (timestamp: number, secret = WEBHOOK_SECRET) =>
-    `t=${timestamp},v1=${createHmac('sha256', secret).update(`${timestamp}.${payload}`).digest('hex')}`;
+  const sign = (body: string, timestamp: number, secret = WEBHOOK_SECRET) =>
+    `t=${timestamp},v1=${createHmac('sha256', secret).update(`${timestamp}.${body}`).digest('hex')}`;
+  const header = (timestamp: number, secret = WEBHOOK_SECRET) => sign(payload, timestamp, secret);
 
   const event = billing.verifyStripeWebhook(payload, header(now), WEBHOOK_SECRET, { now });
   assert.equal(event.id, 'evt_verify_1');
   assert.equal(event.type, 'customer.subscription.updated');
   assert.equal(event.object.id, 'sub_verify_1');
+  assert.equal(event.created, 1_800_000_000);
+  const noCreated = JSON.stringify({
+    id: 'evt_verify_2',
+    type: 'customer.subscription.updated',
+    data: { object: { id: 'sub_verify_2' } },
+  });
+  assert.equal(
+    billing.verifyStripeWebhook(noCreated, sign(noCreated, now), WEBHOOK_SECRET, { now }).created,
+    null
+  );
 
   assert.throws(
     () => billing.verifyStripeWebhook(`${payload} `, header(now), WEBHOOK_SECRET, { now }),
@@ -478,6 +520,9 @@ test('POST /api/billing/checkout creates a subscription Checkout Session for the
   const holder: { response?: Response } = {};
   const calls = await withStripeFetch(
     (call) => {
+      if (call.method === 'GET' && call.url === `https://api.stripe.com/v1/prices/${STARTER_PRICE}`) {
+        return jsonResponse(PRICE_FIXTURES[STARTER_PRICE]);
+      }
       if (call.method === 'POST' && call.url.endsWith('/checkout/sessions')) {
         return jsonResponse({ id: 'cs_test_1', url: 'https://checkout.stripe.test/c/cs_test_1' });
       }
@@ -496,8 +541,11 @@ test('POST /api/billing/checkout creates a subscription Checkout Session for the
   assert.equal(body.url, 'https://checkout.stripe.test/c/cs_test_1');
   assert.equal(body.sessionId, 'cs_test_1');
 
-  assert.equal(calls.length, 1);
-  const call = calls[0];
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].method, 'GET');
+  assert.equal(calls[0].url, `https://api.stripe.com/v1/prices/${STARTER_PRICE}`);
+  assert.equal(calls[0].headers.authorization, `Bearer ${STRIPE_SECRET}`);
+  const call = calls[1];
   assert.equal(call.method, 'POST');
   assert.equal(call.url, 'https://api.stripe.com/v1/checkout/sessions');
   assert.equal(call.headers.authorization, `Bearer ${STRIPE_SECRET}`);
@@ -513,6 +561,39 @@ test('POST /api/billing/checkout creates a subscription Checkout Session for the
   assert.equal(params.get('customer'), null);
   assert.match(params.get('success_url') ?? '', /\/\?tab=account&billing=success&session_id=\{CHECKOUT_SESSION_ID\}$/);
   assert.match(params.get('cancel_url') ?? '', /\?tab=account&billing=cancelled$/);
+});
+
+test('POST /api/billing/checkout refuses a Stripe price that does not match the plan shown', async () => {
+  const owner = await newOwner('checkout-price-mismatch');
+  const mismatches: Array<[string, Record<string, unknown>]> = [
+    ['lower amount', { ...PRICE_FIXTURES[STARTER_PRICE], unit_amount: 1900 }],
+    ['wrong currency', { ...PRICE_FIXTURES[STARTER_PRICE], currency: 'eur' }],
+    ['yearly interval', { ...PRICE_FIXTURES[STARTER_PRICE], recurring: { interval: 'year', interval_count: 1 } }],
+    ['inactive price', { ...PRICE_FIXTURES[STARTER_PRICE], active: false }],
+  ];
+  for (const [label, price] of mismatches) {
+    const holder: { response?: Response } = {};
+    const calls = await withStripeFetch(
+      (call) => {
+        if (call.method === 'GET' && call.url.endsWith(`/prices/${STARTER_PRICE}`)) {
+          return jsonResponse(price);
+        }
+        throw new Error(`unexpected Stripe call ${call.method} ${call.url} (${label})`);
+      },
+      async () => {
+        holder.response = await checkoutRoute(
+          jsonRequest('http://localhost/api/billing/checkout', { plan: 'starter' }, owner.cookie)
+        );
+      }
+    );
+    assert.ok(holder.response);
+    assert.equal(holder.response.status, 503, label);
+    const body = (await holder.response.json()) as { code: string; error: string };
+    assert.equal(body.code, 'price_mismatch', label);
+    assert.match(body.error, /\$29/);
+    assert.doesNotMatch(body.error, /sk_test/);
+    assert.equal(calls.length, 1, `${label}: no Checkout Session is opened`);
+  }
 });
 
 test('a checkout.session.completed webhook activates the plan, and a repeat delivery is a no-op', async () => {
@@ -558,6 +639,7 @@ test('a checkout.session.completed webhook activates the plan, and a repeat deli
   const event = {
     id: ids.event,
     type: 'checkout.session.completed',
+    created: eventClock,
     data: { object: session },
   };
   const duplicateCalls = await withStripeFetch(
@@ -617,6 +699,7 @@ test('subscription updates switch the plan and a deleted subscription returns th
   const upgradeEvent = {
     id: 'evt_change_pro',
     type: 'customer.subscription.updated',
+    created: nextCreated(),
     data: {
       object: subscriptionObject({
         id: subscriptionId,
@@ -646,6 +729,7 @@ test('subscription updates switch the plan and a deleted subscription returns th
   const pastDueEvent = {
     id: 'evt_change_past_due',
     type: 'customer.subscription.updated',
+    created: nextCreated(),
     data: {
       object: subscriptionObject({
         id: subscriptionId,
@@ -671,6 +755,7 @@ test('subscription updates switch the plan and a deleted subscription returns th
   const deletedEvent = {
     id: 'evt_change_deleted',
     type: 'customer.subscription.deleted',
+    created: nextCreated(),
     data: {
       object: subscriptionObject({
         id: subscriptionId,
@@ -696,11 +781,125 @@ test('subscription updates switch the plan and a deleted subscription returns th
   );
 });
 
+test('late or old-subscription webhooks cannot revive a canceled plan or revoke a new one', async () => {
+  const owner = await newOwner('webhook-order');
+  const oldSub = 'sub_order_old';
+  const newSub = 'sub_order_new';
+  const customer = 'cus_order_1';
+  const subscriptionEvent = (
+    id: string,
+    type: string,
+    created: number,
+    subscriptionId: string,
+    priceId: string,
+    status: string
+  ) => ({
+    id,
+    type,
+    created,
+    data: {
+      object: subscriptionObject({
+        id: subscriptionId,
+        customer,
+        workspaceId: owner.workspaceId,
+        priceId,
+        status,
+      }),
+    },
+  });
+
+  await deliverCheckout(owner, 'starter', {
+    session: 'cs_order_old',
+    subscription: oldSub,
+    customer,
+    event: 'evt_order_checkout_old',
+    created: 1_900_100_010,
+  });
+  assert.equal(await billing.getEffectivePlan(owner.workspaceId), 'starter');
+
+  // The old subscription is canceled at 1_900_100_030.
+  const deleted = await webhookRoute(
+    signedWebhookRequest(
+      subscriptionEvent('evt_order_deleted_old', 'customer.subscription.deleted', 1_900_100_030, oldSub, STARTER_PRICE, 'canceled')
+    )
+  );
+  assert.equal(deleted.status, 200);
+  assert.equal(((await deleted.json()) as BillingEventResult).effectivePlan, 'free');
+  assert.equal(await billing.getEffectivePlan(owner.workspaceId), 'free');
+
+  // A late "updated / active" event created before the cancellation arrives
+  // after it. It must not reactivate Starter.
+  const staleUpdate = await webhookRoute(
+    signedWebhookRequest(
+      subscriptionEvent('evt_order_stale_update', 'customer.subscription.updated', 1_900_100_020, oldSub, STARTER_PRICE, 'active')
+    )
+  );
+  assert.equal(staleUpdate.status, 200);
+  const staleBody = (await staleUpdate.json()) as BillingEventResult;
+  assert.equal(staleBody.action, 'ignored');
+  assert.equal(staleBody.reason, 'stale_event');
+  assert.equal(await billing.getEffectivePlan(owner.workspaceId), 'free');
+  assert.equal((await billing.readWorkspaceBilling(owner.workspaceId))?.status, 'canceled');
+  assert.equal(await billing.buildLimitForWorkspace(owner.workspaceId), PLANS.free.buildsPerHour);
+
+  // The owner subscribes again, this time on a new subscription for Pro.
+  const resubscribed = await deliverCheckout(owner, 'pro', {
+    session: 'cs_order_new',
+    subscription: newSub,
+    customer,
+    event: 'evt_order_checkout_new',
+    created: 1_900_100_040,
+  });
+  assert.equal(resubscribed.effectivePlan, 'pro');
+  assert.equal(
+    (await billing.readWorkspaceBilling(owner.workspaceId))?.stripeSubscriptionId,
+    newSub
+  );
+
+  // Delayed events for the old subscription, even with a newer timestamp,
+  // leave the new Pro subscription in place.
+  const oldDeleted = await webhookRoute(
+    signedWebhookRequest(
+      subscriptionEvent('evt_order_deleted_old_late', 'customer.subscription.deleted', 1_900_100_050, oldSub, STARTER_PRICE, 'canceled')
+    )
+  );
+  assert.equal(oldDeleted.status, 200);
+  const oldDeletedBody = (await oldDeleted.json()) as BillingEventResult;
+  assert.equal(oldDeletedBody.action, 'ignored');
+  assert.equal(oldDeletedBody.reason, 'other_subscription');
+
+  const oldUpdated = await webhookRoute(
+    signedWebhookRequest(
+      subscriptionEvent('evt_order_updated_old_late', 'customer.subscription.updated', 1_900_100_060, oldSub, STARTER_PRICE, 'active')
+    )
+  );
+  assert.equal(oldUpdated.status, 200);
+  const oldUpdatedBody = (await oldUpdated.json()) as BillingEventResult;
+  assert.equal(oldUpdatedBody.action, 'ignored');
+  assert.equal(oldUpdatedBody.reason, 'other_subscription');
+
+  assert.equal(await billing.getEffectivePlan(owner.workspaceId), 'pro');
+  assert.equal(
+    (await billing.readWorkspaceBilling(owner.workspaceId))?.stripeSubscriptionId,
+    newSub
+  );
+  assert.equal(await billing.buildLimitForWorkspace(owner.workspaceId), PLANS.pro.buildsPerHour);
+  assert.equal(
+    await billing.previewLimitForWorkspace(owner.workspaceId),
+    PLANS.pro.livePreviews
+  );
+  const audits = (await listAudit(owner.workspaceId)).filter(
+    (entry) => entry.action === 'billing.subscription_updated'
+  );
+  assert.equal(audits.length, 3, 'activate, cancel and resubscribe each add one audit row');
+});
+
 test('a subscription with an unknown price does not grant a paid plan', async () => {
   const owner = await newOwner('unknown-price');
   const event = {
     id: 'evt_unknown_price',
     type: 'customer.subscription.updated',
+    created: nextCreated(),
     data: {
       object: subscriptionObject({
         id: 'sub_unknown_1',
@@ -897,6 +1096,7 @@ test('POST /api/billing/webhook rejects unsigned, stale and missing-secret deliv
   const event = {
     id: 'evt_webhook_reject',
     type: 'customer.subscription.updated',
+    created: nextCreated(),
     data: { object: { id: 'sub_reject', status: 'active' } },
   };
 

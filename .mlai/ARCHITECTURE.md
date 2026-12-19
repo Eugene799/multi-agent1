@@ -94,6 +94,11 @@ ForgePilot is a Next.js 15 app in `app/`, with domain code in `lib/forgepilot/` 
   webhook verification), the `workspace_billing` entitlement row per workspace and the
   `billing_events` idempotency table. Entitlement uses the stored plan only while the Stripe
   status is `active`, `trialing` or `past_due`; every other status falls back to Free.
+- Webhook changes apply in one transaction with the row locked and are monotonic: an event
+  created before `workspace_billing.last_event_created` is ignored, and events for a different
+  subscription never replace the stored one unless a free workspace gets a new paid
+  subscription. Checkout first reads the Stripe Price and refuses a price that is not an active
+  monthly USD price for the amount shown ($29 Starter, $99 Pro).
 - Routes: `GET /api/billing/status` (signed in), `POST /api/billing/checkout` and
   `POST /api/billing/portal` (owner only), `POST /api/billing/sync` (owner only; confirms a
   returned Checkout Session directly with Stripe if the webhook is late) and
@@ -101,7 +106,8 @@ ForgePilot is a Next.js 15 app in `app/`, with domain code in `lib/forgepilot/` 
 - Worker secrets: `STRIPE_SECRET_KEY`, `STRIPE_PRICE_STARTER`, `STRIPE_PRICE_PRO`,
   `STRIPE_WEBHOOK_SECRET`. Missing settings leave paid plans off; the Account page shows which
   settings are missing and never shows secret values.
-- Stripe dashboard setup: create one recurring monthly Price for Starter and one for Pro, set
-  the webhook endpoint to `https://network-x-ai.win/api/billing/webhook` with the four events
-  above, and configure the Customer Portal so customers can update cards, switch plans and
-  cancel. The Account page's **Billing & plans** section hosts upgrade and Manage billing.
+- Stripe dashboard setup: create one recurring monthly USD Price of $29 for Starter and one of
+  $99 for Pro, set the webhook endpoint to `https://network-x-ai.win/api/billing/webhook` with
+  the four events above, and configure the Customer Portal (enable switching between the two
+  prices) so customers can update cards, switch plans and cancel. The Account page's
+  **Billing & plans** section hosts upgrade and Manage billing.

@@ -372,7 +372,7 @@ export async function POST(request: Request) {
           {
             deployed: false,
             code: 'preview_limit_reached',
-            error: `This workspace already keeps ${quota.used} of ${quota.limit} preview Workers. Delete an old preview, or sweep the stale ones, before publishing another.`,
+            error: `This workspace already keeps ${quota.used} of ${quota.limit} preview Workers. Delete an old preview, or sweep the stale ones, before publishing another. The workspace owner can raise this limit with a paid plan in Settings.`,
             retryAfterSeconds: quota.retryAfterSeconds,
             used: quota.used,
             limit: quota.limit,

@@ -1,7 +1,7 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 
 import { loadAccountEnvironment } from './account-email';
-import { all, run } from './db';
+import { all, isPostgres, transaction, type Db } from './db';
 import { logInfo, logWarn } from './logger';
 import {
   PLANS,
@@ -103,6 +103,8 @@ export interface WorkspaceBillingRecord {
   stripePriceId: string | null;
   currentPeriodEnd: string | null;
   cancelAtPeriodEnd: boolean;
+  /** Stripe event time (seconds) of the newest applied billing change. */
+  lastEventCreated: number | null;
   updatedAt: string;
 }
 
@@ -116,6 +118,7 @@ interface BillingRow {
   current_period_end: string | null;
   cancel_at_period_end: number | boolean | string | null;
   updated_at: string;
+  last_event_created: number | string | null;
 }
 
 function toBillingRecord(row: BillingRow): WorkspaceBillingRecord {
@@ -131,6 +134,12 @@ function toBillingRecord(row: BillingRow): WorkspaceBillingRecord {
       row.cancel_at_period_end === true ||
       row.cancel_at_period_end === 1 ||
       row.cancel_at_period_end === '1',
+    lastEventCreated:
+      row.last_event_created === null || row.last_event_created === undefined
+        ? null
+        : Number.isFinite(Number(row.last_event_created))
+          ? Number(row.last_event_created)
+          : null,
     updatedAt: String(row.updated_at),
   };
 }
@@ -140,7 +149,8 @@ export async function readWorkspaceBilling(
 ): Promise<WorkspaceBillingRecord | null> {
   const rows = await all<BillingRow>(
     `SELECT workspace_id, plan, status, stripe_customer_id, stripe_subscription_id,
-            stripe_price_id, current_period_end, cancel_at_period_end, updated_at
+            stripe_price_id, current_period_end, cancel_at_period_end, updated_at,
+            last_event_created
      FROM workspace_billing WHERE workspace_id = ?`,
     [workspaceId]
   );
@@ -182,14 +192,15 @@ interface BillingUpdate {
   stripePriceId: string | null;
   currentPeriodEnd: string | null;
   cancelAtPeriodEnd: boolean;
+  lastEventCreated: number | null;
 }
 
-async function upsertWorkspaceBilling(update: BillingUpdate): Promise<void> {
-  await run(
+async function upsertWorkspaceBilling(tx: Db, update: BillingUpdate): Promise<void> {
+  await tx.run(
     `INSERT INTO workspace_billing
        (workspace_id, plan, status, stripe_customer_id, stripe_subscription_id, stripe_price_id,
-        current_period_end, cancel_at_period_end, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        current_period_end, cancel_at_period_end, updated_at, last_event_created)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT (workspace_id) DO UPDATE SET
        plan = excluded.plan,
        status = excluded.status,
@@ -198,7 +209,8 @@ async function upsertWorkspaceBilling(update: BillingUpdate): Promise<void> {
        stripe_price_id = COALESCE(excluded.stripe_price_id, workspace_billing.stripe_price_id),
        current_period_end = excluded.current_period_end,
        cancel_at_period_end = excluded.cancel_at_period_end,
-       updated_at = excluded.updated_at`,
+       updated_at = excluded.updated_at,
+       last_event_created = COALESCE(excluded.last_event_created, workspace_billing.last_event_created)`,
     [
       update.workspaceId,
       update.plan,
@@ -209,6 +221,7 @@ async function upsertWorkspaceBilling(update: BillingUpdate): Promise<void> {
       update.currentPeriodEnd,
       update.cancelAtPeriodEnd ? 1 : 0,
       new Date().toISOString(),
+      update.lastEventCreated,
     ]
   );
 }
@@ -242,8 +255,8 @@ async function eventAlreadyProcessed(eventId: string): Promise<boolean> {
   return rows.length > 0;
 }
 
-async function rememberEvent(eventId: string, eventType: string): Promise<void> {
-  await run(
+async function rememberEvent(tx: Db, eventId: string, eventType: string): Promise<void> {
+  await tx.run(
     `INSERT INTO billing_events (event_id, event_type, processed_at)
      VALUES (?, ?, ?)
      ON CONFLICT (event_id) DO NOTHING`,
@@ -381,7 +394,7 @@ async function stripeRequest(
   }
 }
 
-export async function retrieveSubscription(
+async function retrieveSubscription(
   subscriptionId: string,
   secretKey: string
 ): Promise<Record<string, unknown>> {
@@ -417,6 +430,30 @@ export async function createCheckoutSession(
       `Billing is not configured: no Stripe price is set for the ${input.plan} plan.`,
       503,
       'billing_not_configured'
+    );
+  }
+  // The Account page shows a fixed monthly USD amount for each plan. Check the
+  // Stripe Price before charging so the buyer is never billed a different sum.
+  const plan = PLANS[input.plan];
+  const price = await stripeRequest(
+    'GET',
+    `/prices/${encodeURIComponent(priceId)}`,
+    config.secretKey
+  );
+  const recurring = record(price.recurring);
+  const intervalCount =
+    typeof recurring?.interval_count === 'number' ? recurring.interval_count : 1;
+  const matchesPlan =
+    price.active !== false &&
+    price.unit_amount === plan.priceMonthlyUsd * 100 &&
+    text(price.currency)?.toLowerCase() === 'usd' &&
+    text(recurring?.interval) === 'month' &&
+    intervalCount === 1;
+  if (!matchesPlan) {
+    throw new StripeApiError(
+      `The ${plan.name} price in Stripe must be an active monthly USD price of $${plan.priceMonthlyUsd} to match the plan shown in the app.`,
+      503,
+      'price_mismatch'
     );
   }
   const params = new URLSearchParams();
@@ -501,6 +538,8 @@ export interface StripeEvent {
   id: string;
   type: string;
   object: Record<string, unknown>;
+  /** Event creation time in Unix seconds, used to drop stale deliveries. */
+  created: number | null;
 }
 
 /**
@@ -573,7 +612,12 @@ export function verifyStripeWebhook(
       400
     );
   }
-  return { id, type, object };
+  const createdRaw = event.created;
+  const created =
+    typeof createdRaw === 'number' && Number.isFinite(createdRaw) && createdRaw > 0
+      ? Math.floor(createdRaw)
+      : null;
+  return { id, type, object, created };
 }
 
 export interface BillingEventResult {
@@ -590,63 +634,160 @@ function checkoutWorkspaceHint(session: Record<string, unknown>): string | null 
   return text(metadata.workspace_id) ?? text(session.client_reference_id);
 }
 
+interface ApplyOutcome {
+  result: BillingEventResult;
+  changed: boolean;
+  detail: string;
+}
+
+/**
+ * Applies one Stripe event to the workspace entitlement row. Ordering and the
+ * event-id check happen in one transaction with the row locked, so late,
+ * retried or concurrent deliveries cannot bring back a canceled plan, remove
+ * a newer one, or record the same change twice.
+ */
 async function applySubscriptionUpdate(
   workspaceId: string,
   subscription: ParsedStripeSubscription,
-  plan: PlanId,
-  event: { id: string; type: string }
+  event: StripeEvent,
+  config: BillingConfig
 ): Promise<BillingEventResult> {
-  if (await eventAlreadyProcessed(event.id)) {
-    return { action: 'duplicate', workspaceId };
-  }
-  const previous = await readWorkspaceBilling(workspaceId);
-  const status =
-    subscription.status ||
-    (event.type === 'customer.subscription.deleted' ? 'canceled' : 'inactive');
-  await upsertWorkspaceBilling({
-    workspaceId,
-    plan,
-    status,
-    stripeCustomerId: subscription.customerId,
-    stripeSubscriptionId: subscription.id || null,
-    stripePriceId: subscription.priceId,
-    currentPeriodEnd: subscription.currentPeriodEnd,
-    cancelAtPeriodEnd: subscription.cancelAtPeriodEnd,
-  });
-  await rememberEvent(event.id, event.type);
+  const deleted = event.type === 'customer.subscription.deleted';
+  const status = deleted ? 'canceled' : subscription.status || 'inactive';
+  const lockClause = (await isPostgres()) ? ' FOR UPDATE' : '';
 
-  const effective = effectivePlanFor(plan, status);
-  const previousEffective = previous
-    ? effectivePlanFor(previous.plan, previous.status)
-    : 'free';
-  const changed =
-    !previous ||
-    previousEffective !== effective ||
-    previous.plan !== plan ||
-    previous.status !== status;
-  if (changed) {
-    await recordAudit(
-      workspaceId,
-      'stripe',
-      'billing.subscription_updated',
-      `Stripe ${event.type}: plan ${plan}, status ${status}`
+  const outcome = await transaction<ApplyOutcome>(async (tx) => {
+    const seen = await tx.all<{ event_id: string }>(
+      'SELECT event_id FROM billing_events WHERE event_id = ?',
+      [event.id]
     );
-  }
-  logInfo('billing.subscription_applied', {
-    workspaceId,
-    plan,
-    status,
-    effectivePlan: effective,
-    eventType: event.type,
-    changed,
+    if (seen.length > 0) {
+      return { result: { action: 'duplicate', workspaceId }, changed: false, detail: '' };
+    }
+    const rows = await tx.all<BillingRow>(
+      `SELECT workspace_id, plan, status, stripe_customer_id, stripe_subscription_id,
+              stripe_price_id, current_period_end, cancel_at_period_end, updated_at,
+              last_event_created
+       FROM workspace_billing WHERE workspace_id = ?${lockClause}`,
+      [workspaceId]
+    );
+    const existing = rows[0] ? toBillingRecord(rows[0]) : null;
+
+    const ignored = async (reason: string): Promise<ApplyOutcome> => {
+      await rememberEvent(tx, event.id, event.type);
+      return { result: { action: 'ignored', reason, workspaceId }, changed: false, detail: '' };
+    };
+
+    // Stripe can deliver or retry events out of order. An event that was
+    // created before the newest applied one must not change the plan state.
+    if (
+      existing?.lastEventCreated != null &&
+      event.created != null &&
+      event.created < existing.lastEventCreated
+    ) {
+      logWarn('billing.stale_event_skipped', {
+        eventId: event.id,
+        eventType: event.type,
+        workspaceId,
+        eventCreated: event.created,
+        lastEventCreated: existing.lastEventCreated,
+      });
+      return ignored('stale_event');
+    }
+
+    const mappedPlan = planForPriceId(subscription.priceId, config);
+    if (
+      existing?.stripeSubscriptionId &&
+      subscription.id &&
+      existing.stripeSubscriptionId !== subscription.id
+    ) {
+      // An event for an older subscription never touches the current one. A
+      // free workspace may adopt a new paid subscription; nothing else may.
+      const currentIsPaid = effectivePlanFor(existing.plan, existing.status) !== 'free';
+      const candidateIsPaid =
+        !deleted && mappedPlan !== null && effectivePlanFor(mappedPlan, status) !== 'free';
+      if (currentIsPaid || !candidateIsPaid) {
+        logWarn('billing.other_subscription_skipped', {
+          eventId: event.id,
+          eventType: event.type,
+          workspaceId,
+          currentSubscriptionId: existing.stripeSubscriptionId,
+          eventSubscriptionId: subscription.id,
+        });
+        return ignored('other_subscription');
+      }
+    }
+
+    let plan: PlanId;
+    if (mappedPlan) {
+      plan = mappedPlan;
+    } else if (deleted) {
+      plan = existing?.plan ?? 'free';
+    } else {
+      logWarn('billing.unknown_price', {
+        eventId: event.id,
+        workspaceId,
+        priceId: subscription.priceId,
+      });
+      return ignored('unknown_price');
+    }
+
+    const lastEventCreated =
+      Math.max(existing?.lastEventCreated ?? 0, event.created ?? 0) || null;
+    await upsertWorkspaceBilling(tx, {
+      workspaceId,
+      plan,
+      status,
+      stripeCustomerId: subscription.customerId,
+      stripeSubscriptionId: subscription.id || existing?.stripeSubscriptionId || null,
+      stripePriceId: subscription.priceId,
+      currentPeriodEnd: subscription.currentPeriodEnd,
+      cancelAtPeriodEnd: subscription.cancelAtPeriodEnd,
+      lastEventCreated,
+    });
+    await rememberEvent(tx, event.id, event.type);
+
+    const effective = effectivePlanFor(plan, status);
+    const previousEffective = existing
+      ? effectivePlanFor(existing.plan, existing.status)
+      : 'free';
+    const changed =
+      !existing ||
+      previousEffective !== effective ||
+      existing.plan !== plan ||
+      existing.status !== status;
+    return {
+      result: {
+        action: 'processed',
+        workspaceId,
+        plan,
+        effectivePlan: effective,
+        status,
+      },
+      changed,
+      detail: changed ? `Stripe ${event.type}: plan ${plan}, status ${status}` : '',
+    };
   });
-  return {
-    action: 'processed',
-    workspaceId,
-    plan,
-    effectivePlan: effective,
-    status,
-  };
+
+  if (outcome.result.action === 'processed') {
+    if (outcome.changed) {
+      await recordAudit(
+        workspaceId,
+        'stripe',
+        'billing.subscription_updated',
+        outcome.detail
+      );
+    }
+    logInfo('billing.subscription_applied', {
+      workspaceId,
+      plan: outcome.result.plan,
+      status: outcome.result.status,
+      effectivePlan: outcome.result.effectivePlan,
+      eventType: event.type,
+      changed: outcome.changed,
+    });
+  }
+  return outcome.result;
 }
 
 async function handleCheckoutCompleted(
@@ -678,16 +819,7 @@ async function handleCheckoutCompleted(
     await retrieveSubscription(subscriptionId, config.secretKey)
   );
   if (!subscription.id) subscription.id = subscriptionId;
-  const plan = planForPriceId(subscription.priceId, config);
-  if (!plan) {
-    logWarn('billing.unknown_price', {
-      eventId: event.id,
-      workspaceId,
-      priceId: subscription.priceId,
-    });
-    return { action: 'ignored', reason: 'unknown_price' };
-  }
-  return applySubscriptionUpdate(workspaceId, subscription, plan, event);
+  return applySubscriptionUpdate(workspaceId, subscription, event, config);
 }
 
 async function handleSubscriptionEvent(
@@ -706,22 +838,7 @@ async function handleSubscriptionEvent(
     });
     return { action: 'ignored', reason: 'unknown_workspace' };
   }
-  const deleted = event.type === 'customer.subscription.deleted';
-  const status = deleted ? 'canceled' : parsed.status;
-  let plan: PlanId | null = planForPriceId(parsed.priceId, config);
-  if (!plan) {
-    if (deleted) {
-      plan = (await readWorkspaceBilling(workspaceId))?.plan ?? 'free';
-    } else {
-      logWarn('billing.unknown_price', {
-        eventId: event.id,
-        workspaceId,
-        priceId: parsed.priceId,
-      });
-      return { action: 'ignored', reason: 'unknown_price' };
-    }
-  }
-  return applySubscriptionUpdate(workspaceId, { ...parsed, status }, plan, event);
+  return applySubscriptionUpdate(workspaceId, parsed, event, config);
 }
 
 export async function handleStripeEvent(
@@ -797,20 +914,18 @@ export async function syncCheckoutSession(
     await retrieveSubscription(subscriptionId, config.secretKey)
   );
   if (!subscription.id) subscription.id = subscriptionId;
-  const plan = planForPriceId(subscription.priceId, config);
-  if (!plan) {
-    return {
-      synced: false,
-      plan: await getEffectivePlan(workspaceId),
-      status: subscription.status,
-      reason: 'unknown_price',
-    };
-  }
+  // This reads the live subscription from Stripe, so it counts as the state
+  // as of now; events created earlier cannot undo it.
   const result = await applySubscriptionUpdate(
     workspaceId,
     subscription,
-    plan,
-    { id: `checkout-sync:${sessionId}`, type: 'checkout.session.sync' }
+    {
+      id: `checkout-sync:${sessionId}`,
+      type: 'checkout.session.sync',
+      object: {},
+      created: Math.floor(Date.now() / 1000),
+    },
+    config
   );
   return {
     synced: result.action !== 'ignored',
