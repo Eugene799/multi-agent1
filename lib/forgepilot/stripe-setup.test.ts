@@ -111,6 +111,7 @@ test('runStripeSetup creates products, prices, webhook, portal and uploads the W
   assert.equal(summary.webhook.url, DEFAULT_BILLING_WEBHOOK_URL);
   assert.equal(summary.webhook.secret, 'whsec_setup_created_secret');
   assert.equal(summary.webhook.replaced, 0);
+  assert.deepEqual(summary.webhook.previousEndpointIds, []);
   assert.deepEqual(summary.webhook.events, [...BILLING_WEBHOOK_EVENTS]);
   assert.equal(summary.portal.configurationId, 'bpc_new');
   assert.equal(summary.portal.created, true);
@@ -289,6 +290,7 @@ test('runStripeSetup reuses existing products, matching prices and the default p
   assert.equal(summary.pro.priceId, 'price_pro_existing');
   assert.equal(summary.webhook.endpointId, 'we_replacement');
   assert.equal(summary.webhook.replaced, 1);
+  assert.deepEqual(summary.webhook.previousEndpointIds, ['we_old']);
   assert.equal(summary.portal.configurationId, 'bpc_default');
   assert.equal(summary.portal.created, false);
   assert.deepEqual(summary.uploadedSecrets, []);
@@ -310,6 +312,11 @@ test('runStripeSetup reuses existing products, matching prices and the default p
   const deletes = calls.filter((call) => call.method === 'DELETE');
   assert.equal(deletes.length, 1);
   assert.match(deletes[0].url, /\/v1\/webhook_endpoints\/we_old$/);
+  assert.ok(
+    calls.findIndex((call) => call.method === 'POST' && call.url.endsWith('/v1/webhook_endpoints')) <
+      calls.findIndex((call) => call.method === 'DELETE'),
+    'the replacement webhook is created before the old endpoint is removed'
+  );
   assert.equal(calls.some((call) => call.url.includes('we_other')), false);
   assert.equal(
     calls.filter((call) => call.method === 'PUT' || call.url.includes('api.cloudflare.com'))
@@ -361,7 +368,7 @@ test('runStripeSetup refuses a lookup-key price with the wrong amount before tou
 });
 
 test('a Cloudflare secret upload refusal names the setting and never echoes a secret value', async () => {
-  const { fetchImpl } = fetchRecorder((call) => {
+  const { fetchImpl, calls } = fetchRecorder((call) => {
     const url = new URL(call.url);
     if (call.method === 'GET' && url.pathname === '/v1/products') {
       return jsonResponse({ data: [], has_more: false });
@@ -370,7 +377,10 @@ test('a Cloudflare secret upload refusal names the setting and never echoes a se
       return jsonResponse({ data: [], has_more: false });
     }
     if (call.method === 'GET' && url.pathname === '/v1/webhook_endpoints') {
-      return jsonResponse({ data: [], has_more: false });
+      return jsonResponse({
+        data: [{ id: 'we_old', url: DEFAULT_BILLING_WEBHOOK_URL }],
+        has_more: false,
+      });
     }
     if (call.method === 'GET' && url.pathname === '/v1/billing_portal/configurations') {
       return jsonResponse({ data: [], has_more: false });
@@ -413,4 +423,101 @@ test('a Cloudflare secret upload refusal names the setting and never echoes a se
       return true;
     }
   );
+  assert.equal(
+    calls.some((call) => call.method === 'DELETE'),
+    false,
+    'the old webhook endpoint stays live when the secret upload fails'
+  );
+});
+
+test('runStripeSetup uploads the new webhook secret before removing the old endpoint', async () => {
+  const { fetchImpl, calls } = fetchRecorder((call) => {
+    const url = new URL(call.url);
+    if (call.method === 'GET' && url.pathname === '/v1/products') {
+      return jsonResponse({ data: [], has_more: false });
+    }
+    if (call.method === 'GET' && url.pathname === '/v1/prices') {
+      return jsonResponse({ data: [], has_more: false });
+    }
+    if (call.method === 'GET' && url.pathname === '/v1/webhook_endpoints') {
+      return jsonResponse({
+        data: [
+          { id: 'we_old', url: DEFAULT_BILLING_WEBHOOK_URL },
+          { id: 'we_other', url: 'https://example.test/other-webhook' },
+        ],
+        has_more: false,
+      });
+    }
+    if (call.method === 'GET' && url.pathname === '/v1/billing_portal/configurations') {
+      return jsonResponse({ data: [], has_more: false });
+    }
+    if (call.method === 'POST' && url.pathname === '/v1/products') {
+      return jsonResponse({
+        id:
+          new URLSearchParams(call.body).get('name') === 'ForgePilot Starter'
+            ? 'prod_starter'
+            : 'prod_pro',
+      });
+    }
+    if (call.method === 'POST' && url.pathname === '/v1/prices') {
+      return jsonResponse({
+        id:
+          new URLSearchParams(call.body).get('product') === 'prod_starter'
+            ? 'price_starter_new'
+            : 'price_pro_new',
+      });
+    }
+    if (call.method === 'POST' && url.pathname === '/v1/webhook_endpoints') {
+      return jsonResponse({ id: 'we_new', secret: 'whsec_rotation_secret' });
+    }
+    if (call.method === 'POST' && url.pathname === '/v1/billing_portal/configurations') {
+      return jsonResponse({ id: 'bpc_new', is_default: true });
+    }
+    if (call.method === 'PUT' && url.pathname.endsWith('/secrets')) {
+      return jsonResponse({ success: true, result: {} });
+    }
+    if (call.method === 'DELETE' && url.pathname === '/v1/webhook_endpoints/we_old') {
+      return jsonResponse({ id: 'we_old', deleted: true });
+    }
+    throw new Error(`unexpected call ${call.method} ${call.url}`);
+  });
+
+  const summary = await runStripeSetup({
+    secretKey: 'sk_test_setup_secret',
+    worker: { accountId: 'acct_123', apiToken: 'cf_token_123', workerName: 'multi-agent1' },
+    fetchImpl,
+  });
+  assert.equal(summary.webhook.endpointId, 'we_new');
+  assert.deepEqual(summary.webhook.previousEndpointIds, ['we_old']);
+
+  const createIndex = calls.findIndex(
+    (call) => call.method === 'POST' && call.url.endsWith('/v1/webhook_endpoints')
+  );
+  const putIndexes = calls
+    .map((call, index) => (call.method === 'PUT' ? index : -1))
+    .filter((index) => index >= 0);
+  const deleteIndex = calls.findIndex((call) => call.method === 'DELETE');
+  assert.ok(createIndex >= 0 && putIndexes.length === 4 && deleteIndex >= 0);
+  assert.ok(createIndex < putIndexes[0], 'the endpoint is created before the upload');
+  assert.ok(putIndexes[putIndexes.length - 1] < deleteIndex, 'secrets upload before the old endpoint is removed');
+  const uploads = new Map<string, string>();
+  for (const index of putIndexes) {
+    const body = JSON.parse(calls[index].body) as { name: string; text: string };
+    uploads.set(body.name, body.text);
+  }
+  assert.equal(uploads.get('STRIPE_WEBHOOK_SECRET'), 'whsec_rotation_secret');
+  assert.equal(calls[deleteIndex].url.endsWith('/v1/webhook_endpoints/we_old'), true);
+  assert.equal(calls.some((call) => call.url.includes('we_other')), false);
+});
+
+test('runStripeSetup refuses a live Stripe key unless allowLive is set', async () => {
+  const { fetchImpl, calls } = fetchRecorder(() => {
+    throw new Error('no Stripe call is expected');
+  });
+  await assert.rejects(
+    () => runStripeSetup({ secretKey: 'sk_live_setup_secret', fetchImpl }),
+    (error: unknown) =>
+      error instanceof StripeSetupError && /live Stripe account/.test(error.message)
+  );
+  assert.equal(calls.length, 0);
 });

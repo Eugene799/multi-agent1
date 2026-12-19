@@ -1251,12 +1251,14 @@ test('POST /api/billing/change-plan switches an active subscription between Star
     effectivePlan: 'pro',
     status: 'active',
     proration: 'charged',
+    resumed: false,
   });
   assert.equal(upgradeCalls.length, 3);
   assert.equal(upgradeCalls[2].method, 'POST');
   const upgradeParams = new URLSearchParams(upgradeCalls[2].body);
   assert.equal(upgradeParams.get('items[0][id]'), 'si_change_plan_1');
   assert.equal(upgradeParams.get('items[0][price]'), PRO_PRICE);
+  assert.equal(upgradeParams.get('cancel_at_period_end'), 'false');
   assert.equal(upgradeParams.get('proration_behavior'), 'always_invoice');
   assert.equal(upgradeParams.get('payment_behavior'), 'error_if_incomplete');
   assert.equal(await billing.getEffectivePlan(owner.workspaceId), 'pro');
@@ -1332,6 +1334,7 @@ test('POST /api/billing/change-plan switches an active subscription between Star
   assert.equal(downgraded.proration, 'credited');
   const downgradeParams = new URLSearchParams(downgradeCalls[2].body);
   assert.equal(downgradeParams.get('items[0][price]'), STARTER_PRICE);
+  assert.equal(downgradeParams.get('cancel_at_period_end'), 'false');
   assert.equal(downgradeParams.get('proration_behavior'), 'create_prorations');
   assert.equal(downgradeParams.get('payment_behavior'), null);
   assert.equal(await billing.getEffectivePlan(owner.workspaceId), 'starter');
@@ -1386,4 +1389,75 @@ test('a declined upgrade payment leaves the workspace on its current plan', asyn
   const record = await billing.readWorkspaceBilling(owner.workspaceId);
   assert.equal(record?.plan, 'starter');
   assert.equal(record?.stripePriceId, STARTER_PRICE);
+});
+
+test('a plan switch removes a cancellation scheduled for period end', async () => {
+  const owner = await newOwner('change-plan-resume');
+  const subscriptionId = 'sub_change_resume_1';
+  const customerId = 'cus_change_resume_1';
+  await deliverCheckout(owner, 'starter', {
+    session: 'cs_change_resume_1',
+    subscription: subscriptionId,
+    customer: customerId,
+  });
+  await run(
+    'UPDATE workspace_billing SET cancel_at_period_end = ? WHERE workspace_id = ?',
+    [1, owner.workspaceId]
+  );
+  const holder: { response?: Response } = {};
+  const calls = await withStripeFetch(
+    (call) => {
+      if (call.method === 'GET' && call.url.endsWith(`/subscriptions/${subscriptionId}`)) {
+        return jsonResponse(
+          subscriptionObject({
+            id: subscriptionId,
+            customer: customerId,
+            workspaceId: owner.workspaceId,
+            priceId: STARTER_PRICE,
+            cancelAtPeriodEnd: true,
+            itemId: 'si_change_resume_1',
+          })
+        );
+      }
+      if (call.method === 'GET' && call.url.endsWith(`/prices/${PRO_PRICE}`)) {
+        return jsonResponse(PRICE_FIXTURES[PRO_PRICE]);
+      }
+      if (call.method === 'POST' && call.url.endsWith(`/subscriptions/${subscriptionId}`)) {
+        return jsonResponse(
+          subscriptionObject({
+            id: subscriptionId,
+            customer: customerId,
+            workspaceId: owner.workspaceId,
+            priceId: PRO_PRICE,
+            status: 'active',
+            cancelAtPeriodEnd: false,
+            itemId: 'si_change_resume_1',
+          })
+        );
+      }
+      throw new Error(`unexpected Stripe call ${call.method} ${call.url}`);
+    },
+    async () => {
+      holder.response = await changePlanRoute(
+        jsonRequest('http://localhost/api/billing/change-plan', { plan: 'pro' }, owner.cookie)
+      );
+    }
+  );
+  assert.ok(holder.response);
+  assert.equal(holder.response.status, 200);
+  const body = (await holder.response.json()) as {
+    plan: string;
+    proration: string;
+    resumed: boolean;
+  };
+  assert.equal(body.plan, 'pro');
+  assert.equal(body.proration, 'charged');
+  assert.equal(body.resumed, true);
+  const updateParams = new URLSearchParams(calls[2].body);
+  assert.equal(updateParams.get('cancel_at_period_end'), 'false');
+  assert.equal(updateParams.get('proration_behavior'), 'always_invoice');
+  assert.equal(await billing.getEffectivePlan(owner.workspaceId), 'pro');
+  const record = await billing.readWorkspaceBilling(owner.workspaceId);
+  assert.equal(record?.plan, 'pro');
+  assert.equal(record?.cancelAtPeriodEnd, false);
 });

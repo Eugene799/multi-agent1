@@ -108,18 +108,22 @@ ForgePilot is a Next.js 15 app in `app/`, with domain code in `lib/forgepilot/` 
   Stripe subscription. Upgrades change the item price with `proration_behavior=always_invoice`
   and `payment_behavior=error_if_incomplete`, so the plan changes only after the prorated
   charge succeeds. Downgrades use `create_prorations`, which credits the unused time on the
-  next invoice. Both prices are checked against the plan amount first, as at checkout.
+  next invoice. Both prices are checked against the plan amount first, as at checkout. A
+  switch also clears a cancellation scheduled for period end; the Account page shows the
+  charge or credit terms and asks for confirmation before the request is sent.
 - Worker secrets: `STRIPE_SECRET_KEY`, `STRIPE_PRICE_STARTER`, `STRIPE_PRICE_PRO`,
   `STRIPE_WEBHOOK_SECRET`. Missing settings leave paid plans off; the Account page shows which
   settings are missing and never shows secret values.
 - Stripe setup: `bun run billing:setup` (`scripts/setup-stripe-billing.ts` with
   `lib/forgepilot/stripe-setup.ts`) reads `STRIPE_SECRET_KEY`, then finds or creates the
-  ForgePilot Starter ($29) and Pro ($99) products and recurring monthly USD prices, recreates
-  the webhook endpoint at `https://network-x-ai.win/api/billing/webhook` with the four events
-  to get its signing secret, and creates or updates the default Customer Portal configuration
-  (card update, invoice history, cancel, and Starter/Pro switching). It then uploads those
-  four values as Worker secrets through the Cloudflare API using `CLOUDFLARE_API_TOKEN` and
-  `CLOUDFLARE_ACCOUNT_ID`. A live key needs the `--live` flag; `--skip-worker-secrets` skips
-  the upload; `--webhook-url` and `--worker` override the defaults. It never prints a key or
-  signing secret. The Account page's **Billing & plans** section hosts upgrade, plan switching
-  and Manage billing.
+  ForgePilot Starter ($29) and Pro ($99) products and recurring monthly USD prices, creates a
+  fresh webhook endpoint at `https://network-x-ai.win/api/billing/webhook` with the four
+  events to get its signing secret, and creates or updates the default Customer Portal
+  configuration (card update, invoice history, cancel, and Starter/Pro switching). It uploads
+  those four values as Worker secrets through the Cloudflare API using
+  `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`, and only after that removes the previous
+  endpoints for the same URL, so a failed upload leaves the old endpoint working. A live key
+  needs `allowLive` (`--live` in the script); `--skip-worker-secrets` skips the upload;
+  `--webhook-url` and `--worker` override the defaults. It never prints a key or signing
+  secret. The Account page's **Billing & plans** section hosts upgrade, plan switching and
+  Manage billing.

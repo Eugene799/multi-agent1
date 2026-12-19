@@ -88,6 +88,7 @@ export function BillingPanel({ role }: { role?: Role }) {
   const [loadError, setLoadError] = useState('');
   const [busy, setBusy] = useState<string | null>(null);
   const [notice, setNotice] = useState<Notice>(null);
+  const [confirmPlan, setConfirmPlan] = useState<PaidPlanId | null>(null);
   const canManage = role === 'owner';
 
   const fetchStatus = useCallback(async (): Promise<BillingStatusPayload> => {
@@ -126,6 +127,7 @@ export function BillingPanel({ role }: { role?: Role }) {
         if (cancelled) return;
         setStatus(payload);
         setLoadError('');
+        setConfirmPlan(null);
         if (billingResult === 'success') {
           setNotice(
             payload.plan !== 'free'
@@ -162,6 +164,7 @@ export function BillingPanel({ role }: { role?: Role }) {
       const payload = await fetchStatus();
       setStatus(payload);
       setLoadError('');
+      setConfirmPlan(null);
     } catch (error) {
       setNotice({
         tone: 'error',
@@ -214,18 +217,25 @@ export function BillingPanel({ role }: { role?: Role }) {
         body: JSON.stringify({ plan }),
       });
       if (!response.ok) throw new Error(await readError(response));
-      const result = (await response.json().catch(() => ({}))) as { proration?: unknown };
+      const result = (await response.json().catch(() => ({}))) as {
+        proration?: unknown;
+        resumed?: unknown;
+      };
       const payload = await fetchStatus();
       setStatus(payload);
       setLoadError('');
       const name = PLANS[plan].name;
-      const text =
+      let text =
         result.proration === 'charged'
           ? `Your plan is now ${name}. Stripe charged the prorated difference for this month.`
           : result.proration === 'credited'
             ? `Your plan is now ${name}. Stripe credits the unused time on your next invoice.`
             : `Your plan is now ${name}.`;
+      if (result.resumed === true) {
+        text += ' The scheduled cancellation was removed.';
+      }
       setNotice({ tone: 'ok', text });
+      setConfirmPlan(null);
     } catch (error) {
       setNotice({
         tone: 'error',
@@ -365,6 +375,9 @@ export function BillingPanel({ role }: { role?: Role }) {
                   plan.checkoutReady &&
                   status.plan !== 'free'
               );
+              const willChargeNow =
+                status.plan !== 'free' &&
+                plan.priceMonthlyUsd > PLANS[status.plan].priceMonthlyUsd;
               return (
                 <article
                   key={plan.id}
@@ -409,23 +422,61 @@ export function BillingPanel({ role }: { role?: Role }) {
                           : 'Included with every workspace.'}
                       </span>
                     ) : status.plan !== 'free' ? (
-                      <button
-                        type="button"
-                        onClick={() => void changePlan(plan.id as PaidPlanId)}
-                        disabled={!canChange || busy !== null}
-                        className="inline-flex min-h-9 w-full items-center justify-center gap-1.5 rounded-control border border-line-strong bg-surface px-3 text-xs font-semibold text-text hover:bg-surface-2 disabled:opacity-50"
-                      >
-                        {buttonBusy
-                          ? 'Switching plan…'
-                          : !canManage
-                            ? 'Owner only'
-                            : !plan.checkoutReady
-                              ? 'Not set up yet'
-                              : `Switch to ${plan.name}`}
-                        {canChange && !buttonBusy && (
-                          <ArrowLeftRight className="h-3.5 w-3.5" />
-                        )}
-                      </button>
+                      confirmPlan === plan.id ? (
+                        <div className="space-y-2 rounded-control border border-line-strong bg-surface-2 p-2.5 text-[11px] text-text">
+                          <p>
+                            {willChargeNow
+                              ? `Stripe will charge the prorated difference for the rest of this month now, then $${plan.priceMonthlyUsd} per month.`
+                              : `Stripe will credit unused time on your next invoice, then $${plan.priceMonthlyUsd} per month.`}
+                          </p>
+                          {status.cancelAtPeriodEnd && (
+                            <p className="text-amber-800">
+                              This also removes the scheduled cancellation.
+                            </p>
+                          )}
+                          <div className="flex flex-col gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => void changePlan(plan.id as PaidPlanId)}
+                              disabled={busy !== null}
+                              className="inline-flex min-h-9 w-full items-center justify-center gap-1.5 rounded-control bg-ink px-3 text-xs font-semibold text-white hover:bg-ink/90 disabled:opacity-50"
+                            >
+                              {buttonBusy
+                                ? 'Switching plan…'
+                                : `Confirm switch to ${plan.name}`}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmPlan(null)}
+                              disabled={busy !== null}
+                              className="inline-flex min-h-8 w-full items-center justify-center rounded-control border border-line-strong bg-surface px-3 text-xs font-medium text-text hover:bg-surface-2 disabled:opacity-50"
+                            >
+                              Keep {currentPlan?.name ?? 'current plan'}
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setConfirmPlan(plan.id as PaidPlanId);
+                            setNotice(null);
+                          }}
+                          disabled={!canChange || busy !== null}
+                          className="inline-flex min-h-9 w-full items-center justify-center gap-1.5 rounded-control border border-line-strong bg-surface px-3 text-xs font-semibold text-text hover:bg-surface-2 disabled:opacity-50"
+                        >
+                          {buttonBusy
+                            ? 'Switching plan…'
+                            : !canManage
+                              ? 'Owner only'
+                              : !plan.checkoutReady
+                                ? 'Not set up yet'
+                                : `Switch to ${plan.name}`}
+                          {canChange && !buttonBusy && (
+                            <ArrowLeftRight className="h-3.5 w-3.5" />
+                          )}
+                        </button>
+                      )
                     ) : (
                       <button
                         type="button"

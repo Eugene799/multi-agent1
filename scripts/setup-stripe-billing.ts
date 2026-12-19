@@ -83,6 +83,7 @@ async function main(): Promise<number> {
       secretKey,
       webhookUrl,
       worker,
+      allowLive: live && args.includes('--live'),
       log: (line) => console.log(`- ${line}`),
     });
     console.log('');
@@ -105,7 +106,7 @@ async function main(): Promise<number> {
         `Worker secrets not uploaded. Set these on Worker ${workerName}: ${summary.skippedSecrets.join(', ')}.`
       );
       console.log(
-        'The webhook signing secret is shown in the Stripe Dashboard under the webhook endpoint above.'
+        'Copy the new webhook signing secret from the Stripe Dashboard under the webhook endpoint above. Stripe cannot verify deliveries until STRIPE_WEBHOOK_SECRET on the Worker matches that endpoint.'
       );
     }
     return 0;

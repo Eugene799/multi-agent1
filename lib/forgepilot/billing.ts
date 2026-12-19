@@ -955,6 +955,8 @@ export interface PlanChangeResult {
   status: string;
   /** "charged" holds a prorated upgrade charge, "credited" a downgrade credit. */
   proration: 'charged' | 'credited' | 'none';
+  /** True when the switch removed a cancellation scheduled for period end. */
+  resumed: boolean;
 }
 
 /**
@@ -1044,6 +1046,7 @@ export async function changeSubscriptionPlan(
       effectivePlan: await getEffectivePlan(workspaceId),
       status: live.status,
       proration: 'none',
+      resumed: false,
     };
   }
   if (!live.itemId) {
@@ -1056,9 +1059,13 @@ export async function changeSubscriptionPlan(
   await verifyPlanPrice(targetPlan, targetPriceId, config.secretKey);
   const currentMonthlyUsd = livePlan ? PLANS[livePlan].priceMonthlyUsd : 0;
   const upgrade = PLANS[targetPlan].priceMonthlyUsd > currentMonthlyUsd;
+  const wasCanceling = live.cancelAtPeriodEnd;
   const params = new URLSearchParams();
   params.set('items[0][id]', live.itemId);
   params.set('items[0][price]', targetPriceId);
+  // A plan switch keeps the subscription on the new plan, so a cancellation
+  // scheduled for period end is removed. The customer can cancel again later.
+  params.set('cancel_at_period_end', 'false');
   params.set('proration_behavior', upgrade ? 'always_invoice' : 'create_prorations');
   if (upgrade) params.set('payment_behavior', 'error_if_incomplete');
   const updated = parseStripeSubscription(
@@ -1095,6 +1102,7 @@ export async function changeSubscriptionPlan(
     effectivePlan: effective,
     status: updated.status || live.status,
     proration: upgrade ? 'charged' : 'credited',
+    resumed: wasCanceling,
   };
 }
 

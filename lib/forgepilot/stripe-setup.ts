@@ -11,6 +11,7 @@ import { PLANS, type PaidPlanId } from './plans';
 export const STRIPE_SETUP_API_BASE = 'https://api.stripe.com/v1';
 export const CLOUDFLARE_API_BASE = 'https://api.cloudflare.com/client/v4';
 export const DEFAULT_BILLING_WEBHOOK_URL = 'https://network-x-ai.win/api/billing/webhook';
+export const SETUP_TIMEOUT_MS = 30_000;
 export const BILLING_WEBHOOK_EVENTS = [
   'checkout.session.completed',
   'customer.subscription.created',
@@ -84,31 +85,44 @@ async function stripeCall(
   params: URLSearchParams | undefined,
   fetchImpl: FetchLike
 ): Promise<Record<string, unknown>> {
-  const response = await fetchImpl(`${STRIPE_SETUP_API_BASE}${path}`, {
-    method,
-    headers: {
-      Authorization: `Bearer ${secretKey}`,
-      ...(method === 'POST'
-        ? { 'Content-Type': 'application/x-www-form-urlencoded' }
-        : {}),
-    },
-    body: method === 'POST' ? (params?.toString() ?? '') : undefined,
-  });
-  const raw = await response.text();
-  let parsed: Record<string, unknown> = {};
+  const label = `${method} ${path.split('?')[0]}`;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), SETUP_TIMEOUT_MS);
   try {
-    parsed = record(JSON.parse(raw)) ?? {};
-  } catch {
-    // Keep the empty object so a non-JSON answer is reported by status.
+    const response = await fetchImpl(`${STRIPE_SETUP_API_BASE}${path}`, {
+      method,
+      headers: {
+        Authorization: `Bearer ${secretKey}`,
+        ...(method === 'POST'
+          ? { 'Content-Type': 'application/x-www-form-urlencoded' }
+          : {}),
+      },
+      body: method === 'POST' ? (params?.toString() ?? '') : undefined,
+      signal: controller.signal,
+    });
+    const raw = await response.text();
+    let parsed: Record<string, unknown> = {};
+    try {
+      parsed = record(JSON.parse(raw)) ?? {};
+    } catch {
+      // Keep the empty object so a non-JSON answer is reported by status.
+    }
+    if (!response.ok) {
+      const error = record(parsed.error) ?? {};
+      throw new StripeSetupError(
+        text(error.message) || `Stripe answered HTTP ${response.status} for ${label}.`
+      );
+    }
+    return parsed;
+  } catch (error) {
+    if (error instanceof StripeSetupError) throw error;
+    if (controller.signal.aborted) {
+      throw new StripeSetupError(`Stripe did not answer in ${SETUP_TIMEOUT_MS / 1000} s for ${label}.`);
+    }
+    throw new StripeSetupError(`Stripe could not be reached for ${label}.`);
+  } finally {
+    clearTimeout(timer);
   }
-  if (!response.ok) {
-    const error = record(parsed.error) ?? {};
-    throw new StripeSetupError(
-      text(error.message) ||
-        `Stripe answered HTTP ${response.status} for ${method} ${path.split('?')[0]}.`
-    );
-  }
-  return parsed;
 }
 
 async function stripeListAll<T>(
@@ -238,12 +252,15 @@ export interface WebhookProvisionResult {
   events: string[];
   secret: string;
   replaced: number;
+  /** Old endpoints for the same URL, removed after the new secret is live. */
+  previousEndpointIds: string[];
 }
 
 /**
- * Recreates the webhook endpoint for the app URL. Stripe only shows a signing
+ * Creates a fresh webhook endpoint for the app URL. Stripe only shows a signing
  * secret when an endpoint is created, so this is how the script gets a secret
- * that is known to belong to the endpoint in use.
+ * that is known to belong to the endpoint in use. Existing endpoints for the
+ * URL stay in place until the new signing secret is uploaded to the Worker.
  */
 export async function ensureBillingWebhook(
   secretKey: string,
@@ -257,19 +274,10 @@ export async function ensureBillingWebhook(
     {},
     fetchImpl
   );
-  const matching = existing.filter((endpoint) => text(endpoint.url) === webhookUrl);
-  for (const endpoint of matching) {
-    const id = text(endpoint.id);
-    if (!id) continue;
-    await stripeCall(
-      secretKey,
-      'DELETE',
-      `/webhook_endpoints/${encodeURIComponent(id)}`,
-      undefined,
-      fetchImpl
-    );
-    log(`Removed the old Stripe webhook endpoint for ${webhookUrl} (${id}).`);
-  }
+  const previousEndpointIds = existing
+    .filter((endpoint) => text(endpoint.url) === webhookUrl)
+    .map((endpoint) => text(endpoint.id))
+    .filter((id) => id !== '');
   const params = new URLSearchParams();
   params.set('url', webhookUrl);
   params.set('description', 'ForgePilot billing (Checkout and subscriptions)');
@@ -290,8 +298,28 @@ export async function ensureBillingWebhook(
     url: webhookUrl,
     events: [...BILLING_WEBHOOK_EVENTS],
     secret,
-    replaced: matching.length,
+    replaced: previousEndpointIds.length,
+    previousEndpointIds,
   };
+}
+
+/** Removes old endpoints for the app URL once the new signing secret is live. */
+export async function retireOldWebhookEndpoints(
+  secretKey: string,
+  endpointIds: string[],
+  fetchImpl: FetchLike = fetch,
+  log: (line: string) => void = () => {}
+): Promise<void> {
+  for (const id of endpointIds) {
+    await stripeCall(
+      secretKey,
+      'DELETE',
+      `/webhook_endpoints/${encodeURIComponent(id)}`,
+      undefined,
+      fetchImpl
+    );
+    log(`Removed the previous Stripe webhook endpoint (${id}).`);
+  }
 }
 
 export interface PortalProvisionResult {
@@ -381,17 +409,22 @@ export async function uploadWorkerSecret(
   value: string,
   fetchImpl: FetchLike = fetch
 ): Promise<void> {
-  const response = await fetchImpl(
-    `${CLOUDFLARE_API_BASE}/accounts/${encodeURIComponent(target.accountId)}/workers/scripts/${encodeURIComponent(target.workerName)}/secrets`,
-    {
-      method: 'PUT',
-      headers: {
-        Authorization: `Bearer ${target.apiToken}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({ name, text: value, type: 'secret_text' }),
-    }
-  );
+  let response: Response;
+  try {
+    response = await fetchImpl(
+      `${CLOUDFLARE_API_BASE}/accounts/${encodeURIComponent(target.accountId)}/workers/scripts/${encodeURIComponent(target.workerName)}/secrets`,
+      {
+        method: 'PUT',
+        headers: {
+          Authorization: `Bearer ${target.apiToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ name, text: value, type: 'secret_text' }),
+      }
+    );
+  } catch {
+    throw new StripeSetupError(`Cloudflare could not be reached for the ${name} Worker secret.`);
+  }
   const raw = await response.text();
   let parsed: Record<string, unknown> = {};
   try {
@@ -422,11 +455,18 @@ export interface StripeSetupOptions {
   webhookUrl?: string;
   /** When null the Stripe side is set up and the Worker upload is skipped. */
   worker?: WorkerSecretTarget | null;
+  /** Must be true to change a live Stripe account (sk_live_ or rk_live_). */
+  allowLive?: boolean;
   fetchImpl?: FetchLike;
   log?: (line: string) => void;
 }
 
 export async function runStripeSetup(options: StripeSetupOptions): Promise<StripeSetupSummary> {
+  if (/^(sk|rk)_live_/.test(options.secretKey) && !options.allowLive) {
+    throw new StripeSetupError(
+      'Refusing to change a live Stripe account without allowLive. Pass --live to confirm real charges.'
+    );
+  }
   const fetchImpl = options.fetchImpl ?? fetch;
   const log = options.log ?? (() => {});
   const webhookUrl = options.webhookUrl ?? DEFAULT_BILLING_WEBHOOK_URL;
@@ -461,5 +501,14 @@ export async function runStripeSetup(options: StripeSetupOptions): Promise<Strip
   } else {
     for (const [name] of workerSecrets) skippedSecrets.push(name);
   }
+  // The old endpoints for this URL are removed only after the new signing
+  // secret is uploaded. If the upload fails, they keep receiving events that
+  // the Worker can still verify while Stripe retries the new endpoint.
+  await retireOldWebhookEndpoints(
+    options.secretKey,
+    webhook.previousEndpointIds,
+    fetchImpl,
+    log
+  );
   return { starter, pro, webhook, portal, uploadedSecrets, skippedSecrets };
 }
