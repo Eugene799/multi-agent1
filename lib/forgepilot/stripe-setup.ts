@@ -19,6 +19,13 @@ export const BILLING_WEBHOOK_EVENTS = [
   'customer.subscription.deleted',
 ] as const;
 
+/**
+ * Stripe's product tax code for SaaS for business use. New Stripe accounts
+ * enable Managed Payments by default, and Checkout refuses a product without
+ * an eligible tax code (it returns "the product tax code is missing").
+ */
+export const STRIPE_PRODUCT_TAX_CODE = 'txcd_10103001';
+
 export type FetchLike = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
 
 export class StripeSetupError extends Error {
@@ -51,6 +58,7 @@ interface StripeProduct {
   id?: unknown;
   name?: unknown;
   metadata?: unknown;
+  tax_code?: unknown;
 }
 
 interface StripePrice {
@@ -188,6 +196,7 @@ export async function ensurePlanProductAndPrice(
     const params = new URLSearchParams();
     params.set('name', setup.productName);
     params.set('metadata[forgepilot_plan]', setup.plan);
+    params.set('tax_code', STRIPE_PRODUCT_TAX_CODE);
     const created = await stripeCall(secretKey, 'POST', '/products', params, fetchImpl);
     productId = text(created.id);
     if (!productId) {
@@ -197,6 +206,23 @@ export async function ensurePlanProductAndPrice(
     log(`Created Stripe product: ${setup.productName} (${productId})`);
   } else {
     log(`Reusing Stripe product: ${setup.productName} (${productId})`);
+  }
+
+  // Products created before this setup set a tax code need one before Checkout
+  // can use Managed Payments. Leave a tax code that is already set untouched.
+  if (product && !text(product.tax_code)) {
+    const params = new URLSearchParams();
+    params.set('tax_code', STRIPE_PRODUCT_TAX_CODE);
+    await stripeCall(
+      secretKey,
+      'POST',
+      `/products/${encodeURIComponent(productId)}`,
+      params,
+      fetchImpl
+    );
+    log(
+      `Updated Stripe product tax code: ${setup.productName} (${productId}) (${STRIPE_PRODUCT_TAX_CODE}, SaaS business use).`
+    );
   }
 
   const prices = await stripeListAll<StripePrice>(

@@ -220,7 +220,8 @@ reusing I/O across requests; moving to Hyperdrive later only changes the connect
 Paid plans use Stripe Checkout and the Stripe Customer Portal. Put your Stripe secret key in
 `STRIPE_SECRET_KEY` (a project secret or `.env.local`) and run `bun run billing:setup` with a
 test key, or `bun run billing:setup -- --live` with a live key. The script creates or reuses
-the ForgePilot Starter ($29) and Pro ($99) products with recurring monthly USD prices, sets
+the ForgePilot Starter ($29) and Pro ($99) products with recurring monthly USD prices and
+Stripe's SaaS business-use tax code (`txcd_10103001`, required by Managed Payments), sets
 up the webhook at `https://network-x-ai.win/api/billing/webhook` for
 `checkout.session.completed`, `customer.subscription.created`, `customer.subscription.updated`
 and `customer.subscription.deleted`, configures the Customer Portal (card update, cancel and

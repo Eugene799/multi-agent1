@@ -4,7 +4,10 @@ import assert from 'node:assert/strict';
 import {
   BILLING_WEBHOOK_EVENTS,
   DEFAULT_BILLING_WEBHOOK_URL,
+  PLAN_SETUPS,
+  STRIPE_PRODUCT_TAX_CODE,
   StripeSetupError,
+  ensurePlanProductAndPrice,
   runStripeSetup,
   type FetchLike,
 } from './stripe-setup';
@@ -135,6 +138,15 @@ test('runStripeSetup creates products, prices, webhook, portal and uploads the W
     new URLSearchParams(productPosts[1].body).get('metadata[forgepilot_plan]'),
     'pro'
   );
+  assert.equal(
+    new URLSearchParams(productPosts[0].body).get('tax_code'),
+    STRIPE_PRODUCT_TAX_CODE,
+    'new products carry the Managed Payments tax code'
+  );
+  assert.equal(
+    new URLSearchParams(productPosts[1].body).get('tax_code'),
+    STRIPE_PRODUCT_TAX_CODE
+  );
 
   const pricePosts = calls.filter(
     (call) => call.method === 'POST' && call.url.endsWith('/v1/prices')
@@ -234,11 +246,13 @@ test('runStripeSetup reuses existing products, matching prices and the default p
             id: 'prod_starter_existing',
             name: 'ForgePilot Starter',
             metadata: { forgepilot_plan: 'starter' },
+            tax_code: STRIPE_PRODUCT_TAX_CODE,
           },
           {
             id: 'prod_pro_existing',
             name: 'ForgePilot Pro',
             metadata: { forgepilot_plan: 'pro' },
+            tax_code: STRIPE_PRODUCT_TAX_CODE,
           },
         ],
         has_more: false,
@@ -302,8 +316,11 @@ test('runStripeSetup reuses existing products, matching prices and the default p
   ]);
 
   assert.equal(
-    calls.filter((call) => call.method === 'POST' && call.url.endsWith('/v1/products')).length,
-    0
+    calls.filter(
+      (call) => call.method === 'POST' && /\/v1\/products(\/|$)/.test(call.url)
+    ).length,
+    0,
+    'products that already have the tax code are not updated'
   );
   assert.equal(
     calls.filter((call) => call.method === 'POST' && call.url.endsWith('/v1/prices')).length,
@@ -325,6 +342,62 @@ test('runStripeSetup reuses existing products, matching prices and the default p
   );
 });
 
+test('ensurePlanProductAndPrice adds the Managed Payments tax code to an existing product without one', async () => {
+  const { fetchImpl, calls } = fetchRecorder((call) => {
+    const url = new URL(call.url);
+    if (call.method === 'GET' && url.pathname === '/v1/products') {
+      return jsonResponse({
+        data: [
+          {
+            id: 'prod_starter_existing',
+            name: 'ForgePilot Starter',
+            metadata: { forgepilot_plan: 'starter' },
+            tax_code: null,
+          },
+        ],
+        has_more: false,
+      });
+    }
+    if (call.method === 'GET' && url.pathname === '/v1/prices') {
+      return jsonResponse({
+        data: [
+          {
+            id: 'price_starter_existing',
+            active: true,
+            lookup_key: 'forgepilot_starter_monthly',
+            unit_amount: 2900,
+            currency: 'usd',
+            recurring: { interval: 'month', interval_count: 1 },
+          },
+        ],
+        has_more: false,
+      });
+    }
+    if (call.method === 'POST' && url.pathname === '/v1/products/prod_starter_existing') {
+      return jsonResponse({
+        id: 'prod_starter_existing',
+        tax_code: new URLSearchParams(call.body).get('tax_code'),
+      });
+    }
+    throw new Error(`unexpected call ${call.method} ${call.url}`);
+  });
+  const logs: string[] = [];
+  const result = await ensurePlanProductAndPrice(
+    PLAN_SETUPS.starter,
+    'sk_test_setup_secret',
+    fetchImpl,
+    (line) => logs.push(line)
+  );
+  assert.equal(result.priceId, 'price_starter_existing');
+  assert.equal(result.priceCreated, false);
+  const update = calls.find(
+    (call) => call.method === 'POST' && call.url.endsWith('/v1/products/prod_starter_existing')
+  );
+  assert.ok(update, 'the existing product is updated');
+  assert.equal(new URLSearchParams(update.body).get('tax_code'), STRIPE_PRODUCT_TAX_CODE);
+  assert.match(logs.join('\n'), /Updated Stripe product tax code/);
+});
+
 test('runStripeSetup refuses a lookup-key price with the wrong amount before touching webhooks', async () => {
   const { fetchImpl, calls } = fetchRecorder((call) => {
     const url = new URL(call.url);
@@ -335,6 +408,7 @@ test('runStripeSetup refuses a lookup-key price with the wrong amount before tou
             id: 'prod_starter',
             name: 'ForgePilot Starter',
             metadata: { forgepilot_plan: 'starter' },
+            tax_code: STRIPE_PRODUCT_TAX_CODE,
           },
         ],
         has_more: false,
