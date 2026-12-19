@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useState } from 'react';
-import { Check, CreditCard, ExternalLink, RefreshCw } from 'lucide-react';
+import { ArrowLeftRight, Check, CreditCard, ExternalLink, RefreshCw } from 'lucide-react';
 
 import {
   PLANS,
@@ -204,6 +204,38 @@ export function BillingPanel({ role }: { role?: Role }) {
     redirect('/api/billing/checkout', { plan }, plan);
   const openPortal = () => redirect('/api/billing/portal', {}, 'portal');
 
+  const changePlan = async (plan: PaidPlanId) => {
+    setBusy(plan);
+    setNotice(null);
+    try {
+      const response = await fetch('/api/billing/change-plan', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ plan }),
+      });
+      if (!response.ok) throw new Error(await readError(response));
+      const result = (await response.json().catch(() => ({}))) as { proration?: unknown };
+      const payload = await fetchStatus();
+      setStatus(payload);
+      setLoadError('');
+      const name = PLANS[plan].name;
+      const text =
+        result.proration === 'charged'
+          ? `Your plan is now ${name}. Stripe charged the prorated difference for this month.`
+          : result.proration === 'credited'
+            ? `Your plan is now ${name}. Stripe credits the unused time on your next invoice.`
+            : `Your plan is now ${name}.`;
+      setNotice({ tone: 'ok', text });
+    } catch (error) {
+      setNotice({
+        tone: 'error',
+        text: error instanceof Error ? error.message : 'Could not change the plan.',
+      });
+    } finally {
+      setBusy(null);
+    }
+  };
+
   const currentPlan = status ? PLANS[status.plan] : null;
   const renewDate = formatDate(status?.currentPeriodEnd ?? null);
   const line = status ? statusLine(status, renewDate) : null;
@@ -327,6 +359,12 @@ export function BillingPanel({ role }: { role?: Role }) {
                   status.plan === 'free'
               );
               const buttonBusy = busy === plan.id;
+              const canChange = Boolean(
+                isPaid &&
+                  canManage &&
+                  plan.checkoutReady &&
+                  status.plan !== 'free'
+              );
               return (
                 <article
                   key={plan.id}
@@ -371,9 +409,23 @@ export function BillingPanel({ role }: { role?: Role }) {
                           : 'Included with every workspace.'}
                       </span>
                     ) : status.plan !== 'free' ? (
-                      <span className="text-[11px] text-muted">
-                        Change plans in the billing portal.
-                      </span>
+                      <button
+                        type="button"
+                        onClick={() => void changePlan(plan.id as PaidPlanId)}
+                        disabled={!canChange || busy !== null}
+                        className="inline-flex min-h-9 w-full items-center justify-center gap-1.5 rounded-control border border-line-strong bg-surface px-3 text-xs font-semibold text-text hover:bg-surface-2 disabled:opacity-50"
+                      >
+                        {buttonBusy
+                          ? 'Switching plan…'
+                          : !canManage
+                            ? 'Owner only'
+                            : !plan.checkoutReady
+                              ? 'Not set up yet'
+                              : `Switch to ${plan.name}`}
+                        {canChange && !buttonBusy && (
+                          <ArrowLeftRight className="h-3.5 w-3.5" />
+                        )}
+                      </button>
                     ) : (
                       <button
                         type="button"
@@ -400,8 +452,9 @@ export function BillingPanel({ role }: { role?: Role }) {
           </div>
 
           <p className="text-[11px] text-muted">
-            Payments are handled by Stripe. Manage billing opens Stripe&apos;s
-            secure page to change the card, switch plans or cancel.
+            Payments are handled by Stripe. Plan changes take effect at once and
+            Stripe charges or credits the prorated difference. Manage billing
+            opens Stripe&apos;s secure page to change the card or cancel.
           </p>
         </>
       )}

@@ -305,6 +305,8 @@ function epochToIso(value: unknown): string | null {
 
 export interface ParsedStripeSubscription {
   id: string;
+  /** First subscription item, needed to switch its price in place. */
+  itemId: string;
   customerId: string | null;
   workspaceId: string | null;
   status: string;
@@ -331,6 +333,7 @@ export function parseStripeSubscription(value: unknown): ParsedStripeSubscriptio
     epochToIso(object.current_period_end) ?? epochToIso(firstItem?.current_period_end);
   return {
     id: text(object.id) ?? '',
+    itemId: text(firstItem?.id) ?? '',
     customerId: stripeId(object.customer),
     workspaceId: text(metadata.workspace_id),
     status: (text(object.status) ?? '').toLowerCase().slice(0, 40),
@@ -413,6 +416,40 @@ export interface CheckoutSessionInput {
   origin: string;
 }
 
+/**
+ * The Account page shows a fixed monthly USD amount for each plan. Check the
+ * Stripe Price before charging or switching so the buyer is never billed a
+ * different sum.
+ */
+async function verifyPlanPrice(
+  plan: PaidPlanId,
+  priceId: string,
+  secretKey: string
+): Promise<void> {
+  const definition = PLANS[plan];
+  const price = await stripeRequest(
+    'GET',
+    `/prices/${encodeURIComponent(priceId)}`,
+    secretKey
+  );
+  const recurring = record(price.recurring);
+  const intervalCount =
+    typeof recurring?.interval_count === 'number' ? recurring.interval_count : 1;
+  const matchesPlan =
+    price.active !== false &&
+    price.unit_amount === definition.priceMonthlyUsd * 100 &&
+    text(price.currency)?.toLowerCase() === 'usd' &&
+    text(recurring?.interval) === 'month' &&
+    intervalCount === 1;
+  if (!matchesPlan) {
+    throw new StripeApiError(
+      `The ${definition.name} price in Stripe must be an active monthly USD price of $${definition.priceMonthlyUsd} to match the plan shown in the app.`,
+      503,
+      'price_mismatch'
+    );
+  }
+}
+
 export async function createCheckoutSession(
   input: CheckoutSessionInput,
   config: BillingConfig
@@ -432,30 +469,7 @@ export async function createCheckoutSession(
       'billing_not_configured'
     );
   }
-  // The Account page shows a fixed monthly USD amount for each plan. Check the
-  // Stripe Price before charging so the buyer is never billed a different sum.
-  const plan = PLANS[input.plan];
-  const price = await stripeRequest(
-    'GET',
-    `/prices/${encodeURIComponent(priceId)}`,
-    config.secretKey
-  );
-  const recurring = record(price.recurring);
-  const intervalCount =
-    typeof recurring?.interval_count === 'number' ? recurring.interval_count : 1;
-  const matchesPlan =
-    price.active !== false &&
-    price.unit_amount === plan.priceMonthlyUsd * 100 &&
-    text(price.currency)?.toLowerCase() === 'usd' &&
-    text(recurring?.interval) === 'month' &&
-    intervalCount === 1;
-  if (!matchesPlan) {
-    throw new StripeApiError(
-      `The ${plan.name} price in Stripe must be an active monthly USD price of $${plan.priceMonthlyUsd} to match the plan shown in the app.`,
-      503,
-      'price_mismatch'
-    );
-  }
+  await verifyPlanPrice(input.plan, priceId, config.secretKey);
   const params = new URLSearchParams();
   params.set('mode', 'subscription');
   params.set('line_items[0][price]', priceId);
@@ -932,6 +946,155 @@ export async function syncCheckoutSession(
     plan: await getEffectivePlan(workspaceId),
     status: subscription.status,
     reason: result.reason,
+  };
+}
+
+export interface PlanChangeResult {
+  plan: PaidPlanId;
+  effectivePlan: PlanId;
+  status: string;
+  /** "charged" holds a prorated upgrade charge, "credited" a downgrade credit. */
+  proration: 'charged' | 'credited' | 'none';
+}
+
+/**
+ * Switches an active paid subscription between Starter and Pro on the same
+ * Stripe subscription. An upgrade invoices the prorated difference right away
+ * and only takes effect when that payment succeeds; a downgrade credits the
+ * unused time on the next invoice.
+ */
+export async function changeSubscriptionPlan(
+  workspaceId: string,
+  targetPlan: PaidPlanId,
+  config: BillingConfig
+): Promise<PlanChangeResult> {
+  if (!config.secretKey) {
+    throw new StripeApiError(
+      'Billing is not configured: STRIPE_SECRET_KEY is not set.',
+      503,
+      'billing_not_configured'
+    );
+  }
+  const targetPriceId = priceIdForPlan(targetPlan, config);
+  if (!targetPriceId) {
+    throw new StripeApiError(
+      `Billing is not configured: no Stripe price is set for the ${targetPlan} plan.`,
+      503,
+      'billing_not_configured'
+    );
+  }
+  const stored = await readWorkspaceBilling(workspaceId);
+  const currentEffective = stored ? effectivePlanFor(stored.plan, stored.status) : 'free';
+  if (!stored?.stripeSubscriptionId || currentEffective === 'free') {
+    throw new StripeApiError(
+      'This workspace has no active paid subscription. Choose a plan to start checkout.',
+      409,
+      'no_active_subscription'
+    );
+  }
+  if (stored.plan === targetPlan) {
+    throw new StripeApiError(
+      `This workspace is already on the ${PLANS[targetPlan].name} plan.`,
+      409,
+      'same_plan'
+    );
+  }
+
+  const subscriptionId = stored.stripeSubscriptionId;
+  const live = parseStripeSubscription(
+    await retrieveSubscription(subscriptionId, config.secretKey)
+  );
+  if (!live.id) live.id = subscriptionId;
+  if (!PAID_STATUSES.has(live.status)) {
+    throw new StripeApiError(
+      'This subscription is not active. Choose a plan to start checkout.',
+      409,
+      'no_active_subscription'
+    );
+  }
+  if (
+    stored.stripeCustomerId &&
+    live.customerId &&
+    live.customerId !== stored.stripeCustomerId
+  ) {
+    throw new StripeApiError(
+      'This subscription does not match the workspace billing account.',
+      409,
+      'subscription_mismatch'
+    );
+  }
+  const now = Math.max(Math.floor(Date.now() / 1000), stored.lastEventCreated ?? 0);
+  const livePlan = planForPriceId(live.priceId, config);
+  if (livePlan === targetPlan) {
+    // Stripe is already on the target price (for example, the portal changed
+    // it before this request). Bring the workspace row up to date.
+    await applySubscriptionUpdate(
+      workspaceId,
+      live,
+      {
+        id: `plan-change-sync:${subscriptionId}:${now}`,
+        type: 'billing.plan_change_sync',
+        object: {},
+        created: now,
+      },
+      config
+    );
+    return {
+      plan: targetPlan,
+      effectivePlan: await getEffectivePlan(workspaceId),
+      status: live.status,
+      proration: 'none',
+    };
+  }
+  if (!live.itemId) {
+    throw new StripeApiError(
+      'Stripe did not return a subscription item to update.',
+      502,
+      'invalid_response'
+    );
+  }
+  await verifyPlanPrice(targetPlan, targetPriceId, config.secretKey);
+  const currentMonthlyUsd = livePlan ? PLANS[livePlan].priceMonthlyUsd : 0;
+  const upgrade = PLANS[targetPlan].priceMonthlyUsd > currentMonthlyUsd;
+  const params = new URLSearchParams();
+  params.set('items[0][id]', live.itemId);
+  params.set('items[0][price]', targetPriceId);
+  params.set('proration_behavior', upgrade ? 'always_invoice' : 'create_prorations');
+  if (upgrade) params.set('payment_behavior', 'error_if_incomplete');
+  const updated = parseStripeSubscription(
+    await stripeRequest(
+      'POST',
+      `/subscriptions/${encodeURIComponent(subscriptionId)}`,
+      config.secretKey,
+      params
+    )
+  );
+  if (!updated.id) updated.id = subscriptionId;
+  if (!updated.itemId) updated.itemId = live.itemId;
+  await applySubscriptionUpdate(
+    workspaceId,
+    updated,
+    {
+      id: `plan-change:${subscriptionId}:${targetPlan}:${now}`,
+      type: 'billing.plan_change',
+      object: {},
+      created: now,
+    },
+    config
+  );
+  const effective = await getEffectivePlan(workspaceId);
+  if (effective !== targetPlan) {
+    throw new StripeApiError(
+      'Stripe accepted the plan change but the new plan is not active yet. Refresh the plan in a moment.',
+      503,
+      'plan_change_pending'
+    );
+  }
+  return {
+    plan: targetPlan,
+    effectivePlan: effective,
+    status: updated.status || live.status,
+    proration: upgrade ? 'charged' : 'credited',
   };
 }
 

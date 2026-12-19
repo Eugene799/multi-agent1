@@ -1,0 +1,416 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+
+import {
+  BILLING_WEBHOOK_EVENTS,
+  DEFAULT_BILLING_WEBHOOK_URL,
+  StripeSetupError,
+  runStripeSetup,
+  type FetchLike,
+} from './stripe-setup';
+
+interface Call {
+  method: string;
+  url: string;
+  body: string;
+  headers: Record<string, string>;
+}
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+function fetchRecorder(handler: (call: Call) => Response | Promise<Response>): {
+  fetchImpl: FetchLike;
+  calls: Call[];
+} {
+  const calls: Call[] = [];
+  const fetchImpl: FetchLike = async (input, init) => {
+    const url =
+      typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    const headers: Record<string, string> = {};
+    if (init?.headers) new Headers(init.headers).forEach((value, key) => (headers[key.toLowerCase()] = value));
+    const call: Call = {
+      method: (init?.method ?? 'GET').toUpperCase(),
+      url,
+      body: typeof init?.body === 'string' ? init.body : '',
+      headers,
+    };
+    calls.push(call);
+    return handler(call);
+  };
+  return { fetchImpl, calls };
+}
+
+test('runStripeSetup creates products, prices, webhook, portal and uploads the Worker secrets', async () => {
+  const worker = {
+    accountId: 'acct_123',
+    apiToken: 'cf_token_123',
+    workerName: 'multi-agent1',
+  };
+  const { fetchImpl, calls } = fetchRecorder((call) => {
+    const params = new URLSearchParams(call.body);
+    if (call.method === 'GET' && call.url.startsWith('https://api.stripe.com/v1/products?')) {
+      return jsonResponse({ data: [], has_more: false });
+    }
+    if (call.method === 'GET' && call.url.startsWith('https://api.stripe.com/v1/prices?')) {
+      return jsonResponse({ data: [], has_more: false });
+    }
+    if (
+      call.method === 'GET' &&
+      call.url.startsWith('https://api.stripe.com/v1/webhook_endpoints?')
+    ) {
+      return jsonResponse({ data: [], has_more: false });
+    }
+    if (
+      call.method === 'GET' &&
+      call.url.startsWith('https://api.stripe.com/v1/billing_portal/configurations?')
+    ) {
+      return jsonResponse({ data: [], has_more: false });
+    }
+    if (call.method === 'POST' && call.url.endsWith('/v1/products')) {
+      return jsonResponse({
+        id: params.get('name') === 'ForgePilot Starter' ? 'prod_starter' : 'prod_pro',
+      });
+    }
+    if (call.method === 'POST' && call.url.endsWith('/v1/prices')) {
+      return jsonResponse({
+        id: params.get('product') === 'prod_starter' ? 'price_starter_new' : 'price_pro_new',
+      });
+    }
+    if (call.method === 'POST' && call.url.endsWith('/v1/webhook_endpoints')) {
+      return jsonResponse({ id: 'we_new', secret: 'whsec_setup_created_secret' });
+    }
+    if (call.method === 'POST' && call.url.endsWith('/v1/billing_portal/configurations')) {
+      return jsonResponse({ id: 'bpc_new', is_default: true });
+    }
+    if (call.method === 'PUT' && call.url.includes('/workers/scripts/multi-agent1/secrets')) {
+      return jsonResponse({ success: true, result: {} });
+    }
+    throw new Error(`unexpected call ${call.method} ${call.url}`);
+  });
+
+  const logs: string[] = [];
+  const summary = await runStripeSetup({
+    secretKey: 'sk_test_setup_secret',
+    worker,
+    fetchImpl,
+    log: (line) => logs.push(line),
+  });
+
+  assert.equal(summary.starter.productId, 'prod_starter');
+  assert.equal(summary.starter.priceId, 'price_starter_new');
+  assert.equal(summary.starter.productCreated, true);
+  assert.equal(summary.starter.priceCreated, true);
+  assert.equal(summary.pro.productId, 'prod_pro');
+  assert.equal(summary.pro.priceId, 'price_pro_new');
+  assert.equal(summary.webhook.endpointId, 'we_new');
+  assert.equal(summary.webhook.url, DEFAULT_BILLING_WEBHOOK_URL);
+  assert.equal(summary.webhook.secret, 'whsec_setup_created_secret');
+  assert.equal(summary.webhook.replaced, 0);
+  assert.deepEqual(summary.webhook.events, [...BILLING_WEBHOOK_EVENTS]);
+  assert.equal(summary.portal.configurationId, 'bpc_new');
+  assert.equal(summary.portal.created, true);
+  assert.deepEqual(summary.uploadedSecrets, [
+    'STRIPE_SECRET_KEY',
+    'STRIPE_PRICE_STARTER',
+    'STRIPE_PRICE_PRO',
+    'STRIPE_WEBHOOK_SECRET',
+  ]);
+  assert.deepEqual(summary.skippedSecrets, []);
+
+  const productPosts = calls.filter(
+    (call) => call.method === 'POST' && call.url.endsWith('/v1/products')
+  );
+  assert.equal(productPosts.length, 2);
+  assert.equal(
+    new URLSearchParams(productPosts[0].body).get('metadata[forgepilot_plan]'),
+    'starter'
+  );
+  assert.equal(
+    new URLSearchParams(productPosts[1].body).get('metadata[forgepilot_plan]'),
+    'pro'
+  );
+
+  const pricePosts = calls.filter(
+    (call) => call.method === 'POST' && call.url.endsWith('/v1/prices')
+  );
+  assert.equal(pricePosts.length, 2);
+  const starterPrice = new URLSearchParams(pricePosts[0].body);
+  assert.equal(starterPrice.get('product'), 'prod_starter');
+  assert.equal(starterPrice.get('unit_amount'), '2900');
+  assert.equal(starterPrice.get('currency'), 'usd');
+  assert.equal(starterPrice.get('recurring[interval]'), 'month');
+  assert.equal(starterPrice.get('lookup_key'), 'forgepilot_starter_monthly');
+  const proPrice = new URLSearchParams(pricePosts[1].body);
+  assert.equal(proPrice.get('product'), 'prod_pro');
+  assert.equal(proPrice.get('unit_amount'), '9900');
+  assert.equal(proPrice.get('lookup_key'), 'forgepilot_pro_monthly');
+
+  const webhookPost = calls.find(
+    (call) => call.method === 'POST' && call.url.endsWith('/v1/webhook_endpoints')
+  );
+  assert.ok(webhookPost);
+  const webhookParams = new URLSearchParams(webhookPost.body);
+  assert.equal(webhookParams.get('url'), DEFAULT_BILLING_WEBHOOK_URL);
+  assert.deepEqual(webhookParams.getAll('enabled_events[]'), [...BILLING_WEBHOOK_EVENTS]);
+
+  const portalPost = calls.find(
+    (call) => call.method === 'POST' && call.url.endsWith('/v1/billing_portal/configurations')
+  );
+  assert.ok(portalPost);
+  const portal = new URLSearchParams(portalPost.body);
+  assert.equal(portal.get('features[payment_method_update][enabled]'), 'true');
+  assert.equal(portal.get('features[subscription_cancel][enabled]'), 'true');
+  assert.equal(portal.get('features[subscription_update][enabled]'), 'true');
+  assert.deepEqual(portal.getAll('features[subscription_update][default_allowed_updates][]'), [
+    'price',
+  ]);
+  assert.equal(portal.get('features[subscription_update][products][0][product]'), 'prod_starter');
+  assert.deepEqual(portal.getAll('features[subscription_update][products][0][prices][]'), [
+    'price_starter_new',
+  ]);
+  assert.equal(portal.get('features[subscription_update][products][1][product]'), 'prod_pro');
+  assert.deepEqual(portal.getAll('features[subscription_update][products][1][prices][]'), [
+    'price_pro_new',
+  ]);
+
+  const secretPuts = calls.filter((call) => call.method === 'PUT');
+  assert.equal(secretPuts.length, 4);
+  const uploaded = new Map<string, string>();
+  for (const call of secretPuts) {
+    assert.equal(
+      call.url,
+      'https://api.cloudflare.com/client/v4/accounts/acct_123/workers/scripts/multi-agent1/secrets'
+    );
+    assert.equal(call.headers.authorization, 'Bearer cf_token_123');
+    const body = JSON.parse(call.body) as { name: string; text: string; type: string };
+    assert.equal(body.type, 'secret_text');
+    uploaded.set(body.name, body.text);
+  }
+  assert.equal(uploaded.get('STRIPE_SECRET_KEY'), 'sk_test_setup_secret');
+  assert.equal(uploaded.get('STRIPE_PRICE_STARTER'), 'price_starter_new');
+  assert.equal(uploaded.get('STRIPE_PRICE_PRO'), 'price_pro_new');
+  assert.equal(uploaded.get('STRIPE_WEBHOOK_SECRET'), 'whsec_setup_created_secret');
+
+  const logText = logs.join('\n');
+  assert.doesNotMatch(logText, /sk_test_setup_secret/);
+  assert.doesNotMatch(logText, /whsec_setup_created_secret/);
+});
+
+test('runStripeSetup reuses existing products, matching prices and the default portal, and replaces only the app webhook', async () => {
+  const existingPrices: Record<string, unknown[]> = {
+    prod_starter_existing: [
+      {
+        id: 'price_starter_existing',
+        active: true,
+        lookup_key: 'forgepilot_starter_monthly',
+        unit_amount: 2900,
+        currency: 'usd',
+        recurring: { interval: 'month', interval_count: 1 },
+      },
+    ],
+    prod_pro_existing: [
+      {
+        id: 'price_pro_existing',
+        active: true,
+        lookup_key: null,
+        unit_amount: 9900,
+        currency: 'usd',
+        recurring: { interval: 'month', interval_count: 1 },
+      },
+    ],
+  };
+  const { fetchImpl, calls } = fetchRecorder((call) => {
+    const url = new URL(call.url);
+    if (call.method === 'GET' && url.pathname === '/v1/products') {
+      return jsonResponse({
+        data: [
+          {
+            id: 'prod_starter_existing',
+            name: 'ForgePilot Starter',
+            metadata: { forgepilot_plan: 'starter' },
+          },
+          {
+            id: 'prod_pro_existing',
+            name: 'ForgePilot Pro',
+            metadata: { forgepilot_plan: 'pro' },
+          },
+        ],
+        has_more: false,
+      });
+    }
+    if (call.method === 'GET' && url.pathname === '/v1/prices') {
+      return jsonResponse({
+        data: existingPrices[url.searchParams.get('product') ?? ''] ?? [],
+        has_more: false,
+      });
+    }
+    if (call.method === 'GET' && url.pathname === '/v1/webhook_endpoints') {
+      return jsonResponse({
+        data: [
+          { id: 'we_old', url: DEFAULT_BILLING_WEBHOOK_URL },
+          { id: 'we_other', url: 'https://example.test/other-webhook' },
+        ],
+        has_more: false,
+      });
+    }
+    if (call.method === 'DELETE' && url.pathname === '/v1/webhook_endpoints/we_old') {
+      return jsonResponse({ id: 'we_old', deleted: true });
+    }
+    if (call.method === 'POST' && url.pathname === '/v1/webhook_endpoints') {
+      return jsonResponse({ id: 'we_replacement', secret: 'whsec_replacement_secret' });
+    }
+    if (call.method === 'GET' && url.pathname === '/v1/billing_portal/configurations') {
+      return jsonResponse({
+        data: [
+          { id: 'bpc_default', is_default: true },
+          { id: 'bpc_other', is_default: false },
+        ],
+        has_more: false,
+      });
+    }
+    if (call.method === 'POST' && url.pathname === '/v1/billing_portal/configurations/bpc_default') {
+      return jsonResponse({ id: 'bpc_default', is_default: true });
+    }
+    throw new Error(`unexpected call ${call.method} ${call.url}`);
+  });
+
+  const summary = await runStripeSetup({ secretKey: 'sk_test_setup_secret', worker: null, fetchImpl });
+
+  assert.equal(summary.starter.productCreated, false);
+  assert.equal(summary.starter.priceCreated, false);
+  assert.equal(summary.starter.priceId, 'price_starter_existing');
+  assert.equal(summary.pro.productCreated, false);
+  assert.equal(summary.pro.priceCreated, false);
+  assert.equal(summary.pro.priceId, 'price_pro_existing');
+  assert.equal(summary.webhook.endpointId, 'we_replacement');
+  assert.equal(summary.webhook.replaced, 1);
+  assert.equal(summary.portal.configurationId, 'bpc_default');
+  assert.equal(summary.portal.created, false);
+  assert.deepEqual(summary.uploadedSecrets, []);
+  assert.deepEqual(summary.skippedSecrets, [
+    'STRIPE_SECRET_KEY',
+    'STRIPE_PRICE_STARTER',
+    'STRIPE_PRICE_PRO',
+    'STRIPE_WEBHOOK_SECRET',
+  ]);
+
+  assert.equal(
+    calls.filter((call) => call.method === 'POST' && call.url.endsWith('/v1/products')).length,
+    0
+  );
+  assert.equal(
+    calls.filter((call) => call.method === 'POST' && call.url.endsWith('/v1/prices')).length,
+    0
+  );
+  const deletes = calls.filter((call) => call.method === 'DELETE');
+  assert.equal(deletes.length, 1);
+  assert.match(deletes[0].url, /\/v1\/webhook_endpoints\/we_old$/);
+  assert.equal(calls.some((call) => call.url.includes('we_other')), false);
+  assert.equal(
+    calls.filter((call) => call.method === 'PUT' || call.url.includes('api.cloudflare.com'))
+      .length,
+    0
+  );
+});
+
+test('runStripeSetup refuses a lookup-key price with the wrong amount before touching webhooks', async () => {
+  const { fetchImpl, calls } = fetchRecorder((call) => {
+    const url = new URL(call.url);
+    if (call.method === 'GET' && url.pathname === '/v1/products') {
+      return jsonResponse({
+        data: [
+          {
+            id: 'prod_starter',
+            name: 'ForgePilot Starter',
+            metadata: { forgepilot_plan: 'starter' },
+          },
+        ],
+        has_more: false,
+      });
+    }
+    if (call.method === 'GET' && url.pathname === '/v1/prices') {
+      return jsonResponse({
+        data: [
+          {
+            id: 'price_wrong',
+            active: true,
+            lookup_key: 'forgepilot_starter_monthly',
+            unit_amount: 1900,
+            currency: 'usd',
+            recurring: { interval: 'month', interval_count: 1 },
+          },
+        ],
+        has_more: false,
+      });
+    }
+    throw new Error(`unexpected call ${call.method} ${call.url}`);
+  });
+
+  await assert.rejects(
+    () => runStripeSetup({ secretKey: 'sk_test_setup_secret', fetchImpl }),
+    (error: unknown) =>
+      error instanceof StripeSetupError && /does not match the Starter plan/.test(error.message)
+  );
+  assert.equal(calls.some((call) => call.url.includes('/webhook_endpoints')), false);
+  assert.equal(calls.some((call) => call.url.includes('/billing_portal')), false);
+});
+
+test('a Cloudflare secret upload refusal names the setting and never echoes a secret value', async () => {
+  const { fetchImpl } = fetchRecorder((call) => {
+    const url = new URL(call.url);
+    if (call.method === 'GET' && url.pathname === '/v1/products') {
+      return jsonResponse({ data: [], has_more: false });
+    }
+    if (call.method === 'GET' && url.pathname === '/v1/prices') {
+      return jsonResponse({ data: [], has_more: false });
+    }
+    if (call.method === 'GET' && url.pathname === '/v1/webhook_endpoints') {
+      return jsonResponse({ data: [], has_more: false });
+    }
+    if (call.method === 'GET' && url.pathname === '/v1/billing_portal/configurations') {
+      return jsonResponse({ data: [], has_more: false });
+    }
+    if (call.method === 'POST' && url.pathname === '/v1/products') {
+      return jsonResponse({ id: new URLSearchParams(call.body).get('name') === 'ForgePilot Starter' ? 'prod_starter' : 'prod_pro' });
+    }
+    if (call.method === 'POST' && url.pathname === '/v1/prices') {
+      return jsonResponse({
+        id: new URLSearchParams(call.body).get('product') === 'prod_starter' ? 'price_starter_new' : 'price_pro_new',
+      });
+    }
+    if (call.method === 'POST' && url.pathname === '/v1/webhook_endpoints') {
+      return jsonResponse({ id: 'we_new', secret: 'whsec_setup_created_secret' });
+    }
+    if (call.method === 'POST' && url.pathname === '/v1/billing_portal/configurations') {
+      return jsonResponse({ id: 'bpc_new', is_default: true });
+    }
+    if (call.method === 'PUT' && url.pathname.endsWith('/secrets')) {
+      return jsonResponse(
+        { success: false, errors: [{ message: 'Authentication error' }] },
+        403
+      );
+    }
+    throw new Error(`unexpected call ${call.method} ${call.url}`);
+  });
+
+  await assert.rejects(
+    () =>
+      runStripeSetup({
+        secretKey: 'sk_test_setup_secret',
+        worker: { accountId: 'acct_123', apiToken: 'cf_token_123', workerName: 'multi-agent1' },
+        fetchImpl,
+      }),
+    (error: unknown) => {
+      assert.ok(error instanceof StripeSetupError);
+      assert.match(error.message, /STRIPE_SECRET_KEY Worker secret: Authentication error/);
+      assert.doesNotMatch(error.message, /sk_test_setup_secret/);
+      assert.doesNotMatch(error.message, /whsec_setup_created_secret/);
+      return true;
+    }
+  );
+});

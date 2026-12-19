@@ -22,6 +22,7 @@ const { GET: billingStatusRoute } = await import('@/app/api/billing/status/route
 const { POST: checkoutRoute } = await import('@/app/api/billing/checkout/route');
 const { POST: portalRoute } = await import('@/app/api/billing/portal/route');
 const { POST: syncRoute } = await import('@/app/api/billing/sync/route');
+const { POST: changePlanRoute } = await import('@/app/api/billing/change-plan/route');
 const { POST: webhookRoute } = await import('@/app/api/billing/webhook/route');
 const { POST: buildRoute } = await import('@/app/api/build/route');
 const billing = await import('./billing');
@@ -210,6 +211,7 @@ function subscriptionObject(options: {
   status?: string;
   cancelAtPeriodEnd?: boolean;
   periodEnd?: number;
+  itemId?: string;
 }): Record<string, unknown> {
   const periodEnd = options.periodEnd ?? 1_800_003_600;
   const object: Record<string, unknown> = {
@@ -222,6 +224,7 @@ function subscriptionObject(options: {
     items: {
       data: [
         {
+          id: options.itemId ?? `si_${options.id}`,
           price: options.priceId ? { id: options.priceId } : null,
           current_period_end: periodEnd,
         },
@@ -362,16 +365,18 @@ test('parseStripeSubscription reads both the older and the newer Stripe shape', 
   assert.equal(older.priceId, STARTER_PRICE);
   assert.equal(older.currentPeriodEnd, new Date(1_800_000_000 * 1000).toISOString());
   assert.equal(older.cancelAtPeriodEnd, true);
+  assert.equal(older.itemId, '');
 
   const newer = billing.parseStripeSubscription({
     id: 'sub_new',
     customer: { id: 'cus_new' },
     status: 'trialing',
     items: {
-      data: [{ price: { id: PRO_PRICE }, current_period_end: 1_800_003_600 }],
+      data: [{ id: 'si_new', price: { id: PRO_PRICE }, current_period_end: 1_800_003_600 }],
     },
   });
   assert.equal(newer.customerId, 'cus_new');
+  assert.equal(newer.itemId, 'si_new');
   assert.equal(newer.status, 'trialing');
   assert.equal(newer.priceId, PRO_PRICE);
   assert.equal(newer.currentPeriodEnd, new Date(1_800_003_600 * 1000).toISOString());
@@ -1121,4 +1126,264 @@ test('POST /api/billing/webhook rejects unsigned, stale and missing-secret deliv
       'billing_webhook_secret_missing'
     );
   });
+});
+
+test('POST /api/billing/change-plan switches an active subscription between Starter and Pro', async () => {
+  const anonymous = await changePlanRoute(
+    jsonRequest('http://localhost/api/billing/change-plan', { plan: 'pro' })
+  );
+  assert.equal(anonymous.status, 401);
+
+  const member = await newOwner('change-plan-member');
+  await run('UPDATE memberships SET role = ? WHERE user_id = ?', ['member', member.id]);
+  const forbidden = await changePlanRoute(
+    jsonRequest('http://localhost/api/billing/change-plan', { plan: 'pro' }, member.cookie)
+  );
+  assert.equal(forbidden.status, 403);
+  assert.equal(((await forbidden.json()) as { code: string }).code, 'forbidden');
+
+  const owner = await newOwner('change-plan');
+  const invalidPlan = await changePlanRoute(
+    jsonRequest('http://localhost/api/billing/change-plan', { plan: 'free' }, owner.cookie)
+  );
+  assert.equal(invalidPlan.status, 400);
+  const noSubscription = await changePlanRoute(
+    jsonRequest('http://localhost/api/billing/change-plan', { plan: 'pro' }, owner.cookie)
+  );
+  assert.equal(noSubscription.status, 409);
+  assert.equal(
+    ((await noSubscription.json()) as { code: string }).code,
+    'no_active_subscription'
+  );
+
+  const subscriptionId = 'sub_change_plan_1';
+  const customerId = 'cus_change_plan_1';
+  await deliverCheckout(owner, 'starter', {
+    session: 'cs_change_plan_1',
+    subscription: subscriptionId,
+    customer: customerId,
+  });
+  assert.equal(await billing.getEffectivePlan(owner.workspaceId), 'starter');
+
+  // A Stripe price that does not match the Pro amount is refused before any charge.
+  const mismatchHolder: { response?: Response } = {};
+  const mismatchCalls = await withStripeFetch(
+    (call) => {
+      if (call.method === 'GET' && call.url.endsWith(`/subscriptions/${subscriptionId}`)) {
+        return jsonResponse(
+          subscriptionObject({
+            id: subscriptionId,
+            customer: customerId,
+            workspaceId: owner.workspaceId,
+            priceId: STARTER_PRICE,
+            itemId: 'si_change_plan_1',
+          })
+        );
+      }
+      if (call.method === 'GET' && call.url.endsWith(`/prices/${PRO_PRICE}`)) {
+        return jsonResponse({ ...PRICE_FIXTURES[PRO_PRICE], unit_amount: 4900 });
+      }
+      throw new Error(`unexpected Stripe call ${call.method} ${call.url}`);
+    },
+    async () => {
+      mismatchHolder.response = await changePlanRoute(
+        jsonRequest('http://localhost/api/billing/change-plan', { plan: 'pro' }, owner.cookie)
+      );
+    }
+  );
+  assert.ok(mismatchHolder.response);
+  assert.equal(mismatchHolder.response.status, 503);
+  assert.equal(
+    ((await mismatchHolder.response.json()) as { code: string }).code,
+    'price_mismatch'
+  );
+  assert.equal(mismatchCalls.length, 2);
+  assert.equal(await billing.getEffectivePlan(owner.workspaceId), 'starter');
+
+  // Upgrade: the item's price changes and the prorated difference is invoiced now.
+  const upgradeHolder: { response?: Response } = {};
+  const upgradeCalls = await withStripeFetch(
+    (call) => {
+      if (call.method === 'GET' && call.url.endsWith(`/subscriptions/${subscriptionId}`)) {
+        return jsonResponse(
+          subscriptionObject({
+            id: subscriptionId,
+            customer: customerId,
+            workspaceId: owner.workspaceId,
+            priceId: STARTER_PRICE,
+            itemId: 'si_change_plan_1',
+          })
+        );
+      }
+      if (call.method === 'GET' && call.url.endsWith(`/prices/${PRO_PRICE}`)) {
+        return jsonResponse(PRICE_FIXTURES[PRO_PRICE]);
+      }
+      if (call.method === 'POST' && call.url.endsWith(`/subscriptions/${subscriptionId}`)) {
+        return jsonResponse(
+          subscriptionObject({
+            id: subscriptionId,
+            customer: customerId,
+            workspaceId: owner.workspaceId,
+            priceId: PRO_PRICE,
+            status: 'active',
+            itemId: 'si_change_plan_1',
+          })
+        );
+      }
+      throw new Error(`unexpected Stripe call ${call.method} ${call.url}`);
+    },
+    async () => {
+      upgradeHolder.response = await changePlanRoute(
+        jsonRequest('http://localhost/api/billing/change-plan', { plan: 'pro' }, owner.cookie)
+      );
+    }
+  );
+  assert.ok(upgradeHolder.response);
+  assert.equal(upgradeHolder.response.status, 200);
+  const upgraded = (await upgradeHolder.response.json()) as {
+    plan: string;
+    effectivePlan: string;
+    status: string;
+    proration: string;
+  };
+  assert.deepEqual(upgraded, {
+    plan: 'pro',
+    effectivePlan: 'pro',
+    status: 'active',
+    proration: 'charged',
+  });
+  assert.equal(upgradeCalls.length, 3);
+  assert.equal(upgradeCalls[2].method, 'POST');
+  const upgradeParams = new URLSearchParams(upgradeCalls[2].body);
+  assert.equal(upgradeParams.get('items[0][id]'), 'si_change_plan_1');
+  assert.equal(upgradeParams.get('items[0][price]'), PRO_PRICE);
+  assert.equal(upgradeParams.get('proration_behavior'), 'always_invoice');
+  assert.equal(upgradeParams.get('payment_behavior'), 'error_if_incomplete');
+  assert.equal(await billing.getEffectivePlan(owner.workspaceId), 'pro');
+  assert.equal(await billing.buildLimitForWorkspace(owner.workspaceId), PLANS.pro.buildsPerHour);
+  assert.equal(
+    await billing.previewLimitForWorkspace(owner.workspaceId),
+    PLANS.pro.livePreviews
+  );
+  assert.equal((await billing.readWorkspaceBilling(owner.workspaceId))?.stripePriceId, PRO_PRICE);
+
+  // Asking for the current plan again is refused without a Stripe call.
+  const sameCalls = await withStripeFetch(
+    (call) => {
+      throw new Error(`unexpected Stripe call ${call.method} ${call.url}`);
+    },
+    async () => {
+      const same = await changePlanRoute(
+        jsonRequest('http://localhost/api/billing/change-plan', { plan: 'pro' }, owner.cookie)
+      );
+      assert.equal(same.status, 409);
+      assert.equal(((await same.json()) as { code: string }).code, 'same_plan');
+    }
+  );
+  assert.equal(sameCalls.length, 0);
+
+  // Downgrade: prorations are created as a credit for the next invoice.
+  const downgradeHolder: { response?: Response } = {};
+  const downgradeCalls = await withStripeFetch(
+    (call) => {
+      if (call.method === 'GET' && call.url.endsWith(`/subscriptions/${subscriptionId}`)) {
+        return jsonResponse(
+          subscriptionObject({
+            id: subscriptionId,
+            customer: customerId,
+            workspaceId: owner.workspaceId,
+            priceId: PRO_PRICE,
+            itemId: 'si_change_plan_1',
+          })
+        );
+      }
+      if (call.method === 'GET' && call.url.endsWith(`/prices/${STARTER_PRICE}`)) {
+        return jsonResponse(PRICE_FIXTURES[STARTER_PRICE]);
+      }
+      if (call.method === 'POST' && call.url.endsWith(`/subscriptions/${subscriptionId}`)) {
+        return jsonResponse(
+          subscriptionObject({
+            id: subscriptionId,
+            customer: customerId,
+            workspaceId: owner.workspaceId,
+            priceId: STARTER_PRICE,
+            status: 'active',
+            itemId: 'si_change_plan_1',
+          })
+        );
+      }
+      throw new Error(`unexpected Stripe call ${call.method} ${call.url}`);
+    },
+    async () => {
+      downgradeHolder.response = await changePlanRoute(
+        jsonRequest('http://localhost/api/billing/change-plan', { plan: 'starter' }, owner.cookie)
+      );
+    }
+  );
+  assert.ok(downgradeHolder.response);
+  assert.equal(downgradeHolder.response.status, 200);
+  const downgraded = (await downgradeHolder.response.json()) as {
+    plan: string;
+    effectivePlan: string;
+    proration: string;
+  };
+  assert.equal(downgraded.plan, 'starter');
+  assert.equal(downgraded.effectivePlan, 'starter');
+  assert.equal(downgraded.proration, 'credited');
+  const downgradeParams = new URLSearchParams(downgradeCalls[2].body);
+  assert.equal(downgradeParams.get('items[0][price]'), STARTER_PRICE);
+  assert.equal(downgradeParams.get('proration_behavior'), 'create_prorations');
+  assert.equal(downgradeParams.get('payment_behavior'), null);
+  assert.equal(await billing.getEffectivePlan(owner.workspaceId), 'starter');
+  assert.equal(await billing.buildLimitForWorkspace(owner.workspaceId), PLANS.starter.buildsPerHour);
+});
+
+test('a declined upgrade payment leaves the workspace on its current plan', async () => {
+  const owner = await newOwner('change-plan-declined');
+  const subscriptionId = 'sub_change_declined_1';
+  const customerId = 'cus_change_declined_1';
+  await deliverCheckout(owner, 'starter', {
+    session: 'cs_change_declined_1',
+    subscription: subscriptionId,
+    customer: customerId,
+  });
+  const holder: { response?: Response } = {};
+  await withStripeFetch(
+    (call) => {
+      if (call.method === 'GET' && call.url.endsWith(`/subscriptions/${subscriptionId}`)) {
+        return jsonResponse(
+          subscriptionObject({
+            id: subscriptionId,
+            customer: customerId,
+            workspaceId: owner.workspaceId,
+            priceId: STARTER_PRICE,
+          })
+        );
+      }
+      if (call.method === 'GET' && call.url.endsWith(`/prices/${PRO_PRICE}`)) {
+        return jsonResponse(PRICE_FIXTURES[PRO_PRICE]);
+      }
+      if (call.method === 'POST' && call.url.endsWith(`/subscriptions/${subscriptionId}`)) {
+        return jsonResponse(
+          { error: { message: 'Your card was declined.', code: 'card_declined' } },
+          402
+        );
+      }
+      throw new Error(`unexpected Stripe call ${call.method} ${call.url}`);
+    },
+    async () => {
+      holder.response = await changePlanRoute(
+        jsonRequest('http://localhost/api/billing/change-plan', { plan: 'pro' }, owner.cookie)
+      );
+    }
+  );
+  assert.ok(holder.response);
+  assert.equal(holder.response.status, 402);
+  const body = (await holder.response.json()) as { code: string; error: string };
+  assert.equal(body.code, 'card_declined');
+  assert.equal(body.error, 'Your card was declined.');
+  assert.equal(await billing.getEffectivePlan(owner.workspaceId), 'starter');
+  const record = await billing.readWorkspaceBilling(owner.workspaceId);
+  assert.equal(record?.plan, 'starter');
+  assert.equal(record?.stripePriceId, STARTER_PRICE);
 });

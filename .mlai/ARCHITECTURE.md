@@ -99,15 +99,27 @@ ForgePilot is a Next.js 15 app in `app/`, with domain code in `lib/forgepilot/` 
   subscription never replace the stored one unless a free workspace gets a new paid
   subscription. Checkout first reads the Stripe Price and refuses a price that is not an active
   monthly USD price for the amount shown ($29 Starter, $99 Pro).
-- Routes: `GET /api/billing/status` (signed in), `POST /api/billing/checkout` and
-  `POST /api/billing/portal` (owner only), `POST /api/billing/sync` (owner only; confirms a
-  returned Checkout Session directly with Stripe if the webhook is late) and
-  `POST /api/billing/webhook` (Stripe signature checked with `STRIPE_WEBHOOK_SECRET`).
+- Routes: `GET /api/billing/status` (signed in), `POST /api/billing/checkout`,
+  `POST /api/billing/change-plan` and `POST /api/billing/portal` (owner only),
+  `POST /api/billing/sync` (owner only; confirms a returned Checkout Session directly with
+  Stripe if the webhook is late) and `POST /api/billing/webhook` (Stripe signature checked
+  with `STRIPE_WEBHOOK_SECRET`).
+- `POST /api/billing/change-plan` switches an active Starter or Pro workspace on its current
+  Stripe subscription. Upgrades change the item price with `proration_behavior=always_invoice`
+  and `payment_behavior=error_if_incomplete`, so the plan changes only after the prorated
+  charge succeeds. Downgrades use `create_prorations`, which credits the unused time on the
+  next invoice. Both prices are checked against the plan amount first, as at checkout.
 - Worker secrets: `STRIPE_SECRET_KEY`, `STRIPE_PRICE_STARTER`, `STRIPE_PRICE_PRO`,
   `STRIPE_WEBHOOK_SECRET`. Missing settings leave paid plans off; the Account page shows which
   settings are missing and never shows secret values.
-- Stripe dashboard setup: create one recurring monthly USD Price of $29 for Starter and one of
-  $99 for Pro, set the webhook endpoint to `https://network-x-ai.win/api/billing/webhook` with
-  the four events above, and configure the Customer Portal (enable switching between the two
-  prices) so customers can update cards, switch plans and cancel. The Account page's
-  **Billing & plans** section hosts upgrade and Manage billing.
+- Stripe setup: `bun run billing:setup` (`scripts/setup-stripe-billing.ts` with
+  `lib/forgepilot/stripe-setup.ts`) reads `STRIPE_SECRET_KEY`, then finds or creates the
+  ForgePilot Starter ($29) and Pro ($99) products and recurring monthly USD prices, recreates
+  the webhook endpoint at `https://network-x-ai.win/api/billing/webhook` with the four events
+  to get its signing secret, and creates or updates the default Customer Portal configuration
+  (card update, invoice history, cancel, and Starter/Pro switching). It then uploads those
+  four values as Worker secrets through the Cloudflare API using `CLOUDFLARE_API_TOKEN` and
+  `CLOUDFLARE_ACCOUNT_ID`. A live key needs the `--live` flag; `--skip-worker-secrets` skips
+  the upload; `--webhook-url` and `--worker` override the defaults. It never prints a key or
+  signing secret. The Account page's **Billing & plans** section hosts upgrade, plan switching
+  and Manage billing.

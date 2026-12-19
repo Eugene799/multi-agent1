@@ -9,6 +9,7 @@
     "dev": "next dev",
     "start": "next start",
     "backup": "bash scripts/backup.sh",
+    "billing:setup": "bun scripts/setup-stripe-billing.ts",
     "lint": "eslint .",
     "test": "bun test lib/forgepilot/*.test.ts",
     "smoke:live": "bun scripts/live-smoke.ts",
