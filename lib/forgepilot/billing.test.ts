@@ -1912,6 +1912,119 @@ test('invoice.paid renews the monthly credits for the new billing period', async
   });
 });
 
+test('a past-due renewal refills credits only after the subscription is paid', async () => {
+  const owner = await newOwner('past-due-renewal');
+  const subscriptionId = 'sub_past_due_renew';
+  const customerId = 'cus_past_due_renew';
+  await deliverCheckout(owner, 'basic', {
+    session: 'cs_past_due_renew',
+    subscription: subscriptionId,
+    customer: customerId,
+  });
+  await credits.consumeBuildCredit(owner.workspaceId, false);
+  await credits.consumeBuildCredit(owner.workspaceId, false);
+  await credits.consumeBuildCredit(owner.workspaceId, false);
+  await deliverCreditPack(owner, 'credits_10', { session: 'cs_past_due_renew_pack' });
+  assert.deepEqual(await credits.readCreditBalance(owner.workspaceId, false), {
+    planCredits: 17,
+    packCredits: 10,
+    totalCredits: 27,
+  });
+
+  const renewalPeriodEnd = 1_800_003_600 + 30 * 24 * 3600;
+  const pastDueEvent = {
+    id: 'evt_past_due_renew',
+    type: 'customer.subscription.updated',
+    created: nextCreated(),
+    data: {
+      object: subscriptionObject({
+        id: subscriptionId,
+        customer: customerId,
+        workspaceId: owner.workspaceId,
+        priceId: BASIC_PRICE,
+        status: 'past_due',
+        periodEnd: renewalPeriodEnd,
+      }),
+    },
+  };
+  const pastDue = await webhookRoute(signedWebhookRequest(pastDueEvent));
+  assert.equal(pastDue.status, 200);
+  assert.equal(((await pastDue.json()) as BillingEventResult).action, 'processed');
+  assert.deepEqual(
+    await credits.readCreditBalance(owner.workspaceId, false),
+    { planCredits: 17, packCredits: 10, totalCredits: 27 },
+    'a failed renewal must not refill plan credits when the period advances'
+  );
+
+  // Once the retry succeeds, the same new period gets its paid allowance.
+  const retryEvent = {
+    id: 'evt_past_due_retry_paid',
+    type: 'invoice.paid',
+    created: nextCreated(),
+    data: {
+      object: {
+        id: 'in_past_due_retry',
+        object: 'invoice',
+        status: 'paid',
+        parent: { subscription_details: { subscription: subscriptionId } },
+      },
+    },
+  };
+  const holder: { response?: Response } = {};
+  await withStripeFetch(
+    (call) => {
+      if (call.method === 'GET' && call.url.endsWith(`/subscriptions/${subscriptionId}`)) {
+        return jsonResponse(
+          subscriptionObject({
+            id: subscriptionId,
+            customer: customerId,
+            workspaceId: owner.workspaceId,
+            priceId: BASIC_PRICE,
+            status: 'active',
+            periodEnd: renewalPeriodEnd,
+          })
+        );
+      }
+      throw new Error(`unexpected Stripe call ${call.method} ${call.url}`);
+    },
+    async () => {
+      holder.response = await webhookRoute(signedWebhookRequest(retryEvent));
+    }
+  );
+  assert.ok(holder.response);
+  assert.equal(holder.response.status, 200);
+  assert.equal(((await holder.response.json()) as BillingEventResult).action, 'processed');
+  assert.deepEqual(await credits.readCreditBalance(owner.workspaceId, false), {
+    planCredits: PLANS.basic.creditsPerMonth,
+    packCredits: 10,
+    totalCredits: PLANS.basic.creditsPerMonth + 10,
+  });
+
+  // A later update inside the paid period must not refill spent credits.
+  await credits.consumeBuildCredit(owner.workspaceId, false);
+  const samePeriodUpdate = {
+    id: 'evt_past_due_recovered_update',
+    type: 'customer.subscription.updated',
+    created: nextCreated(),
+    data: {
+      object: subscriptionObject({
+        id: subscriptionId,
+        customer: customerId,
+        workspaceId: owner.workspaceId,
+        priceId: BASIC_PRICE,
+        status: 'active',
+        periodEnd: renewalPeriodEnd,
+        cancelAtPeriodEnd: true,
+      }),
+    },
+  };
+  assert.equal((await webhookRoute(signedWebhookRequest(samePeriodUpdate))).status, 200);
+  assert.equal(
+    (await credits.readCreditBalance(owner.workspaceId, false)).planCredits,
+    PLANS.basic.creditsPerMonth - 1
+  );
+});
+
 test('a local test-mode checkout cannot overwrite an active live subscription', async () => {
   const owner = await newOwner('cross-mode');
   let livePlan: BillingEventResult | undefined;

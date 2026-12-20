@@ -1092,17 +1092,24 @@ async function applySubscriptionUpdate(
     if (stripeLivemode !== null) {
       const planCredits = effective === 'free' ? 0 : PLANS[effective].creditsPerMonth;
       const sameMode = existing !== null && existing.stripeLivemode === stripeLivemode;
-      // A new subscription, a plan change, a new billing period or a legacy
-      // row without a credit balance gets the monthly allowance. Repeated
-      // updates inside the same period (such as a cancellation toggle) keep
-      // the credits already spent, so they cannot refill the allowance.
+      // A new subscription, a plan change, a paid renewal or a recovery from
+      // past due or a legacy row without a credit balance gets the monthly
+      // allowance. Stripe advances the billing period before a renewal charge
+      // succeeds, so a past-due period change must wait for active/trialing.
+      // Repeated updates inside the same paid period (such as a cancellation
+      // toggle) keep the credits already spent, so they cannot refill them.
+      const periodChanged =
+        (existing?.currentPeriodEnd ?? null) !== (subscription.currentPeriodEnd ?? null);
+      const paidStatus = status === 'active' || status === 'trialing';
+      const renewalOrRecovery =
+        paidStatus && (periodChanged || existing?.status === 'past_due');
       const shouldSetCredits =
         effective === 'free' ||
         !existing ||
         !sameMode ||
         previousEffective !== effective ||
         existing.plan !== plan ||
-        (existing.currentPeriodEnd ?? null) !== (subscription.currentPeriodEnd ?? null) ||
+        renewalOrRecovery ||
         !(await hasCreditRow(tx, workspaceId, stripeLivemode));
       if (shouldSetCredits) {
         await setPlanCredits(

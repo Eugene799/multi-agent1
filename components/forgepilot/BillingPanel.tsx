@@ -111,26 +111,31 @@ export function BillingPanel({ role }: { role?: Role }) {
     const params = new URLSearchParams(window.location.search);
     const billingResult = params.get('billing');
     const sessionId = params.get('session_id');
-    if (billingResult || sessionId) {
-      const clean = new URL(window.location.href);
-      clean.searchParams.delete('billing');
-      clean.searchParams.delete('session_id');
-      window.history.replaceState(null, '', clean.pathname + clean.search);
-    }
 
     const load = async (): Promise<BillingStatusPayload> => {
-      if (
-        (billingResult === 'success' || billingResult === 'credits_success') &&
-        sessionId &&
-        role === 'owner'
-      ) {
-        await fetch('/api/billing/sync', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ sessionId }),
-        }).catch(() => null);
+      try {
+        if (
+          (billingResult === 'success' || billingResult === 'credits_success') &&
+          sessionId &&
+          role === 'owner'
+        ) {
+          await fetch('/api/billing/sync', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ sessionId }),
+          }).catch(() => null);
+        }
+        return await fetchStatus();
+      } finally {
+        // Strip the return parameters only after the sync request starts, so
+        // React Strict Mode's second effect run still sees them.
+        if (billingResult || sessionId) {
+          const clean = new URL(window.location.href);
+          clean.searchParams.delete('billing');
+          clean.searchParams.delete('session_id');
+          window.history.replaceState(null, '', clean.pathname + clean.search);
+        }
       }
-      return fetchStatus();
     };
 
     load()
