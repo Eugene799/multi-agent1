@@ -9,7 +9,7 @@ if (!process.env.FORGEPILOT_TEST_DATABASE_URL) {
   delete process.env.DATABASE_URL;
 }
 
-const { all, databaseKind, resetStoreForTests, transaction } = await import('./db');
+const { all, databaseKind, resetStoreForTests, run, transaction } = await import('./db');
 const { cleanUpTestRun, dropTestSchema } = await import('./test-run');
 
 before(async () => {
@@ -113,6 +113,69 @@ test('the store opens the database its configuration names', async () => {
       await readMeta(['path-first']),
       [{ key: 'path-first', value: 'a' }],
       'the first database kept its row'
+    );
+  } finally {
+    if (file) process.env.FORGEPILOT_DB_PATH = file;
+    await resetStoreForTests();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('plan credit migration updates active paid balances and keeps pack credits', async () => {
+  if ((await databaseKind()) === 'postgres') return;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'forgepilot-plan-credits-'));
+  const file = process.env.FORGEPILOT_DB_PATH;
+  const migrationDb = path.join(dir, 'migration.db');
+  const fixtures = [
+    { id: 'ws-migrate-basic', mode: 0, plan: 'basic', status: 'active', oldCredits: 20, pack: 10, expected: 5 },
+    { id: 'ws-migrate-pro', mode: 1, plan: 'pro', status: 'active', oldCredits: 700, pack: 5, expected: 99 },
+    { id: 'ws-migrate-canceled', mode: 0, plan: 'starter', status: 'canceled', oldCredits: 0, pack: 7, expected: 0 },
+    { id: 'ws-migrate-free', mode: 0, plan: 'free', status: 'inactive', oldCredits: 0, pack: 4, expected: 0 },
+    { id: 'ws-migrate-plus', mode: 0, plan: 'plus', status: 'past_due', oldCredits: 75, pack: 3, expected: 15 },
+    { id: 'ws-migrate-starter', mode: 0, plan: 'starter', status: 'trialing', oldCredits: 175, pack: 0, expected: 29 },
+  ];
+
+  try {
+    process.env.FORGEPILOT_DB_PATH = migrationDb;
+    await resetStoreForTests();
+    await all('SELECT 1');
+    const now = new Date().toISOString();
+    for (const row of fixtures) {
+      await run(
+        `INSERT INTO workspace_billing
+           (workspace_id, plan, status, stripe_livemode, updated_at)
+         VALUES (?, ?, ?, ?, ?)`,
+        [row.id, row.plan, row.status, row.mode, now]
+      );
+      await run(
+        `INSERT INTO workspace_credits
+           (workspace_id, stripe_livemode, plan_credits, pack_credits, period_end, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+        [row.id, row.mode, row.oldCredits, row.pack, null, now]
+      );
+    }
+
+    await resetStoreForTests();
+    const { DatabaseSync } = await import('node:sqlite');
+    const raw = new DatabaseSync(migrationDb);
+    raw.exec('PRAGMA user_version = 18;');
+    raw.close();
+    const migrated = await all<{
+      workspace_id: string;
+      plan_credits: number | string;
+      pack_credits: number | string;
+    }>('SELECT workspace_id, plan_credits, pack_credits FROM workspace_credits');
+    const balances = Object.fromEntries(
+      migrated.map((row) => [
+        row.workspace_id,
+        { planCredits: Number(row.plan_credits), packCredits: Number(row.pack_credits) },
+      ])
+    );
+    assert.deepEqual(
+      balances,
+      Object.fromEntries(
+        fixtures.map((row) => [row.id, { planCredits: row.expected, packCredits: row.pack }])
+      )
     );
   } finally {
     if (file) process.env.FORGEPILOT_DB_PATH = file;

@@ -1,6 +1,5 @@
 import { NextResponse } from 'next/server';
 
-import { resolveAppOrigin } from '@/lib/forgepilot/account-email';
 import { readSessionCookie, resolveSession } from '@/lib/forgepilot/auth';
 import {
   StripeApiError,
@@ -9,6 +8,7 @@ import {
   createPortalSession,
   loadBillingConfig,
   readWorkspaceBilling,
+  resolveBillingOrigin,
   testBillingBlockedForRequest,
 } from '@/lib/forgepilot/billing';
 import {
@@ -62,7 +62,7 @@ export async function POST(request: Request) {
     const session = await createPortalSession(
       {
         customerId: usable.stripeCustomerId,
-        origin: resolveAppOrigin(request.url, env),
+        origin: resolveBillingOrigin(request, env, config),
       },
       config
     );

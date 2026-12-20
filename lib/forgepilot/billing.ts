@@ -1,6 +1,6 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 
-import { loadAccountEnvironment } from './account-email';
+import { loadAccountEnvironment, resolveAppOrigin } from './account-email';
 import { all, isPostgres, transaction, type Db } from './db';
 import { logInfo, logWarn } from './logger';
 import {
@@ -24,7 +24,12 @@ import {
   fulfillCreditPackPurchase,
   hasCreditRow,
   readCreditBalance,
+  readCreditPackPurchaseByPaymentIntent,
+  readCreditPackPurchaseBySession,
+  revokeCreditPackPurchase,
   setPlanCredits,
+  type CreditPackDisputeState,
+  type CreditPackRefundState,
 } from './credits';
 import { recordAudit } from './store';
 
@@ -134,11 +139,11 @@ export function isLocalDevelopmentRequest(
   nodeEnv: string | undefined = process.env.NODE_ENV
 ): boolean {
   try {
-    const hostname = new URL(requestUrl).hostname.toLowerCase();
-    if (hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1' || hostname === '[::1]') {
-      return true;
-    }
-    return hostname === '0.0.0.0' && nodeEnv !== 'production';
+    const hostname = new URL(requestUrl).hostname;
+    return (
+      isLoopbackHostname(hostname) ||
+      (hostname === '0.0.0.0' && nodeEnv !== 'production')
+    );
   } catch {
     return false;
   }
@@ -157,6 +162,102 @@ export function testBillingBlockedForRequest(
 
 export const TEST_MODE_LIVE_MESSAGE =
   'Checkout for paid plans and credit packs is off while the live site uses a Stripe test key. Set a live Stripe key to charge users. Test-mode checkout still works in local development.';
+
+function firstHeaderValue(value: string | null): string | null {
+  if (!value) return null;
+  const first = value.split(',')[0]?.trim();
+  return first || null;
+}
+
+function isLoopbackHostname(hostname: string): boolean {
+  const normalized = hostname.toLowerCase();
+  return (
+    normalized === 'localhost' ||
+    normalized === '127.0.0.1' ||
+    normalized === '::1' ||
+    normalized === '[::1]'
+  );
+}
+
+function parseHttpUrl(raw: string): URL | null {
+  try {
+    const url = new URL(raw);
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
+    if (url.username || url.password) return null;
+    return url;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Origin of the local app the browser is using. Next dev can report the bind
+ * address 0.0.0.0 in request.url, while the browser-facing host sits in the
+ * Origin or forwarded headers (for example behind a preview proxy).
+ */
+function localRequestOrigin(request: Request): string | null {
+  const requestUrl = parseHttpUrl(request.url);
+  if (!requestUrl) return null;
+  const host =
+    firstHeaderValue(request.headers.get('x-forwarded-host')) ??
+    firstHeaderValue(request.headers.get('host'));
+  const forwardedProto = firstHeaderValue(
+    request.headers.get('x-forwarded-proto')
+  )?.toLowerCase();
+
+  const originHeader = request.headers.get('origin');
+  if (originHeader && originHeader !== 'null') {
+    const browserOrigin = parseHttpUrl(originHeader);
+    if (
+      browserOrigin &&
+      browserOrigin.origin === originHeader &&
+      (!host || browserOrigin.host.toLowerCase() === host.toLowerCase())
+    ) {
+      return browserOrigin.origin;
+    }
+  }
+
+  if (host) {
+    const protocol =
+      forwardedProto === 'https' || forwardedProto === 'http'
+        ? `${forwardedProto}:`
+        : requestUrl.protocol;
+    const hostUrl = parseHttpUrl(`${protocol}//${host}`);
+    if (
+      hostUrl &&
+      hostUrl.pathname === '/' &&
+      hostUrl.search === '' &&
+      hostUrl.hash === ''
+    ) {
+      return hostUrl.origin;
+    }
+  }
+
+  if (isLoopbackHostname(requestUrl.hostname)) return requestUrl.origin;
+  if (requestUrl.hostname === '0.0.0.0') {
+    const local = new URL(requestUrl.toString());
+    local.hostname = 'localhost';
+    return local.origin;
+  }
+  return null;
+}
+
+/**
+ * Origin for billing redirect links. Local test-mode Checkout must return to
+ * the local app, not to the production APP_URL that wrangler.jsonc supplies
+ * during next dev. A live key keeps using the configured public origin.
+ */
+export function resolveBillingOrigin(
+  request: Request,
+  env: Record<string, string | undefined>,
+  config: BillingConfig
+): string {
+  if (isTestStripeKey(config.secretKey) && isLocalDevelopmentRequest(request.url)) {
+    const local = localRequestOrigin(request);
+    if (local) return local;
+  }
+  return resolveAppOrigin(request.url, env);
+}
 
 export function priceIdForPlan(plan: PaidPlanId, config: BillingConfig): string | undefined {
   switch (plan) {
@@ -931,6 +1032,10 @@ export interface BillingEventResult {
   status?: string;
   /** Credits added by a paid credit pack. */
   credits?: number;
+  /** Credits taken back from a refunded or disputed credit pack. */
+  revokedCredits?: number;
+  /** Credits returned after a won dispute or a released inquiry. */
+  restoredCredits?: number;
   pack?: CreditPackId;
 }
 
@@ -1206,6 +1311,8 @@ async function handleCreditPackSession(
     stripeLivemode: livemode,
     sessionId,
     packId,
+    paymentIntentId: stripeId(session.payment_intent),
+    amountPaidCents: positiveInteger(session.amount_total),
     eventId: event.id,
     eventType: event.type,
   });
@@ -1226,6 +1333,298 @@ async function handleCreditPackSession(
     eventType: event.type,
   });
   return { action: 'processed', workspaceId, credits: pack.credits, pack: packId };
+}
+
+function positiveInteger(value: unknown): number | null {
+  const parsed =
+    typeof value === 'number'
+      ? value
+      : typeof value === 'string' && value.trim() !== ''
+        ? Number(value)
+        : Number.NaN;
+  if (!Number.isFinite(parsed) || parsed <= 0) return null;
+  return Math.floor(parsed);
+}
+
+function chargeRefundState(charge: Record<string, unknown>): CreditPackRefundState {
+  const fullyRefunded = charge.refunded === true;
+  const amount = positiveInteger(charge.amount);
+  const refunded =
+    positiveInteger(charge.amount_refunded) ?? (fullyRefunded ? (amount ?? 0) : 0);
+  return { refundedAmountCents: refunded, fullyRefunded };
+}
+
+/**
+ * True while a dispute holds the payment. Inquiry warnings (warning_*) do not
+ * withdraw funds, and a won dispute releases them. A lost dispute keeps the
+ * credits revoked because the money is gone.
+ */
+function disputeIsHeld(eventType: string, status: string | null): boolean {
+  if (eventType === 'charge.dispute.funds_withdrawn') return true;
+  if (eventType === 'charge.dispute.funds_reinstated') return false;
+  const normalized = (status ?? '').toLowerCase();
+  if (normalized.startsWith('warning_')) return false;
+  if (normalized === 'won') return false;
+  return true;
+}
+
+async function findCheckoutSessionByPaymentIntent(
+  paymentIntentId: string,
+  secretKey: string
+): Promise<Record<string, unknown> | null> {
+  const params = new URLSearchParams();
+  params.set('payment_intent', paymentIntentId);
+  params.set('limit', '1');
+  const list = await stripeRequest(
+    'GET',
+    `/checkout/sessions?${params.toString()}`,
+    secretKey
+  );
+  const rows = Array.isArray(list.data) ? list.data : [];
+  return record(rows[0]);
+}
+
+async function findCreditPackPurchaseForReversal(
+  paymentIntentId: string,
+  stripeLivemode: boolean,
+  config: BillingConfig
+): Promise<
+  | { purchase: CreditPackReversalTarget }
+  | { reason: string }
+> {
+  const direct = await readCreditPackPurchaseByPaymentIntent(
+    paymentIntentId,
+    stripeLivemode
+  );
+  if (direct) {
+    if (!isCreditPackId(direct.packId)) return { reason: 'not_credit_pack' };
+    return {
+      purchase: {
+        sessionId: direct.sessionId,
+        workspaceId: direct.workspaceId,
+        packId: direct.packId,
+        stripeLivemode,
+      },
+    };
+  }
+
+  // Older purchases have no stored PaymentIntent id, and a refund can arrive
+  // before checkout fulfillment. Ask Stripe which Checkout Session owns it.
+  if (!config.secretKey) return { reason: 'unknown_purchase' };
+  const session = await findCheckoutSessionByPaymentIntent(
+    paymentIntentId,
+    config.secretKey
+  );
+  if (!session) return { reason: 'unknown_purchase' };
+  const sessionId = text(session.id);
+  const metadata = record(session.metadata) ?? {};
+  const workspaceId =
+    text(metadata.workspace_id) ?? text(session.client_reference_id);
+  const packId = text(metadata.pack);
+  if (
+    !sessionId ||
+    text(session.mode) !== 'payment' ||
+    text(metadata.kind) !== 'credits' ||
+    !isCreditPackId(packId) ||
+    !workspaceId
+  ) {
+    return { reason: 'not_credit_pack' };
+  }
+  if (typeof session.livemode === 'boolean' && session.livemode !== stripeLivemode) {
+    return { reason: 'mode_mismatch' };
+  }
+  const sessionIntent = stripeId(session.payment_intent);
+  if (sessionIntent && sessionIntent !== paymentIntentId) {
+    return { reason: 'unknown_purchase' };
+  }
+
+  const existing = await readCreditPackPurchaseBySession(sessionId);
+  if (existing) {
+    if (!isCreditPackId(existing.packId)) return { reason: 'not_credit_pack' };
+    if (existing.stripeLivemode !== stripeLivemode) {
+      return { reason: 'mode_mismatch' };
+    }
+    return {
+      purchase: {
+        sessionId: existing.sessionId,
+        workspaceId: existing.workspaceId,
+        packId: existing.packId,
+        stripeLivemode,
+      },
+    };
+  }
+  if (text(session.payment_status) !== 'paid') {
+    return { reason: 'payment_not_paid' };
+  }
+  return {
+    purchase: { sessionId, workspaceId, packId, stripeLivemode },
+  };
+}
+
+interface CreditPackReversalTarget {
+  sessionId: string;
+  workspaceId: string;
+  packId: CreditPackId;
+  stripeLivemode: boolean;
+}
+
+async function handleCreditPackReversal(
+  event: StripeEvent,
+  config: BillingConfig,
+  input: {
+    paymentIntentId: string | null;
+    stripeLivemode: boolean | null;
+    amountPaidCents?: number | null;
+    refund?: CreditPackRefundState;
+    dispute?: CreditPackDisputeState;
+  }
+): Promise<BillingEventResult> {
+  if (!input.paymentIntentId || input.stripeLivemode === null) {
+    return { action: 'ignored', reason: 'missing_reference' };
+  }
+  if (
+    config.secretKey &&
+    input.stripeLivemode !== !isTestStripeKey(config.secretKey)
+  ) {
+    return { action: 'ignored', reason: 'mode_mismatch' };
+  }
+  const found = await findCreditPackPurchaseForReversal(
+    input.paymentIntentId,
+    input.stripeLivemode,
+    config
+  );
+  if ('reason' in found) return { action: 'ignored', reason: found.reason };
+  const purchase = found.purchase;
+
+  const result = await revokeCreditPackPurchase({
+    sessionId: purchase.sessionId,
+    workspaceId: purchase.workspaceId,
+    packId: purchase.packId,
+    stripeLivemode: purchase.stripeLivemode,
+    paymentIntentId: input.paymentIntentId,
+    amountPaidCents: input.amountPaidCents,
+    refund: input.refund,
+    dispute: input.dispute,
+    eventId: event.id,
+    eventType: event.type,
+  });
+  if (result.duplicateEvent) {
+    return { action: 'duplicate', workspaceId: purchase.workspaceId };
+  }
+  if (!result.applied) {
+    return {
+      action: 'ignored',
+      reason: result.reason ?? 'already_revoked',
+      workspaceId: purchase.workspaceId,
+    };
+  }
+
+  const pack = CREDIT_PACKS[purchase.packId];
+  if (result.restoredCredits > 0) {
+    await recordAudit(
+      purchase.workspaceId,
+      'stripe',
+      'billing.credits_restored',
+      `Stripe ${event.type}: ${result.restoredCredits} build credits restored (${pack.name})`
+    );
+    logInfo('billing.credits_restored', {
+      workspaceId: purchase.workspaceId,
+      pack: purchase.packId,
+      restoredCredits: result.restoredCredits,
+      totalRevokedCredits: result.totalRevokedCredits,
+      totalCredits: result.balance.totalCredits,
+      eventType: event.type,
+    });
+  }
+  if (result.revokedCredits > 0) {
+    await recordAudit(
+      purchase.workspaceId,
+      'stripe',
+      'billing.credits_revoked',
+      `Stripe ${event.type}: ${result.revokedCredits} build credits revoked (${pack.name})`
+    );
+    logInfo('billing.credits_revoked', {
+      workspaceId: purchase.workspaceId,
+      pack: purchase.packId,
+      revokedCredits: result.revokedCredits,
+      totalRevokedCredits: result.totalRevokedCredits,
+      totalCredits: result.balance.totalCredits,
+      eventType: event.type,
+    });
+  }
+  return {
+    action: 'processed',
+    workspaceId: purchase.workspaceId,
+    pack: purchase.packId,
+    ...(result.revokedCredits > 0 ? { revokedCredits: result.revokedCredits } : {}),
+    ...(result.restoredCredits > 0 ? { restoredCredits: result.restoredCredits } : {}),
+  };
+}
+
+async function handleChargeRefunded(
+  event: StripeEvent,
+  config: BillingConfig
+): Promise<BillingEventResult> {
+  const charge = event.object;
+  return handleCreditPackReversal(event, config, {
+    paymentIntentId: stripeId(charge.payment_intent),
+    stripeLivemode: sessionStripeLivemode(event, charge, config),
+    amountPaidCents: positiveInteger(charge.amount),
+    refund: chargeRefundState(charge),
+  });
+}
+
+async function disputeDetails(
+  dispute: Record<string, unknown>,
+  config: BillingConfig
+): Promise<{ paymentIntentId: string | null; chargeAmountCents: number | null }> {
+  const chargeObject = record(dispute.charge);
+  let paymentIntentId = stripeId(dispute.payment_intent);
+  let chargeAmountCents = chargeObject ? positiveInteger(chargeObject.amount) : null;
+  if (!paymentIntentId && chargeObject) {
+    paymentIntentId = stripeId(chargeObject.payment_intent);
+  }
+  if (!paymentIntentId) {
+    const chargeId = stripeId(dispute.charge);
+    if (chargeId && config.secretKey) {
+      const charge = await stripeRequest(
+        'GET',
+        `/charges/${encodeURIComponent(chargeId)}`,
+        config.secretKey
+      );
+      paymentIntentId = stripeId(charge.payment_intent);
+      chargeAmountCents = positiveInteger(charge.amount);
+    }
+  }
+  return { paymentIntentId, chargeAmountCents };
+}
+
+async function handleChargeDisputeEvent(
+  event: StripeEvent,
+  config: BillingConfig
+): Promise<BillingEventResult> {
+  const dispute = event.object;
+  const details = await disputeDetails(dispute, config);
+  const status = text(dispute.status) ?? '';
+  const normalizedStatus = status.toLowerCase();
+  const reinstatesFunds = event.type === 'charge.dispute.funds_reinstated';
+  return handleCreditPackReversal(event, config, {
+    paymentIntentId: details.paymentIntentId,
+    stripeLivemode: sessionStripeLivemode(event, dispute, config),
+    amountPaidCents: details.chargeAmountCents,
+    dispute: {
+      disputeId: text(dispute.id) ?? event.id,
+      amountCents: positiveInteger(dispute.amount) ?? 0,
+      held: disputeIsHeld(event.type, status),
+      closed:
+        event.type === 'charge.dispute.closed' ||
+        normalizedStatus === 'won' ||
+        normalizedStatus === 'lost' ||
+        normalizedStatus === 'warning_closed',
+      reinstatesFunds,
+      eventCreated: event.created,
+    },
+  });
 }
 
 async function handleCheckoutCompleted(
@@ -1362,6 +1761,14 @@ export async function handleStripeEvent(
       return handleSubscriptionEvent(event, config);
     case 'invoice.paid':
       return handleInvoicePaid(event, config);
+    case 'charge.refunded':
+      return handleChargeRefunded(event, config);
+    case 'charge.dispute.created':
+    case 'charge.dispute.updated':
+    case 'charge.dispute.closed':
+    case 'charge.dispute.funds_withdrawn':
+    case 'charge.dispute.funds_reinstated':
+      return handleChargeDisputeEvent(event, config);
     default:
       logInfo('billing.webhook_ignored', {
         eventId: event.id,

@@ -9,7 +9,7 @@ import { createInitialProjects } from './engine';
 
 export const LEGACY_WORKSPACE_ID = 'ws-default';
 const DEFAULT_RETENTION_DAYS = 90;
-const SCHEMA_VERSION = 17;
+const SCHEMA_VERSION = 19;
 
 export interface Db {
   all<T = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<T[]>;
@@ -538,10 +538,10 @@ const SQLITE_MIGRATIONS: Array<{ version: number; sql: string }> = [
         (workspace_id, stripe_livemode, plan_credits, pack_credits, period_end, updated_at)
       SELECT workspace_id, stripe_livemode,
         CASE plan
-          WHEN 'basic' THEN 20
-          WHEN 'plus' THEN 75
-          WHEN 'starter' THEN 175
-          WHEN 'pro' THEN 700
+          WHEN 'basic' THEN 5
+          WHEN 'plus' THEN 15
+          WHEN 'starter' THEN 29
+          WHEN 'pro' THEN 99
           ELSE 0
         END,
         0, current_period_end, updated_at
@@ -549,6 +549,61 @@ const SQLITE_MIGRATIONS: Array<{ version: number; sql: string }> = [
       WHERE stripe_livemode IS NOT NULL
         AND plan IN ('basic', 'plus', 'starter', 'pro')
         AND status IN ('active', 'trialing', 'past_due');
+    `,
+  },
+  {
+    // Refund and dispute tracking for credit packs: the Stripe PaymentIntent
+    // links a refunded or disputed charge to its purchase, refunded and
+    // disputed amounts size the revoked credits, and revoked_credits records
+    // how many credits were actually taken from the balance.
+    version: 18,
+    sql: `
+      ALTER TABLE credit_purchases ADD COLUMN payment_intent_id TEXT;
+      ALTER TABLE credit_purchases ADD COLUMN amount_paid_cents INTEGER;
+      ALTER TABLE credit_purchases ADD COLUMN refunded_amount INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE credit_purchases ADD COLUMN revoked_credits INTEGER NOT NULL DEFAULT 0;
+      CREATE INDEX IF NOT EXISTS credit_purchases_payment_intent_idx
+        ON credit_purchases (payment_intent_id, stripe_livemode);
+      CREATE TABLE IF NOT EXISTS credit_pack_disputes (
+        dispute_id TEXT PRIMARY KEY,
+        session_id TEXT NOT NULL,
+        amount INTEGER NOT NULL DEFAULT 0,
+        held INTEGER NOT NULL DEFAULT 1,
+        closed INTEGER NOT NULL DEFAULT 0,
+        last_event_created INTEGER,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS credit_pack_disputes_session_idx
+        ON credit_pack_disputes (session_id);
+    `,
+  },
+  {
+    // Each paid plan now gives one build credit for each dollar of its monthly
+    // price. Replace the old monthly allowance for active paid workspaces once
+    // so the stored balance matches the plan catalog right away. Pack credits
+    // are left alone.
+    version: 19,
+    sql: `
+      UPDATE workspace_credits
+      SET plan_credits = (
+        SELECT CASE wb.plan
+          WHEN 'basic' THEN 5
+          WHEN 'plus' THEN 15
+          WHEN 'starter' THEN 29
+          WHEN 'pro' THEN 99
+          ELSE 0
+        END
+        FROM workspace_billing wb
+        WHERE wb.workspace_id = workspace_credits.workspace_id
+          AND wb.stripe_livemode = workspace_credits.stripe_livemode
+      )
+      WHERE EXISTS (
+        SELECT 1 FROM workspace_billing wb
+        WHERE wb.workspace_id = workspace_credits.workspace_id
+          AND wb.stripe_livemode = workspace_credits.stripe_livemode
+          AND wb.plan IN ('basic', 'plus', 'starter', 'pro')
+          AND wb.status IN ('active', 'trialing', 'past_due')
+      );
     `,
   },
 ];
@@ -797,10 +852,32 @@ const POSTGRES_SCHEMA = `
     pack_id TEXT NOT NULL,
     credits INTEGER NOT NULL,
     stripe_livemode INTEGER NOT NULL,
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    payment_intent_id TEXT,
+    amount_paid_cents INTEGER,
+    refunded_amount INTEGER NOT NULL DEFAULT 0,
+    revoked_credits INTEGER NOT NULL DEFAULT 0
   );
+  -- Tables created before refund tracking get the columns and index here.
+  ALTER TABLE credit_purchases ADD COLUMN IF NOT EXISTS payment_intent_id TEXT;
+  ALTER TABLE credit_purchases ADD COLUMN IF NOT EXISTS amount_paid_cents INTEGER;
+  ALTER TABLE credit_purchases ADD COLUMN IF NOT EXISTS refunded_amount INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE credit_purchases ADD COLUMN IF NOT EXISTS revoked_credits INTEGER NOT NULL DEFAULT 0;
   CREATE INDEX IF NOT EXISTS credit_purchases_workspace_idx
     ON credit_purchases (workspace_id);
+  CREATE INDEX IF NOT EXISTS credit_purchases_payment_intent_idx
+    ON credit_purchases (payment_intent_id, stripe_livemode);
+  CREATE TABLE IF NOT EXISTS credit_pack_disputes (
+    dispute_id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    amount INTEGER NOT NULL DEFAULT 0,
+    held INTEGER NOT NULL DEFAULT 1,
+    closed INTEGER NOT NULL DEFAULT 0,
+    last_event_created INTEGER,
+    updated_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS credit_pack_disputes_session_idx
+    ON credit_pack_disputes (session_id);
   -- Give paid workspaces that already exist their current monthly allowance
   -- once, so nobody starts this version with zero credits. A row that exists
   -- (including one with spent credits) is left alone.
@@ -808,10 +885,10 @@ const POSTGRES_SCHEMA = `
     (workspace_id, stripe_livemode, plan_credits, pack_credits, period_end, updated_at)
   SELECT workspace_id, stripe_livemode,
     CASE plan
-      WHEN 'basic' THEN 20
-      WHEN 'plus' THEN 75
-      WHEN 'starter' THEN 175
-      WHEN 'pro' THEN 700
+      WHEN 'basic' THEN 5
+      WHEN 'plus' THEN 15
+      WHEN 'starter' THEN 29
+      WHEN 'pro' THEN 99
       ELSE 0
     END,
     0, current_period_end, updated_at
@@ -1089,6 +1166,25 @@ async function initPostgres(): Promise<void> {
         await client.query(
           'UPDATE users SET email_verified_at = created_at WHERE email_verified_at IS NULL'
         );
+      }
+      // Existing active paid workspaces move to the new plan allowance once
+      // (one credit for each dollar of the monthly price).
+      if (previousVersion < 19) {
+        await client.query(`
+          UPDATE workspace_credits wc
+          SET plan_credits = CASE wb.plan
+            WHEN 'basic' THEN 5
+            WHEN 'plus' THEN 15
+            WHEN 'starter' THEN 29
+            WHEN 'pro' THEN 99
+            ELSE 0
+          END
+          FROM workspace_billing wb
+          WHERE wb.workspace_id = wc.workspace_id
+            AND wb.stripe_livemode = wc.stripe_livemode
+            AND wb.plan IN ('basic', 'plus', 'starter', 'pro')
+            AND wb.status IN ('active', 'trialing', 'past_due')
+        `);
       }
       await client.query(
         `INSERT INTO meta (key, value) VALUES ('schema_version', $1)

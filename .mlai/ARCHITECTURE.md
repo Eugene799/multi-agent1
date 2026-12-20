@@ -120,15 +120,15 @@ ForgePilot is a Next.js 15 app in `app/`, with domain code in `lib/forgepilot/` 
 
 ## Billing
 
-- `lib/forgepilot/plans.ts` is the plan and credit catalog: Basic ($5 / month, 20 build
-  credits each month, 3 live previews), Plus ($15 / month, 75 and 6), Starter ($29 / month, 175
-  and 10) and Pro ($99 / month, 700 and 20). One-time credit packs add 10 credits for $5, 50
+- `lib/forgepilot/plans.ts` is the plan and credit catalog: Basic ($5 / month, 5 build
+  credits each month, 3 live previews), Plus ($15 / month, 15 and 6), Starter ($29 / month, 29
+  and 10) and Pro ($99 / month, 99 and 20). One-time credit packs add 10 credits for $5, 50
   credits for $20 or 150 credits for $45. There is no free plan: a workspace with no active
   paid plan (`free` internally) gets 0 credits and 0 live previews. Each model-backed app
   build costs one credit.
 - `lib/forgepilot/credits.ts` owns `workspace_credits` (one row per workspace and Stripe mode:
   `plan_credits`, `pack_credits`, `period_end`) and `credit_purchases` (one row per credited
-  Checkout Session). `/api/build` requires an active paid plan, then spends one credit in a
+  Checkout Session, with its PaymentIntent id and cumulative `revoked_credits`). `/api/build` requires an active paid plan, then spends one credit in a
   transaction with a row lock (`FOR UPDATE` on Postgres), monthly credits first and pack
   credits second. No credits returns 402 `credits_exhausted`. Subscription webhooks and
   `invoice.paid` set the monthly allowance on a new subscription, plan change, new billing
@@ -142,7 +142,14 @@ ForgePilot is a Next.js 15 app in `app/`, with domain code in `lib/forgepilot/` 
   if the webhook is late. The webhook and sync credit a paid session once per Checkout
   Session; an unpaid `checkout.session.completed` waits for
   `checkout.session.async_payment_succeeded`, duplicates add nothing, and a session from the
-  other Stripe mode is ignored.
+  other Stripe mode is ignored. `charge.refunded` and the dispute events
+  (`charge.dispute.created`, `updated`, `closed`, `funds_withdrawn`, `funds_reinstated`)
+  find the purchase by PaymentIntent (or a Stripe Checkout Session lookup for older rows and
+  events that arrive before fulfillment) and adjust the revoked pack credits proportionally to
+  the refunded or disputed amount. Inquiry warnings keep credits; open and lost disputes keep
+  them revoked; won or reinstated disputes restore what was actually removed, while refunds
+  stay revoked. Dispute rows keep the newest event time and terminal state so stale deliveries
+  cannot change them, and a late fulfillment adds nothing.
 - `lib/forgepilot/billing.ts` holds the Stripe REST integration (no SDK: fetch plus HMAC
   webhook verification), the `workspace_billing` entitlement row per workspace and the
   `billing_events` idempotency table. Entitlement uses the stored plan only while the Stripe
@@ -186,9 +193,10 @@ ForgePilot is a Next.js 15 app in `app/`, with domain code in `lib/forgepilot/` 
   ForgePilot Basic ($5), Plus ($15), Starter ($29) and Pro ($99) products with recurring
   monthly USD prices and the 10-credit ($5), 50-credit ($20) and 150-credit ($45) products
   with one-time USD prices, creates a fresh webhook endpoint at
-  `https://network-x-ai.win/api/billing/webhook` with the six events (Checkout completion and
-  async payment success, subscription create/update/delete and `invoice.paid`) to get its
-  signing secret, and creates or updates
+  `https://network-x-ai.win/api/billing/webhook` with the twelve events (Checkout completion
+  and async payment success, subscription create/update/delete, `invoice.paid`,
+  `charge.refunded`, and the five dispute events created/updated/closed/funds_withdrawn/
+  funds_reinstated) to get its signing secret, and creates or updates
   the default Customer Portal configuration (card update,
   invoice history, cancel, and plan switching; credit packs stay outside the portal). It
   uploads those nine values as Worker secrets through the Cloudflare API using

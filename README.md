@@ -226,7 +226,10 @@ pack products, and Stripe's SaaS business-use tax code (`txcd_10103001`, require
 Managed Payments), sets up the webhook at `https://network-x-ai.win/api/billing/webhook` for
 `checkout.session.completed`, `checkout.session.async_payment_succeeded`,
 `customer.subscription.created`, `customer.subscription.updated`,
-`customer.subscription.deleted` and `invoice.paid`, configures the Customer Portal (card update, cancel and
+`customer.subscription.deleted`, `invoice.paid`, `charge.refunded`,
+`charge.dispute.created`, `charge.dispute.updated`, `charge.dispute.closed`,
+`charge.dispute.funds_withdrawn` and `charge.dispute.funds_reinstated`, configures the
+Customer Portal (card update, cancel and
 plan switching), and uploads `STRIPE_SECRET_KEY`, the four plan prices
 (`STRIPE_PRICE_BASIC`, `STRIPE_PRICE_PLUS`, `STRIPE_PRICE_STARTER`, `STRIPE_PRICE_PRO`), the
 three credit pack prices (`STRIPE_PRICE_CREDITS_10`, `STRIPE_PRICE_CREDITS_50`,
@@ -246,10 +249,12 @@ monthly credits run out, the workspace owner can buy a one-time credit pack; pac
 carry over and are spent after monthly plan credits. Plan credits and pack credits live in
 `workspace_credits`, one row per workspace and Stripe mode, so test-mode credits are never
 spendable on a live key. Credit packs are credited once per Checkout Session by the webhook or
-by the return-page sync. Credits and limits live in `lib/forgepilot/plans.ts`; `/api/build`
+by the return-page sync. A refund or open dispute of a credit-pack payment revokes those
+credits (partial refunds and disputes proportionally). Inquiry warnings do not revoke credits,
+and a won or reinstated dispute restores the credits it took. Credits and limits live in `lib/forgepilot/plans.ts`; `/api/build`
 requires an active paid plan and spends one credit, and `POST /api/deploy` enforces the live
-preview limit. There is no free plan: Basic is $5 for 20 credits and 3 live previews each
-month, Plus is $15 for 75 and 6, Starter is $29 for 175 and 10, and Pro is $99 for 700 and 20.
+preview limit. There is no free plan: Basic is $5 for 5 credits and 3 live previews each
+month, Plus is $15 for 15 and 6, Starter is $29 for 29 and 10, and Pro is $99 for 99 and 20.
 Credit packs can be bought only on an active plan, and pack credits need an active plan to spend.
 
 Account security and team basics live in the Account page. **Two-step sign-in** adds an

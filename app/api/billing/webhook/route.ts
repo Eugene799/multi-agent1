@@ -20,9 +20,11 @@ export const runtime = 'nodejs';
 /**
  * Where Stripe delivers subscription events. A delivery is accepted only when
  * its Stripe-Signature header matches STRIPE_WEBHOOK_SECRET. Subscribe this
- * endpoint to checkout.session.completed, customer.subscription.created,
- * customer.subscription.updated, customer.subscription.deleted and
- * invoice.paid.
+ * endpoint to checkout.session.completed, checkout.session.async_payment_succeeded,
+ * customer.subscription.created, customer.subscription.updated,
+ * customer.subscription.deleted, invoice.paid, charge.refunded,
+ * charge.dispute.created, charge.dispute.updated, charge.dispute.closed,
+ * charge.dispute.funds_withdrawn and charge.dispute.funds_reinstated.
  */
 export async function POST(request: Request) {
   const headers = { 'Cache-Control': 'no-store' };

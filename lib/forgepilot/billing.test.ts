@@ -376,10 +376,11 @@ async function deliverCreditPack(
     livemode?: boolean;
     paid?: boolean;
     type?: string;
+    paymentIntent?: string;
   }
 ): Promise<BillingEventResult> {
   const livemode = ids.livemode ?? false;
-  const session = {
+  const session: Record<string, unknown> = {
     id: ids.session,
     object: 'checkout.session',
     mode: 'payment',
@@ -389,6 +390,7 @@ async function deliverCreditPack(
     client_reference_id: owner.workspaceId,
     metadata: { workspace_id: owner.workspaceId, kind: 'credits', pack },
   };
+  if (ids.paymentIntent) session.payment_intent = ids.paymentIntent;
   const event = {
     id: ids.event ?? `evt_checkout_${ids.session}`,
     type: ids.type ?? 'checkout.session.completed',
@@ -411,6 +413,90 @@ async function deliverCreditPack(
   return (await response.json()) as BillingEventResult;
 }
 
+async function deliverBillingEvent(
+  event: Record<string, unknown>,
+  stripeHandler: (call: StripeCall) => Response | Promise<Response> = (call) => {
+    throw new Error(`unexpected Stripe call ${call.method} ${call.url}`);
+  }
+): Promise<BillingEventResult> {
+  const holder: { response?: Response } = {};
+  await withStripeFetch(stripeHandler, async () => {
+    holder.response = await webhookRoute(signedWebhookRequest(event));
+  });
+  const response = holder.response;
+  assert.ok(response, 'the webhook answered');
+  assert.equal(response.status, 200);
+  return (await response.json()) as BillingEventResult;
+}
+
+async function deliverChargeRefund(
+  ids: {
+    event?: string;
+    charge?: string;
+    paymentIntent?: string | null;
+    amount?: number;
+    amountRefunded?: number;
+    refunded?: boolean;
+    livemode?: boolean;
+    created?: number;
+  } = {},
+  stripeHandler?: (call: StripeCall) => Response | Promise<Response>
+): Promise<BillingEventResult> {
+  const livemode = ids.livemode ?? false;
+  const event = {
+    id: ids.event ?? `evt_refund_${nextCreated()}`,
+    type: 'charge.refunded',
+    created: ids.created ?? nextCreated(),
+    livemode,
+    data: {
+      object: {
+        id: ids.charge ?? 'ch_refund',
+        object: 'charge',
+        livemode,
+        amount: ids.amount ?? 500,
+        amount_refunded: ids.amountRefunded ?? 500,
+        refunded: ids.refunded ?? true,
+        payment_intent: ids.paymentIntent === undefined ? null : ids.paymentIntent,
+      },
+    },
+  };
+  return deliverBillingEvent(event, stripeHandler);
+}
+
+async function deliverDisputeEvent(
+  ids: {
+    event?: string;
+    type?: string;
+    dispute?: string;
+    charge?: string | Record<string, unknown>;
+    paymentIntent?: string | null;
+    amount?: number;
+    status?: string;
+    livemode?: boolean;
+    created?: number;
+  } = {},
+  stripeHandler?: (call: StripeCall) => Response | Promise<Response>
+): Promise<BillingEventResult> {
+  const livemode = ids.livemode ?? false;
+  const dispute: Record<string, unknown> = {
+    id: ids.dispute ?? 'dp_test',
+    object: 'dispute',
+    livemode,
+    amount: ids.amount ?? 500,
+    status: ids.status ?? 'needs_response',
+    charge: ids.charge ?? 'ch_dispute',
+  };
+  if (ids.paymentIntent !== undefined) dispute.payment_intent = ids.paymentIntent;
+  const event = {
+    id: ids.event ?? `evt_dispute_${nextCreated()}`,
+    type: ids.type ?? 'charge.dispute.created',
+    created: ids.created ?? nextCreated(),
+    livemode,
+    data: { object: dispute },
+  };
+  return deliverBillingEvent(event, stripeHandler);
+}
+
 test('plans give monthly build credits and credit packs cover extra builds', () => {
   assert.deepEqual([...PAID_PLAN_IDS], ['basic', 'plus', 'starter', 'pro']);
   assert.equal(PLANS.free.priceMonthlyUsd, 0);
@@ -420,13 +506,13 @@ test('plans give monthly build credits and credit packs cover extra builds', () 
   assert.equal(PLANS.plus.priceMonthlyUsd, 15);
   assert.equal(PLANS.starter.priceMonthlyUsd, 29);
   assert.equal(PLANS.pro.priceMonthlyUsd, 99);
-  assert.equal(PLANS.basic.creditsPerMonth, 20);
+  assert.equal(PLANS.basic.creditsPerMonth, 5);
   assert.equal(PLANS.basic.livePreviews, 3);
-  assert.equal(PLANS.plus.creditsPerMonth, 75);
+  assert.equal(PLANS.plus.creditsPerMonth, 15);
   assert.equal(PLANS.plus.livePreviews, 6);
-  assert.equal(PLANS.starter.creditsPerMonth, 175);
+  assert.equal(PLANS.starter.creditsPerMonth, 29);
   assert.equal(PLANS.starter.livePreviews, 10);
-  assert.equal(PLANS.pro.creditsPerMonth, 700);
+  assert.equal(PLANS.pro.creditsPerMonth, 99);
   assert.equal(PLANS.pro.livePreviews, 20);
   assert.ok(PLANS.plus.creditsPerMonth > PLANS.basic.creditsPerMonth);
   assert.ok(PLANS.starter.creditsPerMonth > PLANS.plus.creditsPerMonth);
@@ -434,13 +520,11 @@ test('plans give monthly build credits and credit packs cover extra builds', () 
   assert.ok(PLANS.plus.livePreviews > PLANS.basic.livePreviews);
   assert.ok(PLANS.starter.livePreviews > PLANS.plus.livePreviews);
   assert.ok(PLANS.pro.livePreviews > PLANS.starter.livePreviews);
-  // Every higher plan gives more credits for each dollar than the plan below it.
-  const creditsPerDollar = (plan: keyof typeof PLANS): number =>
-    PLANS[plan].creditsPerMonth / PLANS[plan].priceMonthlyUsd;
-  assert.ok(creditsPerDollar('plus') > creditsPerDollar('basic'));
-  assert.ok(creditsPerDollar('starter') > creditsPerDollar('plus'));
-  assert.ok(creditsPerDollar('pro') > creditsPerDollar('starter'));
-  // Packs cost more per credit than any subscription and carry more credits at a better rate.
+  // Each paid plan gives one build credit for each dollar of its monthly price.
+  for (const plan of PAID_PLAN_IDS) {
+    assert.equal(PLANS[plan].creditsPerMonth, PLANS[plan].priceMonthlyUsd);
+  }
+  // Credit packs cost less per credit than any subscription.
   assert.deepEqual([...CREDIT_PACK_IDS], ['credits_10', 'credits_50', 'credits_150']);
   assert.deepEqual(
     CREDIT_PACK_IDS.map((id) => [CREDIT_PACKS[id].credits, CREDIT_PACKS[id].priceUsd]),
@@ -452,10 +536,12 @@ test('plans give monthly build credits and credit packs cover extra builds', () 
   );
   for (const id of CREDIT_PACK_IDS) {
     const pack = CREDIT_PACKS[id];
-    assert.ok(
-      pack.priceUsd / pack.credits > PLANS.pro.priceMonthlyUsd / PLANS.pro.creditsPerMonth,
-      `${pack.name} costs more per credit than a subscription`
-    );
+    for (const plan of PAID_PLAN_IDS) {
+      assert.ok(
+        pack.priceUsd / pack.credits < PLANS[plan].priceMonthlyUsd / PLANS[plan].creditsPerMonth,
+        `${pack.name} costs less per credit than the ${PLANS[plan].name} plan`
+      );
+    }
   }
 });
 
@@ -1474,6 +1560,7 @@ test('credit pack webhooks add credits once, survive plan renewal and never cros
           mode: 'payment',
           livemode: false,
           payment_status: 'paid',
+          payment_intent: 'pi_pack_10_sync',
           metadata: { workspace_id: syncOwner.workspaceId, kind: 'credits', pack: 'credits_10' },
           client_reference_id: syncOwner.workspaceId,
         });
@@ -1492,6 +1579,11 @@ test('credit pack webhooks add credits once, survive plan renewal and never cros
   );
   assert.equal(syncCalls.length, 1);
   assert.equal((await credits.readCreditBalance(syncOwner.workspaceId, false)).packCredits, 10);
+  assert.equal(
+    (await credits.readCreditPackPurchaseBySession('cs_pack_10_sync'))?.paymentIntentId,
+    'pi_pack_10_sync',
+    'return-page sync stores the PaymentIntent for later refunds'
+  );
 
   // Another signed-in workspace cannot claim someone else's credit session.
   const otherOwner = await newOwner('credit-pack-sync-other');
@@ -1696,6 +1788,899 @@ test('credit pack webhooks add credits once, survive plan renewal and never cros
   assert.equal(blockedBody.action, 'ignored');
   assert.equal(blockedBody.reason, 'test_mode_blocked');
   assert.equal((await credits.readCreditBalance(owner.workspaceId, false)).packCredits, 50);
+});
+
+test('local test-mode Checkout returns to the local app instead of the production APP_URL', async () => {
+  const testConfig = billing.billingConfig({ STRIPE_SECRET_KEY: STRIPE_SECRET });
+  const liveConfig = billing.billingConfig({ STRIPE_SECRET_KEY: LIVE_STRIPE_SECRET });
+  const productionEnv = { APP_URL: LIVE_SITE };
+
+  assert.equal(
+    billing.resolveBillingOrigin(
+      new Request('http://localhost:3000/api/billing/checkout', { method: 'POST' }),
+      productionEnv,
+      testConfig
+    ),
+    'http://localhost:3000',
+    'a local request returns to localhost even when APP_URL is production'
+  );
+  // Next dev behind a preview proxy reports 0.0.0.0 in request.url. The
+  // browser-facing host and scheme come from the request headers.
+  assert.equal(
+    billing.resolveBillingOrigin(
+      new Request('http://0.0.0.0:3000/api/billing/checkout', {
+        method: 'POST',
+        headers: {
+          host: 'pv-local.freebuff.site',
+          origin: 'https://pv-local.freebuff.site',
+        },
+      }),
+      productionEnv,
+      testConfig
+    ),
+    'https://pv-local.freebuff.site'
+  );
+  assert.equal(
+    billing.resolveBillingOrigin(
+      new Request('http://0.0.0.0:3000/api/billing/checkout', {
+        method: 'POST',
+        headers: {
+          host: 'pv-local.freebuff.site',
+          'x-forwarded-proto': 'https',
+        },
+      }),
+      productionEnv,
+      testConfig
+    ),
+    'https://pv-local.freebuff.site'
+  );
+  assert.equal(
+    billing.resolveBillingOrigin(
+      new Request('http://0.0.0.0:3000/api/billing/checkout', { method: 'POST' }),
+      productionEnv,
+      testConfig
+    ),
+    'http://localhost:3000'
+  );
+  assert.equal(
+    billing.resolveBillingOrigin(
+      new Request('http://localhost:3000/api/billing/checkout', { method: 'POST' }),
+      productionEnv,
+      liveConfig
+    ),
+    LIVE_SITE,
+    'a live key keeps returning to the configured public origin'
+  );
+
+  // The production APP_URL from wrangler.jsonc arrives in the Cloudflare
+  // context during next dev. Local test-mode Checkout links still use the
+  // preview origin the browser is using.
+  const contextSymbol = Symbol.for('__cloudflare-context__');
+  const scope = globalThis as Record<symbol, unknown>;
+  const previous = scope[contextSymbol];
+  scope[contextSymbol] = { env: { APP_URL: LIVE_SITE }, cf: {}, ctx: {} };
+  try {
+    const owner = await newOwner('checkout-local-origin');
+    const calls = await withStripeFetch(
+      (call) => {
+        if (call.method === 'GET' && call.url.endsWith(`/prices/${BASIC_PRICE}`)) {
+          return jsonResponse(PRICE_FIXTURES[BASIC_PRICE]);
+        }
+        if (call.method === 'POST' && call.url.endsWith('/checkout/sessions')) {
+          return jsonResponse({
+            id: 'cs_local_origin',
+            url: 'https://checkout.stripe.test/c/cs_local_origin',
+          });
+        }
+        throw new Error(`unexpected Stripe call ${call.method} ${call.url}`);
+      },
+      async () => {
+        const response = await checkoutRoute(
+          new Request('http://0.0.0.0:3000/api/billing/checkout', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              cookie: owner.cookie,
+              host: 'pv-local.freebuff.site',
+              origin: 'https://pv-local.freebuff.site',
+              'x-forwarded-proto': 'https',
+            },
+            body: JSON.stringify({ plan: 'basic' }),
+          })
+        );
+        assert.equal(response.status, 200);
+      }
+    );
+    assert.equal(calls.length, 2);
+    const planParams = new URLSearchParams(calls[1].body);
+    assert.equal(
+      planParams.get('success_url'),
+      'https://pv-local.freebuff.site/?tab=account&billing=success&session_id={CHECKOUT_SESSION_ID}'
+    );
+    assert.equal(
+      planParams.get('cancel_url'),
+      'https://pv-local.freebuff.site/?tab=account&billing=cancelled'
+    );
+
+    await deliverCheckout(owner, 'basic', {
+      session: 'cs_local_origin_plan',
+      subscription: 'sub_local_origin_plan',
+      customer: 'cus_local_origin_plan',
+    });
+    const packCalls = await withStripeFetch(
+      (call) => {
+        if (call.method === 'GET' && call.url.endsWith(`/prices/${CREDITS_10_PRICE}`)) {
+          return jsonResponse(PRICE_FIXTURES[CREDITS_10_PRICE]);
+        }
+        if (call.method === 'POST' && call.url.endsWith('/checkout/sessions')) {
+          return jsonResponse({
+            id: 'cs_local_pack',
+            url: 'https://checkout.stripe.test/c/cs_local_pack',
+          });
+        }
+        throw new Error(`unexpected Stripe call ${call.method} ${call.url}`);
+      },
+      async () => {
+        const response = await creditCheckoutRoute(
+          new Request('http://0.0.0.0:3000/api/billing/credits/checkout', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              cookie: owner.cookie,
+              host: 'pv-local.freebuff.site',
+              origin: 'https://pv-local.freebuff.site',
+              'x-forwarded-proto': 'https',
+            },
+            body: JSON.stringify({ pack: 'credits_10' }),
+          })
+        );
+        assert.equal(response.status, 200);
+      }
+    );
+    assert.equal(packCalls.length, 2);
+    const packParams = new URLSearchParams(packCalls[1].body);
+    assert.equal(
+      packParams.get('success_url'),
+      'https://pv-local.freebuff.site/?tab=account&billing=credits_success&session_id={CHECKOUT_SESSION_ID}'
+    );
+    assert.equal(
+      packParams.get('cancel_url'),
+      'https://pv-local.freebuff.site/?tab=account&billing=cancelled'
+    );
+
+    const portalCalls = await withStripeFetch(
+      (call) => {
+        if (call.method === 'POST' && call.url.endsWith('/billing_portal/sessions')) {
+          return jsonResponse({ id: 'bps_local_origin', url: 'https://billing.stripe.test/p/local' });
+        }
+        throw new Error(`unexpected Stripe call ${call.method} ${call.url}`);
+      },
+      async () => {
+        const response = await portalRoute(
+          new Request('http://0.0.0.0:3000/api/billing/portal', {
+            method: 'POST',
+            headers: {
+              cookie: owner.cookie,
+              host: 'pv-local.freebuff.site',
+              origin: 'https://pv-local.freebuff.site',
+              'x-forwarded-proto': 'https',
+            },
+          })
+        );
+        assert.equal(response.status, 200);
+      }
+    );
+    assert.equal(portalCalls.length, 1);
+    assert.equal(
+      new URLSearchParams(portalCalls[0].body).get('return_url'),
+      'https://pv-local.freebuff.site/?tab=account&billing=portal'
+    );
+  } finally {
+    if (previous === undefined) delete scope[contextSymbol];
+    else scope[contextSymbol] = previous;
+  }
+});
+
+test('refunded credit packs lose their credits once and partial refunds revoke a share', async () => {
+  assert.equal(credits.creditsForReversedAmount(10, 500, 0), 0);
+  assert.equal(credits.creditsForReversedAmount(10, 500, 250), 5);
+  assert.equal(
+    credits.creditsForReversedAmount(10, 500, 1),
+    1,
+    'a partial reversal revokes at least one credit'
+  );
+  assert.equal(credits.creditsForReversedAmount(10, 500, 500), 10);
+  assert.equal(credits.creditsForReversedAmount(10, 500, 600), 10);
+
+  const owner = await newOwner('credit-pack-refund');
+  await deliverCheckout(owner, 'basic', {
+    session: 'cs_refund_plan',
+    subscription: 'sub_refund_plan',
+    customer: 'cus_refund_plan',
+  });
+  await deliverCreditPack(owner, 'credits_50', {
+    session: 'cs_refund_50',
+    paymentIntent: 'pi_refund_50',
+  });
+  assert.equal((await credits.readCreditBalance(owner.workspaceId, false)).packCredits, 50);
+
+  const refunded = await deliverChargeRefund({
+    event: 'evt_refund_50_full',
+    charge: 'ch_refund_50',
+    paymentIntent: 'pi_refund_50',
+    amount: 2000,
+    amountRefunded: 2000,
+  });
+  assert.equal(refunded.action, 'processed');
+  assert.equal(refunded.revokedCredits, 50);
+  assert.equal(refunded.pack, 'credits_50');
+  assert.deepEqual(await credits.readCreditBalance(owner.workspaceId, false), {
+    planCredits: PLANS.basic.creditsPerMonth,
+    packCredits: 0,
+    totalCredits: PLANS.basic.creditsPerMonth,
+  });
+  const duplicate = await deliverChargeRefund({
+    event: 'evt_refund_50_full',
+    paymentIntent: 'pi_refund_50',
+    amount: 2000,
+    amountRefunded: 2000,
+  });
+  assert.equal(duplicate.action, 'duplicate');
+  const again = await deliverChargeRefund({
+    event: 'evt_refund_50_again',
+    paymentIntent: 'pi_refund_50',
+    amount: 2000,
+    amountRefunded: 2000,
+  });
+  assert.equal(again.action, 'ignored');
+  assert.equal(again.reason, 'already_revoked');
+  const wrongMode = await deliverChargeRefund({
+    event: 'evt_refund_50_wrong_mode',
+    paymentIntent: 'pi_refund_50',
+    amount: 2000,
+    amountRefunded: 2000,
+    livemode: true,
+  });
+  assert.equal(wrongMode.action, 'ignored');
+  assert.equal(wrongMode.reason, 'mode_mismatch');
+  assert.equal((await credits.readCreditBalance(owner.workspaceId, false)).packCredits, 0);
+
+  // Partial refunds accumulate using the cumulative amount_refunded.
+  const partialOwner = await newOwner('credit-pack-partial-refund');
+  await deliverCheckout(partialOwner, 'basic', {
+    session: 'cs_partial_plan',
+    subscription: 'sub_partial_plan',
+    customer: 'cus_partial_plan',
+  });
+  await deliverCreditPack(partialOwner, 'credits_10', {
+    session: 'cs_refund_10',
+    paymentIntent: 'pi_refund_10',
+  });
+  const half = await deliverChargeRefund({
+    event: 'evt_refund_10_half',
+    paymentIntent: 'pi_refund_10',
+    amount: 500,
+    amountRefunded: 250,
+    refunded: false,
+  });
+  assert.equal(half.action, 'processed');
+  assert.equal(half.revokedCredits, 5);
+  assert.equal((await credits.readCreditBalance(partialOwner.workspaceId, false)).packCredits, 5);
+  const more = await deliverChargeRefund({
+    event: 'evt_refund_10_more',
+    paymentIntent: 'pi_refund_10',
+    amount: 500,
+    amountRefunded: 400,
+    refunded: false,
+  });
+  assert.equal(more.action, 'processed');
+  assert.equal(more.revokedCredits, 3);
+  assert.equal((await credits.readCreditBalance(partialOwner.workspaceId, false)).packCredits, 2);
+  const all = await deliverChargeRefund({
+    event: 'evt_refund_10_all',
+    paymentIntent: 'pi_refund_10',
+    amount: 500,
+    amountRefunded: 500,
+    refunded: true,
+  });
+  assert.equal(all.action, 'processed');
+  assert.equal(all.revokedCredits, 2);
+  assert.equal((await credits.readCreditBalance(partialOwner.workspaceId, false)).packCredits, 0);
+  const stale = await deliverChargeRefund({
+    event: 'evt_refund_10_stale',
+    paymentIntent: 'pi_refund_10',
+    amount: 500,
+    amountRefunded: 300,
+    refunded: false,
+  });
+  assert.equal(stale.action, 'ignored');
+  assert.equal(stale.reason, 'already_revoked');
+
+  // Spent pack credits cannot push the balance below zero.
+  const spentOwner = await newOwner('credit-pack-refund-spent');
+  await deliverCheckout(spentOwner, 'basic', {
+    session: 'cs_spent_plan',
+    subscription: 'sub_spent_plan',
+    customer: 'cus_spent_plan',
+  });
+  await deliverCreditPack(spentOwner, 'credits_10', {
+    session: 'cs_refund_spent',
+    paymentIntent: 'pi_refund_spent',
+  });
+  const remainingPackCredits = 5;
+  for (let i = 0; i < PLANS.basic.creditsPerMonth + 5; i += 1) {
+    await credits.consumeBuildCredit(spentOwner.workspaceId, false);
+  }
+  assert.deepEqual(await credits.readCreditBalance(spentOwner.workspaceId, false), {
+    planCredits: 0,
+    packCredits: remainingPackCredits,
+    totalCredits: remainingPackCredits,
+  });
+  const spentRefund = await deliverChargeRefund({
+    event: 'evt_refund_spent',
+    paymentIntent: 'pi_refund_spent',
+    amount: 500,
+    amountRefunded: 500,
+  });
+  assert.equal(spentRefund.action, 'processed');
+  assert.equal(
+    spentRefund.revokedCredits,
+    remainingPackCredits,
+    `only the ${remainingPackCredits} credits still in the balance are removed`
+  );
+  assert.deepEqual(await credits.readCreditBalance(spentOwner.workspaceId, false), {
+    planCredits: 0,
+    packCredits: 0,
+    totalCredits: 0,
+  });
+});
+
+test('disputed credit packs lose their credits, including when the charge must be read first', async () => {
+  const owner = await newOwner('credit-pack-dispute');
+  await deliverCheckout(owner, 'basic', {
+    session: 'cs_dispute_plan',
+    subscription: 'sub_dispute_plan',
+    customer: 'cus_dispute_plan',
+  });
+  await deliverCreditPack(owner, 'credits_50', {
+    session: 'cs_dispute_50',
+    paymentIntent: 'pi_dispute_50',
+  });
+  let chargeLookups = 0;
+  const disputed = await deliverDisputeEvent(
+    {
+      event: 'evt_dispute_50_created',
+      dispute: 'dp_50',
+      charge: 'ch_dispute_50',
+      amount: 2000,
+    },
+    (call) => {
+      if (
+        call.method === 'GET' &&
+        call.url === 'https://api.stripe.com/v1/charges/ch_dispute_50'
+      ) {
+        chargeLookups += 1;
+        return jsonResponse({
+          id: 'ch_dispute_50',
+          object: 'charge',
+          amount: 2000,
+          payment_intent: 'pi_dispute_50',
+        });
+      }
+      throw new Error(`unexpected Stripe call ${call.method} ${call.url}`);
+    }
+  );
+  assert.equal(chargeLookups, 1);
+  assert.equal(disputed.action, 'processed');
+  assert.equal(disputed.revokedCredits, 50);
+  assert.equal(disputed.pack, 'credits_50');
+  assert.deepEqual(await credits.readCreditBalance(owner.workspaceId, false), {
+    planCredits: PLANS.basic.creditsPerMonth,
+    packCredits: 0,
+    totalCredits: PLANS.basic.creditsPerMonth,
+  });
+  const duplicate = await deliverDisputeEvent({
+    event: 'evt_dispute_50_created',
+    dispute: 'dp_50',
+    paymentIntent: 'pi_dispute_50',
+    amount: 2000,
+  });
+  assert.equal(duplicate.action, 'duplicate');
+  const second = await deliverDisputeEvent({
+    event: 'evt_dispute_50_second',
+    dispute: 'dp_50_b',
+    paymentIntent: 'pi_dispute_50',
+    amount: 2000,
+  });
+  assert.equal(second.action, 'ignored');
+  assert.equal(second.reason, 'already_revoked');
+
+  const directOwner = await newOwner('credit-pack-dispute-direct');
+  await deliverCheckout(directOwner, 'basic', {
+    session: 'cs_dispute_direct_plan',
+    subscription: 'sub_dispute_direct_plan',
+    customer: 'cus_dispute_direct_plan',
+  });
+  await deliverCreditPack(directOwner, 'credits_10', {
+    session: 'cs_dispute_10',
+    paymentIntent: 'pi_dispute_10',
+  });
+  const direct = await deliverDisputeEvent({
+    event: 'evt_dispute_10_created',
+    paymentIntent: 'pi_dispute_10',
+    amount: 500,
+    charge: { id: 'ch_dispute_10', object: 'charge', payment_intent: 'pi_dispute_10' },
+  });
+  assert.equal(direct.action, 'processed');
+  assert.equal(direct.revokedCredits, 10);
+  assert.equal((await credits.readCreditBalance(directOwner.workspaceId, false)).packCredits, 0);
+});
+
+test('inquiries keep credits, disputes revoke in proportion, and won or reinstated disputes restore them', async () => {
+  const owner = await newOwner('credit-pack-dispute-lifecycle');
+  await deliverCheckout(owner, 'basic', {
+    session: 'cs_dispute_lifecycle_plan',
+    subscription: 'sub_dispute_lifecycle_plan',
+    customer: 'cus_dispute_lifecycle_plan',
+  });
+  await deliverCreditPack(owner, 'credits_10', {
+    session: 'cs_dispute_lifecycle',
+    paymentIntent: 'pi_dispute_lifecycle',
+  });
+
+  // An inquiry warning is not a chargeback: no funds are withheld yet.
+  const inquiry = await deliverDisputeEvent({
+    event: 'evt_dispute_inquiry',
+    type: 'charge.dispute.created',
+    dispute: 'dp_lifecycle',
+    paymentIntent: 'pi_dispute_lifecycle',
+    amount: 500,
+    status: 'warning_needs_response',
+    created: nextCreated(),
+  });
+  assert.equal(inquiry.action, 'ignored');
+  assert.equal((await credits.readCreditBalance(owner.workspaceId, false)).packCredits, 10);
+
+  // Escalation to a real dispute holds the pack credits.
+  const escalatedAt = nextCreated();
+  const escalated = await deliverDisputeEvent({
+    event: 'evt_dispute_escalated',
+    type: 'charge.dispute.updated',
+    dispute: 'dp_lifecycle',
+    paymentIntent: 'pi_dispute_lifecycle',
+    amount: 500,
+    status: 'needs_response',
+    created: escalatedAt,
+  });
+  assert.equal(escalated.action, 'processed');
+  assert.equal(escalated.revokedCredits, 10);
+  assert.equal((await credits.readCreditBalance(owner.workspaceId, false)).packCredits, 0);
+
+  // A late event that predates the escalation cannot change the dispute.
+  const stale = await deliverDisputeEvent({
+    event: 'evt_dispute_inquiry_stale',
+    type: 'charge.dispute.created',
+    dispute: 'dp_lifecycle',
+    paymentIntent: 'pi_dispute_lifecycle',
+    amount: 500,
+    status: 'warning_needs_response',
+    created: escalatedAt - 5,
+  });
+  assert.equal(stale.action, 'ignored');
+  assert.equal(stale.reason, 'stale_event');
+  assert.equal((await credits.readCreditBalance(owner.workspaceId, false)).packCredits, 0);
+
+  // The bank decides for the seller: the withheld credits come back.
+  const won = await deliverDisputeEvent({
+    event: 'evt_dispute_won',
+    type: 'charge.dispute.closed',
+    dispute: 'dp_lifecycle',
+    paymentIntent: 'pi_dispute_lifecycle',
+    amount: 500,
+    status: 'won',
+    created: nextCreated(),
+  });
+  assert.equal(won.action, 'processed');
+  assert.equal(won.restoredCredits, 10);
+  assert.deepEqual(await credits.readCreditBalance(owner.workspaceId, false), {
+    planCredits: PLANS.basic.creditsPerMonth,
+    packCredits: 10,
+    totalCredits: PLANS.basic.creditsPerMonth + 10,
+  });
+
+  // A late open-status event after closing cannot revoke the credits again.
+  const staleAfterClose = await deliverDisputeEvent({
+    event: 'evt_dispute_stale_after_close',
+    type: 'charge.dispute.updated',
+    dispute: 'dp_lifecycle',
+    paymentIntent: 'pi_dispute_lifecycle',
+    amount: 500,
+    status: 'needs_response',
+    created: nextCreated() + 100,
+  });
+  assert.equal(staleAfterClose.action, 'ignored');
+  assert.equal(staleAfterClose.reason, 'stale_event');
+  assert.equal((await credits.readCreditBalance(owner.workspaceId, false)).packCredits, 10);
+  const duplicate = await deliverDisputeEvent({
+    event: 'evt_dispute_won',
+    dispute: 'dp_lifecycle',
+    paymentIntent: 'pi_dispute_lifecycle',
+    amount: 500,
+    status: 'won',
+  });
+  assert.equal(duplicate.action, 'duplicate');
+  assert.equal((await credits.readCreditBalance(owner.workspaceId, false)).packCredits, 10);
+
+  // A partial dispute holds only its share; a lost dispute keeps it revoked.
+  const partialOwner = await newOwner('credit-pack-dispute-partial');
+  await deliverCheckout(partialOwner, 'basic', {
+    session: 'cs_dispute_partial_plan',
+    subscription: 'sub_dispute_partial_plan',
+    customer: 'cus_dispute_partial_plan',
+  });
+  await deliverCreditPack(partialOwner, 'credits_10', {
+    session: 'cs_dispute_partial',
+    paymentIntent: 'pi_dispute_partial',
+  });
+  const partial = await deliverDisputeEvent({
+    event: 'evt_dispute_partial_created',
+    dispute: 'dp_partial',
+    paymentIntent: 'pi_dispute_partial',
+    amount: 200,
+    status: 'needs_response',
+    created: nextCreated(),
+  });
+  assert.equal(partial.action, 'processed');
+  assert.equal(partial.revokedCredits, 4);
+  assert.equal((await credits.readCreditBalance(partialOwner.workspaceId, false)).packCredits, 6);
+  const lost = await deliverDisputeEvent({
+    event: 'evt_dispute_partial_lost',
+    type: 'charge.dispute.closed',
+    dispute: 'dp_partial',
+    paymentIntent: 'pi_dispute_partial',
+    amount: 200,
+    status: 'lost',
+    created: nextCreated(),
+  });
+  assert.equal(lost.action, 'ignored');
+  assert.equal((await credits.readCreditBalance(partialOwner.workspaceId, false)).packCredits, 6);
+
+  // A refund and an open dispute on the same purchase stack, then a won
+  // dispute restores only the disputed share; the refund stays revoked.
+  const mixedOwner = await newOwner('credit-pack-refund-dispute');
+  await deliverCheckout(mixedOwner, 'basic', {
+    session: 'cs_mixed_plan',
+    subscription: 'sub_mixed_plan',
+    customer: 'cus_mixed_plan',
+  });
+  await deliverCreditPack(mixedOwner, 'credits_10', {
+    session: 'cs_mixed',
+    paymentIntent: 'pi_mixed',
+  });
+  const halfRefund = await deliverChargeRefund({
+    event: 'evt_mixed_refund',
+    paymentIntent: 'pi_mixed',
+    amount: 500,
+    amountRefunded: 250,
+    refunded: false,
+  });
+  assert.equal(halfRefund.revokedCredits, 5);
+  assert.equal((await credits.readCreditBalance(mixedOwner.workspaceId, false)).packCredits, 5);
+  const mixedDispute = await deliverDisputeEvent({
+    event: 'evt_mixed_dispute',
+    dispute: 'dp_mixed',
+    paymentIntent: 'pi_mixed',
+    amount: 250,
+    status: 'needs_response',
+    created: nextCreated(),
+  });
+  assert.equal(mixedDispute.revokedCredits, 5);
+  assert.equal((await credits.readCreditBalance(mixedOwner.workspaceId, false)).packCredits, 0);
+  const mixedWon = await deliverDisputeEvent({
+    event: 'evt_mixed_dispute_won',
+    type: 'charge.dispute.closed',
+    dispute: 'dp_mixed',
+    paymentIntent: 'pi_mixed',
+    amount: 250,
+    status: 'won',
+    created: nextCreated(),
+  });
+  assert.equal(mixedWon.restoredCredits, 5);
+  assert.equal((await credits.readCreditBalance(mixedOwner.workspaceId, false)).packCredits, 5);
+
+  // Spending pack credits before a dispute limits what can be restored.
+  const spentOwner = await newOwner('credit-pack-dispute-spent');
+  await deliverCheckout(spentOwner, 'basic', {
+    session: 'cs_dispute_spent_plan',
+    subscription: 'sub_dispute_spent_plan',
+    customer: 'cus_dispute_spent_plan',
+  });
+  await deliverCreditPack(spentOwner, 'credits_10', {
+    session: 'cs_dispute_spent',
+    paymentIntent: 'pi_dispute_spent',
+  });
+  const remainingPackCredits = 4;
+  for (let i = 0; i < PLANS.basic.creditsPerMonth + 6; i += 1) {
+    await credits.consumeBuildCredit(spentOwner.workspaceId, false);
+  }
+  assert.deepEqual(await credits.readCreditBalance(spentOwner.workspaceId, false), {
+    planCredits: 0,
+    packCredits: remainingPackCredits,
+    totalCredits: remainingPackCredits,
+  });
+  const spentDispute = await deliverDisputeEvent({
+    event: 'evt_dispute_spent_created',
+    dispute: 'dp_spent',
+    paymentIntent: 'pi_dispute_spent',
+    amount: 500,
+    status: 'needs_response',
+    created: nextCreated(),
+  });
+  assert.equal(spentDispute.revokedCredits, remainingPackCredits);
+  assert.equal((await credits.readCreditBalance(spentOwner.workspaceId, false)).packCredits, 0);
+  const spentWon = await deliverDisputeEvent({
+    event: 'evt_dispute_spent_reinstated',
+    type: 'charge.dispute.funds_reinstated',
+    dispute: 'dp_spent',
+    paymentIntent: 'pi_dispute_spent',
+    amount: 500,
+    status: 'won',
+    created: nextCreated(),
+  });
+  assert.equal(spentWon.action, 'processed');
+  assert.equal(spentWon.restoredCredits, remainingPackCredits);
+  assert.equal(
+    (await credits.readCreditBalance(spentOwner.workspaceId, false)).packCredits,
+    remainingPackCredits
+  );
+});
+
+test('a won dispute before fulfillment is remembered and a stale open event cannot revoke credits', async () => {
+  const owner = await newOwner('credit-pack-dispute-early-won');
+  const earlyCreated = nextCreated();
+  let sessionLookups = 0;
+  const early = await deliverDisputeEvent(
+    {
+      event: 'evt_dispute_early_won',
+      type: 'charge.dispute.closed',
+      dispute: 'dp_early_won',
+      paymentIntent: 'pi_early_won',
+      amount: 500,
+      status: 'won',
+      created: earlyCreated,
+    },
+    (call) => {
+      if (call.method === 'GET' && call.url.startsWith('https://api.stripe.com/v1/checkout/sessions?')) {
+        sessionLookups += 1;
+        return jsonResponse({
+          data: [
+            {
+              id: 'cs_early_won',
+              object: 'checkout.session',
+              mode: 'payment',
+              livemode: false,
+              payment_status: 'paid',
+              payment_intent: 'pi_early_won',
+              client_reference_id: owner.workspaceId,
+              metadata: {
+                workspace_id: owner.workspaceId,
+                kind: 'credits',
+                pack: 'credits_10',
+              },
+            },
+          ],
+        });
+      }
+      throw new Error(`unexpected Stripe call ${call.method} ${call.url}`);
+    }
+  );
+  assert.equal(sessionLookups, 1);
+  assert.equal(early.action, 'processed');
+  assert.equal((await credits.readCreditBalance(owner.workspaceId, false)).packCredits, 10);
+  const purchase = await credits.readCreditPackPurchaseBySession('cs_early_won');
+  assert.equal(purchase?.revokedCredits, 0);
+  assert.equal(purchase?.paymentIntentId, 'pi_early_won');
+
+  const stale = await deliverDisputeEvent({
+    event: 'evt_dispute_early_won_stale_open',
+    type: 'charge.dispute.created',
+    dispute: 'dp_early_won',
+    paymentIntent: 'pi_early_won',
+    amount: 500,
+    status: 'needs_response',
+    created: earlyCreated - 5,
+  });
+  assert.equal(stale.action, 'ignored');
+  assert.equal(stale.reason, 'stale_event');
+  assert.equal((await credits.readCreditBalance(owner.workspaceId, false)).packCredits, 10);
+  assert.equal((await credits.readCreditPackPurchaseBySession('cs_early_won'))?.revokedCredits, 0);
+});
+
+test('refunds match older purchases and refunds that arrive before fulfillment by Stripe session lookup', async () => {
+  const earlyOwner = await newOwner('credit-pack-refund-early');
+  let earlyLookups = 0;
+  const early = await deliverChargeRefund(
+    { event: 'evt_refund_early', paymentIntent: 'pi_early_10', amount: 500, amountRefunded: 500 },
+    (call) => {
+      if (call.method === 'GET' && call.url.startsWith('https://api.stripe.com/v1/checkout/sessions?')) {
+        earlyLookups += 1;
+        const url = new URL(call.url);
+        assert.equal(url.searchParams.get('payment_intent'), 'pi_early_10');
+        return jsonResponse({
+          data: [
+            {
+              id: 'cs_early_10',
+              object: 'checkout.session',
+              mode: 'payment',
+              livemode: false,
+              payment_status: 'paid',
+              payment_intent: 'pi_early_10',
+              client_reference_id: earlyOwner.workspaceId,
+              metadata: {
+                workspace_id: earlyOwner.workspaceId,
+                kind: 'credits',
+                pack: 'credits_10',
+              },
+            },
+          ],
+        });
+      }
+      throw new Error(`unexpected Stripe call ${call.method} ${call.url}`);
+    }
+  );
+  assert.equal(earlyLookups, 1);
+  assert.equal(early.action, 'processed');
+  assert.equal(early.revokedCredits, 10);
+  assert.equal((await credits.readCreditBalance(earlyOwner.workspaceId, false)).packCredits, 0);
+  const earlyPurchase = await credits.readCreditPackPurchaseBySession('cs_early_10');
+  assert.equal(earlyPurchase?.revokedCredits, 10);
+  assert.equal(earlyPurchase?.paymentIntentId, 'pi_early_10');
+  const late = await deliverCreditPack(earlyOwner, 'credits_10', {
+    session: 'cs_early_10',
+    event: 'evt_checkout_early_late',
+    paymentIntent: 'pi_early_10',
+  });
+  assert.equal(late.action, 'duplicate');
+  assert.equal((await credits.readCreditBalance(earlyOwner.workspaceId, false)).packCredits, 0);
+
+  // A partial refund before fulfillment leaves only the unreversed credits.
+  const partialEarlyOwner = await newOwner('credit-pack-refund-early-partial');
+  const partialEarly = await deliverChargeRefund(
+    {
+      event: 'evt_refund_early_partial',
+      paymentIntent: 'pi_early_partial',
+      amount: 500,
+      amountRefunded: 250,
+      refunded: false,
+    },
+    (call) => {
+      if (call.method === 'GET' && call.url.startsWith('https://api.stripe.com/v1/checkout/sessions?')) {
+        return jsonResponse({
+          data: [
+            {
+              id: 'cs_early_partial',
+              object: 'checkout.session',
+              mode: 'payment',
+              livemode: false,
+              payment_status: 'paid',
+              payment_intent: 'pi_early_partial',
+              client_reference_id: partialEarlyOwner.workspaceId,
+              metadata: {
+                workspace_id: partialEarlyOwner.workspaceId,
+                kind: 'credits',
+                pack: 'credits_10',
+              },
+            },
+          ],
+        });
+      }
+      throw new Error(`unexpected Stripe call ${call.method} ${call.url}`);
+    }
+  );
+  assert.equal(partialEarly.action, 'processed');
+  assert.equal(partialEarly.revokedCredits, 5);
+  assert.equal((await credits.readCreditBalance(partialEarlyOwner.workspaceId, false)).packCredits, 5);
+  const partialLate = await deliverCreditPack(partialEarlyOwner, 'credits_10', {
+    session: 'cs_early_partial',
+    event: 'evt_checkout_early_partial_late',
+    paymentIntent: 'pi_early_partial',
+  });
+  assert.equal(partialLate.action, 'duplicate');
+  assert.equal((await credits.readCreditBalance(partialEarlyOwner.workspaceId, false)).packCredits, 5);
+
+  // Older purchase rows have no PaymentIntent id stored yet.
+  const legacyOwner = await newOwner('credit-pack-legacy-refund');
+  await deliverCheckout(legacyOwner, 'basic', {
+    session: 'cs_legacy_plan',
+    subscription: 'sub_legacy_plan',
+    customer: 'cus_legacy_plan',
+  });
+  await deliverCreditPack(legacyOwner, 'credits_50', { session: 'cs_legacy_50' });
+  assert.equal(
+    (await credits.readCreditPackPurchaseBySession('cs_legacy_50'))?.paymentIntentId,
+    null
+  );
+  let legacyLookups = 0;
+  const legacy = await deliverChargeRefund(
+    {
+      event: 'evt_refund_legacy',
+      paymentIntent: 'pi_legacy_50',
+      amount: 2000,
+      amountRefunded: 2000,
+    },
+    (call) => {
+      if (call.method === 'GET' && call.url.startsWith('https://api.stripe.com/v1/checkout/sessions?')) {
+        legacyLookups += 1;
+        return jsonResponse({
+          data: [
+            {
+              id: 'cs_legacy_50',
+              object: 'checkout.session',
+              mode: 'payment',
+              livemode: false,
+              payment_status: 'paid',
+              payment_intent: 'pi_legacy_50',
+              client_reference_id: legacyOwner.workspaceId,
+              metadata: {
+                workspace_id: legacyOwner.workspaceId,
+                kind: 'credits',
+                pack: 'credits_50',
+              },
+            },
+          ],
+        });
+      }
+      throw new Error(`unexpected Stripe call ${call.method} ${call.url}`);
+    }
+  );
+  assert.equal(legacyLookups, 1);
+  assert.equal(legacy.action, 'processed');
+  assert.equal(legacy.revokedCredits, 50);
+  assert.equal(
+    (await credits.readCreditPackPurchaseBySession('cs_legacy_50'))?.paymentIntentId,
+    'pi_legacy_50'
+  );
+  assert.equal((await credits.readCreditBalance(legacyOwner.workspaceId, false)).packCredits, 0);
+  const legacyAgain = await deliverChargeRefund({
+    event: 'evt_refund_legacy_again',
+    paymentIntent: 'pi_legacy_50',
+    amount: 2000,
+    amountRefunded: 2000,
+  });
+  assert.equal(legacyAgain.action, 'ignored');
+  assert.equal(legacyAgain.reason, 'already_revoked');
+
+  // A refund for a subscription payment is not a credit pack.
+  const subscriptionRefund = await deliverChargeRefund(
+    {
+      event: 'evt_refund_subscription',
+      paymentIntent: 'pi_subscription_payment',
+      amount: 500,
+      amountRefunded: 500,
+    },
+    (call) => {
+      if (call.method === 'GET' && call.url.startsWith('https://api.stripe.com/v1/checkout/sessions?')) {
+        return jsonResponse({
+          data: [
+            {
+              id: 'cs_subscription_payment',
+              object: 'checkout.session',
+              mode: 'subscription',
+              livemode: false,
+              payment_status: 'paid',
+              payment_intent: 'pi_subscription_payment',
+              client_reference_id: legacyOwner.workspaceId,
+              metadata: { workspace_id: legacyOwner.workspaceId, plan: 'basic' },
+            },
+          ],
+        });
+      }
+      throw new Error(`unexpected Stripe call ${call.method} ${call.url}`);
+    }
+  );
+  assert.equal(subscriptionRefund.action, 'ignored');
+  assert.equal(subscriptionRefund.reason, 'not_credit_pack');
+  assert.equal(await billing.getEffectivePlan(legacyOwner.workspaceId), 'basic');
 });
 
 test('POST /api/build needs a paid plan, spends credits and accepts a credit pack', { timeout: 60_000 }, async () => {
@@ -1925,10 +2910,11 @@ test('a past-due renewal refills credits only after the subscription is paid', a
   await credits.consumeBuildCredit(owner.workspaceId, false);
   await credits.consumeBuildCredit(owner.workspaceId, false);
   await deliverCreditPack(owner, 'credits_10', { session: 'cs_past_due_renew_pack' });
+  const remainingPlanCredits = PLANS.basic.creditsPerMonth - 3;
   assert.deepEqual(await credits.readCreditBalance(owner.workspaceId, false), {
-    planCredits: 17,
+    planCredits: remainingPlanCredits,
     packCredits: 10,
-    totalCredits: 27,
+    totalCredits: remainingPlanCredits + 10,
   });
 
   const renewalPeriodEnd = 1_800_003_600 + 30 * 24 * 3600;
@@ -1952,7 +2938,11 @@ test('a past-due renewal refills credits only after the subscription is paid', a
   assert.equal(((await pastDue.json()) as BillingEventResult).action, 'processed');
   assert.deepEqual(
     await credits.readCreditBalance(owner.workspaceId, false),
-    { planCredits: 17, packCredits: 10, totalCredits: 27 },
+    {
+      planCredits: remainingPlanCredits,
+      packCredits: 10,
+      totalCredits: remainingPlanCredits + 10,
+    },
     'a failed renewal must not refill plan credits when the period advances'
   );
 
