@@ -75,28 +75,32 @@ export interface CreditPackDefinition {
   id: CreditPackId;
   name: string;
   credits: number;
+  /** Price in US dollars. One credit costs one dollar, the same rate as the plans. */
   priceUsd: number;
 }
 
-/** One-time credit packs for a workspace that runs out of monthly credits. */
+/**
+ * One-time credit packs for a workspace that runs out of monthly credits.
+ * One build credit costs one US dollar, the same rate as the paid plans.
+ */
 export const CREDIT_PACKS: Record<CreditPackId, CreditPackDefinition> = {
   credits_10: {
     id: 'credits_10',
     name: '10 Credits',
     credits: 10,
-    priceUsd: 5,
+    priceUsd: 10,
   },
   credits_50: {
     id: 'credits_50',
     name: '50 Credits',
     credits: 50,
-    priceUsd: 20,
+    priceUsd: 50,
   },
   credits_150: {
     id: 'credits_150',
     name: '150 Credits',
     credits: 150,
-    priceUsd: 45,
+    priceUsd: 150,
   },
 };
 

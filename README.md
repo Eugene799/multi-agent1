@@ -221,7 +221,7 @@ Paid plans use Stripe Checkout and the Stripe Customer Portal. Put your Stripe s
 `STRIPE_SECRET_KEY` (a project secret or `.env.local`) and run `bun run billing:setup` with a
 test key, or `bun run billing:setup -- --live` with a live key. The script creates or reuses
 the ForgePilot Basic ($5), Plus ($15), Starter ($29) and Pro ($99) products with recurring
-monthly USD prices, the 10-credit ($5), 50-credit ($20) and 150-credit ($45) one-time credit
+monthly USD prices, the 10-credit ($10), 50-credit ($50) and 150-credit ($150) one-time credit
 pack products, and Stripe's SaaS business-use tax code (`txcd_10103001`, required by
 Managed Payments), sets up the webhook at `https://network-x-ai.win/api/billing/webhook` for
 `checkout.session.completed`, `checkout.session.async_payment_succeeded`,
@@ -243,7 +243,8 @@ plan limits and marks paid plans as not active. A Stripe test key works only in 
 development: on the live site a test key cannot open Checkout, change plans, use
 the billing portal, buy credits, publish previews or activate plans and credit packs from
 webhooks, and test-card plans and credits do not grant limits. The Account page shows a Test
-mode warning. Each model-backed app build costs one credit. Paid plans include monthly build
+mode warning. Each model-backed app build costs one credit. Paid plans and credit packs charge
+the same rate: $1 per build credit. Paid plans include monthly build
 credits that reset each billing period, and unused plan credits do not carry over. When the
 monthly credits run out, the workspace owner can buy a one-time credit pack; pack credits
 carry over and are spent after monthly plan credits. Plan credits and pack credits live in

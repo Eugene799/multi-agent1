@@ -90,7 +90,7 @@ const PRICE_FIXTURES: Record<string, Record<string, unknown>> = {
     object: 'price',
     active: true,
     currency: 'usd',
-    unit_amount: 500,
+    unit_amount: 1000,
     recurring: null,
   },
   [CREDITS_50_PRICE]: {
@@ -98,7 +98,7 @@ const PRICE_FIXTURES: Record<string, Record<string, unknown>> = {
     object: 'price',
     active: true,
     currency: 'usd',
-    unit_amount: 2000,
+    unit_amount: 5000,
     recurring: null,
   },
   [CREDITS_150_PRICE]: {
@@ -106,7 +106,7 @@ const PRICE_FIXTURES: Record<string, Record<string, unknown>> = {
     object: 'price',
     active: true,
     currency: 'usd',
-    unit_amount: 4500,
+    unit_amount: 15000,
     recurring: null,
   },
 };
@@ -524,22 +524,24 @@ test('plans give monthly build credits and credit packs cover extra builds', () 
   for (const plan of PAID_PLAN_IDS) {
     assert.equal(PLANS[plan].creditsPerMonth, PLANS[plan].priceMonthlyUsd);
   }
-  // Credit packs cost less per credit than any subscription.
+  // Credit packs charge the same rate as plans: one build credit costs one dollar.
   assert.deepEqual([...CREDIT_PACK_IDS], ['credits_10', 'credits_50', 'credits_150']);
   assert.deepEqual(
     CREDIT_PACK_IDS.map((id) => [CREDIT_PACKS[id].credits, CREDIT_PACKS[id].priceUsd]),
     [
-      [10, 5],
-      [50, 20],
-      [150, 45],
+      [10, 10],
+      [50, 50],
+      [150, 150],
     ]
   );
   for (const id of CREDIT_PACK_IDS) {
     const pack = CREDIT_PACKS[id];
+    assert.equal(pack.priceUsd, pack.credits, `${pack.name} costs $1 per credit`);
     for (const plan of PAID_PLAN_IDS) {
-      assert.ok(
-        pack.priceUsd / pack.credits < PLANS[plan].priceMonthlyUsd / PLANS[plan].creditsPerMonth,
-        `${pack.name} costs less per credit than the ${PLANS[plan].name} plan`
+      assert.equal(
+        pack.priceUsd / pack.credits,
+        PLANS[plan].priceMonthlyUsd / PLANS[plan].creditsPerMonth,
+        `${pack.name} has the same price per credit as the ${PLANS[plan].name} plan`
       );
     }
   }
@@ -1982,15 +1984,15 @@ test('local test-mode Checkout returns to the local app instead of the productio
 });
 
 test('refunded credit packs lose their credits once and partial refunds revoke a share', async () => {
-  assert.equal(credits.creditsForReversedAmount(10, 500, 0), 0);
-  assert.equal(credits.creditsForReversedAmount(10, 500, 250), 5);
+  assert.equal(credits.creditsForReversedAmount(10, 1000, 0), 0);
+  assert.equal(credits.creditsForReversedAmount(10, 1000, 500), 5);
   assert.equal(
-    credits.creditsForReversedAmount(10, 500, 1),
+    credits.creditsForReversedAmount(10, 1000, 1),
     1,
     'a partial reversal revokes at least one credit'
   );
-  assert.equal(credits.creditsForReversedAmount(10, 500, 500), 10);
-  assert.equal(credits.creditsForReversedAmount(10, 500, 600), 10);
+  assert.equal(credits.creditsForReversedAmount(10, 1000, 1000), 10);
+  assert.equal(credits.creditsForReversedAmount(10, 1000, 1200), 10);
 
   const owner = await newOwner('credit-pack-refund');
   await deliverCheckout(owner, 'basic', {
@@ -2008,8 +2010,8 @@ test('refunded credit packs lose their credits once and partial refunds revoke a
     event: 'evt_refund_50_full',
     charge: 'ch_refund_50',
     paymentIntent: 'pi_refund_50',
-    amount: 2000,
-    amountRefunded: 2000,
+    amount: 5000,
+    amountRefunded: 5000,
   });
   assert.equal(refunded.action, 'processed');
   assert.equal(refunded.revokedCredits, 50);
@@ -2022,23 +2024,23 @@ test('refunded credit packs lose their credits once and partial refunds revoke a
   const duplicate = await deliverChargeRefund({
     event: 'evt_refund_50_full',
     paymentIntent: 'pi_refund_50',
-    amount: 2000,
-    amountRefunded: 2000,
+    amount: 5000,
+    amountRefunded: 5000,
   });
   assert.equal(duplicate.action, 'duplicate');
   const again = await deliverChargeRefund({
     event: 'evt_refund_50_again',
     paymentIntent: 'pi_refund_50',
-    amount: 2000,
-    amountRefunded: 2000,
+    amount: 5000,
+    amountRefunded: 5000,
   });
   assert.equal(again.action, 'ignored');
   assert.equal(again.reason, 'already_revoked');
   const wrongMode = await deliverChargeRefund({
     event: 'evt_refund_50_wrong_mode',
     paymentIntent: 'pi_refund_50',
-    amount: 2000,
-    amountRefunded: 2000,
+    amount: 5000,
+    amountRefunded: 5000,
     livemode: true,
   });
   assert.equal(wrongMode.action, 'ignored');
@@ -2059,8 +2061,8 @@ test('refunded credit packs lose their credits once and partial refunds revoke a
   const half = await deliverChargeRefund({
     event: 'evt_refund_10_half',
     paymentIntent: 'pi_refund_10',
-    amount: 500,
-    amountRefunded: 250,
+    amount: 1000,
+    amountRefunded: 500,
     refunded: false,
   });
   assert.equal(half.action, 'processed');
@@ -2069,8 +2071,8 @@ test('refunded credit packs lose their credits once and partial refunds revoke a
   const more = await deliverChargeRefund({
     event: 'evt_refund_10_more',
     paymentIntent: 'pi_refund_10',
-    amount: 500,
-    amountRefunded: 400,
+    amount: 1000,
+    amountRefunded: 800,
     refunded: false,
   });
   assert.equal(more.action, 'processed');
@@ -2079,8 +2081,8 @@ test('refunded credit packs lose their credits once and partial refunds revoke a
   const all = await deliverChargeRefund({
     event: 'evt_refund_10_all',
     paymentIntent: 'pi_refund_10',
-    amount: 500,
-    amountRefunded: 500,
+    amount: 1000,
+    amountRefunded: 1000,
     refunded: true,
   });
   assert.equal(all.action, 'processed');
@@ -2089,8 +2091,8 @@ test('refunded credit packs lose their credits once and partial refunds revoke a
   const stale = await deliverChargeRefund({
     event: 'evt_refund_10_stale',
     paymentIntent: 'pi_refund_10',
-    amount: 500,
-    amountRefunded: 300,
+    amount: 1000,
+    amountRefunded: 600,
     refunded: false,
   });
   assert.equal(stale.action, 'ignored');
@@ -2119,8 +2121,8 @@ test('refunded credit packs lose their credits once and partial refunds revoke a
   const spentRefund = await deliverChargeRefund({
     event: 'evt_refund_spent',
     paymentIntent: 'pi_refund_spent',
-    amount: 500,
-    amountRefunded: 500,
+    amount: 1000,
+    amountRefunded: 1000,
   });
   assert.equal(spentRefund.action, 'processed');
   assert.equal(
@@ -2152,7 +2154,7 @@ test('disputed credit packs lose their credits, including when the charge must b
       event: 'evt_dispute_50_created',
       dispute: 'dp_50',
       charge: 'ch_dispute_50',
-      amount: 2000,
+      amount: 5000,
     },
     (call) => {
       if (
@@ -2163,7 +2165,7 @@ test('disputed credit packs lose their credits, including when the charge must b
         return jsonResponse({
           id: 'ch_dispute_50',
           object: 'charge',
-          amount: 2000,
+          amount: 5000,
           payment_intent: 'pi_dispute_50',
         });
       }
@@ -2183,14 +2185,14 @@ test('disputed credit packs lose their credits, including when the charge must b
     event: 'evt_dispute_50_created',
     dispute: 'dp_50',
     paymentIntent: 'pi_dispute_50',
-    amount: 2000,
+    amount: 5000,
   });
   assert.equal(duplicate.action, 'duplicate');
   const second = await deliverDisputeEvent({
     event: 'evt_dispute_50_second',
     dispute: 'dp_50_b',
     paymentIntent: 'pi_dispute_50',
-    amount: 2000,
+    amount: 5000,
   });
   assert.equal(second.action, 'ignored');
   assert.equal(second.reason, 'already_revoked');
@@ -2208,7 +2210,7 @@ test('disputed credit packs lose their credits, including when the charge must b
   const direct = await deliverDisputeEvent({
     event: 'evt_dispute_10_created',
     paymentIntent: 'pi_dispute_10',
-    amount: 500,
+    amount: 1000,
     charge: { id: 'ch_dispute_10', object: 'charge', payment_intent: 'pi_dispute_10' },
   });
   assert.equal(direct.action, 'processed');
@@ -2234,7 +2236,7 @@ test('inquiries keep credits, disputes revoke in proportion, and won or reinstat
     type: 'charge.dispute.created',
     dispute: 'dp_lifecycle',
     paymentIntent: 'pi_dispute_lifecycle',
-    amount: 500,
+    amount: 1000,
     status: 'warning_needs_response',
     created: nextCreated(),
   });
@@ -2248,7 +2250,7 @@ test('inquiries keep credits, disputes revoke in proportion, and won or reinstat
     type: 'charge.dispute.updated',
     dispute: 'dp_lifecycle',
     paymentIntent: 'pi_dispute_lifecycle',
-    amount: 500,
+    amount: 1000,
     status: 'needs_response',
     created: escalatedAt,
   });
@@ -2262,7 +2264,7 @@ test('inquiries keep credits, disputes revoke in proportion, and won or reinstat
     type: 'charge.dispute.created',
     dispute: 'dp_lifecycle',
     paymentIntent: 'pi_dispute_lifecycle',
-    amount: 500,
+    amount: 1000,
     status: 'warning_needs_response',
     created: escalatedAt - 5,
   });
@@ -2276,7 +2278,7 @@ test('inquiries keep credits, disputes revoke in proportion, and won or reinstat
     type: 'charge.dispute.closed',
     dispute: 'dp_lifecycle',
     paymentIntent: 'pi_dispute_lifecycle',
-    amount: 500,
+    amount: 1000,
     status: 'won',
     created: nextCreated(),
   });
@@ -2294,7 +2296,7 @@ test('inquiries keep credits, disputes revoke in proportion, and won or reinstat
     type: 'charge.dispute.updated',
     dispute: 'dp_lifecycle',
     paymentIntent: 'pi_dispute_lifecycle',
-    amount: 500,
+    amount: 1000,
     status: 'needs_response',
     created: nextCreated() + 100,
   });
@@ -2305,7 +2307,7 @@ test('inquiries keep credits, disputes revoke in proportion, and won or reinstat
     event: 'evt_dispute_won',
     dispute: 'dp_lifecycle',
     paymentIntent: 'pi_dispute_lifecycle',
-    amount: 500,
+    amount: 1000,
     status: 'won',
   });
   assert.equal(duplicate.action, 'duplicate');
@@ -2326,7 +2328,7 @@ test('inquiries keep credits, disputes revoke in proportion, and won or reinstat
     event: 'evt_dispute_partial_created',
     dispute: 'dp_partial',
     paymentIntent: 'pi_dispute_partial',
-    amount: 200,
+    amount: 400,
     status: 'needs_response',
     created: nextCreated(),
   });
@@ -2338,7 +2340,7 @@ test('inquiries keep credits, disputes revoke in proportion, and won or reinstat
     type: 'charge.dispute.closed',
     dispute: 'dp_partial',
     paymentIntent: 'pi_dispute_partial',
-    amount: 200,
+    amount: 400,
     status: 'lost',
     created: nextCreated(),
   });
@@ -2360,8 +2362,8 @@ test('inquiries keep credits, disputes revoke in proportion, and won or reinstat
   const halfRefund = await deliverChargeRefund({
     event: 'evt_mixed_refund',
     paymentIntent: 'pi_mixed',
-    amount: 500,
-    amountRefunded: 250,
+    amount: 1000,
+    amountRefunded: 500,
     refunded: false,
   });
   assert.equal(halfRefund.revokedCredits, 5);
@@ -2370,7 +2372,7 @@ test('inquiries keep credits, disputes revoke in proportion, and won or reinstat
     event: 'evt_mixed_dispute',
     dispute: 'dp_mixed',
     paymentIntent: 'pi_mixed',
-    amount: 250,
+    amount: 500,
     status: 'needs_response',
     created: nextCreated(),
   });
@@ -2381,7 +2383,7 @@ test('inquiries keep credits, disputes revoke in proportion, and won or reinstat
     type: 'charge.dispute.closed',
     dispute: 'dp_mixed',
     paymentIntent: 'pi_mixed',
-    amount: 250,
+    amount: 500,
     status: 'won',
     created: nextCreated(),
   });
@@ -2412,7 +2414,7 @@ test('inquiries keep credits, disputes revoke in proportion, and won or reinstat
     event: 'evt_dispute_spent_created',
     dispute: 'dp_spent',
     paymentIntent: 'pi_dispute_spent',
-    amount: 500,
+    amount: 1000,
     status: 'needs_response',
     created: nextCreated(),
   });
@@ -2423,7 +2425,7 @@ test('inquiries keep credits, disputes revoke in proportion, and won or reinstat
     type: 'charge.dispute.funds_reinstated',
     dispute: 'dp_spent',
     paymentIntent: 'pi_dispute_spent',
-    amount: 500,
+    amount: 1000,
     status: 'won',
     created: nextCreated(),
   });
@@ -2445,7 +2447,7 @@ test('a won dispute before fulfillment is remembered and a stale open event cann
       type: 'charge.dispute.closed',
       dispute: 'dp_early_won',
       paymentIntent: 'pi_early_won',
-      amount: 500,
+      amount: 1000,
       status: 'won',
       created: earlyCreated,
     },
@@ -2486,7 +2488,7 @@ test('a won dispute before fulfillment is remembered and a stale open event cann
     type: 'charge.dispute.created',
     dispute: 'dp_early_won',
     paymentIntent: 'pi_early_won',
-    amount: 500,
+    amount: 1000,
     status: 'needs_response',
     created: earlyCreated - 5,
   });
@@ -2500,7 +2502,7 @@ test('refunds match older purchases and refunds that arrive before fulfillment b
   const earlyOwner = await newOwner('credit-pack-refund-early');
   let earlyLookups = 0;
   const early = await deliverChargeRefund(
-    { event: 'evt_refund_early', paymentIntent: 'pi_early_10', amount: 500, amountRefunded: 500 },
+    { event: 'evt_refund_early', paymentIntent: 'pi_early_10', amount: 1000, amountRefunded: 1000 },
     (call) => {
       if (call.method === 'GET' && call.url.startsWith('https://api.stripe.com/v1/checkout/sessions?')) {
         earlyLookups += 1;
@@ -2549,8 +2551,8 @@ test('refunds match older purchases and refunds that arrive before fulfillment b
     {
       event: 'evt_refund_early_partial',
       paymentIntent: 'pi_early_partial',
-      amount: 500,
-      amountRefunded: 250,
+      amount: 1000,
+      amountRefunded: 500,
       refunded: false,
     },
     (call) => {
@@ -2605,8 +2607,8 @@ test('refunds match older purchases and refunds that arrive before fulfillment b
     {
       event: 'evt_refund_legacy',
       paymentIntent: 'pi_legacy_50',
-      amount: 2000,
-      amountRefunded: 2000,
+      amount: 5000,
+      amountRefunded: 5000,
     },
     (call) => {
       if (call.method === 'GET' && call.url.startsWith('https://api.stripe.com/v1/checkout/sessions?')) {
@@ -2644,8 +2646,8 @@ test('refunds match older purchases and refunds that arrive before fulfillment b
   const legacyAgain = await deliverChargeRefund({
     event: 'evt_refund_legacy_again',
     paymentIntent: 'pi_legacy_50',
-    amount: 2000,
-    amountRefunded: 2000,
+    amount: 5000,
+    amountRefunded: 5000,
   });
   assert.equal(legacyAgain.action, 'ignored');
   assert.equal(legacyAgain.reason, 'already_revoked');

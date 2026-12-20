@@ -219,9 +219,9 @@ test('runStripeSetup creates products, prices, webhook, portal and uploads the W
     assert.equal(price.get('lookup_key'), lookupKey, plan);
   }
   const expectedPacks: Array<[string, string, string, string]> = [
-    ['prod_credits_10', '500', 'forgepilot_credits_10', 'credits_10'],
-    ['prod_credits_50', '2000', 'forgepilot_credits_50', 'credits_50'],
-    ['prod_credits_150', '4500', 'forgepilot_credits_150', 'credits_150'],
+    ['prod_credits_10', '1000', 'forgepilot_credits_10', 'credits_10'],
+    ['prod_credits_50', '5000', 'forgepilot_credits_50', 'credits_50'],
+    ['prod_credits_150', '15000', 'forgepilot_credits_150', 'credits_150'],
   ];
   for (const [offset, [product, amount, lookupKey, packId]] of expectedPacks.entries()) {
     const price = new URLSearchParams(pricePosts[4 + offset].body);
@@ -462,9 +462,9 @@ test('runStripeSetup reuses existing products, matching prices and the default p
     [
       ['prod_basic', '500', 'forgepilot_basic_monthly'],
       ['prod_plus', '1500', 'forgepilot_plus_monthly'],
-      ['prod_credits_10', '500', 'forgepilot_credits_10'],
-      ['prod_credits_50', '2000', 'forgepilot_credits_50'],
-      ['prod_credits_150', '4500', 'forgepilot_credits_150'],
+      ['prod_credits_10', '1000', 'forgepilot_credits_10'],
+      ['prod_credits_50', '5000', 'forgepilot_credits_50'],
+      ['prod_credits_150', '15000', 'forgepilot_credits_150'],
     ]
   );
   const deletes = calls.filter((call) => call.method === 'DELETE');
@@ -667,8 +667,8 @@ test('runStripeSetup refuses a lookup-key price with the wrong amount before tou
 
 test('ensureCreditPackProductAndPrice refuses a recurring or wrong-amount lookup-key price', async () => {
   for (const badPrice of [
-    { recurring: { interval: 'month', interval_count: 1 }, unit_amount: 500 },
-    { recurring: null, unit_amount: 1000 },
+    { recurring: { interval: 'month', interval_count: 1 }, unit_amount: 1000 },
+    { recurring: null, unit_amount: 500 },
   ]) {
     const { fetchImpl, calls } = fetchRecorder((call) => {
       const url = new URL(call.url);
