@@ -8,6 +8,7 @@ import type { BuildProject, VerificationCheckResult } from './types';
 
 let dbDir = '';
 let cookie = '';
+let savedStripeKey: string | undefined;
 // Project settings inject DATABASE_URL into every command. Tests keep their
 // isolated temp SQLite database unless they explicitly opt into Postgres.
 if (!process.env.FORGEPILOT_TEST_DATABASE_URL) {
@@ -165,6 +166,8 @@ before(async () => {
   // database before it opens one.
   dbDir = fs.mkdtempSync(path.join(os.tmpdir(), 'forgepilot-deploy-route-'));
   process.env.FORGEPILOT_DB_PATH = path.join(dbDir, 'test.db');
+  savedStripeKey = process.env.STRIPE_SECRET_KEY;
+  process.env.STRIPE_SECRET_KEY = 'sk_test_deploy_route';
   await cleanUpTestRun();
   const user = await createAccount({
     email: 'deploy-route@example.com',
@@ -177,10 +180,25 @@ before(async () => {
     'the first account adopts the seeded workspace these tests write into'
   );
   cookie = `${sessionCookieName()}=${await createSession(user.id)}`;
+  // Publishing a preview needs a plan; Basic allows three live previews in
+  // test mode, which this local test server honors.
+  await run(
+    `INSERT INTO workspace_billing
+       (workspace_id, plan, status, updated_at, stripe_livemode)
+     VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT (workspace_id) DO UPDATE SET
+       plan = excluded.plan,
+       status = excluded.status,
+       stripe_livemode = excluded.stripe_livemode,
+       updated_at = excluded.updated_at`,
+    [LEGACY_WORKSPACE_ID, 'basic', 'active', new Date().toISOString(), 0]
+  );
 });
 
 after(async () => {
   await dropTestSchema();
+  if (savedStripeKey === undefined) delete process.env.STRIPE_SECRET_KEY;
+  else process.env.STRIPE_SECRET_KEY = savedStripeKey;
   fs.rmSync(dbDir, { recursive: true, force: true });
 });
 
@@ -1385,6 +1403,106 @@ test('an edited build at the same checkpoint still publishes', async () => {
   });
 
   assert.equal(uploads(calls), 2, 'the edited build reaches Cloudflare');
+});
+
+test('POST /api/deploy refuses a workspace with no active plan before anything is uploaded', async () => {
+  const unplanned = await createAccount({
+    email: 'deploy-no-plan@example.com',
+    password: 'correct-horse-battery-staple',
+    name: 'Deploy No Plan',
+  });
+  const [seed] = createInitialProjects(INITIAL_AGENTS);
+  assert.ok(seed, 'seed project should exist');
+  const savedPassing = withCheckStatus(seed, 'passed');
+  await writePlatformState(unplanned.workspaceId, {
+    agents: INITIAL_AGENTS,
+    projects: [savedPassing],
+    concurrencyLimit: PLATFORM_CONFIG.defaultConcurrency,
+    retentionDays: 90,
+  });
+  const noPlanCookie = `${sessionCookieName()}=${await createSession(unplanned.id)}`;
+
+  const { response, calls } = await withCloudflareStub(publishStub, () =>
+    POST(
+      new Request('http://localhost/api/deploy', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', cookie: noPlanCookie },
+        body: JSON.stringify({ project: savedPassing, userAuthorized: true }),
+      })
+    )
+  );
+
+  assert.equal(response.status, 402, 'no active plan is a refusal, not a publish');
+  const body = (await response.json()) as {
+    deployed?: boolean;
+    code?: string;
+    error?: string;
+  };
+  assert.equal(body.deployed, false);
+  assert.equal(body.code, 'plan_required');
+  assert.match(body.error ?? '', /no active plan/i);
+  assert.equal(uploads(calls), 0, 'nothing reaches Cloudflare without a plan');
+});
+
+test('POST /api/deploy blocks a test-key live site even when a preview override is set', async () => {
+  const savedPassing = await savePassingProject('preview-live-test-key');
+  process.env.FORGEPILOT_PREVIEW_LIMIT = '5';
+  let response: Response;
+  let calls: CloudflareCall[] = [];
+  try {
+    ({ response, calls } = await withCloudflareStub(publishStub, () =>
+      POST(
+        new Request('https://network-x-ai.win/api/deploy', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', cookie },
+          body: JSON.stringify({ project: savedPassing, userAuthorized: true }),
+        })
+      )
+    ));
+  } finally {
+    delete process.env.FORGEPILOT_PREVIEW_LIMIT;
+  }
+  assert.equal(response.status, 402, 'a test key on the live site cannot publish previews');
+  const body = (await response.json()) as {
+    deployed?: boolean;
+    code?: string;
+    error?: string;
+  };
+  assert.equal(body.deployed, false);
+  assert.equal(body.code, 'plan_required');
+  assert.match(body.error ?? '', /test key/i);
+  assert.equal(uploads(calls), 0, 'nothing reaches Cloudflare');
+});
+
+test('POST /api/deploy does not publish a test-card plan when the key is live', async () => {
+  const savedPassing = await savePassingProject('preview-live-key-test-row');
+  const previousKey = process.env.STRIPE_SECRET_KEY;
+  process.env.STRIPE_SECRET_KEY = 'sk_live_deploy_route';
+  let response: Response;
+  let calls: CloudflareCall[] = [];
+  try {
+    ({ response, calls } = await withCloudflareStub(publishStub, () =>
+      POST(
+        new Request('https://network-x-ai.win/api/deploy', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', cookie },
+          body: JSON.stringify({ project: savedPassing, userAuthorized: true }),
+        })
+      )
+    ));
+  } finally {
+    process.env.STRIPE_SECRET_KEY = previousKey;
+  }
+  assert.equal(response.status, 402, 'the stored test-card plan is not honored on a live key');
+  const body = (await response.json()) as {
+    deployed?: boolean;
+    code?: string;
+    error?: string;
+  };
+  assert.equal(body.deployed, false);
+  assert.equal(body.code, 'plan_required');
+  assert.match(body.error ?? '', /no active plan/i);
+  assert.equal(uploads(calls), 0, 'nothing reaches Cloudflare');
 });
 
 test('a workspace at its preview limit is refused before anything is uploaded', async () => {

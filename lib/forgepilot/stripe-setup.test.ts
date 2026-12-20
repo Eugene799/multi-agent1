@@ -6,7 +6,9 @@ import {
   DEFAULT_BILLING_WEBHOOK_URL,
   PLAN_SETUPS,
   STRIPE_PRODUCT_TAX_CODE,
+  CREDIT_PACK_SETUPS,
   StripeSetupError,
+  ensureCreditPackProductAndPrice,
   ensurePlanProductAndPrice,
   runStripeSetup,
   type FetchLike,
@@ -24,6 +26,33 @@ function jsonResponse(body: unknown, status = 200): Response {
     status,
     headers: { 'Content-Type': 'application/json' },
   });
+}
+
+const PRODUCT_IDS: Record<string, string> = {
+  'ForgePilot Basic': 'prod_basic',
+  'ForgePilot Plus': 'prod_plus',
+  'ForgePilot Starter': 'prod_starter',
+  'ForgePilot Pro': 'prod_pro',
+  'ForgePilot 10 Credits': 'prod_credits_10',
+  'ForgePilot 50 Credits': 'prod_credits_50',
+  'ForgePilot 150 Credits': 'prod_credits_150',
+};
+const PRICE_IDS: Record<string, string> = {
+  prod_basic: 'price_basic_new',
+  prod_plus: 'price_plus_new',
+  prod_starter: 'price_starter_new',
+  prod_pro: 'price_pro_new',
+  prod_credits_10: 'price_credits_10_new',
+  prod_credits_50: 'price_credits_50_new',
+  prod_credits_150: 'price_credits_150_new',
+};
+
+function productIdForName(name: string | null): string {
+  return PRODUCT_IDS[name ?? ''] ?? 'prod_unknown';
+}
+
+function priceIdForProduct(product: string | null): string {
+  return PRICE_IDS[product ?? ''] ?? 'price_unknown';
 }
 
 function fetchRecorder(handler: (call: Call) => Response | Promise<Response>): {
@@ -75,14 +104,10 @@ test('runStripeSetup creates products, prices, webhook, portal and uploads the W
       return jsonResponse({ data: [], has_more: false });
     }
     if (call.method === 'POST' && call.url.endsWith('/v1/products')) {
-      return jsonResponse({
-        id: params.get('name') === 'ForgePilot Starter' ? 'prod_starter' : 'prod_pro',
-      });
+      return jsonResponse({ id: productIdForName(params.get('name')) });
     }
     if (call.method === 'POST' && call.url.endsWith('/v1/prices')) {
-      return jsonResponse({
-        id: params.get('product') === 'prod_starter' ? 'price_starter_new' : 'price_pro_new',
-      });
+      return jsonResponse({ id: priceIdForProduct(params.get('product')) });
     }
     if (call.method === 'POST' && call.url.endsWith('/v1/webhook_endpoints')) {
       return jsonResponse({ id: 'we_new', secret: 'whsec_setup_created_secret' });
@@ -104,12 +129,30 @@ test('runStripeSetup creates products, prices, webhook, portal and uploads the W
     log: (line) => logs.push(line),
   });
 
-  assert.equal(summary.starter.productId, 'prod_starter');
-  assert.equal(summary.starter.priceId, 'price_starter_new');
-  assert.equal(summary.starter.productCreated, true);
-  assert.equal(summary.starter.priceCreated, true);
-  assert.equal(summary.pro.productId, 'prod_pro');
-  assert.equal(summary.pro.priceId, 'price_pro_new');
+  assert.equal(summary.plans.basic.productId, 'prod_basic');
+  assert.equal(summary.plans.basic.priceId, 'price_basic_new');
+  assert.equal(summary.plans.basic.productCreated, true);
+  assert.equal(summary.plans.basic.priceCreated, true);
+  assert.equal(summary.plans.plus.productId, 'prod_plus');
+  assert.equal(summary.plans.plus.priceId, 'price_plus_new');
+  assert.equal(summary.plans.plus.productCreated, true);
+  assert.equal(summary.plans.plus.priceCreated, true);
+  assert.equal(summary.plans.starter.productId, 'prod_starter');
+  assert.equal(summary.plans.starter.priceId, 'price_starter_new');
+  assert.equal(summary.plans.starter.productCreated, true);
+  assert.equal(summary.plans.starter.priceCreated, true);
+  assert.equal(summary.plans.pro.productId, 'prod_pro');
+  assert.equal(summary.plans.pro.priceId, 'price_pro_new');
+  assert.equal(summary.plans.pro.productCreated, true);
+  assert.equal(summary.plans.pro.priceCreated, true);
+  assert.equal(summary.creditPacks.credits_10.productId, 'prod_credits_10');
+  assert.equal(summary.creditPacks.credits_10.priceId, 'price_credits_10_new');
+  assert.equal(summary.creditPacks.credits_10.productCreated, true);
+  assert.equal(summary.creditPacks.credits_10.priceCreated, true);
+  assert.equal(summary.creditPacks.credits_50.productId, 'prod_credits_50');
+  assert.equal(summary.creditPacks.credits_50.priceId, 'price_credits_50_new');
+  assert.equal(summary.creditPacks.credits_150.productId, 'prod_credits_150');
+  assert.equal(summary.creditPacks.credits_150.priceId, 'price_credits_150_new');
   assert.equal(summary.webhook.endpointId, 'we_new');
   assert.equal(summary.webhook.url, DEFAULT_BILLING_WEBHOOK_URL);
   assert.equal(summary.webhook.secret, 'whsec_setup_created_secret');
@@ -120,8 +163,13 @@ test('runStripeSetup creates products, prices, webhook, portal and uploads the W
   assert.equal(summary.portal.created, true);
   assert.deepEqual(summary.uploadedSecrets, [
     'STRIPE_SECRET_KEY',
+    'STRIPE_PRICE_BASIC',
+    'STRIPE_PRICE_PLUS',
     'STRIPE_PRICE_STARTER',
     'STRIPE_PRICE_PRO',
+    'STRIPE_PRICE_CREDITS_10',
+    'STRIPE_PRICE_CREDITS_50',
+    'STRIPE_PRICE_CREDITS_150',
     'STRIPE_WEBHOOK_SECRET',
   ]);
   assert.deepEqual(summary.skippedSecrets, []);
@@ -129,39 +177,61 @@ test('runStripeSetup creates products, prices, webhook, portal and uploads the W
   const productPosts = calls.filter(
     (call) => call.method === 'POST' && call.url.endsWith('/v1/products')
   );
-  assert.equal(productPosts.length, 2);
-  assert.equal(
-    new URLSearchParams(productPosts[0].body).get('metadata[forgepilot_plan]'),
-    'starter'
+  assert.equal(productPosts.length, 7);
+  const planProductPosts = productPosts.filter(
+    (call) => new URLSearchParams(call.body).get('metadata[forgepilot_plan]') !== null
   );
-  assert.equal(
-    new URLSearchParams(productPosts[1].body).get('metadata[forgepilot_plan]'),
-    'pro'
+  assert.deepEqual(
+    planProductPosts.map((call) => new URLSearchParams(call.body).get('metadata[forgepilot_plan]')),
+    ['basic', 'plus', 'starter', 'pro']
   );
-  assert.equal(
-    new URLSearchParams(productPosts[0].body).get('tax_code'),
-    STRIPE_PRODUCT_TAX_CODE,
-    'new products carry the Managed Payments tax code'
+  const packProductPosts = productPosts.filter(
+    (call) => new URLSearchParams(call.body).get('metadata[forgepilot_pack]') !== null
   );
-  assert.equal(
-    new URLSearchParams(productPosts[1].body).get('tax_code'),
-    STRIPE_PRODUCT_TAX_CODE
+  assert.deepEqual(
+    packProductPosts.map((call) => new URLSearchParams(call.body).get('metadata[forgepilot_pack]')),
+    ['credits_10', 'credits_50', 'credits_150']
   );
+  for (const call of productPosts) {
+    assert.equal(
+      new URLSearchParams(call.body).get('tax_code'),
+      STRIPE_PRODUCT_TAX_CODE,
+      'new products carry the Managed Payments tax code'
+    );
+  }
 
   const pricePosts = calls.filter(
     (call) => call.method === 'POST' && call.url.endsWith('/v1/prices')
   );
-  assert.equal(pricePosts.length, 2);
-  const starterPrice = new URLSearchParams(pricePosts[0].body);
-  assert.equal(starterPrice.get('product'), 'prod_starter');
-  assert.equal(starterPrice.get('unit_amount'), '2900');
-  assert.equal(starterPrice.get('currency'), 'usd');
-  assert.equal(starterPrice.get('recurring[interval]'), 'month');
-  assert.equal(starterPrice.get('lookup_key'), 'forgepilot_starter_monthly');
-  const proPrice = new URLSearchParams(pricePosts[1].body);
-  assert.equal(proPrice.get('product'), 'prod_pro');
-  assert.equal(proPrice.get('unit_amount'), '9900');
-  assert.equal(proPrice.get('lookup_key'), 'forgepilot_pro_monthly');
+  assert.equal(pricePosts.length, 7);
+  const expectedPrices: Array<[string, string, string, string]> = [
+    ['prod_basic', '500', 'forgepilot_basic_monthly', 'basic'],
+    ['prod_plus', '1500', 'forgepilot_plus_monthly', 'plus'],
+    ['prod_starter', '2900', 'forgepilot_starter_monthly', 'starter'],
+    ['prod_pro', '9900', 'forgepilot_pro_monthly', 'pro'],
+  ];
+  for (const [index, [product, amount, lookupKey, plan]] of expectedPrices.entries()) {
+    const price = new URLSearchParams(pricePosts[index].body);
+    assert.equal(price.get('product'), product, plan);
+    assert.equal(price.get('unit_amount'), amount, plan);
+    assert.equal(price.get('currency'), 'usd', plan);
+    assert.equal(price.get('recurring[interval]'), 'month', plan);
+    assert.equal(price.get('lookup_key'), lookupKey, plan);
+  }
+  const expectedPacks: Array<[string, string, string, string]> = [
+    ['prod_credits_10', '500', 'forgepilot_credits_10', 'credits_10'],
+    ['prod_credits_50', '2000', 'forgepilot_credits_50', 'credits_50'],
+    ['prod_credits_150', '4500', 'forgepilot_credits_150', 'credits_150'],
+  ];
+  for (const [offset, [product, amount, lookupKey, packId]] of expectedPacks.entries()) {
+    const price = new URLSearchParams(pricePosts[4 + offset].body);
+    assert.equal(price.get('product'), product, packId);
+    assert.equal(price.get('unit_amount'), amount, packId);
+    assert.equal(price.get('currency'), 'usd', packId);
+    assert.equal(price.get('recurring[interval]'), null, 'a credit pack price is one time');
+    assert.equal(price.get('lookup_key'), lookupKey, packId);
+    assert.equal(price.get('metadata[forgepilot_pack]'), packId);
+  }
 
   const webhookPost = calls.find(
     (call) => call.method === 'POST' && call.url.endsWith('/v1/webhook_endpoints')
@@ -182,17 +252,21 @@ test('runStripeSetup creates products, prices, webhook, portal and uploads the W
   assert.deepEqual(portal.getAll('features[subscription_update][default_allowed_updates][]'), [
     'price',
   ]);
-  assert.equal(portal.get('features[subscription_update][products][0][product]'), 'prod_starter');
-  assert.deepEqual(portal.getAll('features[subscription_update][products][0][prices][]'), [
-    'price_starter_new',
-  ]);
-  assert.equal(portal.get('features[subscription_update][products][1][product]'), 'prod_pro');
-  assert.deepEqual(portal.getAll('features[subscription_update][products][1][prices][]'), [
-    'price_pro_new',
-  ]);
+  const portalProducts: Array<[string, string]> = [
+    ['prod_basic', 'price_basic_new'],
+    ['prod_plus', 'price_plus_new'],
+    ['prod_starter', 'price_starter_new'],
+    ['prod_pro', 'price_pro_new'],
+  ];
+  for (const [index, [product, price]] of portalProducts.entries()) {
+    assert.equal(portal.get(`features[subscription_update][products][${index}][product]`), product);
+    assert.deepEqual(portal.getAll(`features[subscription_update][products][${index}][prices][]`), [
+      price,
+    ]);
+  }
 
   const secretPuts = calls.filter((call) => call.method === 'PUT');
-  assert.equal(secretPuts.length, 4);
+  assert.equal(secretPuts.length, 9);
   const uploaded = new Map<string, string>();
   for (const call of secretPuts) {
     assert.equal(
@@ -205,8 +279,13 @@ test('runStripeSetup creates products, prices, webhook, portal and uploads the W
     uploaded.set(body.name, body.text);
   }
   assert.equal(uploaded.get('STRIPE_SECRET_KEY'), 'sk_test_setup_secret');
+  assert.equal(uploaded.get('STRIPE_PRICE_BASIC'), 'price_basic_new');
+  assert.equal(uploaded.get('STRIPE_PRICE_PLUS'), 'price_plus_new');
   assert.equal(uploaded.get('STRIPE_PRICE_STARTER'), 'price_starter_new');
   assert.equal(uploaded.get('STRIPE_PRICE_PRO'), 'price_pro_new');
+  assert.equal(uploaded.get('STRIPE_PRICE_CREDITS_10'), 'price_credits_10_new');
+  assert.equal(uploaded.get('STRIPE_PRICE_CREDITS_50'), 'price_credits_50_new');
+  assert.equal(uploaded.get('STRIPE_PRICE_CREDITS_150'), 'price_credits_150_new');
   assert.equal(uploaded.get('STRIPE_WEBHOOK_SECRET'), 'whsec_setup_created_secret');
 
   const logText = logs.join('\n');
@@ -296,6 +375,14 @@ test('runStripeSetup reuses existing products, matching prices and the default p
     if (call.method === 'POST' && url.pathname === '/v1/billing_portal/configurations/bpc_default') {
       return jsonResponse({ id: 'bpc_default', is_default: true });
     }
+    if (call.method === 'POST' && url.pathname === '/v1/products') {
+      return jsonResponse({ id: productIdForName(new URLSearchParams(call.body).get('name')) });
+    }
+    if (call.method === 'POST' && url.pathname === '/v1/prices') {
+      return jsonResponse({
+        id: priceIdForProduct(new URLSearchParams(call.body).get('product')),
+      });
+    }
     if (call.method === 'PUT' && url.pathname.endsWith('/secrets')) {
       return jsonResponse({ success: true, result: {} });
     }
@@ -304,12 +391,27 @@ test('runStripeSetup reuses existing products, matching prices and the default p
 
   const summary = await runStripeSetup({ secretKey: 'sk_test_setup_secret', worker, fetchImpl });
 
-  assert.equal(summary.starter.productCreated, false);
-  assert.equal(summary.starter.priceCreated, false);
-  assert.equal(summary.starter.priceId, 'price_starter_existing');
-  assert.equal(summary.pro.productCreated, false);
-  assert.equal(summary.pro.priceCreated, false);
-  assert.equal(summary.pro.priceId, 'price_pro_existing');
+  assert.equal(summary.plans.basic.productCreated, true);
+  assert.equal(summary.plans.basic.priceCreated, true);
+  assert.equal(summary.plans.basic.priceId, 'price_basic_new');
+  assert.equal(summary.plans.plus.productCreated, true);
+  assert.equal(summary.plans.plus.priceCreated, true);
+  assert.equal(summary.plans.plus.priceId, 'price_plus_new');
+  assert.equal(summary.plans.starter.productCreated, false);
+  assert.equal(summary.plans.starter.priceCreated, false);
+  assert.equal(summary.plans.starter.priceId, 'price_starter_existing');
+  assert.equal(summary.plans.pro.productCreated, false);
+  assert.equal(summary.plans.pro.priceCreated, false);
+  assert.equal(summary.plans.pro.priceId, 'price_pro_existing');
+  assert.equal(summary.creditPacks.credits_10.productCreated, true);
+  assert.equal(summary.creditPacks.credits_10.priceCreated, true);
+  assert.equal(summary.creditPacks.credits_10.priceId, 'price_credits_10_new');
+  assert.equal(summary.creditPacks.credits_50.productCreated, true);
+  assert.equal(summary.creditPacks.credits_50.priceCreated, true);
+  assert.equal(summary.creditPacks.credits_50.priceId, 'price_credits_50_new');
+  assert.equal(summary.creditPacks.credits_150.productCreated, true);
+  assert.equal(summary.creditPacks.credits_150.priceCreated, true);
+  assert.equal(summary.creditPacks.credits_150.priceId, 'price_credits_150_new');
   assert.equal(summary.webhook.endpointId, 'we_replacement');
   assert.equal(summary.webhook.replaced, 1);
   assert.deepEqual(summary.webhook.previousEndpointIds, ['we_old']);
@@ -317,22 +419,53 @@ test('runStripeSetup reuses existing products, matching prices and the default p
   assert.equal(summary.portal.created, false);
   assert.deepEqual(summary.uploadedSecrets, [
     'STRIPE_SECRET_KEY',
+    'STRIPE_PRICE_BASIC',
+    'STRIPE_PRICE_PLUS',
     'STRIPE_PRICE_STARTER',
     'STRIPE_PRICE_PRO',
+    'STRIPE_PRICE_CREDITS_10',
+    'STRIPE_PRICE_CREDITS_50',
+    'STRIPE_PRICE_CREDITS_150',
     'STRIPE_WEBHOOK_SECRET',
   ]);
   assert.deepEqual(summary.skippedSecrets, []);
 
   assert.equal(
     calls.filter(
-      (call) => call.method === 'POST' && /\/v1\/products(\/|$)/.test(call.url)
+      (call) => call.method === 'POST' && /\/v1\/products\/prod_/.test(call.url)
     ).length,
     0,
     'products that already have the tax code are not updated'
   );
-  assert.equal(
-    calls.filter((call) => call.method === 'POST' && call.url.endsWith('/v1/prices')).length,
-    0
+  const productPosts = calls.filter(
+    (call) => call.method === 'POST' && call.url.endsWith('/v1/products')
+  );
+  assert.deepEqual(
+    productPosts.map((call) => new URLSearchParams(call.body).get('name')),
+    [
+      'ForgePilot Basic',
+      'ForgePilot Plus',
+      'ForgePilot 10 Credits',
+      'ForgePilot 50 Credits',
+      'ForgePilot 150 Credits',
+    ]
+  );
+  const pricePosts = calls.filter(
+    (call) => call.method === 'POST' && call.url.endsWith('/v1/prices')
+  );
+  assert.equal(pricePosts.length, 5);
+  assert.deepEqual(
+    pricePosts.map((call) => {
+      const params = new URLSearchParams(call.body);
+      return [params.get('product'), params.get('unit_amount'), params.get('lookup_key')];
+    }),
+    [
+      ['prod_basic', '500', 'forgepilot_basic_monthly'],
+      ['prod_plus', '1500', 'forgepilot_plus_monthly'],
+      ['prod_credits_10', '500', 'forgepilot_credits_10'],
+      ['prod_credits_50', '2000', 'forgepilot_credits_50'],
+      ['prod_credits_150', '4500', 'forgepilot_credits_150'],
+    ]
   );
   const deletes = calls.filter((call) => call.method === 'DELETE');
   assert.equal(deletes.length, 1);
@@ -346,7 +479,7 @@ test('runStripeSetup reuses existing products, matching prices and the default p
   const uploads = calls.filter(
     (call) => call.method === 'PUT' && call.url.includes('/workers/scripts/multi-agent1/secrets')
   );
-  assert.equal(uploads.length, 4);
+  assert.equal(uploads.length, 9);
   assert.ok(
     calls.findIndex((call) => call.method === 'PUT') < calls.findIndex((call) => call.method === 'DELETE'),
     'the new signing secret is uploaded before the old endpoint is removed'
@@ -434,13 +567,11 @@ test('runStripeSetup keeps previous webhook endpoints live when Worker secrets a
       return jsonResponse({ data: [], has_more: false });
     }
     if (call.method === 'POST' && url.pathname === '/v1/products') {
-      return jsonResponse({
-        id: new URLSearchParams(call.body).get('name') === 'ForgePilot Starter' ? 'prod_starter' : 'prod_pro',
-      });
+      return jsonResponse({ id: productIdForName(new URLSearchParams(call.body).get('name')) });
     }
     if (call.method === 'POST' && url.pathname === '/v1/prices') {
       return jsonResponse({
-        id: new URLSearchParams(call.body).get('product') === 'prod_starter' ? 'price_starter_new' : 'price_pro_new',
+        id: priceIdForProduct(new URLSearchParams(call.body).get('product')),
       });
     }
     if (call.method === 'POST' && url.pathname === '/v1/webhook_endpoints') {
@@ -462,8 +593,13 @@ test('runStripeSetup keeps previous webhook endpoints live when Worker secrets a
   assert.deepEqual(summary.webhook.previousEndpointIds, ['we_old']);
   assert.deepEqual(summary.skippedSecrets, [
     'STRIPE_SECRET_KEY',
+    'STRIPE_PRICE_BASIC',
+    'STRIPE_PRICE_PLUS',
     'STRIPE_PRICE_STARTER',
     'STRIPE_PRICE_PRO',
+    'STRIPE_PRICE_CREDITS_10',
+    'STRIPE_PRICE_CREDITS_50',
+    'STRIPE_PRICE_CREDITS_150',
     'STRIPE_WEBHOOK_SECRET',
   ]);
   assert.equal(
@@ -492,18 +628,29 @@ test('runStripeSetup refuses a lookup-key price with the wrong amount before tou
       });
     }
     if (call.method === 'GET' && url.pathname === '/v1/prices') {
+      if (url.searchParams.get('product') === 'prod_starter') {
+        return jsonResponse({
+          data: [
+            {
+              id: 'price_wrong',
+              active: true,
+              lookup_key: 'forgepilot_starter_monthly',
+              unit_amount: 1900,
+              currency: 'usd',
+              recurring: { interval: 'month', interval_count: 1 },
+            },
+          ],
+          has_more: false,
+        });
+      }
+      return jsonResponse({ data: [], has_more: false });
+    }
+    if (call.method === 'POST' && url.pathname === '/v1/products') {
+      return jsonResponse({ id: productIdForName(new URLSearchParams(call.body).get('name')) });
+    }
+    if (call.method === 'POST' && url.pathname === '/v1/prices') {
       return jsonResponse({
-        data: [
-          {
-            id: 'price_wrong',
-            active: true,
-            lookup_key: 'forgepilot_starter_monthly',
-            unit_amount: 1900,
-            currency: 'usd',
-            recurring: { interval: 'month', interval_count: 1 },
-          },
-        ],
-        has_more: false,
+        id: priceIdForProduct(new URLSearchParams(call.body).get('product')),
       });
     }
     throw new Error(`unexpected call ${call.method} ${call.url}`);
@@ -516,6 +663,57 @@ test('runStripeSetup refuses a lookup-key price with the wrong amount before tou
   );
   assert.equal(calls.some((call) => call.url.includes('/webhook_endpoints')), false);
   assert.equal(calls.some((call) => call.url.includes('/billing_portal')), false);
+});
+
+test('ensureCreditPackProductAndPrice refuses a recurring or wrong-amount lookup-key price', async () => {
+  for (const badPrice of [
+    { recurring: { interval: 'month', interval_count: 1 }, unit_amount: 500 },
+    { recurring: null, unit_amount: 1000 },
+  ]) {
+    const { fetchImpl, calls } = fetchRecorder((call) => {
+      const url = new URL(call.url);
+      if (call.method === 'GET' && url.pathname === '/v1/products') {
+        return jsonResponse({ data: [], has_more: false });
+      }
+      if (call.method === 'GET' && url.pathname === '/v1/prices') {
+        if (url.searchParams.get('product') === 'prod_credits_10') {
+          return jsonResponse({
+            data: [
+              {
+                id: 'price_pack_wrong',
+                active: true,
+                lookup_key: 'forgepilot_credits_10',
+                currency: 'usd',
+                ...badPrice,
+              },
+            ],
+            has_more: false,
+          });
+        }
+        return jsonResponse({ data: [], has_more: false });
+      }
+      if (call.method === 'POST' && url.pathname === '/v1/products') {
+        return jsonResponse({ id: productIdForName(new URLSearchParams(call.body).get('name')) });
+      }
+      throw new Error(`unexpected call ${call.method} ${call.url}`);
+    });
+    await assert.rejects(
+      () =>
+        ensureCreditPackProductAndPrice(
+          CREDIT_PACK_SETUPS.credits_10,
+          'sk_test_setup_secret',
+          fetchImpl
+        ),
+      (error: unknown) =>
+        error instanceof StripeSetupError &&
+        /does not match the 10 Credits credit pack/.test(error.message)
+    );
+    assert.equal(
+      calls.some((call) => call.method === 'POST' && call.url.endsWith('/v1/prices')),
+      false,
+      'a mismatched price is never replaced silently'
+    );
+  }
 });
 
 test('a Cloudflare secret upload refusal names the setting and never echoes a secret value', async () => {
@@ -537,11 +735,11 @@ test('a Cloudflare secret upload refusal names the setting and never echoes a se
       return jsonResponse({ data: [], has_more: false });
     }
     if (call.method === 'POST' && url.pathname === '/v1/products') {
-      return jsonResponse({ id: new URLSearchParams(call.body).get('name') === 'ForgePilot Starter' ? 'prod_starter' : 'prod_pro' });
+      return jsonResponse({ id: productIdForName(new URLSearchParams(call.body).get('name')) });
     }
     if (call.method === 'POST' && url.pathname === '/v1/prices') {
       return jsonResponse({
-        id: new URLSearchParams(call.body).get('product') === 'prod_starter' ? 'price_starter_new' : 'price_pro_new',
+        id: priceIdForProduct(new URLSearchParams(call.body).get('product')),
       });
     }
     if (call.method === 'POST' && url.pathname === '/v1/webhook_endpoints') {
@@ -603,19 +801,11 @@ test('runStripeSetup uploads the new webhook secret before removing the old endp
       return jsonResponse({ data: [], has_more: false });
     }
     if (call.method === 'POST' && url.pathname === '/v1/products') {
-      return jsonResponse({
-        id:
-          new URLSearchParams(call.body).get('name') === 'ForgePilot Starter'
-            ? 'prod_starter'
-            : 'prod_pro',
-      });
+      return jsonResponse({ id: productIdForName(new URLSearchParams(call.body).get('name')) });
     }
     if (call.method === 'POST' && url.pathname === '/v1/prices') {
       return jsonResponse({
-        id:
-          new URLSearchParams(call.body).get('product') === 'prod_starter'
-            ? 'price_starter_new'
-            : 'price_pro_new',
+        id: priceIdForProduct(new URLSearchParams(call.body).get('product')),
       });
     }
     if (call.method === 'POST' && url.pathname === '/v1/webhook_endpoints') {
@@ -648,7 +838,7 @@ test('runStripeSetup uploads the new webhook secret before removing the old endp
     .map((call, index) => (call.method === 'PUT' ? index : -1))
     .filter((index) => index >= 0);
   const deleteIndex = calls.findIndex((call) => call.method === 'DELETE');
-  assert.ok(createIndex >= 0 && putIndexes.length === 4 && deleteIndex >= 0);
+  assert.ok(createIndex >= 0 && putIndexes.length === 9 && deleteIndex >= 0);
   assert.ok(createIndex < putIndexes[0], 'the endpoint is created before the upload');
   assert.ok(putIndexes[putIndexes.length - 1] < deleteIndex, 'secrets upload before the old endpoint is removed');
   const uploads = new Map<string, string>();

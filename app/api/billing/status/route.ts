@@ -1,7 +1,11 @@
 import { NextResponse } from 'next/server';
 
 import { readSessionCookie, resolveSession } from '@/lib/forgepilot/auth';
-import { billingStatus, loadBillingConfig } from '@/lib/forgepilot/billing';
+import {
+  billingStatus,
+  loadBillingConfig,
+  testBillingBlockedForRequest,
+} from '@/lib/forgepilot/billing';
 import {
   DATABASE_NOT_CONFIGURED_MESSAGE,
   isDatabaseNotConfigured,
@@ -23,7 +27,9 @@ export async function GET(request: Request) {
   }
   try {
     const { config } = await loadBillingConfig();
-    const status = await billingStatus(user.workspaceId, config);
+    const status = await billingStatus(user.workspaceId, config, {
+      testModeBlocked: testBillingBlockedForRequest(config, request.url),
+    });
     return NextResponse.json(status, { headers });
   } catch (error) {
     if (isDatabaseNotConfigured(error)) {

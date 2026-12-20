@@ -4,18 +4,22 @@ import {
   BUILD_FEEDBACK_MAX_CHARS,
   BUILD_PROFILES,
   BUILD_PROMPT_MAX_CHARS,
-  BUILD_QUOTA,
   INITIAL_AGENTS,
   PLATFORM_CONFIG,
   PROJECT_TYPE_CATALOG,
 } from '@/lib/forgepilot/config';
 import { buildFailedAlert, sendAlert } from '@/lib/forgepilot/alerts';
 import { canWrite, readSessionCookie, resolveSession } from '@/lib/forgepilot/auth';
-import { buildLimitForWorkspace } from '@/lib/forgepilot/billing';
+import {
+  getEffectivePlan,
+  isTestStripeKey,
+  loadBillingConfig,
+  testBillingBlockedForRequest,
+} from '@/lib/forgepilot/billing';
+import { consumeBuildCredit } from '@/lib/forgepilot/credits';
 import { isEmailSuppressed } from '@/lib/forgepilot/email-delivery';
 import { logError, logWarn } from '@/lib/forgepilot/logger';
 import { createBuildProjectWithModel } from '@/lib/forgepilot/model-build';
-import { reserveBuildQuota } from '@/lib/forgepilot/store';
 import type { AgentDefinition, BuildProfileId, ProjectType } from '@/lib/forgepilot/types';
 
 export const dynamic = 'force-dynamic';
@@ -170,18 +174,57 @@ export async function POST(request: Request) {
     );
   }
 
-  // Cap the model calls one workspace can spend in a rolling window, before
-  // any request reaches the model provider.
-  let quota: Awaited<ReturnType<typeof reserveBuildQuota>>;
+  // Each model-backed build costs one credit, before any request reaches the
+  // model provider. A workspace needs an active plan for the current Stripe
+  // mode; credit packs add to the balance when the monthly credits run out.
+  let testModeBlocked = false;
   try {
-    const buildLimit = await buildLimitForWorkspace(user.workspaceId);
-    quota = await reserveBuildQuota(
+    const { config } = await loadBillingConfig();
+    testModeBlocked = testBillingBlockedForRequest(config, request.url);
+    const plan = await getEffectivePlan(user.workspaceId, { config, testModeBlocked });
+    if (plan === 'free') {
+      logWarn('build.plan_required', {
+        workspaceId: user.workspaceId,
+        userId: user.id,
+        testModeBlocked,
+      });
+      return NextResponse.json(
+        {
+          error: {
+            code: 'plan_required',
+            message: testModeBlocked
+              ? 'Paid plans are off while the live site uses a Stripe test key. Set a live Stripe key before starting builds.'
+              : 'This workspace has no active plan. Choose a plan in Settings to start builds.',
+            details: { credits: 0 },
+          },
+        },
+        { status: 402, headers: { 'Cache-Control': 'no-store' } }
+      );
+    }
+    const credit = await consumeBuildCredit(
       user.workspaceId,
-      buildLimit,
-      BUILD_QUOTA.windowMs
+      !isTestStripeKey(config.secretKey)
     );
+    if (!credit.allowed) {
+      logWarn('build.credits_exhausted', {
+        workspaceId: user.workspaceId,
+        userId: user.id,
+        plan,
+      });
+      return NextResponse.json(
+        {
+          error: {
+            code: 'credits_exhausted',
+            message:
+              'This workspace has no build credits left. Buy a credit pack in Settings to keep building.',
+            details: { credits: 0, plan },
+          },
+        },
+        { status: 402, headers: { 'Cache-Control': 'no-store' } }
+      );
+    }
   } catch (error) {
-    logError('build.quota_failed', error, {
+    logError('build.credits_failed', error, {
       workspaceId: user.workspaceId,
       userId: user.id,
     });
@@ -189,41 +232,10 @@ export async function POST(request: Request) {
       {
         error: {
           code: 'build_unavailable',
-          message: 'Could not check this workspace build quota. Please retry.',
+          message: 'Could not check this workspace build credits. Please retry.',
         },
       },
       { status: 503 }
-    );
-  }
-
-  if (!quota.allowed) {
-    const windowMinutes = Math.round(BUILD_QUOTA.windowMs / 60_000);
-    logWarn('build.quota_exceeded', {
-      workspaceId: user.workspaceId,
-      userId: user.id,
-      used: quota.used,
-      limit: quota.limit,
-    });
-    return NextResponse.json(
-      {
-        error: {
-          code: 'build_quota_exceeded',
-          message: `This workspace has started ${quota.used} model-backed builds in the last ${windowMinutes} minutes (limit ${quota.limit}). Try again in ${quota.retryAfterSeconds}s. The workspace owner can raise this limit with a paid plan in Settings.`,
-          details: {
-            limit: quota.limit,
-            used: quota.used,
-            windowMinutes,
-            retryAfterSeconds: quota.retryAfterSeconds,
-          },
-        },
-      },
-      {
-        status: 429,
-        headers: {
-          'Cache-Control': 'no-store',
-          'Retry-After': String(quota.retryAfterSeconds),
-        },
-      }
     );
   }
 

@@ -39,15 +39,6 @@ const DEFAULT_RETENTION_DAYS = 90;
  */
 export const PROJECT_TOMBSTONE_LIMIT = 100;
 export const PROJECT_TOMBSTONE_MAX_AGE_DAYS = 90;
-export const BUILD_QUOTA_KEY = 'buildQuota.startedAt';
-
-export interface BuildQuotaReservation {
-  allowed: boolean;
-  used: number;
-  limit: number;
-  retryAfterSeconds: number;
-}
-
 
 export { LEGACY_WORKSPACE_ID, resetStoreForTests };
 
@@ -415,83 +406,10 @@ export async function writePlatformState(
 }
 
 /**
- * Reserves one model-backed build for a workspace inside a rolling window.
- * The recent start times are a settings row, so the count is stored in the
- * same database as every other workspace write instead of a separate ledger.
- *
- * Parallel requests must not overshoot the cap, so the read-modify-write is
- * serialized: Postgres locks the row with `FOR UPDATE` until the transaction
- * commits, and file-backed SQLite queues its transactions on one connection
- * (`BEGIN IMMEDIATE`), where `FOR UPDATE` does not exist.
- */
-export async function reserveBuildQuota(
-  workspaceId: string,
-  limit: number,
-  windowMs: number
-): Promise<BuildQuotaReservation> {
-  const now = Date.now();
-  const since = now - windowMs;
-  const lockClause = (await isPostgres()) ? ' FOR UPDATE' : '';
-
-  return transaction(async (tx) => {
-    // Create the row before locking it, so two requests that both find no row
-    // cannot both read an empty, unlocked slot and both append.
-    await tx.run(
-      `INSERT INTO settings (workspace_id, key, value) VALUES (?, ?, ?)
-       ON CONFLICT (workspace_id, key) DO NOTHING`,
-      [workspaceId, BUILD_QUOTA_KEY, '[]']
-    );
-
-    // A parallel reservation blocks here until the transaction ahead of it
-    // commits, then re-reads the row that build just wrote.
-    const rows = await tx.all<{ value: string }>(
-      `SELECT value FROM settings WHERE workspace_id = ? AND key = ?${lockClause}`,
-      [workspaceId, BUILD_QUOTA_KEY]
-    );
-
-    let starts: number[] = [];
-    if (rows[0]?.value) {
-      try {
-        const parsed: unknown = JSON.parse(String(rows[0].value));
-        if (Array.isArray(parsed)) {
-          starts = parsed.filter(
-            (value): value is number => typeof value === 'number' && Number.isFinite(value)
-          );
-        }
-      } catch {
-        starts = [];
-      }
-    }
-
-    const inWindow = starts.filter((startedAt) => startedAt > since);
-    if (inWindow.length >= limit) {
-      return {
-        allowed: false,
-        used: inWindow.length,
-        limit,
-        retryAfterSeconds: Math.max(
-          1,
-          Math.ceil((inWindow[0] + windowMs - now) / 1000)
-        ),
-      };
-    }
-
-    inWindow.push(now);
-    await tx.run(
-      `INSERT INTO settings (workspace_id, key, value) VALUES (?, ?, ?)
-       ON CONFLICT (workspace_id, key) DO UPDATE SET value = excluded.value`,
-      [workspaceId, BUILD_QUOTA_KEY, JSON.stringify(inWindow)]
-    );
-
-    return { allowed: true, used: inWindow.length, limit, retryAfterSeconds: 0 };
-  });
-}
-
-/**
  * A publish is a read-modify-write against Cloudflare followed by a ledger
  * write, so two clicks (or two tabs) must not both run it. The claim is a
- * settings row per project, locked the same way the build quota row is:
- * `FOR UPDATE` on Postgres, one queued transaction at a time on SQLite.
+ * settings row per project, locked with `FOR UPDATE` on Postgres and by the
+ * queued transaction on SQLite.
  */
 export const DEPLOY_LEASE_TTL_MS = 90_000;
 /** How long a finished publish may be reused instead of uploaded again. */

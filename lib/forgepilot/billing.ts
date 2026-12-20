@@ -4,15 +4,28 @@ import { loadAccountEnvironment } from './account-email';
 import { all, isPostgres, transaction, type Db } from './db';
 import { logInfo, logWarn } from './logger';
 import {
+  CREDIT_PACK_IDS,
+  CREDIT_PACKS,
+  PAID_PLAN_IDS,
   PLANS,
-  PLAN_IDS,
+  creditPackPriceEnvName,
+  isCreditPackId,
   isPaidPlanId,
   isPlanId,
+  priceEnvNameForPlan,
   type BillingPlanView,
   type BillingStatusPayload,
+  type CreditPackId,
+  type CreditPackView,
   type PaidPlanId,
   type PlanId,
 } from './plans';
+import {
+  fulfillCreditPackPurchase,
+  hasCreditRow,
+  readCreditBalance,
+  setPlanCredits,
+} from './credits';
 import { recordAudit } from './store';
 
 export const STRIPE_API_BASE = 'https://api.stripe.com/v1';
@@ -32,8 +45,13 @@ function clean(raw: unknown): string | undefined {
 export interface BillingConfig {
   secretKey?: string;
   webhookSecret?: string;
+  priceBasic?: string;
+  pricePlus?: string;
   priceStarter?: string;
   pricePro?: string;
+  priceCredits10?: string;
+  priceCredits50?: string;
+  priceCredits150?: string;
   /** Names of the server settings that are not set, never their values. */
   missing: string[];
 }
@@ -43,14 +61,35 @@ export function billingConfig(
 ): BillingConfig {
   const secretKey = clean(env.STRIPE_SECRET_KEY);
   const webhookSecret = clean(env.STRIPE_WEBHOOK_SECRET);
+  const priceBasic = clean(env.STRIPE_PRICE_BASIC);
+  const pricePlus = clean(env.STRIPE_PRICE_PLUS);
   const priceStarter = clean(env.STRIPE_PRICE_STARTER);
   const pricePro = clean(env.STRIPE_PRICE_PRO);
+  const priceCredits10 = clean(env.STRIPE_PRICE_CREDITS_10);
+  const priceCredits50 = clean(env.STRIPE_PRICE_CREDITS_50);
+  const priceCredits150 = clean(env.STRIPE_PRICE_CREDITS_150);
   const missing: string[] = [];
   if (!secretKey) missing.push('STRIPE_SECRET_KEY');
+  if (!priceBasic) missing.push('STRIPE_PRICE_BASIC');
+  if (!pricePlus) missing.push('STRIPE_PRICE_PLUS');
   if (!priceStarter) missing.push('STRIPE_PRICE_STARTER');
   if (!pricePro) missing.push('STRIPE_PRICE_PRO');
+  if (!priceCredits10) missing.push('STRIPE_PRICE_CREDITS_10');
+  if (!priceCredits50) missing.push('STRIPE_PRICE_CREDITS_50');
+  if (!priceCredits150) missing.push('STRIPE_PRICE_CREDITS_150');
   if (!webhookSecret) missing.push('STRIPE_WEBHOOK_SECRET');
-  return { secretKey, webhookSecret, priceStarter, pricePro, missing };
+  return {
+    secretKey,
+    webhookSecret,
+    priceBasic,
+    pricePlus,
+    priceStarter,
+    pricePro,
+    priceCredits10,
+    priceCredits50,
+    priceCredits150,
+    missing,
+  };
 }
 
 export async function loadBillingConfig(): Promise<{
@@ -62,7 +101,20 @@ export async function loadBillingConfig(): Promise<{
 }
 
 export function billingIsConfigured(config: BillingConfig): boolean {
-  return config.missing.length === 0;
+  return (
+    Boolean(config.secretKey) &&
+    Boolean(config.webhookSecret) &&
+    PAID_PLAN_IDS.every((plan) => Boolean(priceIdForPlan(plan, config)))
+  );
+}
+
+/** True when all three one-time credit pack prices are configured too. */
+export function creditPacksConfigured(config: BillingConfig): boolean {
+  return (
+    Boolean(config.secretKey) &&
+    Boolean(config.webhookSecret) &&
+    CREDIT_PACK_IDS.every((pack) => Boolean(priceIdForCreditPack(pack, config)))
+  );
 }
 
 /** True for Stripe test keys (sk_test_ or rk_test_), which never charge real cards. */
@@ -70,8 +122,53 @@ export function isTestStripeKey(secretKey: string | undefined): boolean {
   return typeof secretKey === 'string' && /^(sk|rk)_test_/.test(secretKey.trim());
 }
 
+/**
+ * True for a loopback request URL, which is how local development is served.
+ * Next dev reports the bind address 0.0.0.0 in request.url when it listens on
+ * all interfaces (for example behind a preview proxy). That bind address is
+ * accepted only outside production builds; a production server must use a
+ * loopback hostname or it is treated as public.
+ */
+export function isLocalDevelopmentRequest(
+  requestUrl: string,
+  nodeEnv: string | undefined = process.env.NODE_ENV
+): boolean {
+  try {
+    const hostname = new URL(requestUrl).hostname.toLowerCase();
+    if (hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1' || hostname === '[::1]') {
+      return true;
+    }
+    return hostname === '0.0.0.0' && nodeEnv !== 'production';
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * True when a Stripe test key is used outside local development. The live site
+ * must not open Checkout, change plans or activate paid plans with test cards.
+ */
+export function testBillingBlockedForRequest(
+  config: BillingConfig,
+  requestUrl: string
+): boolean {
+  return isTestStripeKey(config.secretKey) && !isLocalDevelopmentRequest(requestUrl);
+}
+
+export const TEST_MODE_LIVE_MESSAGE =
+  'Checkout for paid plans and credit packs is off while the live site uses a Stripe test key. Set a live Stripe key to charge users. Test-mode checkout still works in local development.';
+
 export function priceIdForPlan(plan: PaidPlanId, config: BillingConfig): string | undefined {
-  return plan === 'starter' ? config.priceStarter : config.pricePro;
+  switch (plan) {
+    case 'basic':
+      return config.priceBasic;
+    case 'plus':
+      return config.pricePlus;
+    case 'starter':
+      return config.priceStarter;
+    case 'pro':
+      return config.pricePro;
+  }
 }
 
 export function planForPriceId(
@@ -79,15 +176,56 @@ export function planForPriceId(
   config: BillingConfig
 ): PaidPlanId | null {
   if (!priceId) return null;
-  if (config.priceStarter && priceId === config.priceStarter) return 'starter';
-  if (config.pricePro && priceId === config.pricePro) return 'pro';
+  for (const plan of PAID_PLAN_IDS) {
+    if (priceIdForPlan(plan, config) === priceId) return plan;
+  }
   return null;
+}
+
+/** Settings needed to sell or switch to one paid plan. */
+export function missingBillingSettings(
+  config: BillingConfig,
+  plan: PaidPlanId
+): string[] {
+  const required = new Set([
+    'STRIPE_SECRET_KEY',
+    'STRIPE_WEBHOOK_SECRET',
+    priceEnvNameForPlan(plan),
+  ]);
+  return config.missing.filter((name) => required.has(name));
+}
+
+export function priceIdForCreditPack(
+  pack: CreditPackId,
+  config: BillingConfig
+): string | undefined {
+  switch (pack) {
+    case 'credits_10':
+      return config.priceCredits10;
+    case 'credits_50':
+      return config.priceCredits50;
+    case 'credits_150':
+      return config.priceCredits150;
+  }
+}
+
+/** Settings needed to sell one credit pack. */
+export function missingCreditPackSettings(
+  config: BillingConfig,
+  pack: CreditPackId
+): string[] {
+  const required = new Set([
+    'STRIPE_SECRET_KEY',
+    'STRIPE_WEBHOOK_SECRET',
+    creditPackPriceEnvName(pack),
+  ]);
+  return config.missing.filter((name) => required.has(name));
 }
 
 /**
  * A subscription keeps paid limits while it is active or trialing. Past due is
  * the grace period while Stripe retries the renewal invoice; a canceled,
- * unpaid, paused or incomplete subscription falls back to the Free plan.
+ * unpaid, paused or incomplete subscription falls back to the no-plan state.
  */
 const PAID_STATUSES = new Set(['active', 'trialing', 'past_due']);
 
@@ -97,6 +235,33 @@ export function effectivePlanFor(
 ): PlanId {
   const normalized = String(status ?? '').trim().toLowerCase();
   return isPaidPlanId(subscribedPlan) && PAID_STATUSES.has(normalized) ? subscribedPlan : 'free';
+}
+
+/**
+ * True when a stored Stripe record and its customer/subscription ids belong to
+ * the same Stripe mode as the configured secret key. Rows from the other mode
+ * (or legacy rows with no recorded mode) must never be sent to Stripe.
+ */
+export function billingRecordMatchesKey(
+  stripeLivemode: boolean | null,
+  secretKey: string | undefined
+): boolean {
+  if (!secretKey) return false;
+  const testKey = isTestStripeKey(secretKey);
+  if (stripeLivemode === true) return !testKey;
+  if (stripeLivemode === false) return testKey;
+  return false;
+}
+
+export function effectivePlanForStored(
+  subscribedPlan: PlanId,
+  status: string | null | undefined,
+  stripeLivemode: boolean | null,
+  secretKey: string | undefined
+): PlanId {
+  const plan = effectivePlanFor(subscribedPlan, status);
+  if (!isPaidPlanId(plan)) return 'free';
+  return billingRecordMatchesKey(stripeLivemode, secretKey) ? plan : 'free';
 }
 
 export interface WorkspaceBillingRecord {
@@ -110,6 +275,8 @@ export interface WorkspaceBillingRecord {
   cancelAtPeriodEnd: boolean;
   /** Stripe event time (seconds) of the newest applied billing change. */
   lastEventCreated: number | null;
+  /** Stripe mode that stored the subscription: true live, false test, null legacy. */
+  stripeLivemode: boolean | null;
   updatedAt: string;
 }
 
@@ -124,6 +291,12 @@ interface BillingRow {
   cancel_at_period_end: number | boolean | string | null;
   updated_at: string;
   last_event_created: number | string | null;
+  stripe_livemode: number | boolean | string | null;
+}
+
+function toBooleanFlag(value: number | boolean | string | null): boolean | null {
+  if (value === null || value === undefined) return null;
+  return value === true || value === 1 || value === '1';
 }
 
 function toBillingRecord(row: BillingRow): WorkspaceBillingRecord {
@@ -135,16 +308,14 @@ function toBillingRecord(row: BillingRow): WorkspaceBillingRecord {
     stripeSubscriptionId: row.stripe_subscription_id ? String(row.stripe_subscription_id) : null,
     stripePriceId: row.stripe_price_id ? String(row.stripe_price_id) : null,
     currentPeriodEnd: row.current_period_end ? String(row.current_period_end) : null,
-    cancelAtPeriodEnd:
-      row.cancel_at_period_end === true ||
-      row.cancel_at_period_end === 1 ||
-      row.cancel_at_period_end === '1',
+    cancelAtPeriodEnd: toBooleanFlag(row.cancel_at_period_end) === true,
     lastEventCreated:
       row.last_event_created === null || row.last_event_created === undefined
         ? null
         : Number.isFinite(Number(row.last_event_created))
           ? Number(row.last_event_created)
           : null,
+    stripeLivemode: toBooleanFlag(row.stripe_livemode),
     updatedAt: String(row.updated_at),
   };
 }
@@ -155,21 +326,34 @@ export async function readWorkspaceBilling(
   const rows = await all<BillingRow>(
     `SELECT workspace_id, plan, status, stripe_customer_id, stripe_subscription_id,
             stripe_price_id, current_period_end, cancel_at_period_end, updated_at,
-            last_event_created
+            last_event_created, stripe_livemode
      FROM workspace_billing WHERE workspace_id = ?`,
     [workspaceId]
   );
   return rows[0] ? toBillingRecord(rows[0]) : null;
 }
 
-export async function getEffectivePlan(workspaceId: string): Promise<PlanId> {
-  const record = await readWorkspaceBilling(workspaceId);
-  return record ? effectivePlanFor(record.plan, record.status) : 'free';
+export interface PlanLookupOptions {
+  /** Billing config already loaded for the request; avoids loading it again. */
+  config?: BillingConfig;
+  /** True when a test key is used outside local development. */
+  testModeBlocked?: boolean;
 }
 
-/** Model-backed builds one workspace may start in the rolling window. */
-export async function buildLimitForWorkspace(workspaceId: string): Promise<number> {
-  return PLANS[await getEffectivePlan(workspaceId)].buildsPerHour;
+export async function getEffectivePlan(
+  workspaceId: string,
+  options: PlanLookupOptions = {}
+): Promise<PlanId> {
+  if (options.testModeBlocked) return 'free';
+  const record = await readWorkspaceBilling(workspaceId);
+  if (!record) return 'free';
+  const config = options.config ?? (await loadBillingConfig()).config;
+  return effectivePlanForStored(
+    record.plan,
+    record.status,
+    record.stripeLivemode,
+    config.secretKey
+  );
 }
 
 /**
@@ -178,14 +362,21 @@ export async function buildLimitForWorkspace(workspaceId: string): Promise<numbe
  */
 export async function previewLimitForWorkspace(
   workspaceId: string,
-  env: Record<string, string | undefined> = process.env as Record<string, string | undefined>
+  env: Record<string, string | undefined> = process.env as Record<string, string | undefined>,
+  options: PlanLookupOptions = {}
 ): Promise<number> {
+  // The test-mode block and the no-plan rule always win over the override, so
+  // an operational override cannot reopen publishing on a test-key live site
+  // or hand previews to a workspace without a paid plan.
+  if (options.testModeBlocked) return 0;
+  const effective = await getEffectivePlan(workspaceId, options);
+  if (effective === 'free') return 0;
   const overrideRaw = (env.FORGEPILOT_PREVIEW_LIMIT ?? '').trim();
   if (overrideRaw) {
     const override = Number(overrideRaw);
     if (Number.isFinite(override) && override >= 0) return override;
   }
-  return PLANS[await getEffectivePlan(workspaceId)].livePreviews;
+  return PLANS[effective].livePreviews;
 }
 
 interface BillingUpdate {
@@ -198,14 +389,15 @@ interface BillingUpdate {
   currentPeriodEnd: string | null;
   cancelAtPeriodEnd: boolean;
   lastEventCreated: number | null;
+  stripeLivemode: boolean | null;
 }
 
 async function upsertWorkspaceBilling(tx: Db, update: BillingUpdate): Promise<void> {
   await tx.run(
     `INSERT INTO workspace_billing
        (workspace_id, plan, status, stripe_customer_id, stripe_subscription_id, stripe_price_id,
-        current_period_end, cancel_at_period_end, updated_at, last_event_created)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        current_period_end, cancel_at_period_end, updated_at, last_event_created, stripe_livemode)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT (workspace_id) DO UPDATE SET
        plan = excluded.plan,
        status = excluded.status,
@@ -215,7 +407,8 @@ async function upsertWorkspaceBilling(tx: Db, update: BillingUpdate): Promise<vo
        current_period_end = excluded.current_period_end,
        cancel_at_period_end = excluded.cancel_at_period_end,
        updated_at = excluded.updated_at,
-       last_event_created = COALESCE(excluded.last_event_created, workspace_billing.last_event_created)`,
+       last_event_created = COALESCE(excluded.last_event_created, workspace_billing.last_event_created),
+       stripe_livemode = COALESCE(excluded.stripe_livemode, workspace_billing.stripe_livemode)`,
     [
       update.workspaceId,
       update.plan,
@@ -227,6 +420,7 @@ async function upsertWorkspaceBilling(tx: Db, update: BillingUpdate): Promise<vo
       update.cancelAtPeriodEnd ? 1 : 0,
       new Date().toISOString(),
       update.lastEventCreated,
+      update.stripeLivemode === null ? null : update.stripeLivemode ? 1 : 0,
     ]
   );
 }
@@ -318,6 +512,8 @@ export interface ParsedStripeSubscription {
   priceId: string | null;
   currentPeriodEnd: string | null;
   cancelAtPeriodEnd: boolean;
+  /** Stripe livemode flag: true live, false test, null when absent. */
+  livemode: boolean | null;
 }
 
 /**
@@ -345,6 +541,7 @@ export function parseStripeSubscription(value: unknown): ParsedStripeSubscriptio
     priceId,
     currentPeriodEnd,
     cancelAtPeriodEnd: object.cancel_at_period_end === true,
+    livemode: typeof object.livemode === 'boolean' ? object.livemode : null,
   };
 }
 
@@ -421,6 +618,14 @@ export interface CheckoutSessionInput {
   origin: string;
 }
 
+export interface CreditPackCheckoutInput {
+  workspaceId: string;
+  pack: CreditPackId;
+  userEmail: string;
+  customerId?: string | null;
+  origin: string;
+}
+
 /**
  * The Account page shows a fixed monthly USD amount for each plan. Check the
  * Stripe Price before charging or switching so the buyer is never billed a
@@ -452,6 +657,61 @@ async function verifyPlanPrice(
       503,
       'price_mismatch'
     );
+  }
+}
+
+async function verifyCreditPackPrice(
+  packId: CreditPackId,
+  priceId: string,
+  secretKey: string
+): Promise<void> {
+  const pack = CREDIT_PACKS[packId];
+  const price = await stripeRequest(
+    'GET',
+    `/prices/${encodeURIComponent(priceId)}`,
+    secretKey
+  );
+  const recurring = record(price.recurring);
+  const matchesPack =
+    price.active !== false &&
+    price.unit_amount === pack.priceUsd * 100 &&
+    text(price.currency)?.toLowerCase() === 'usd' &&
+    !text(recurring?.interval);
+  if (!matchesPack) {
+    throw new StripeApiError(
+      `The ${pack.name} price in Stripe must be an active one-time USD price of $${pack.priceUsd} to match the credit pack shown in the app.`,
+      503,
+      'price_mismatch'
+    );
+  }
+}
+
+async function openCheckoutSession(
+  params: URLSearchParams,
+  secretKey: string
+): Promise<{ id: string; url: string }> {
+  const session = await stripeRequest('POST', '/checkout/sessions', secretKey, params);
+  const url = text(session.url) ?? '';
+  const id = text(session.id) ?? '';
+  if (!url || !id) {
+    throw new StripeApiError(
+      'Stripe returned a checkout session without a link.',
+      502,
+      'invalid_response'
+    );
+  }
+  return { id, url };
+}
+
+function setCheckoutCustomer(
+  params: URLSearchParams,
+  customerId: string | null | undefined,
+  userEmail: string
+): void {
+  if (customerId) {
+    params.set('customer', customerId);
+  } else {
+    params.set('customer_email', userEmail);
   }
 }
 
@@ -489,27 +749,47 @@ export async function createCheckoutSession(
   params.set('metadata[plan]', input.plan);
   params.set('subscription_data[metadata][workspace_id]', input.workspaceId);
   params.set('subscription_data[metadata][plan]', input.plan);
-  if (input.customerId) {
-    params.set('customer', input.customerId);
-  } else {
-    params.set('customer_email', input.userEmail);
-  }
-  const session = await stripeRequest(
-    'POST',
-    '/checkout/sessions',
-    config.secretKey,
-    params
-  );
-  const url = text(session.url) ?? '';
-  const id = text(session.id) ?? '';
-  if (!url || !id) {
+  setCheckoutCustomer(params, input.customerId, input.userEmail);
+  return openCheckoutSession(params, config.secretKey);
+}
+
+export async function createCreditPackCheckoutSession(
+  input: CreditPackCheckoutInput,
+  config: BillingConfig
+): Promise<{ id: string; url: string }> {
+  if (!config.secretKey) {
     throw new StripeApiError(
-      'Stripe returned a checkout session without a link.',
-      502,
-      'invalid_response'
+      'Billing is not configured: STRIPE_SECRET_KEY is not set.',
+      503,
+      'billing_not_configured'
     );
   }
-  return { id, url };
+  const priceId = priceIdForCreditPack(input.pack, config);
+  if (!priceId) {
+    throw new StripeApiError(
+      `Billing is not configured: no Stripe price is set for the ${input.pack} credit pack.`,
+      503,
+      'billing_not_configured'
+    );
+  }
+  await verifyCreditPackPrice(input.pack, priceId, config.secretKey);
+  const params = new URLSearchParams();
+  params.set('mode', 'payment');
+  params.set('line_items[0][price]', priceId);
+  params.set('line_items[0][quantity]', '1');
+  params.set(
+    'success_url',
+    `${input.origin}/?tab=account&billing=credits_success&session_id={CHECKOUT_SESSION_ID}`
+  );
+  params.set('cancel_url', `${input.origin}/?tab=account&billing=cancelled`);
+  params.set('client_reference_id', input.workspaceId);
+  params.set('metadata[workspace_id]', input.workspaceId);
+  params.set('metadata[kind]', 'credits');
+  params.set('metadata[pack]', input.pack);
+  params.set('payment_intent_data[metadata][workspace_id]', input.workspaceId);
+  params.set('payment_intent_data[metadata][pack]', input.pack);
+  setCheckoutCustomer(params, input.customerId, input.userEmail);
+  return openCheckoutSession(params, config.secretKey);
 }
 
 export async function createPortalSession(
@@ -559,6 +839,8 @@ export interface StripeEvent {
   object: Record<string, unknown>;
   /** Event creation time in Unix seconds, used to drop stale deliveries. */
   created: number | null;
+  /** Stripe livemode flag: true live, false test, null when absent. */
+  livemode: boolean | null;
 }
 
 /**
@@ -636,7 +918,8 @@ export function verifyStripeWebhook(
     typeof createdRaw === 'number' && Number.isFinite(createdRaw) && createdRaw > 0
       ? Math.floor(createdRaw)
       : null;
-  return { id, type, object, created };
+  const livemode = typeof event.livemode === 'boolean' ? event.livemode : null;
+  return { id, type, object, created, livemode };
 }
 
 export interface BillingEventResult {
@@ -646,6 +929,9 @@ export interface BillingEventResult {
   plan?: PlanId;
   effectivePlan?: PlanId;
   status?: string;
+  /** Credits added by a paid credit pack. */
+  credits?: number;
+  pack?: CreditPackId;
 }
 
 function checkoutWorkspaceHint(session: Record<string, unknown>): string | null {
@@ -674,6 +960,12 @@ async function applySubscriptionUpdate(
   const deleted = event.type === 'customer.subscription.deleted';
   const status = deleted ? 'canceled' : subscription.status || 'inactive';
   const lockClause = (await isPostgres()) ? ' FOR UPDATE' : '';
+  // The Stripe objects carry livemode. If an event omits it, the key that
+  // read the object tells the mode: test keys only see test objects.
+  const stripeLivemode =
+    subscription.livemode ??
+    event.livemode ??
+    (config.secretKey ? !isTestStripeKey(config.secretKey) : null);
 
   const outcome = await transaction<ApplyOutcome>(async (tx) => {
     const seen = await tx.all<{ event_id: string }>(
@@ -686,7 +978,7 @@ async function applySubscriptionUpdate(
     const rows = await tx.all<BillingRow>(
       `SELECT workspace_id, plan, status, stripe_customer_id, stripe_subscription_id,
               stripe_price_id, current_period_end, cancel_at_period_end, updated_at,
-              last_event_created
+              last_event_created, stripe_livemode
        FROM workspace_billing WHERE workspace_id = ?${lockClause}`,
       [workspaceId]
     );
@@ -696,6 +988,19 @@ async function applySubscriptionUpdate(
       await rememberEvent(tx, event.id, event.type);
       return { result: { action: 'ignored', reason, workspaceId }, changed: false, detail: '' };
     };
+
+    // Local test-mode activity must never overwrite a live entitlement. A
+    // live event may replace a stale test-mode row under a live key, but a
+    // test-mode event never replaces a row created in live mode.
+    if (existing?.stripeLivemode === true && stripeLivemode !== true) {
+      logWarn('billing.cross_mode_skipped', {
+        eventId: event.id,
+        eventType: event.type,
+        workspaceId,
+        eventLivemode: stripeLivemode,
+      });
+      return ignored('other_mode');
+    }
 
     // Stripe can deliver or retry events out of order. An event that was
     // created before the newest applied one must not change the plan state.
@@ -722,9 +1027,17 @@ async function applySubscriptionUpdate(
     ) {
       // An event for an older subscription never touches the current one. A
       // free workspace may adopt a new paid subscription; nothing else may.
-      const currentIsPaid = effectivePlanFor(existing.plan, existing.status) !== 'free';
+      const currentIsPaid =
+        effectivePlanForStored(
+          existing.plan,
+          existing.status,
+          existing.stripeLivemode,
+          config.secretKey
+        ) !== 'free';
       const candidateIsPaid =
-        !deleted && mappedPlan !== null && effectivePlanFor(mappedPlan, status) !== 'free';
+        !deleted &&
+        mappedPlan !== null &&
+        effectivePlanForStored(mappedPlan, status, stripeLivemode, config.secretKey) !== 'free';
       if (currentIsPaid || !candidateIsPaid) {
         logWarn('billing.other_subscription_skipped', {
           eventId: event.id,
@@ -763,13 +1076,44 @@ async function applySubscriptionUpdate(
       currentPeriodEnd: subscription.currentPeriodEnd,
       cancelAtPeriodEnd: subscription.cancelAtPeriodEnd,
       lastEventCreated,
+      stripeLivemode,
     });
     await rememberEvent(tx, event.id, event.type);
 
-    const effective = effectivePlanFor(plan, status);
+    const effective = effectivePlanForStored(plan, status, stripeLivemode, config.secretKey);
     const previousEffective = existing
-      ? effectivePlanFor(existing.plan, existing.status)
+      ? effectivePlanForStored(
+          existing.plan,
+          existing.status,
+          existing.stripeLivemode,
+          config.secretKey
+        )
       : 'free';
+    if (stripeLivemode !== null) {
+      const planCredits = effective === 'free' ? 0 : PLANS[effective].creditsPerMonth;
+      const sameMode = existing !== null && existing.stripeLivemode === stripeLivemode;
+      // A new subscription, a plan change, a new billing period or a legacy
+      // row without a credit balance gets the monthly allowance. Repeated
+      // updates inside the same period (such as a cancellation toggle) keep
+      // the credits already spent, so they cannot refill the allowance.
+      const shouldSetCredits =
+        effective === 'free' ||
+        !existing ||
+        !sameMode ||
+        previousEffective !== effective ||
+        existing.plan !== plan ||
+        (existing.currentPeriodEnd ?? null) !== (subscription.currentPeriodEnd ?? null) ||
+        !(await hasCreditRow(tx, workspaceId, stripeLivemode));
+      if (shouldSetCredits) {
+        await setPlanCredits(
+          tx,
+          workspaceId,
+          stripeLivemode,
+          planCredits,
+          effective === 'free' ? null : subscription.currentPeriodEnd
+        );
+      }
+    }
     const changed =
       !existing ||
       previousEffective !== effective ||
@@ -809,12 +1153,100 @@ async function applySubscriptionUpdate(
   return outcome.result;
 }
 
+function sessionStripeLivemode(
+  event: StripeEvent,
+  session: Record<string, unknown>,
+  config: BillingConfig
+): boolean | null {
+  if (typeof session.livemode === 'boolean') return session.livemode;
+  if (event.livemode !== null) return event.livemode;
+  if (!config.secretKey) return null;
+  return !isTestStripeKey(config.secretKey);
+}
+
+/**
+ * Credits a paid credit-pack Checkout Session exactly once. It is used by the
+ * webhook and by the return-page sync, so a late webhook never loses credits.
+ */
+async function handleCreditPackSession(
+  event: StripeEvent,
+  session: Record<string, unknown>,
+  sessionId: string,
+  workspaceId: string,
+  config: BillingConfig
+): Promise<BillingEventResult> {
+  if (text(session.payment_status) !== 'paid') {
+    return { action: 'ignored', reason: 'payment_not_paid' };
+  }
+  const metadata = record(session.metadata) ?? {};
+  const packId = text(metadata.pack);
+  if (text(metadata.kind) !== 'credits' || !isCreditPackId(packId)) {
+    logWarn('billing.credit_pack_incomplete', {
+      eventId: event.id,
+      hasPack: Boolean(packId),
+    });
+    return { action: 'ignored', reason: 'missing_reference' };
+  }
+  const livemode = sessionStripeLivemode(event, session, config);
+  if (livemode === null) return { action: 'ignored', reason: 'missing_reference' };
+  // A test-mode payment must never add live credits, and the reverse.
+  if (config.secretKey && livemode !== !isTestStripeKey(config.secretKey)) {
+    return { action: 'ignored', reason: 'mode_mismatch' };
+  }
+  const pack = CREDIT_PACKS[packId];
+  const fulfillment = await fulfillCreditPackPurchase({
+    workspaceId,
+    stripeLivemode: livemode,
+    sessionId,
+    packId,
+    eventId: event.id,
+    eventType: event.type,
+  });
+  if (!fulfillment.applied) {
+    return { action: 'duplicate', workspaceId };
+  }
+  await recordAudit(
+    workspaceId,
+    'stripe',
+    'billing.credits_purchased',
+    `Stripe ${event.type}: ${pack.credits} build credits (${pack.name})`
+  );
+  logInfo('billing.credits_purchased', {
+    workspaceId,
+    pack: packId,
+    credits: pack.credits,
+    totalCredits: fulfillment.balance.totalCredits,
+    eventType: event.type,
+  });
+  return { action: 'processed', workspaceId, credits: pack.credits, pack: packId };
+}
+
 async function handleCheckoutCompleted(
   event: StripeEvent,
   config: BillingConfig
 ): Promise<BillingEventResult> {
   const session = event.object;
-  if (text(session.mode) !== 'subscription') {
+  const mode = text(session.mode);
+  if (mode === 'payment') {
+    const creditWorkspaceId = checkoutWorkspaceHint(session);
+    const creditSessionId = text(session.id);
+    if (!creditWorkspaceId || !creditSessionId) {
+      logWarn('billing.credit_pack_incomplete', {
+        eventId: event.id,
+        hasWorkspace: Boolean(creditWorkspaceId),
+        hasSession: Boolean(creditSessionId),
+      });
+      return { action: 'ignored', reason: 'missing_reference' };
+    }
+    return handleCreditPackSession(
+      event,
+      session,
+      creditSessionId,
+      creditWorkspaceId,
+      config
+    );
+  }
+  if (mode !== 'subscription') {
     return { action: 'ignored', reason: 'not_subscription' };
   }
   const workspaceId = checkoutWorkspaceHint(session);
@@ -841,23 +1273,69 @@ async function handleCheckoutCompleted(
   return applySubscriptionUpdate(workspaceId, subscription, event, config);
 }
 
-async function handleSubscriptionEvent(
+async function applyRetrievedSubscription(
+  subscription: ParsedStripeSubscription,
   event: StripeEvent,
   config: BillingConfig
 ): Promise<BillingEventResult> {
-  const parsed = parseStripeSubscription(event.object);
   const workspaceId =
-    parsed.workspaceId ??
-    (await findWorkspaceByStripeReference(parsed.id || null, parsed.customerId));
+    subscription.workspaceId ??
+    (await findWorkspaceByStripeReference(subscription.id || null, subscription.customerId));
   if (!workspaceId) {
     logWarn('billing.subscription_unmatched', {
       eventId: event.id,
       eventType: event.type,
-      subscriptionId: parsed.id,
+      workspaceId: null,
+      subscriptionId: subscription.id,
     });
     return { action: 'ignored', reason: 'unknown_workspace' };
   }
-  return applySubscriptionUpdate(workspaceId, parsed, event, config);
+  return applySubscriptionUpdate(workspaceId, subscription, event, config);
+}
+
+async function handleSubscriptionEvent(
+  event: StripeEvent,
+  config: BillingConfig
+): Promise<BillingEventResult> {
+  return applyRetrievedSubscription(parseStripeSubscription(event.object), event, config);
+}
+
+/**
+ * A paid renewal invoice rolls the subscription into a new billing period.
+ * Reading the subscription confirms the new period end; applySubscriptionUpdate
+ * resets plan credits only when the period actually changed, so the companion
+ * subscription.updated event cannot grant the allowance twice.
+ */
+function invoiceSubscriptionId(invoice: Record<string, unknown>): string | null {
+  const direct = stripeId(invoice.subscription);
+  if (direct) return direct;
+  // Stripe API 2025-03-31.basil moved the subscription reference under parent.
+  const parent = record(invoice.parent);
+  const details = record(parent?.subscription_details);
+  return stripeId(details?.subscription);
+}
+
+async function handleInvoicePaid(
+  event: StripeEvent,
+  config: BillingConfig
+): Promise<BillingEventResult> {
+  const invoice = event.object;
+  const subscriptionId = invoiceSubscriptionId(invoice);
+  if (!subscriptionId) {
+    return { action: 'ignored', reason: 'not_subscription' };
+  }
+  if (!config.secretKey) {
+    throw new StripeApiError(
+      'Billing is not configured: STRIPE_SECRET_KEY is not set.',
+      503,
+      'billing_not_configured'
+    );
+  }
+  const parsed = parseStripeSubscription(
+    await retrieveSubscription(subscriptionId, config.secretKey)
+  );
+  if (!parsed.id) parsed.id = subscriptionId;
+  return applyRetrievedSubscription(parsed, event, config);
 }
 
 export async function handleStripeEvent(
@@ -869,11 +1347,14 @@ export async function handleStripeEvent(
   }
   switch (event.type) {
     case 'checkout.session.completed':
+    case 'checkout.session.async_payment_succeeded':
       return handleCheckoutCompleted(event, config);
     case 'customer.subscription.created':
     case 'customer.subscription.updated':
     case 'customer.subscription.deleted':
       return handleSubscriptionEvent(event, config);
+    case 'invoice.paid':
+      return handleInvoicePaid(event, config);
     default:
       logInfo('billing.webhook_ignored', {
         eventId: event.id,
@@ -888,6 +1369,8 @@ export interface CheckoutSyncResult {
   plan: PlanId;
   status: string;
   reason?: string;
+  /** Credits added when this sync confirmed a credit-pack purchase. */
+  creditsAdded?: number;
 }
 
 /**
@@ -920,11 +1403,43 @@ export async function syncCheckoutSession(
       'checkout_session_not_found'
     );
   }
+  if (text(session.mode) === 'payment') {
+    const metadata = record(session.metadata) ?? {};
+    const packId = text(metadata.pack);
+    if (text(metadata.kind) !== 'credits' || !isCreditPackId(packId)) {
+      return {
+        synced: false,
+        plan: await getEffectivePlan(workspaceId, { config }),
+        status: '',
+        reason: 'not_subscription',
+      };
+    }
+    const credited = await handleCreditPackSession(
+      {
+        id: `checkout-sync:${sessionId}`,
+        type: 'checkout.session.sync',
+        object: {},
+        created: Math.floor(Date.now() / 1000),
+        livemode: null,
+      },
+      session,
+      sessionId,
+      workspaceId,
+      config
+    );
+    return {
+      synced: credited.action === 'processed',
+      plan: await getEffectivePlan(workspaceId, { config }),
+      status: 'credits',
+      ...(credited.credits === undefined ? {} : { creditsAdded: credited.credits }),
+      ...(credited.reason ? { reason: credited.reason } : {}),
+    };
+  }
   const subscriptionId = stripeId(session.subscription);
   if (text(session.mode) !== 'subscription' || !subscriptionId) {
     return {
       synced: false,
-      plan: await getEffectivePlan(workspaceId),
+      plan: await getEffectivePlan(workspaceId, { config }),
       status: '',
       reason: 'not_subscription',
     };
@@ -943,12 +1458,13 @@ export async function syncCheckoutSession(
       type: 'checkout.session.sync',
       object: {},
       created: Math.floor(Date.now() / 1000),
+      livemode: null,
     },
     config
   );
   return {
     synced: result.action !== 'ignored',
-    plan: await getEffectivePlan(workspaceId),
+    plan: await getEffectivePlan(workspaceId, { config }),
     status: subscription.status,
     reason: result.reason,
   };
@@ -965,10 +1481,10 @@ export interface PlanChangeResult {
 }
 
 /**
- * Switches an active paid subscription between Starter and Pro on the same
- * Stripe subscription. An upgrade invoices the prorated difference right away
- * and only takes effect when that payment succeeds; a downgrade credits the
- * unused time on the next invoice.
+ * Switches an active paid subscription to another paid plan on the same Stripe
+ * subscription. An upgrade invoices the prorated difference right away and
+ * only takes effect when that payment succeeds; a downgrade credits the unused
+ * time on the next invoice.
  */
 export async function changeSubscriptionPlan(
   workspaceId: string,
@@ -991,7 +1507,14 @@ export async function changeSubscriptionPlan(
     );
   }
   const stored = await readWorkspaceBilling(workspaceId);
-  const currentEffective = stored ? effectivePlanFor(stored.plan, stored.status) : 'free';
+  const currentEffective = stored
+    ? effectivePlanForStored(
+        stored.plan,
+        stored.status,
+        stored.stripeLivemode,
+        config.secretKey
+      )
+    : 'free';
   if (!stored?.stripeSubscriptionId || currentEffective === 'free') {
     throw new StripeApiError(
       'This workspace has no active paid subscription. Choose a plan to start checkout.',
@@ -1043,6 +1566,7 @@ export async function changeSubscriptionPlan(
         type: 'billing.plan_change_sync',
         object: {},
         created: now,
+        livemode: null,
       },
       config
     );
@@ -1091,6 +1615,7 @@ export async function changeSubscriptionPlan(
       type: 'billing.plan_change',
       object: {},
       created: now,
+      livemode: null,
     },
     config
   );
@@ -1113,35 +1638,69 @@ export async function changeSubscriptionPlan(
 
 export async function billingStatus(
   workspaceId: string,
-  config: BillingConfig
+  config: BillingConfig,
+  options: { testModeBlocked?: boolean } = {}
 ): Promise<BillingStatusPayload> {
   const stored = await readWorkspaceBilling(workspaceId);
-  const subscribedPlan = stored ? stored.plan : 'free';
-  const status = stored ? stored.status : 'inactive';
-  const effective = effectivePlanFor(subscribedPlan, status);
-  const plans: BillingPlanView[] = PLAN_IDS.map((id) => ({
+  const testModeBlocked = options.testModeBlocked === true;
+  // A row from the other Stripe mode is not usable with the current key: its
+  // customer and subscription ids would fail at Stripe, so report no plan and
+  // no customer, which lets Checkout start a fresh subscription in this mode.
+  const usable =
+    stored && billingRecordMatchesKey(stored.stripeLivemode, config.secretKey) ? stored : null;
+  const subscribedPlan = usable ? usable.plan : 'free';
+  const status = usable ? usable.status : 'inactive';
+  const storedEffective = usable
+    ? effectivePlanForStored(
+        usable.plan,
+        usable.status,
+        usable.stripeLivemode,
+        config.secretKey
+      )
+    : 'free';
+  const effective = testModeBlocked ? 'free' : storedEffective;
+  const plans: BillingPlanView[] = PAID_PLAN_IDS.map((id) => ({
     ...PLANS[id],
     current: id === effective,
-    checkoutReady:
-      id === 'free'
-        ? false
-        : Boolean(
-            config.secretKey &&
-              config.webhookSecret &&
-              priceIdForPlan(id, config)
-          ),
+    checkoutReady: Boolean(
+      config.secretKey && config.webhookSecret && priceIdForPlan(id, config)
+    ),
   }));
+  const creditPacks: CreditPackView[] = CREDIT_PACK_IDS.map((id) => ({
+    ...CREDIT_PACKS[id],
+    checkoutReady: Boolean(
+      config.secretKey && config.webhookSecret && priceIdForCreditPack(id, config)
+    ),
+  }));
+  const livemodeForKey = Boolean(config.secretKey) && !isTestStripeKey(config.secretKey);
+  const storedCredits =
+    config.secretKey && !testModeBlocked
+      ? await readCreditBalance(workspaceId, livemodeForKey)
+      : null;
+  // Plan credits are only spendable with an active plan. Pack credits carry
+  // over but need an active plan when a build spends them.
+  const planCredits = effective === 'free' ? 0 : (storedCredits?.planCredits ?? 0);
+  const packCredits = storedCredits?.packCredits ?? 0;
+  const credits = {
+    planCredits,
+    packCredits,
+    totalCredits: planCredits + packCredits,
+  };
   return {
     plan: effective,
     subscribedPlan,
     status,
-    currentPeriodEnd: stored?.currentPeriodEnd ?? null,
-    cancelAtPeriodEnd: stored?.cancelAtPeriodEnd ?? false,
-    hasCustomer: Boolean(stored?.stripeCustomerId),
+    currentPeriodEnd: usable?.currentPeriodEnd ?? null,
+    cancelAtPeriodEnd: usable?.cancelAtPeriodEnd ?? false,
+    hasCustomer: Boolean(usable?.stripeCustomerId),
     billingConfigured: billingIsConfigured(config),
+    creditPacksConfigured: creditPacksConfigured(config),
     testMode: isTestStripeKey(config.secretKey),
+    testModeBlocked,
     webhookConfigured: Boolean(config.webhookSecret),
     missingConfig: config.missing,
     plans,
+    credits,
+    creditPacks,
   };
 }

@@ -4,9 +4,12 @@ import { resolveAppOrigin } from '@/lib/forgepilot/account-email';
 import { readSessionCookie, resolveSession } from '@/lib/forgepilot/auth';
 import {
   StripeApiError,
+  TEST_MODE_LIVE_MESSAGE,
+  billingRecordMatchesKey,
   createPortalSession,
   loadBillingConfig,
   readWorkspaceBilling,
+  testBillingBlockedForRequest,
 } from '@/lib/forgepilot/billing';
 import {
   DATABASE_NOT_CONFIGURED_MESSAGE,
@@ -36,8 +39,18 @@ export async function POST(request: Request) {
 
   try {
     const { config, env } = await loadBillingConfig();
+    if (testBillingBlockedForRequest(config, request.url)) {
+      return NextResponse.json(
+        { error: TEST_MODE_LIVE_MESSAGE, code: 'test_mode_blocked' },
+        { status: 503, headers }
+      );
+    }
     const existing = await readWorkspaceBilling(user.workspaceId);
-    if (!existing?.stripeCustomerId) {
+    const usable =
+      existing && billingRecordMatchesKey(existing.stripeLivemode, config.secretKey)
+        ? existing
+        : null;
+    if (!usable?.stripeCustomerId) {
       return NextResponse.json(
         {
           error: 'This workspace has no billing account yet. Choose a paid plan first.',
@@ -48,7 +61,7 @@ export async function POST(request: Request) {
     }
     const session = await createPortalSession(
       {
-        customerId: existing.stripeCustomerId,
+        customerId: usable.stripeCustomerId,
         origin: resolveAppOrigin(request.url, env),
       },
       config

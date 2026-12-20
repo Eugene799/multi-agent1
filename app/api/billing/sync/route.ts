@@ -3,8 +3,10 @@ import { NextResponse } from 'next/server';
 import { readSessionCookie, resolveSession } from '@/lib/forgepilot/auth';
 import {
   StripeApiError,
+  TEST_MODE_LIVE_MESSAGE,
   loadBillingConfig,
   syncCheckoutSession,
+  testBillingBlockedForRequest,
 } from '@/lib/forgepilot/billing';
 import {
   DATABASE_NOT_CONFIGURED_MESSAGE,
@@ -55,6 +57,12 @@ export async function POST(request: Request) {
 
   try {
     const { config } = await loadBillingConfig();
+    if (testBillingBlockedForRequest(config, request.url)) {
+      return NextResponse.json(
+        { error: TEST_MODE_LIVE_MESSAGE, code: 'test_mode_blocked' },
+        { status: 503, headers }
+      );
+    }
     if (!config.secretKey) {
       return NextResponse.json(
         {

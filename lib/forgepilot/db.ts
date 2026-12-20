@@ -9,7 +9,7 @@ import { createInitialProjects } from './engine';
 
 export const LEGACY_WORKSPACE_ID = 'ws-default';
 const DEFAULT_RETENTION_DAYS = 90;
-const SCHEMA_VERSION = 15;
+const SCHEMA_VERSION = 17;
 
 export interface Db {
   all<T = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<T[]>;
@@ -498,6 +498,59 @@ const SQLITE_MIGRATIONS: Array<{ version: number; sql: string }> = [
         ON team_invites (expires_at);
     `,
   },
+  {
+    // Stripe mode that stored each subscription: 1 for live, 0 for test. A
+    // test-card plan never becomes active on a live key, and older rows with
+    // no mode stay off the live site.
+    version: 16,
+    sql: `
+      ALTER TABLE workspace_billing ADD COLUMN stripe_livemode INTEGER;
+    `,
+  },
+  {
+    // Build credits: a monthly plan allowance plus credit packs bought one at
+    // a time. Rows are kept per Stripe mode, so test-card credits never become
+    // spendable on a live key.
+    version: 17,
+    sql: `
+      CREATE TABLE IF NOT EXISTS workspace_credits (
+        workspace_id TEXT NOT NULL,
+        stripe_livemode INTEGER NOT NULL,
+        plan_credits INTEGER NOT NULL DEFAULT 0,
+        pack_credits INTEGER NOT NULL DEFAULT 0,
+        period_end TEXT,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (workspace_id, stripe_livemode)
+      );
+      CREATE TABLE IF NOT EXISTS credit_purchases (
+        session_id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        pack_id TEXT NOT NULL,
+        credits INTEGER NOT NULL,
+        stripe_livemode INTEGER NOT NULL,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS credit_purchases_workspace_idx
+        ON credit_purchases (workspace_id);
+      -- Give paid workspaces that already exist their current monthly
+      -- allowance once, so nobody starts this version with zero credits.
+      INSERT INTO workspace_credits
+        (workspace_id, stripe_livemode, plan_credits, pack_credits, period_end, updated_at)
+      SELECT workspace_id, stripe_livemode,
+        CASE plan
+          WHEN 'basic' THEN 20
+          WHEN 'plus' THEN 75
+          WHEN 'starter' THEN 175
+          WHEN 'pro' THEN 700
+          ELSE 0
+        END,
+        0, current_period_end, updated_at
+      FROM workspace_billing
+      WHERE stripe_livemode IS NOT NULL
+        AND plan IN ('basic', 'plus', 'starter', 'pro')
+        AND status IN ('active', 'trialing', 'past_due');
+    `,
+  },
 ];
 
 const POSTGRES_SCHEMA = `
@@ -713,10 +766,13 @@ const POSTGRES_SCHEMA = `
     current_period_end TEXT,
     cancel_at_period_end INTEGER NOT NULL DEFAULT 0,
     updated_at TEXT NOT NULL,
-    last_event_created BIGINT
+    last_event_created BIGINT,
+    stripe_livemode INTEGER
   );
   -- Tables created before event ordering was tracked get the column here.
   ALTER TABLE workspace_billing ADD COLUMN IF NOT EXISTS last_event_created BIGINT;
+  -- Tables created before Stripe mode was tracked get the column here.
+  ALTER TABLE workspace_billing ADD COLUMN IF NOT EXISTS stripe_livemode INTEGER;
   CREATE INDEX IF NOT EXISTS workspace_billing_customer_idx
     ON workspace_billing (stripe_customer_id);
   CREATE INDEX IF NOT EXISTS workspace_billing_subscription_idx
@@ -726,6 +782,44 @@ const POSTGRES_SCHEMA = `
     event_type TEXT NOT NULL,
     processed_at TEXT NOT NULL
   );
+  CREATE TABLE IF NOT EXISTS workspace_credits (
+    workspace_id TEXT NOT NULL,
+    stripe_livemode INTEGER NOT NULL,
+    plan_credits INTEGER NOT NULL DEFAULT 0,
+    pack_credits INTEGER NOT NULL DEFAULT 0,
+    period_end TEXT,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (workspace_id, stripe_livemode)
+  );
+  CREATE TABLE IF NOT EXISTS credit_purchases (
+    session_id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    pack_id TEXT NOT NULL,
+    credits INTEGER NOT NULL,
+    stripe_livemode INTEGER NOT NULL,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS credit_purchases_workspace_idx
+    ON credit_purchases (workspace_id);
+  -- Give paid workspaces that already exist their current monthly allowance
+  -- once, so nobody starts this version with zero credits. A row that exists
+  -- (including one with spent credits) is left alone.
+  INSERT INTO workspace_credits
+    (workspace_id, stripe_livemode, plan_credits, pack_credits, period_end, updated_at)
+  SELECT workspace_id, stripe_livemode,
+    CASE plan
+      WHEN 'basic' THEN 20
+      WHEN 'plus' THEN 75
+      WHEN 'starter' THEN 175
+      WHEN 'pro' THEN 700
+      ELSE 0
+    END,
+    0, current_period_end, updated_at
+  FROM workspace_billing
+  WHERE stripe_livemode IS NOT NULL
+    AND plan IN ('basic', 'plus', 'starter', 'pro')
+    AND status IN ('active', 'trialing', 'past_due')
+  ON CONFLICT (workspace_id, stripe_livemode) DO NOTHING;
   -- An older table carried a url and a reason that nothing read.
   ALTER TABLE preview_checks DROP COLUMN IF EXISTS url;
   ALTER TABLE preview_checks DROP COLUMN IF EXISTS reason;

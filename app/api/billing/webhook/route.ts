@@ -4,6 +4,7 @@ import {
   StripeWebhookError,
   handleStripeEvent,
   loadBillingConfig,
+  testBillingBlockedForRequest,
   verifyStripeWebhook,
   type StripeEvent,
 } from '@/lib/forgepilot/billing';
@@ -20,7 +21,8 @@ export const runtime = 'nodejs';
  * Where Stripe delivers subscription events. A delivery is accepted only when
  * its Stripe-Signature header matches STRIPE_WEBHOOK_SECRET. Subscribe this
  * endpoint to checkout.session.completed, customer.subscription.created,
- * customer.subscription.updated and customer.subscription.deleted.
+ * customer.subscription.updated, customer.subscription.deleted and
+ * invoice.paid.
  */
 export async function POST(request: Request) {
   const headers = { 'Cache-Control': 'no-store' };
@@ -58,6 +60,25 @@ export async function POST(request: Request) {
       );
     }
     throw error;
+  }
+
+  // A test-mode event must never grant a paid plan on the live site. Answer
+  // 200 so Stripe stops retrying, and change nothing.
+  if (testBillingBlockedForRequest(config, request.url)) {
+    logWarn('billing.webhook_ignored_test_mode_live', {
+      eventId: event.id,
+      eventType: event.type,
+    });
+    return NextResponse.json(
+      {
+        received: true,
+        eventId: event.id,
+        eventType: event.type,
+        action: 'ignored',
+        reason: 'test_mode_blocked',
+      },
+      { headers }
+    );
   }
 
   try {

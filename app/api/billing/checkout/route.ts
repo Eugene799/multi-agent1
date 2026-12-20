@@ -4,10 +4,15 @@ import { resolveAppOrigin } from '@/lib/forgepilot/account-email';
 import { readSessionCookie, resolveSession } from '@/lib/forgepilot/auth';
 import {
   StripeApiError,
+  TEST_MODE_LIVE_MESSAGE,
+  billingRecordMatchesKey,
   createCheckoutSession,
-  effectivePlanFor,
+  effectivePlanForStored,
+  isTestStripeKey,
   loadBillingConfig,
+  missingBillingSettings,
   readWorkspaceBilling,
+  testBillingBlockedForRequest,
 } from '@/lib/forgepilot/billing';
 import {
   DATABASE_NOT_CONFIGURED_MESSAGE,
@@ -19,7 +24,7 @@ import { isPaidPlanId } from '@/lib/forgepilot/plans';
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
 
-/** Starts a Stripe Checkout Session for the Starter or Pro plan. */
+/** Starts a Stripe Checkout Session for a paid plan. */
 export async function POST(request: Request) {
   const headers = { 'Cache-Control': 'no-store' };
   const user = await resolveSession(readSessionCookie(request.headers.get('cookie')));
@@ -47,7 +52,7 @@ export async function POST(request: Request) {
   }
   if (!isPaidPlanId(body.plan)) {
     return NextResponse.json(
-      { error: 'Choose the Starter or Pro plan.', code: 'invalid_plan' },
+      { error: 'Choose a paid plan.', code: 'invalid_plan' },
       { status: 400, headers }
     );
   }
@@ -55,13 +60,13 @@ export async function POST(request: Request) {
 
   try {
     const { config, env } = await loadBillingConfig();
-    const missing = config.missing.filter(
-      (name) =>
-        name === 'STRIPE_SECRET_KEY' ||
-        name === 'STRIPE_WEBHOOK_SECRET' ||
-        (plan === 'starter' && name === 'STRIPE_PRICE_STARTER') ||
-        (plan === 'pro' && name === 'STRIPE_PRICE_PRO')
-    );
+    if (testBillingBlockedForRequest(config, request.url)) {
+      return NextResponse.json(
+        { error: TEST_MODE_LIVE_MESSAGE, code: 'test_mode_blocked' },
+        { status: 503, headers }
+      );
+    }
+    const missing = missingBillingSettings(config, plan);
     if (missing.length > 0) {
       return NextResponse.json(
         {
@@ -74,7 +79,25 @@ export async function POST(request: Request) {
     }
 
     const existing = await readWorkspaceBilling(user.workspaceId);
-    if (existing && effectivePlanFor(existing.plan, existing.status) !== 'free') {
+    if (existing?.stripeLivemode === true && isTestStripeKey(config.secretKey)) {
+      return NextResponse.json(
+        {
+          error:
+            'This workspace has a live Stripe subscription. Test-mode checkout cannot replace it.',
+          code: 'live_subscription_exists',
+        },
+        { status: 409, headers }
+      );
+    }
+    if (
+      existing &&
+      effectivePlanForStored(
+        existing.plan,
+        existing.status,
+        existing.stripeLivemode,
+        config.secretKey
+      ) !== 'free'
+    ) {
       return NextResponse.json(
         {
           error:
@@ -90,7 +113,10 @@ export async function POST(request: Request) {
         workspaceId: user.workspaceId,
         plan,
         userEmail: user.email,
-        customerId: existing?.stripeCustomerId ?? null,
+        customerId:
+          existing && billingRecordMatchesKey(existing.stripeLivemode, config.secretKey)
+            ? existing.stripeCustomerId
+            : null,
         origin: resolveAppOrigin(request.url, env),
       },
       config

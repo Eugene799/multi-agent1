@@ -17,7 +17,11 @@ import {
   previewCeiling,
 } from '@/lib/forgepilot/preview-sweep';
 import { describeRuntimeClasses, describeStyleGaps } from '@/lib/forgepilot/preview-build';
-import { previewLimitForWorkspace } from '@/lib/forgepilot/billing';
+import {
+  loadBillingConfig,
+  previewLimitForWorkspace,
+  testBillingBlockedForRequest,
+} from '@/lib/forgepilot/billing';
 import { evaluatePreviewGate } from '@/lib/forgepilot/engine';
 import { canWrite, readSessionCookie, resolveSession } from '@/lib/forgepilot/auth';
 import {
@@ -309,8 +313,14 @@ export async function POST(request: Request) {
     // names when a sweep could free a slot instead of promising an immediate
     // retry.
     let previewLimit: number;
+    let testModeBlocked = false;
     try {
-      previewLimit = await previewLimitForWorkspace(user.workspaceId);
+      const { config, env } = await loadBillingConfig();
+      testModeBlocked = testBillingBlockedForRequest(config, request.url);
+      previewLimit = await previewLimitForWorkspace(user.workspaceId, env, {
+        config,
+        testModeBlocked,
+      });
     } catch (error) {
       logError('deploy.preview_plan_failed', error, {
         workspaceId: user.workspaceId,
@@ -323,6 +333,18 @@ export async function POST(request: Request) {
             'Could not read this workspace\'s plan, so nothing was published. Retry once the database is reachable.',
         },
         { status: 503 }
+      );
+    }
+    if (previewLimit <= 0) {
+      return NextResponse.json(
+        {
+          deployed: false,
+          code: 'plan_required',
+          error: testModeBlocked
+            ? 'Paid plans are off while the live site uses a Stripe test key. Set a live Stripe key before publishing live previews.'
+            : 'This workspace has no active plan. Choose a plan in Settings before publishing live previews.',
+        },
+        { status: 402, headers: { 'Cache-Control': 'no-store' } }
       );
     }
     if (previewLimit > 0) {

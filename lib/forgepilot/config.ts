@@ -1,4 +1,3 @@
-import { BUILD_QUOTA_WINDOW_MS, PLANS } from './plans';
 import {
   AgentDefinition,
   AgentId,
@@ -27,14 +26,6 @@ export const BUILD_PROMPT_MAX_CHARS = 20_000;
 // the model prompt, so one noisy pull request cannot fill the context window.
 export const BUILD_FEEDBACK_MAX_CHARS = 8_000;
 
-// Rolling cap on model-backed builds per workspace. The count lives in the same
-// settings row as the rest of the workspace state, so it is enforced wherever
-// the app's database is (hosted Postgres/Supabase in production). These are the
-// Free plan limits; paid plans raise them through lib/forgepilot/plans.ts.
-export const BUILD_QUOTA = {
-  windowMs: BUILD_QUOTA_WINDOW_MS,
-  maxBuildsPerWorkspace: PLANS.free.buildsPerHour,
-} as const;
 
 export const AUTO_ROUTER_CONFIG: AutoRouterConfig = {
   id: 'auto',

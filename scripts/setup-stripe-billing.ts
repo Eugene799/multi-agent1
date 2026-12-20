@@ -1,4 +1,10 @@
 import {
+  CREDIT_PACK_IDS,
+  CREDIT_PACKS,
+  PAID_PLAN_IDS,
+  PLANS,
+} from '../lib/forgepilot/plans';
+import {
   DEFAULT_BILLING_WEBHOOK_URL,
   runStripeSetup,
   type WorkerSecretTarget,
@@ -88,14 +94,27 @@ async function main(): Promise<number> {
     });
     console.log('');
     console.log('Stripe billing setup complete.');
-    console.log(`Starter price: ${summary.starter.priceId} ($29 / month USD)`);
-    console.log(`Pro price: ${summary.pro.priceId} ($99 / month USD)`);
+    for (const planId of PAID_PLAN_IDS) {
+      console.log(
+        `${PLANS[planId].name} price: ${summary.plans[planId].priceId} ($${PLANS[planId].priceMonthlyUsd} / month USD, ${PLANS[planId].creditsPerMonth} credits)`
+      );
+    }
+    for (const packId of CREDIT_PACK_IDS) {
+      console.log(
+        `${CREDIT_PACKS[packId].name} pack price: ${summary.creditPacks[packId].priceId} ($${CREDIT_PACKS[packId].priceUsd} one time USD)`
+      );
+    }
     console.log(
       `Webhook endpoint: ${summary.webhook.endpointId} (${summary.webhook.events.join(', ')})`
     );
     console.log(
-      `Customer Portal configuration: ${summary.portal.configurationId} (card update, Starter/Pro switching, cancel)`
+      `Customer Portal configuration: ${summary.portal.configurationId} (card update, plan switching, cancel)`
     );
+    if (!live) {
+      console.log(
+        'Test mode: checkout and plan changes work only in local development. The live site will not open Checkout or activate paid plans with a test key.'
+      );
+    }
     if (summary.uploadedSecrets.length > 0) {
       console.log(`Uploaded Worker secrets: ${summary.uploadedSecrets.join(', ')}.`);
       console.log(

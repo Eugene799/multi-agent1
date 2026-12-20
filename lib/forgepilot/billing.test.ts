@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { BillingEventResult, CheckoutSyncResult } from './billing';
-import type { BillingStatusPayload } from './plans';
+import type { BillingStatusPayload, CreditPackId } from './plans';
 
 let dbDir = '';
 // Project settings inject DATABASE_URL into every command. Tests keep their
@@ -20,29 +20,55 @@ delete process.env.FORGEPILOT_PREVIEW_LIMIT;
 
 const { GET: billingStatusRoute } = await import('@/app/api/billing/status/route');
 const { POST: checkoutRoute } = await import('@/app/api/billing/checkout/route');
+const { POST: creditCheckoutRoute } = await import(
+  '@/app/api/billing/credits/checkout/route'
+);
 const { POST: portalRoute } = await import('@/app/api/billing/portal/route');
 const { POST: syncRoute } = await import('@/app/api/billing/sync/route');
 const { POST: changePlanRoute } = await import('@/app/api/billing/change-plan/route');
 const { POST: webhookRoute } = await import('@/app/api/billing/webhook/route');
 const { POST: buildRoute } = await import('@/app/api/build/route');
 const billing = await import('./billing');
-const { PLANS } = await import('./plans');
-const { BUILD_QUOTA } = await import('./config');
+const credits = await import('./credits');
+const { CREDIT_PACK_IDS, CREDIT_PACKS, PAID_PLAN_IDS, PLANS } = await import('./plans');
 const { createAccount, createSession, sessionCookieName } = await import('./auth');
 const { run } = await import('./db');
 const { listAudit } = await import('./store');
 const { cleanUpTestRun, dropTestSchema } = await import('./test-run');
 
 const STRIPE_SECRET = 'sk_test_billing_secret';
+const LIVE_STRIPE_SECRET = 'sk_live_billing_secret';
 const WEBHOOK_SECRET = 'whsec_billing_test';
+const BASIC_PRICE = 'price_basic_test';
+const PLUS_PRICE = 'price_plus_test';
 const STARTER_PRICE = 'price_starter_test';
 const PRO_PRICE = 'price_pro_test';
+const CREDITS_10_PRICE = 'price_credits_10_test';
+const CREDITS_50_PRICE = 'price_credits_50_test';
+const CREDITS_150_PRICE = 'price_credits_150_test';
+const LIVE_SITE = 'https://network-x-ai.win';
 let eventClock = 1_900_000_000;
 function nextCreated(): number {
   eventClock += 1;
   return eventClock;
 }
 const PRICE_FIXTURES: Record<string, Record<string, unknown>> = {
+  [BASIC_PRICE]: {
+    id: BASIC_PRICE,
+    object: 'price',
+    active: true,
+    currency: 'usd',
+    unit_amount: 500,
+    recurring: { interval: 'month', interval_count: 1 },
+  },
+  [PLUS_PRICE]: {
+    id: PLUS_PRICE,
+    object: 'price',
+    active: true,
+    currency: 'usd',
+    unit_amount: 1500,
+    recurring: { interval: 'month', interval_count: 1 },
+  },
   [STARTER_PRICE]: {
     id: STARTER_PRICE,
     object: 'price',
@@ -59,12 +85,41 @@ const PRICE_FIXTURES: Record<string, Record<string, unknown>> = {
     unit_amount: 9900,
     recurring: { interval: 'month', interval_count: 1 },
   },
+  [CREDITS_10_PRICE]: {
+    id: CREDITS_10_PRICE,
+    object: 'price',
+    active: true,
+    currency: 'usd',
+    unit_amount: 500,
+    recurring: null,
+  },
+  [CREDITS_50_PRICE]: {
+    id: CREDITS_50_PRICE,
+    object: 'price',
+    active: true,
+    currency: 'usd',
+    unit_amount: 2000,
+    recurring: null,
+  },
+  [CREDITS_150_PRICE]: {
+    id: CREDITS_150_PRICE,
+    object: 'price',
+    active: true,
+    currency: 'usd',
+    unit_amount: 4500,
+    recurring: null,
+  },
 };
 const ENV_KEYS = [
   'STRIPE_SECRET_KEY',
   'STRIPE_WEBHOOK_SECRET',
+  'STRIPE_PRICE_BASIC',
+  'STRIPE_PRICE_PLUS',
   'STRIPE_PRICE_STARTER',
   'STRIPE_PRICE_PRO',
+  'STRIPE_PRICE_CREDITS_10',
+  'STRIPE_PRICE_CREDITS_50',
+  'STRIPE_PRICE_CREDITS_150',
   'APP_URL',
   'FORGEPILOT_PREVIEW_LIMIT',
 ] as const;
@@ -77,8 +132,13 @@ before(async () => {
   for (const key of ENV_KEYS) savedEnv[key] = process.env[key];
   process.env.STRIPE_SECRET_KEY = STRIPE_SECRET;
   process.env.STRIPE_WEBHOOK_SECRET = WEBHOOK_SECRET;
+  process.env.STRIPE_PRICE_BASIC = BASIC_PRICE;
+  process.env.STRIPE_PRICE_PLUS = PLUS_PRICE;
   process.env.STRIPE_PRICE_STARTER = STARTER_PRICE;
   process.env.STRIPE_PRICE_PRO = PRO_PRICE;
+  process.env.STRIPE_PRICE_CREDITS_10 = CREDITS_10_PRICE;
+  process.env.STRIPE_PRICE_CREDITS_50 = CREDITS_50_PRICE;
+  process.env.STRIPE_PRICE_CREDITS_150 = CREDITS_150_PRICE;
   delete process.env.APP_URL;
   delete process.env.FORGEPILOT_PREVIEW_LIMIT;
   await cleanUpTestRun();
@@ -186,7 +246,7 @@ function jsonRequest(url: string, body: unknown, cookie?: string): Request {
 
 function signedWebhookRequest(
   event: unknown,
-  options: { secret?: string; timestamp?: number; header?: string | null } = {}
+  options: { secret?: string; timestamp?: number; header?: string | null; url?: string } = {}
 ): Request {
   const payload = JSON.stringify(event);
   const timestamp = options.timestamp ?? Math.floor(Date.now() / 1000);
@@ -196,7 +256,7 @@ function signedWebhookRequest(
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   const header = options.header === undefined ? `t=${timestamp},v1=${signature}` : options.header;
   if (header !== null) headers['stripe-signature'] = header;
-  return new Request('http://localhost/api/billing/webhook', {
+  return new Request(options.url ?? 'http://localhost/api/billing/webhook', {
     method: 'POST',
     headers,
     body: payload,
@@ -212,6 +272,7 @@ function subscriptionObject(options: {
   cancelAtPeriodEnd?: boolean;
   periodEnd?: number;
   itemId?: string;
+  livemode?: boolean;
 }): Record<string, unknown> {
   const periodEnd = options.periodEnd ?? 1_800_003_600;
   const object: Record<string, unknown> = {
@@ -219,6 +280,7 @@ function subscriptionObject(options: {
     object: 'subscription',
     customer: options.customer,
     status: options.status ?? 'active',
+    livemode: options.livemode ?? false,
     cancel_at_period_end: options.cancelAtPeriodEnd ?? false,
     current_period_end: periodEnd,
     items: {
@@ -237,22 +299,37 @@ function subscriptionObject(options: {
   return object;
 }
 
+const PRICE_FOR_PLAN: Record<'basic' | 'plus' | 'starter' | 'pro', string> = {
+  basic: BASIC_PRICE,
+  plus: PLUS_PRICE,
+  starter: STARTER_PRICE,
+  pro: PRO_PRICE,
+};
+
+const PRICE_FOR_PACK: Record<CreditPackId, string> = {
+  credits_10: CREDITS_10_PRICE,
+  credits_50: CREDITS_50_PRICE,
+  credits_150: CREDITS_150_PRICE,
+};
+
 async function deliverCheckout(
   owner: TestOwner,
-  plan: 'starter' | 'pro',
+  plan: 'basic' | 'plus' | 'starter' | 'pro',
   ids: {
     session: string;
     subscription: string;
     customer: string;
     event?: string;
     created?: number;
+    livemode?: boolean;
   }
 ): Promise<BillingEventResult> {
   const subscription = subscriptionObject({
     id: ids.subscription,
     customer: ids.customer,
     workspaceId: owner.workspaceId,
-    priceId: plan === 'starter' ? STARTER_PRICE : PRO_PRICE,
+    priceId: PRICE_FOR_PLAN[plan],
+    livemode: ids.livemode ?? false,
   });
   const session = {
     id: ids.session,
@@ -289,28 +366,115 @@ async function deliverCheckout(
   return (await response.json()) as BillingEventResult;
 }
 
-test('paid plans raise both the build and preview quotas above Free', () => {
-  assert.equal(PLANS.free.buildsPerHour, 5);
-  assert.equal(PLANS.free.livePreviews, 3);
-  assert.ok(PLANS.starter.buildsPerHour > PLANS.free.buildsPerHour);
-  assert.ok(PLANS.pro.buildsPerHour > PLANS.starter.buildsPerHour);
-  assert.ok(PLANS.starter.livePreviews > PLANS.free.livePreviews);
-  assert.ok(PLANS.pro.livePreviews > PLANS.starter.livePreviews);
+async function deliverCreditPack(
+  owner: TestOwner,
+  pack: CreditPackId,
+  ids: {
+    session: string;
+    event?: string;
+    created?: number;
+    livemode?: boolean;
+    paid?: boolean;
+    type?: string;
+  }
+): Promise<BillingEventResult> {
+  const livemode = ids.livemode ?? false;
+  const session = {
+    id: ids.session,
+    object: 'checkout.session',
+    mode: 'payment',
+    livemode,
+    payment_status: ids.paid === false ? 'unpaid' : 'paid',
+    amount_total: CREDIT_PACKS[pack].priceUsd * 100,
+    client_reference_id: owner.workspaceId,
+    metadata: { workspace_id: owner.workspaceId, kind: 'credits', pack },
+  };
+  const event = {
+    id: ids.event ?? `evt_checkout_${ids.session}`,
+    type: ids.type ?? 'checkout.session.completed',
+    created: ids.created ?? nextCreated(),
+    livemode,
+    data: { object: session },
+  };
+  const holder: { response?: Response } = {};
+  await withStripeFetch(
+    (call) => {
+      throw new Error(`unexpected Stripe call ${call.method} ${call.url}`);
+    },
+    async () => {
+      holder.response = await webhookRoute(signedWebhookRequest(event));
+    }
+  );
+  const response = holder.response;
+  assert.ok(response, 'the webhook answered');
+  assert.equal(response.status, 200);
+  return (await response.json()) as BillingEventResult;
+}
+
+test('plans give monthly build credits and credit packs cover extra builds', () => {
+  assert.deepEqual([...PAID_PLAN_IDS], ['basic', 'plus', 'starter', 'pro']);
+  assert.equal(PLANS.free.priceMonthlyUsd, 0);
+  assert.equal(PLANS.free.creditsPerMonth, 0, 'a workspace with no plan gets no credits');
+  assert.equal(PLANS.free.livePreviews, 0, 'a workspace with no plan gets no live previews');
+  assert.equal(PLANS.basic.priceMonthlyUsd, 5);
+  assert.equal(PLANS.plus.priceMonthlyUsd, 15);
   assert.equal(PLANS.starter.priceMonthlyUsd, 29);
   assert.equal(PLANS.pro.priceMonthlyUsd, 99);
-  assert.equal(BUILD_QUOTA.maxBuildsPerWorkspace, PLANS.free.buildsPerHour);
+  assert.equal(PLANS.basic.creditsPerMonth, 20);
+  assert.equal(PLANS.basic.livePreviews, 3);
+  assert.equal(PLANS.plus.creditsPerMonth, 75);
+  assert.equal(PLANS.plus.livePreviews, 6);
+  assert.equal(PLANS.starter.creditsPerMonth, 175);
+  assert.equal(PLANS.starter.livePreviews, 10);
+  assert.equal(PLANS.pro.creditsPerMonth, 700);
+  assert.equal(PLANS.pro.livePreviews, 20);
+  assert.ok(PLANS.plus.creditsPerMonth > PLANS.basic.creditsPerMonth);
+  assert.ok(PLANS.starter.creditsPerMonth > PLANS.plus.creditsPerMonth);
+  assert.ok(PLANS.pro.creditsPerMonth > PLANS.starter.creditsPerMonth);
+  assert.ok(PLANS.plus.livePreviews > PLANS.basic.livePreviews);
+  assert.ok(PLANS.starter.livePreviews > PLANS.plus.livePreviews);
+  assert.ok(PLANS.pro.livePreviews > PLANS.starter.livePreviews);
+  // Every higher plan gives more credits for each dollar than the plan below it.
+  const creditsPerDollar = (plan: keyof typeof PLANS): number =>
+    PLANS[plan].creditsPerMonth / PLANS[plan].priceMonthlyUsd;
+  assert.ok(creditsPerDollar('plus') > creditsPerDollar('basic'));
+  assert.ok(creditsPerDollar('starter') > creditsPerDollar('plus'));
+  assert.ok(creditsPerDollar('pro') > creditsPerDollar('starter'));
+  // Packs cost more per credit than any subscription and carry more credits at a better rate.
+  assert.deepEqual([...CREDIT_PACK_IDS], ['credits_10', 'credits_50', 'credits_150']);
+  assert.deepEqual(
+    CREDIT_PACK_IDS.map((id) => [CREDIT_PACKS[id].credits, CREDIT_PACKS[id].priceUsd]),
+    [
+      [10, 5],
+      [50, 20],
+      [150, 45],
+    ]
+  );
+  for (const id of CREDIT_PACK_IDS) {
+    const pack = CREDIT_PACKS[id];
+    assert.ok(
+      pack.priceUsd / pack.credits > PLANS.pro.priceMonthlyUsd / PLANS.pro.creditsPerMonth,
+      `${pack.name} costs more per credit than a subscription`
+    );
+  }
 });
 
 test('billingConfig names the missing settings and ignores placeholder values', () => {
   const empty = billing.billingConfig({});
   assert.deepEqual(empty.missing, [
     'STRIPE_SECRET_KEY',
+    'STRIPE_PRICE_BASIC',
+    'STRIPE_PRICE_PLUS',
     'STRIPE_PRICE_STARTER',
     'STRIPE_PRICE_PRO',
+    'STRIPE_PRICE_CREDITS_10',
+    'STRIPE_PRICE_CREDITS_50',
+    'STRIPE_PRICE_CREDITS_150',
     'STRIPE_WEBHOOK_SECRET',
   ]);
   assert.equal(empty.secretKey, undefined);
   assert.equal(billing.billingIsConfigured(empty), false);
+  assert.equal(billing.creditPacksConfigured(empty), false);
 
   const placeholder = billing.billingConfig({
     STRIPE_SECRET_KEY: 'MY_STRIPE_SECRET',
@@ -319,25 +483,78 @@ test('billingConfig names the missing settings and ignores placeholder values', 
     STRIPE_WEBHOOK_SECRET: 'whsec_billing_test',
   });
   assert.equal(placeholder.secretKey, undefined);
-  assert.deepEqual(placeholder.missing, ['STRIPE_SECRET_KEY']);
+  assert.deepEqual(placeholder.missing, [
+    'STRIPE_SECRET_KEY',
+    'STRIPE_PRICE_BASIC',
+    'STRIPE_PRICE_PLUS',
+    'STRIPE_PRICE_CREDITS_10',
+    'STRIPE_PRICE_CREDITS_50',
+    'STRIPE_PRICE_CREDITS_150',
+  ]);
 
   const full = billing.billingConfig({
     STRIPE_SECRET_KEY: ` ${STRIPE_SECRET} `,
+    STRIPE_PRICE_BASIC: BASIC_PRICE,
+    STRIPE_PRICE_PLUS: PLUS_PRICE,
     STRIPE_PRICE_STARTER: STARTER_PRICE,
     STRIPE_PRICE_PRO: PRO_PRICE,
+    STRIPE_PRICE_CREDITS_10: CREDITS_10_PRICE,
+    STRIPE_PRICE_CREDITS_50: CREDITS_50_PRICE,
+    STRIPE_PRICE_CREDITS_150: CREDITS_150_PRICE,
     STRIPE_WEBHOOK_SECRET: WEBHOOK_SECRET,
   });
   assert.deepEqual(full.missing, []);
   assert.equal(billing.billingIsConfigured(full), true);
+  assert.equal(billing.creditPacksConfigured(full), true);
   assert.equal(billing.isTestStripeKey('sk_test_abc'), true);
   assert.equal(billing.isTestStripeKey('rk_test_abc'), true);
   assert.equal(billing.isTestStripeKey('sk_live_abc'), false);
   assert.equal(billing.isTestStripeKey(undefined), false);
+  assert.equal(billing.planForPriceId(BASIC_PRICE, full), 'basic');
+  assert.equal(billing.planForPriceId(PLUS_PRICE, full), 'plus');
   assert.equal(billing.planForPriceId(STARTER_PRICE, full), 'starter');
   assert.equal(billing.planForPriceId(PRO_PRICE, full), 'pro');
   assert.equal(billing.planForPriceId('price_other', full), null);
+  assert.equal(billing.priceIdForPlan('basic', full), BASIC_PRICE);
+  assert.equal(billing.priceIdForPlan('plus', full), PLUS_PRICE);
   assert.equal(billing.priceIdForPlan('starter', full), STARTER_PRICE);
   assert.equal(billing.priceIdForPlan('pro', full), PRO_PRICE);
+  assert.equal(billing.priceIdForCreditPack('credits_10', full), CREDITS_10_PRICE);
+  assert.equal(billing.priceIdForCreditPack('credits_50', full), CREDITS_50_PRICE);
+  assert.equal(billing.priceIdForCreditPack('credits_150', full), CREDITS_150_PRICE);
+  assert.deepEqual(billing.missingBillingSettings(full, 'basic'), []);
+  assert.deepEqual(billing.missingCreditPackSettings(full, 'credits_10'), []);
+  const noPlus = billing.billingConfig({
+    STRIPE_SECRET_KEY: STRIPE_SECRET,
+    STRIPE_PRICE_BASIC: BASIC_PRICE,
+    STRIPE_PRICE_STARTER: STARTER_PRICE,
+    STRIPE_PRICE_PRO: PRO_PRICE,
+    STRIPE_PRICE_CREDITS_10: CREDITS_10_PRICE,
+    STRIPE_PRICE_CREDITS_50: CREDITS_50_PRICE,
+    STRIPE_PRICE_CREDITS_150: CREDITS_150_PRICE,
+    STRIPE_WEBHOOK_SECRET: WEBHOOK_SECRET,
+  });
+  assert.deepEqual(billing.missingBillingSettings(noPlus, 'plus'), ['STRIPE_PRICE_PLUS']);
+  assert.deepEqual(billing.missingBillingSettings(noPlus, 'basic'), []);
+  const noPack = billing.billingConfig({
+    STRIPE_SECRET_KEY: STRIPE_SECRET,
+    STRIPE_PRICE_BASIC: BASIC_PRICE,
+    STRIPE_PRICE_PLUS: PLUS_PRICE,
+    STRIPE_PRICE_STARTER: STARTER_PRICE,
+    STRIPE_PRICE_PRO: PRO_PRICE,
+    STRIPE_PRICE_CREDITS_10: CREDITS_10_PRICE,
+    STRIPE_WEBHOOK_SECRET: WEBHOOK_SECRET,
+  });
+  assert.deepEqual(billing.missingCreditPackSettings(noPack, 'credits_50'), [
+    'STRIPE_PRICE_CREDITS_50',
+  ]);
+  assert.deepEqual(billing.missingCreditPackSettings(noPack, 'credits_10'), []);
+  assert.equal(
+    billing.billingIsConfigured(noPack),
+    true,
+    'missing pack prices must not turn off paid plan checkout'
+  );
+  assert.equal(billing.creditPacksConfigured(noPack), false);
 });
 
 test('a paid plan is granted only while the subscription is active, trialing or past due', () => {
@@ -352,11 +569,58 @@ test('a paid plan is granted only while the subscription is active, trialing or 
   assert.equal(billing.effectivePlanFor('free', 'active'), 'free');
 });
 
+test('a test-card plan is never honored on a live key and a live plan never on a test key', () => {
+  assert.equal(billing.effectivePlanForStored('starter', 'active', false, STRIPE_SECRET), 'starter');
+  assert.equal(billing.effectivePlanForStored('starter', 'active', false, LIVE_STRIPE_SECRET), 'free');
+  assert.equal(billing.effectivePlanForStored('starter', 'active', true, LIVE_STRIPE_SECRET), 'starter');
+  assert.equal(billing.effectivePlanForStored('starter', 'active', true, STRIPE_SECRET), 'free');
+  assert.equal(billing.effectivePlanForStored('starter', 'active', null, STRIPE_SECRET), 'free');
+  assert.equal(billing.effectivePlanForStored('starter', 'active', null, LIVE_STRIPE_SECRET), 'free');
+  assert.equal(billing.effectivePlanForStored('starter', 'canceled', true, LIVE_STRIPE_SECRET), 'free');
+  assert.equal(billing.effectivePlanForStored('free', 'active', true, LIVE_STRIPE_SECRET), 'free');
+  assert.equal(billing.billingRecordMatchesKey(false, STRIPE_SECRET), true);
+  assert.equal(billing.billingRecordMatchesKey(false, LIVE_STRIPE_SECRET), false);
+  assert.equal(billing.billingRecordMatchesKey(true, LIVE_STRIPE_SECRET), true);
+  assert.equal(billing.billingRecordMatchesKey(true, STRIPE_SECRET), false);
+  assert.equal(billing.billingRecordMatchesKey(null, STRIPE_SECRET), false);
+  assert.equal(billing.billingRecordMatchesKey(false, undefined), false);
+});
+
+test('test-mode billing is blocked on the live site and allowed on localhost', () => {
+  assert.equal(billing.isLocalDevelopmentRequest('http://localhost:3000/api/billing/checkout'), true);
+  assert.equal(billing.isLocalDevelopmentRequest('http://127.0.0.1:3000/api/billing/checkout'), true);
+  assert.equal(
+    billing.isLocalDevelopmentRequest('http://0.0.0.0:3000/api/billing/checkout', 'development'),
+    true,
+    'Next dev with -H 0.0.0.0 reports the bind address in request.url'
+  );
+  assert.equal(
+    billing.isLocalDevelopmentRequest('http://0.0.0.0:3000/api/billing/checkout', 'production'),
+    false,
+    'a production server never treats the 0.0.0.0 bind address as local'
+  );
+  assert.equal(
+    billing.isLocalDevelopmentRequest('http://localhost:3000/api/billing/checkout', 'production'),
+    true
+  );
+  assert.equal(billing.isLocalDevelopmentRequest('http://[::1]:3000/api/billing/checkout'), true);
+  assert.equal(billing.isLocalDevelopmentRequest(`${LIVE_SITE}/api/billing/checkout`), false);
+  assert.equal(billing.isLocalDevelopmentRequest('not a url'), false);
+  const testConfig = billing.billingConfig({ STRIPE_SECRET_KEY: STRIPE_SECRET });
+  const liveConfig = billing.billingConfig({ STRIPE_SECRET_KEY: LIVE_STRIPE_SECRET });
+  assert.equal(billing.testBillingBlockedForRequest(testConfig, `${LIVE_SITE}/api/billing/checkout`), true);
+  assert.equal(billing.testBillingBlockedForRequest(testConfig, 'http://localhost:3000/api/billing/checkout'), false);
+  assert.equal(billing.testBillingBlockedForRequest(liveConfig, `${LIVE_SITE}/api/billing/checkout`), false);
+  assert.equal(billing.testBillingBlockedForRequest(liveConfig, 'http://localhost:3000/api/billing/checkout'), false);
+  assert.equal(billing.testBillingBlockedForRequest(billing.billingConfig({}), `${LIVE_SITE}/api/billing/checkout`), false);
+});
+
 test('parseStripeSubscription reads both the older and the newer Stripe shape', () => {
   const older = billing.parseStripeSubscription({
     id: 'sub_old',
     customer: 'cus_old',
     status: 'Active',
+    livemode: false,
     metadata: { workspace_id: 'ws_old' },
     cancel_at_period_end: true,
     current_period_end: 1_800_000_000,
@@ -370,6 +634,7 @@ test('parseStripeSubscription reads both the older and the newer Stripe shape', 
   assert.equal(older.currentPeriodEnd, new Date(1_800_000_000 * 1000).toISOString());
   assert.equal(older.cancelAtPeriodEnd, true);
   assert.equal(older.itemId, '');
+  assert.equal(older.livemode, false);
 
   const newer = billing.parseStripeSubscription({
     id: 'sub_new',
@@ -385,6 +650,7 @@ test('parseStripeSubscription reads both the older and the newer Stripe shape', 
   assert.equal(newer.priceId, PRO_PRICE);
   assert.equal(newer.currentPeriodEnd, new Date(1_800_003_600 * 1000).toISOString());
   assert.equal(newer.workspaceId, null);
+  assert.equal(newer.livemode, null);
 });
 
 test('verifyStripeWebhook accepts a signed event and rejects bad signatures and old timestamps', () => {
@@ -446,7 +712,7 @@ test('verifyStripeWebhook accepts a signed event and rejects bad signatures and 
   );
 });
 
-test('GET /api/billing/status requires a session and reports the Free plan by default', async () => {
+test('GET /api/billing/status requires a session and reports no active plan by default', async () => {
   const anonymous = await billingStatusRoute(
     new Request('http://localhost/api/billing/status')
   );
@@ -464,10 +730,11 @@ test('GET /api/billing/status requires a session and reports the Free plan by de
   assert.equal(data.status, 'inactive');
   assert.equal(data.billingConfigured, true);
   assert.equal(data.testMode, true);
+  assert.equal(data.testModeBlocked, false, 'localhost keeps test mode working');
   assert.equal(data.webhookConfigured, true);
   assert.deepEqual(data.missingConfig, []);
   assert.equal(data.hasCustomer, false);
-  await withEnv({ STRIPE_SECRET_KEY: 'sk_live_billing_secret' }, async () => {
+  await withEnv({ STRIPE_SECRET_KEY: LIVE_STRIPE_SECRET }, async () => {
     const liveResponse = await billingStatusRoute(
       new Request('http://localhost/api/billing/status', {
         headers: { cookie: owner.cookie },
@@ -476,12 +743,29 @@ test('GET /api/billing/status requires a session and reports the Free plan by de
     assert.equal(liveResponse.status, 200);
     const liveData = (await liveResponse.json()) as BillingStatusPayload;
     assert.equal(liveData.testMode, false);
+    assert.equal(liveData.testModeBlocked, false);
   });
-  const free = data.plans.find((plan) => plan.id === 'free');
-  assert.equal(free?.current, true);
-  assert.equal(free?.buildsPerHour, PLANS.free.buildsPerHour);
+  assert.equal(data.plans.length, 4);
+  assert.equal(data.plans.find((plan) => plan.id === 'free'), undefined, 'no free plan is offered');
+  assert.deepEqual(
+    data.plans.map((plan) => plan.id),
+    ['basic', 'plus', 'starter', 'pro']
+  );
+  const basic = data.plans.find((plan) => plan.id === 'basic');
+  assert.equal(basic?.priceMonthlyUsd, 5);
+  assert.equal(basic?.creditsPerMonth, PLANS.basic.creditsPerMonth);
+  assert.equal(basic?.checkoutReady, true);
+  assert.equal(basic?.current, false);
+  assert.equal(data.plans.find((plan) => plan.id === 'plus')?.priceMonthlyUsd, 15);
+  assert.equal(data.plans.find((plan) => plan.id === 'plus')?.checkoutReady, true);
   assert.equal(data.plans.find((plan) => plan.id === 'starter')?.checkoutReady, true);
-  assert.equal(await billing.buildLimitForWorkspace(owner.workspaceId), PLANS.free.buildsPerHour);
+  assert.equal(data.plans.find((plan) => plan.id === 'pro')?.checkoutReady, true);
+  assert.deepEqual(data.credits, { planCredits: 0, packCredits: 0, totalCredits: 0 });
+  assert.deepEqual(
+    data.creditPacks.map((pack) => pack.id),
+    ['credits_10', 'credits_50', 'credits_150']
+  );
+  assert.equal(data.creditPacks.every((pack) => pack.checkoutReady), true);
   assert.equal(
     await billing.previewLimitForWorkspace(owner.workspaceId),
     PLANS.free.livePreviews
@@ -533,6 +817,14 @@ test('POST /api/billing/checkout refuses anonymous, non-owner, invalid plan and 
     assert.equal(missing.status, 503);
     assert.match(((await missing.json()) as { error: string }).error, /STRIPE_WEBHOOK_SECRET/);
   });
+
+  await withEnv({ STRIPE_PRICE_PLUS: undefined }, async () => {
+    const missing = await checkoutRoute(
+      jsonRequest('http://localhost/api/billing/checkout', { plan: 'plus' }, owner.cookie)
+    );
+    assert.equal(missing.status, 503);
+    assert.match(((await missing.json()) as { error: string }).error, /STRIPE_PRICE_PLUS/);
+  });
 });
 
 test('POST /api/billing/checkout creates a subscription Checkout Session for the chosen plan', async () => {
@@ -540,8 +832,8 @@ test('POST /api/billing/checkout creates a subscription Checkout Session for the
   const holder: { response?: Response } = {};
   const calls = await withStripeFetch(
     (call) => {
-      if (call.method === 'GET' && call.url === `https://api.stripe.com/v1/prices/${STARTER_PRICE}`) {
-        return jsonResponse(PRICE_FIXTURES[STARTER_PRICE]);
+      if (call.method === 'GET' && call.url === `https://api.stripe.com/v1/prices/${BASIC_PRICE}`) {
+        return jsonResponse(PRICE_FIXTURES[BASIC_PRICE]);
       }
       if (call.method === 'POST' && call.url.endsWith('/checkout/sessions')) {
         return jsonResponse({ id: 'cs_test_1', url: 'https://checkout.stripe.test/c/cs_test_1' });
@@ -550,7 +842,7 @@ test('POST /api/billing/checkout creates a subscription Checkout Session for the
     },
     async () => {
       holder.response = await checkoutRoute(
-        jsonRequest('http://localhost/api/billing/checkout', { plan: 'starter' }, owner.cookie)
+        jsonRequest('http://localhost/api/billing/checkout', { plan: 'basic' }, owner.cookie)
       );
     }
   );
@@ -563,7 +855,7 @@ test('POST /api/billing/checkout creates a subscription Checkout Session for the
 
   assert.equal(calls.length, 2);
   assert.equal(calls[0].method, 'GET');
-  assert.equal(calls[0].url, `https://api.stripe.com/v1/prices/${STARTER_PRICE}`);
+  assert.equal(calls[0].url, `https://api.stripe.com/v1/prices/${BASIC_PRICE}`);
   assert.equal(calls[0].headers.authorization, `Bearer ${STRIPE_SECRET}`);
   const call = calls[1];
   assert.equal(call.method, 'POST');
@@ -571,16 +863,45 @@ test('POST /api/billing/checkout creates a subscription Checkout Session for the
   assert.equal(call.headers.authorization, `Bearer ${STRIPE_SECRET}`);
   const params = new URLSearchParams(call.body);
   assert.equal(params.get('mode'), 'subscription');
-  assert.equal(params.get('line_items[0][price]'), STARTER_PRICE);
+  assert.equal(params.get('line_items[0][price]'), BASIC_PRICE);
   assert.equal(params.get('line_items[0][quantity]'), '1');
   assert.equal(params.get('client_reference_id'), owner.workspaceId);
   assert.equal(params.get('metadata[workspace_id]'), owner.workspaceId);
-  assert.equal(params.get('metadata[plan]'), 'starter');
+  assert.equal(params.get('metadata[plan]'), 'basic');
   assert.equal(params.get('subscription_data[metadata][workspace_id]'), owner.workspaceId);
   assert.equal(params.get('customer_email'), owner.email);
   assert.equal(params.get('customer'), null);
   assert.match(params.get('success_url') ?? '', /\/\?tab=account&billing=success&session_id=\{CHECKOUT_SESSION_ID\}$/);
   assert.match(params.get('cancel_url') ?? '', /\?tab=account&billing=cancelled$/);
+});
+
+test('POST /api/billing/checkout uses the $15 Plus price for the Plus plan', async () => {
+  const owner = await newOwner('checkout-plus');
+  const holder: { response?: Response } = {};
+  const calls = await withStripeFetch(
+    (call) => {
+      if (call.method === 'GET' && call.url === `https://api.stripe.com/v1/prices/${PLUS_PRICE}`) {
+        return jsonResponse(PRICE_FIXTURES[PLUS_PRICE]);
+      }
+      if (call.method === 'POST' && call.url.endsWith('/checkout/sessions')) {
+        return jsonResponse({ id: 'cs_plus_1', url: 'https://checkout.stripe.test/c/cs_plus_1' });
+      }
+      throw new Error(`unexpected Stripe call ${call.method} ${call.url}`);
+    },
+    async () => {
+      holder.response = await checkoutRoute(
+        jsonRequest('http://localhost/api/billing/checkout', { plan: 'plus' }, owner.cookie)
+      );
+    }
+  );
+  const response = holder.response;
+  assert.ok(response);
+  assert.equal(response.status, 200);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].url, `https://api.stripe.com/v1/prices/${PLUS_PRICE}`);
+  const params = new URLSearchParams(calls[1].body);
+  assert.equal(params.get('line_items[0][price]'), PLUS_PRICE);
+  assert.equal(params.get('metadata[plan]'), 'plus');
 });
 
 test('POST /api/billing/checkout refuses a Stripe price that does not match the plan shown', async () => {
@@ -635,8 +956,11 @@ test('a checkout.session.completed webhook activates the plan, and a repeat deli
   assert.equal(record?.stripeCustomerId, ids.customer);
   assert.equal(record?.stripeSubscriptionId, ids.subscription);
   assert.equal(record?.currentPeriodEnd, new Date(1_800_003_600 * 1000).toISOString());
+  assert.equal(record?.stripeLivemode, false, 'a test-mode subscription is stored as test mode');
   assert.equal(await billing.getEffectivePlan(owner.workspaceId), 'starter');
-  assert.equal(await billing.buildLimitForWorkspace(owner.workspaceId), PLANS.starter.buildsPerHour);
+  const starterCredits = await credits.readCreditBalance(owner.workspaceId, false);
+  assert.equal(starterCredits.planCredits, PLANS.starter.creditsPerMonth);
+  assert.equal(starterCredits.packCredits, 0);
   assert.equal(
     await billing.previewLimitForWorkspace(owner.workspaceId),
     PLANS.starter.livePreviews
@@ -693,7 +1017,8 @@ test('a checkout.session.completed webhook activates the plan, and a repeat deli
   assert.equal(status.status, 'active');
   assert.equal(status.hasCustomer, true);
   assert.equal(status.plans.find((plan) => plan.id === 'starter')?.current, true);
-  assert.equal(status.plans.find((plan) => plan.id === 'free')?.current, false);
+  assert.equal(status.plans.find((plan) => plan.id === 'basic')?.current, false);
+  assert.equal(status.plans.find((plan) => plan.id === 'free'), undefined);
 
   // An active subscriber cannot open a second Checkout Session.
   const secondCheckout = await checkoutRoute(
@@ -706,7 +1031,7 @@ test('a checkout.session.completed webhook activates the plan, and a repeat deli
   );
 });
 
-test('subscription updates switch the plan and a deleted subscription returns the workspace to Free', async () => {
+test('subscription updates switch the plan and a deleted subscription leaves no active plan', async () => {
   const owner = await newOwner('webhook-change');
   const subscriptionId = 'sub_change_1';
   const customerId = 'cus_change_1';
@@ -737,7 +1062,11 @@ test('subscription updates switch the plan and a deleted subscription returns th
   assert.equal(upgradeBody.action, 'processed');
   assert.equal(upgradeBody.plan, 'pro');
   assert.equal(await billing.getEffectivePlan(owner.workspaceId), 'pro');
-  assert.equal(await billing.buildLimitForWorkspace(owner.workspaceId), PLANS.pro.buildsPerHour);
+  assert.equal(
+    (await credits.readCreditBalance(owner.workspaceId, false)).planCredits,
+    PLANS.pro.creditsPerMonth,
+    'a plan change grants the new plan credits'
+  );
   assert.equal(
     await billing.previewLimitForWorkspace(owner.workspaceId),
     PLANS.pro.livePreviews
@@ -794,7 +1123,11 @@ test('subscription updates switch the plan and a deleted subscription returns th
   assert.equal(canceled?.status, 'canceled');
   assert.equal(canceled?.plan, 'pro');
   assert.equal(await billing.getEffectivePlan(owner.workspaceId), 'free');
-  assert.equal(await billing.buildLimitForWorkspace(owner.workspaceId), PLANS.free.buildsPerHour);
+  assert.deepEqual(await credits.readCreditBalance(owner.workspaceId, false), {
+    planCredits: 0,
+    packCredits: 0,
+    totalCredits: 0,
+  });
   assert.equal(
     await billing.previewLimitForWorkspace(owner.workspaceId),
     PLANS.free.livePreviews
@@ -860,7 +1193,7 @@ test('late or old-subscription webhooks cannot revive a canceled plan or revoke 
   assert.equal(staleBody.reason, 'stale_event');
   assert.equal(await billing.getEffectivePlan(owner.workspaceId), 'free');
   assert.equal((await billing.readWorkspaceBilling(owner.workspaceId))?.status, 'canceled');
-  assert.equal(await billing.buildLimitForWorkspace(owner.workspaceId), PLANS.free.buildsPerHour);
+  assert.equal((await credits.readCreditBalance(owner.workspaceId, false)).planCredits, 0);
 
   // The owner subscribes again, this time on a new subscription for Pro.
   const resubscribed = await deliverCheckout(owner, 'pro', {
@@ -903,7 +1236,10 @@ test('late or old-subscription webhooks cannot revive a canceled plan or revoke 
     (await billing.readWorkspaceBilling(owner.workspaceId))?.stripeSubscriptionId,
     newSub
   );
-  assert.equal(await billing.buildLimitForWorkspace(owner.workspaceId), PLANS.pro.buildsPerHour);
+  assert.equal(
+    (await credits.readCreditBalance(owner.workspaceId, false)).planCredits,
+    PLANS.pro.creditsPerMonth
+  );
   assert.equal(
     await billing.previewLimitForWorkspace(owner.workspaceId),
     PLANS.pro.livePreviews
@@ -939,13 +1275,430 @@ test('a subscription with an unknown price does not grant a paid plan', async ()
   assert.equal(await billing.readWorkspaceBilling(owner.workspaceId), null);
 });
 
-test('a paid plan raises the build cap that POST /api/build enforces', { timeout: 30_000 }, async () => {
-  const owner = await newOwner('build-quota-paid');
-  await deliverCheckout(owner, 'starter', {
-    session: 'cs_build_quota',
-    subscription: 'sub_build_quota',
-    customer: 'cus_build_quota',
+test('POST /api/billing/credits/checkout validates, blocks test keys on the live site and starts a one-time payment', async () => {
+  const anonymous = await creditCheckoutRoute(
+    jsonRequest('http://localhost/api/billing/credits/checkout', { pack: 'credits_10' })
+  );
+  assert.equal(anonymous.status, 401);
+
+  const member = await newOwner('credit-pack-member');
+  await run('UPDATE memberships SET role = ? WHERE user_id = ?', ['member', member.id]);
+  const forbidden = await creditCheckoutRoute(
+    jsonRequest('http://localhost/api/billing/credits/checkout', { pack: 'credits_10' }, member.cookie)
+  );
+  assert.equal(forbidden.status, 403);
+
+  const owner = await newOwner('credit-pack-checkout');
+  for (const bad of [{ pack: 'free' }, { pack: 'credits_999' }, {}]) {
+    const response = await creditCheckoutRoute(
+      jsonRequest('http://localhost/api/billing/credits/checkout', bad, owner.cookie)
+    );
+    assert.equal(response.status, 400);
+    assert.equal(((await response.json()) as { code: string }).code, 'invalid_pack');
+  }
+
+  await withEnv({ STRIPE_PRICE_CREDITS_10: undefined }, async () => {
+    const missing = await creditCheckoutRoute(
+      jsonRequest('http://localhost/api/billing/credits/checkout', { pack: 'credits_10' }, owner.cookie)
+    );
+    assert.equal(missing.status, 503);
+    const body = (await missing.json()) as { code: string; missing: string[] };
+    assert.equal(body.code, 'billing_not_configured');
+    assert.deepEqual(body.missing, ['STRIPE_PRICE_CREDITS_10']);
   });
+
+  const noPlanCalls = await withStripeFetch(
+    () => {
+      throw new Error('a workspace without an active plan must not open credit checkout');
+    },
+    async () => {
+      const response = await creditCheckoutRoute(
+        jsonRequest('http://localhost/api/billing/credits/checkout', { pack: 'credits_10' }, owner.cookie)
+      );
+      assert.equal(response.status, 409);
+      const body = (await response.json()) as { code: string; error: string };
+      assert.equal(body.code, 'plan_required');
+      assert.match(body.error, /paid plan/i);
+    }
+  );
+  assert.equal(noPlanCalls.length, 0);
+
+  const blockedCalls = await withStripeFetch(
+    () => {
+      throw new Error('blocked credit checkout must not call Stripe');
+    },
+    async () => {
+      const response = await creditCheckoutRoute(
+        jsonRequest(`${LIVE_SITE}/api/billing/credits/checkout`, { pack: 'credits_10' }, owner.cookie)
+      );
+      assert.equal(response.status, 503);
+      const body = (await response.json()) as { code: string; error: string };
+      assert.equal(body.code, 'test_mode_blocked');
+      assert.match(body.error, /test key/i);
+    }
+  );
+  assert.equal(blockedCalls.length, 0);
+
+  await deliverCheckout(owner, 'basic', {
+    session: 'cs_credit_checkout_plan',
+    subscription: 'sub_credit_checkout_plan',
+    customer: 'cus_credit_checkout_plan',
+  });
+
+  let checkoutResponse: Response | undefined;
+  const calls = await withStripeFetch(
+    (call) => {
+      if (call.method === 'GET' && call.url === `https://api.stripe.com/v1/prices/${CREDITS_10_PRICE}`) {
+        return jsonResponse(PRICE_FIXTURES[CREDITS_10_PRICE]);
+      }
+      if (call.method === 'POST' && call.url.endsWith('/checkout/sessions')) {
+        return jsonResponse({
+          id: 'cs_credits_10_1',
+          url: 'https://checkout.stripe.test/c/cs_credits_10_1',
+        });
+      }
+      throw new Error(`unexpected Stripe call ${call.method} ${call.url}`);
+    },
+    async () => {
+      checkoutResponse = await creditCheckoutRoute(
+        jsonRequest('http://localhost/api/billing/credits/checkout', { pack: 'credits_10' }, owner.cookie)
+      );
+    }
+  );
+  assert.ok(checkoutResponse);
+  assert.equal(checkoutResponse.status, 200);
+  assert.equal(calls.length, 2);
+  const params = new URLSearchParams(calls[1].body);
+  assert.equal(params.get('mode'), 'payment');
+  assert.equal(params.get('line_items[0][price]'), CREDITS_10_PRICE);
+  assert.equal(params.get('metadata[kind]'), 'credits');
+  assert.equal(params.get('metadata[pack]'), 'credits_10');
+  assert.equal(params.get('metadata[workspace_id]'), owner.workspaceId);
+  assert.equal(params.get('customer'), 'cus_credit_checkout_plan');
+  assert.equal(params.get('customer_email'), null);
+  assert.match(
+    params.get('success_url') ?? '',
+    /billing=credits_success&session_id=\{CHECKOUT_SESSION_ID\}$/
+  );
+
+  const mismatchHolder: { response?: Response } = {};
+  const mismatchCalls = await withStripeFetch(
+    (call) => {
+      if (call.method === 'GET' && call.url.endsWith(`/prices/${CREDITS_50_PRICE}`)) {
+        return jsonResponse({ ...PRICE_FIXTURES[CREDITS_50_PRICE], unit_amount: 500 });
+      }
+      throw new Error(`unexpected Stripe call ${call.method} ${call.url}`);
+    },
+    async () => {
+      mismatchHolder.response = await creditCheckoutRoute(
+        jsonRequest('http://localhost/api/billing/credits/checkout', { pack: 'credits_50' }, owner.cookie)
+      );
+    }
+  );
+  assert.ok(mismatchHolder.response);
+  assert.equal(mismatchHolder.response.status, 503);
+  assert.equal(((await mismatchHolder.response.json()) as { code: string }).code, 'price_mismatch');
+  assert.equal(mismatchCalls.length, 1);
+});
+
+test('credit pack webhooks add credits once, survive plan renewal and never cross Stripe modes', async () => {
+  const owner = await newOwner('credit-pack-webhook');
+  await deliverCheckout(owner, 'basic', {
+    session: 'cs_pack_plan',
+    subscription: 'sub_pack_plan',
+    customer: 'cus_pack_plan',
+  });
+  assert.equal(
+    (await credits.readCreditBalance(owner.workspaceId, false)).planCredits,
+    PLANS.basic.creditsPerMonth
+  );
+
+  const first = await deliverCreditPack(owner, 'credits_50', { session: 'cs_pack_50' });
+  assert.equal(first.action, 'processed');
+  assert.equal(first.credits, 50);
+  assert.equal(first.pack, 'credits_50');
+  const fullBalance = {
+    planCredits: PLANS.basic.creditsPerMonth,
+    packCredits: 50,
+    totalCredits: PLANS.basic.creditsPerMonth + 50,
+  };
+  assert.deepEqual(await credits.readCreditBalance(owner.workspaceId, false), fullBalance);
+
+  // The same event, a retried delivery and a return-page sync add nothing more.
+  assert.equal(
+    (await deliverCreditPack(owner, 'credits_50', { session: 'cs_pack_50' })).action,
+    'duplicate'
+  );
+  const retry = await deliverCreditPack(owner, 'credits_50', {
+    session: 'cs_pack_50',
+    event: 'evt_pack_50_retry',
+  });
+  assert.equal(retry.action, 'duplicate');
+  const syncHolder: { response?: Response } = {};
+  await withStripeFetch(
+    (call) => {
+      if (call.method === 'GET' && call.url.endsWith('/checkout/sessions/cs_pack_50')) {
+        return jsonResponse({
+          id: 'cs_pack_50',
+          object: 'checkout.session',
+          mode: 'payment',
+          livemode: false,
+          payment_status: 'paid',
+          metadata: { workspace_id: owner.workspaceId, kind: 'credits', pack: 'credits_50' },
+          client_reference_id: owner.workspaceId,
+        });
+      }
+      throw new Error(`unexpected Stripe call ${call.method} ${call.url}`);
+    },
+    async () => {
+      syncHolder.response = await syncRoute(
+        jsonRequest('http://localhost/api/billing/sync', { sessionId: 'cs_pack_50' }, owner.cookie)
+      );
+    }
+  );
+  assert.ok(syncHolder.response);
+  assert.equal(syncHolder.response.status, 200);
+  const syncBody = (await syncHolder.response.json()) as CheckoutSyncResult;
+  assert.equal(syncBody.synced, false);
+  assert.equal(syncBody.creditsAdded, undefined);
+  assert.deepEqual(await credits.readCreditBalance(owner.workspaceId, false), fullBalance);
+
+  // Sync alone credits a paid pack when the webhook has not arrived yet.
+  const syncOwner = await newOwner('credit-pack-sync');
+  const syncCalls = await withStripeFetch(
+    (call) => {
+      if (call.method === 'GET' && call.url.endsWith('/checkout/sessions/cs_pack_10_sync')) {
+        return jsonResponse({
+          id: 'cs_pack_10_sync',
+          object: 'checkout.session',
+          mode: 'payment',
+          livemode: false,
+          payment_status: 'paid',
+          metadata: { workspace_id: syncOwner.workspaceId, kind: 'credits', pack: 'credits_10' },
+          client_reference_id: syncOwner.workspaceId,
+        });
+      }
+      throw new Error(`unexpected Stripe call ${call.method} ${call.url}`);
+    },
+    async () => {
+      const response = await syncRoute(
+        jsonRequest('http://localhost/api/billing/sync', { sessionId: 'cs_pack_10_sync' }, syncOwner.cookie)
+      );
+      assert.equal(response.status, 200);
+      const body = (await response.json()) as CheckoutSyncResult;
+      assert.equal(body.synced, true);
+      assert.equal(body.creditsAdded, 10);
+    }
+  );
+  assert.equal(syncCalls.length, 1);
+  assert.equal((await credits.readCreditBalance(syncOwner.workspaceId, false)).packCredits, 10);
+
+  // Another signed-in workspace cannot claim someone else's credit session.
+  const otherOwner = await newOwner('credit-pack-sync-other');
+  await withStripeFetch(
+    (call) => {
+      if (call.method === 'GET' && call.url.endsWith('/checkout/sessions/cs_pack_10_sync')) {
+        return jsonResponse({
+          id: 'cs_pack_10_sync',
+          object: 'checkout.session',
+          mode: 'payment',
+          livemode: false,
+          payment_status: 'paid',
+          metadata: { workspace_id: syncOwner.workspaceId, kind: 'credits', pack: 'credits_10' },
+          client_reference_id: syncOwner.workspaceId,
+        });
+      }
+      throw new Error(`unexpected Stripe call ${call.method} ${call.url}`);
+    },
+    async () => {
+      const response = await syncRoute(
+        jsonRequest('http://localhost/api/billing/sync', { sessionId: 'cs_pack_10_sync' }, otherOwner.cookie)
+      );
+      assert.equal(response.status, 404);
+    }
+  );
+
+  // An unpaid payment session adds no credits.
+  const unpaid = await deliverCreditPack(owner, 'credits_10', {
+    session: 'cs_pack_unpaid',
+    paid: false,
+  });
+  assert.equal(unpaid.action, 'ignored');
+  assert.equal(unpaid.reason, 'payment_not_paid');
+  assert.equal((await credits.readCreditBalance(owner.workspaceId, false)).packCredits, 50);
+
+  // A delayed payment arrives as checkout.session.async_payment_succeeded.
+  const asyncOwner = await newOwner('credit-pack-async');
+  const delayedStart = await deliverCreditPack(asyncOwner, 'credits_50', {
+    session: 'cs_pack_async_50',
+    paid: false,
+  });
+  assert.equal(delayedStart.action, 'ignored');
+  assert.equal((await credits.readCreditBalance(asyncOwner.workspaceId, false)).packCredits, 0);
+  const asyncPaid = await deliverCreditPack(asyncOwner, 'credits_50', {
+    session: 'cs_pack_async_50',
+    event: 'evt_pack_async_paid',
+    type: 'checkout.session.async_payment_succeeded',
+  });
+  assert.equal(asyncPaid.action, 'processed');
+  assert.equal(asyncPaid.credits, 50);
+  assert.equal((await credits.readCreditBalance(asyncOwner.workspaceId, false)).packCredits, 50);
+
+  // Spending a credit and toggling cancellation in the same period does not refill it.
+  await credits.consumeBuildCredit(owner.workspaceId, false);
+  assert.equal(
+    (await credits.readCreditBalance(owner.workspaceId, false)).planCredits,
+    PLANS.basic.creditsPerMonth - 1
+  );
+  const samePeriod = await webhookRoute(
+    signedWebhookRequest({
+      id: 'evt_pack_toggle',
+      type: 'customer.subscription.updated',
+      created: nextCreated(),
+      data: {
+        object: subscriptionObject({
+          id: 'sub_pack_plan',
+          customer: 'cus_pack_plan',
+          workspaceId: owner.workspaceId,
+          priceId: BASIC_PRICE,
+          status: 'active',
+          cancelAtPeriodEnd: true,
+        }),
+      },
+    })
+  );
+  assert.equal(samePeriod.status, 200);
+  assert.equal(
+    (await credits.readCreditBalance(owner.workspaceId, false)).planCredits,
+    PLANS.basic.creditsPerMonth - 1,
+    'a cancellation toggle does not refill spent credits'
+  );
+  assert.equal(
+    (await credits.readCreditBalance(owner.workspaceId, false)).packCredits,
+    50,
+    'pack credits survive subscription updates'
+  );
+
+  // A new billing period resets the monthly allowance and keeps pack credits.
+  const renewal = await webhookRoute(
+    signedWebhookRequest({
+      id: 'evt_pack_renewal',
+      type: 'customer.subscription.updated',
+      created: nextCreated(),
+      data: {
+        object: subscriptionObject({
+          id: 'sub_pack_plan',
+          customer: 'cus_pack_plan',
+          workspaceId: owner.workspaceId,
+          priceId: BASIC_PRICE,
+          status: 'active',
+          periodEnd: 1_800_003_600 + 30 * 24 * 3600,
+        }),
+      },
+    })
+  );
+  assert.equal(renewal.status, 200);
+  assert.deepEqual(await credits.readCreditBalance(owner.workspaceId, false), fullBalance);
+
+  // A canceled subscription clears plan credits but keeps bought pack credits.
+  const canceled = await webhookRoute(
+    signedWebhookRequest({
+      id: 'evt_pack_canceled',
+      type: 'customer.subscription.deleted',
+      created: nextCreated(),
+      data: {
+        object: subscriptionObject({
+          id: 'sub_pack_plan',
+          customer: 'cus_pack_plan',
+          workspaceId: owner.workspaceId,
+          priceId: BASIC_PRICE,
+          status: 'canceled',
+        }),
+      },
+    })
+  );
+  assert.equal(canceled.status, 200);
+  assert.deepEqual(await credits.readCreditBalance(owner.workspaceId, false), {
+    planCredits: 0,
+    packCredits: 50,
+    totalCredits: 50,
+  });
+
+  // Test-mode pack credits are not spendable under a live key.
+  await withEnv({ STRIPE_SECRET_KEY: LIVE_STRIPE_SECRET }, async () => {
+    assert.deepEqual(await credits.readCreditBalance(owner.workspaceId, true), {
+      planCredits: 0,
+      packCredits: 0,
+      totalCredits: 0,
+    });
+    const liveStatus = await billingStatusRoute(
+      new Request('http://localhost/api/billing/status', { headers: { cookie: owner.cookie } })
+    );
+    const liveBody = (await liveStatus.json()) as BillingStatusPayload;
+    assert.equal(liveBody.credits.packCredits, 0);
+    assert.equal(liveBody.credits.totalCredits, 0);
+
+    const liveBuyer = await newOwner('credit-pack-live');
+    const livePack = await deliverCreditPack(liveBuyer, 'credits_10', {
+      session: 'cs_pack_live',
+      livemode: true,
+    });
+    assert.equal(livePack.action, 'processed');
+    assert.deepEqual(await credits.readCreditBalance(liveBuyer.workspaceId, true), {
+      planCredits: 0,
+      packCredits: 10,
+      totalCredits: 10,
+    });
+    assert.deepEqual(await credits.readCreditBalance(liveBuyer.workspaceId, false), {
+      planCredits: 0,
+      packCredits: 0,
+      totalCredits: 0,
+    });
+    const liveKeyStatus = await billingStatusRoute(
+      new Request('http://localhost/api/billing/status', { headers: { cookie: liveBuyer.cookie } })
+    );
+    const liveKeyBody = (await liveKeyStatus.json()) as BillingStatusPayload;
+    assert.equal(liveKeyBody.credits.packCredits, 10);
+  });
+
+  // Under a test key, a live-mode pack event is ignored and never grants credits.
+  const wrongMode = await deliverCreditPack(owner, 'credits_10', {
+    session: 'cs_pack_wrong_mode',
+    livemode: true,
+  });
+  assert.equal(wrongMode.action, 'ignored');
+  assert.equal(wrongMode.reason, 'mode_mismatch');
+
+  // The live site with a test key ignores a test-mode credit pack webhook.
+  const blocked = await webhookRoute(
+    signedWebhookRequest(
+      {
+        id: 'evt_pack_live_blocked',
+        type: 'checkout.session.completed',
+        created: nextCreated(),
+        data: {
+          object: {
+            id: 'cs_pack_live_blocked',
+            object: 'checkout.session',
+            mode: 'payment',
+            livemode: false,
+            payment_status: 'paid',
+            client_reference_id: owner.workspaceId,
+            metadata: { workspace_id: owner.workspaceId, kind: 'credits', pack: 'credits_10' },
+          },
+        },
+      },
+      { url: `${LIVE_SITE}/api/billing/webhook` }
+    )
+  );
+  assert.equal(blocked.status, 200);
+  const blockedBody = (await blocked.json()) as BillingEventResult;
+  assert.equal(blockedBody.action, 'ignored');
+  assert.equal(blockedBody.reason, 'test_mode_blocked');
+  assert.equal((await credits.readCreditBalance(owner.workspaceId, false)).packCredits, 50);
+});
+
+test('POST /api/build needs a paid plan, spends credits and accepts a credit pack', { timeout: 60_000 }, async () => {
   const body = {
     name: 'Billing Quota Portal',
     prompt: 'Build an order management portal with a PostgreSQL schema and items API.',
@@ -953,24 +1706,299 @@ test('a paid plan raises the build cap that POST /api/build enforces', { timeout
     profile: 'quick',
     concurrencyLimit: 6,
   };
-  for (let index = 0; index <= PLANS.free.buildsPerHour; index += 1) {
+
+  const unplanned = await newOwner('build-quota-none');
+  const blocked = await buildRoute(
+    jsonRequest('http://localhost/api/build', body, unplanned.cookie)
+  );
+  assert.equal(blocked.status, 402, 'a workspace with no plan cannot build');
+  const blockedBody = (await blocked.json()) as {
+    error?: { code?: string; message?: string };
+  };
+  assert.equal(blockedBody.error?.code, 'plan_required');
+  assert.match(blockedBody.error?.message ?? '', /no active plan/i);
+  assert.equal(await billing.getEffectivePlan(unplanned.workspaceId), 'free');
+
+  const owner = await newOwner('build-quota-paid');
+  await deliverCheckout(owner, 'basic', {
+    session: 'cs_build_quota',
+    subscription: 'sub_build_quota',
+    customer: 'cus_build_quota',
+  });
+  assert.equal(
+    (await credits.readCreditBalance(owner.workspaceId, false)).planCredits,
+    PLANS.basic.creditsPerMonth
+  );
+  for (let index = 0; index < PLANS.basic.creditsPerMonth; index += 1) {
     const response = await buildRoute(
       jsonRequest('http://localhost/api/build', body, owner.cookie)
     );
     assert.equal(
       response.status,
       201,
-      `build ${index + 1} is accepted under the Starter cap of ${PLANS.starter.buildsPerHour}`
+      `build ${index + 1} is accepted with the Basic allowance of ${PLANS.basic.creditsPerMonth} credits`
     );
   }
+  assert.deepEqual(await credits.readCreditBalance(owner.workspaceId, false), {
+    planCredits: 0,
+    packCredits: 0,
+    totalCredits: 0,
+  });
+  const exhausted = await buildRoute(
+    jsonRequest('http://localhost/api/build', body, owner.cookie)
+  );
+  assert.equal(exhausted.status, 402);
+  const exhaustedBody = (await exhausted.json()) as {
+    error?: { code?: string; message?: string; details?: { credits?: number; plan?: string } };
+  };
+  assert.equal(exhaustedBody.error?.code, 'credits_exhausted');
+  assert.match(exhaustedBody.error?.message ?? '', /credit pack/i);
+  assert.equal(exhaustedBody.error?.details?.credits, 0);
+  assert.equal(exhaustedBody.error?.details?.plan, 'basic');
+
+  // A credit pack unlocks builds again once the monthly credits are spent.
+  const packResult = await deliverCreditPack(owner, 'credits_10', {
+    session: 'cs_credit_pack_build',
+  });
+  assert.equal(packResult.action, 'processed');
+  assert.equal(packResult.credits, 10);
+  const withPack = await buildRoute(
+    jsonRequest('http://localhost/api/build', body, owner.cookie)
+  );
+  assert.equal(withPack.status, 201, 'a bought credit pack pays for the next build');
+  assert.deepEqual(await credits.readCreditBalance(owner.workspaceId, false), {
+    planCredits: 0,
+    packCredits: 9,
+    totalCredits: 9,
+  });
+
+  // The live site with a test key refuses builds even for a test-plan workspace.
+  await withEnv({ STRIPE_SECRET_KEY: STRIPE_SECRET }, async () => {
+    const liveBlocked = await buildRoute(
+      jsonRequest(`${LIVE_SITE}/api/build`, body, owner.cookie)
+    );
+    assert.equal(liveBlocked.status, 402);
+    const liveBody = (await liveBlocked.json()) as {
+      error?: { code?: string; message?: string };
+    };
+    assert.equal(liveBody.error?.code, 'plan_required');
+    assert.match(liveBody.error?.message ?? '', /test key/i);
+  });
 });
 
-test('the preview limit follows the plan, and the env override still wins', async () => {
+test('invoice.paid renews the monthly credits for the new billing period', async () => {
+  const owner = await newOwner('invoice-renewal');
+  const subscriptionId = 'sub_invoice_renew';
+  const customerId = 'cus_invoice_renew';
+  await deliverCheckout(owner, 'basic', {
+    session: 'cs_invoice_renew',
+    subscription: subscriptionId,
+    customer: customerId,
+  });
+  await credits.consumeBuildCredit(owner.workspaceId, false);
+  assert.equal(
+    (await credits.readCreditBalance(owner.workspaceId, false)).planCredits,
+    PLANS.basic.creditsPerMonth - 1
+  );
+  // Buy a pack so the test proves the renewal keeps pack credits.
+  await deliverCreditPack(owner, 'credits_10', { session: 'cs_invoice_renew_pack' });
+
+  // Newer Stripe API versions moved the subscription under parent.
+  let renewalPeriodEnd = 1_800_003_600 + 30 * 24 * 3600;
+  const basilRenewalEvent = {
+    id: 'evt_invoice_renew_paid',
+    type: 'invoice.paid',
+    created: nextCreated(),
+    data: {
+      object: {
+        id: 'in_invoice_renew',
+        object: 'invoice',
+        status: 'paid',
+        parent: { subscription_details: { subscription: subscriptionId } },
+      },
+    },
+  };
+  const holder: { response?: Response } = {};
+  const calls = await withStripeFetch(
+    (call) => {
+      if (call.method === 'GET' && call.url.endsWith(`/subscriptions/${subscriptionId}`)) {
+        return jsonResponse(
+          subscriptionObject({
+            id: subscriptionId,
+            customer: customerId,
+            workspaceId: owner.workspaceId,
+            priceId: BASIC_PRICE,
+            status: 'active',
+            periodEnd: renewalPeriodEnd,
+          })
+        );
+      }
+      throw new Error(`unexpected Stripe call ${call.method} ${call.url}`);
+    },
+    async () => {
+      holder.response = await webhookRoute(signedWebhookRequest(basilRenewalEvent));
+    }
+  );
+  assert.ok(holder.response);
+  assert.equal(holder.response.status, 200);
+  const body = (await holder.response.json()) as BillingEventResult;
+  assert.equal(body.action, 'processed');
+  assert.equal(calls.length, 1);
+  assert.deepEqual(await credits.readCreditBalance(owner.workspaceId, false), {
+    planCredits: PLANS.basic.creditsPerMonth,
+    packCredits: 10,
+    totalCredits: PLANS.basic.creditsPerMonth + 10,
+  });
+
+  // A duplicate delivery adds no credits and makes no Stripe call.
+  const duplicateCalls = await withStripeFetch(
+    () => {
+      throw new Error('a duplicate invoice event must not call Stripe');
+    },
+    async () => {
+      const duplicate = await webhookRoute(signedWebhookRequest(basilRenewalEvent));
+      assert.equal(duplicate.status, 200);
+      assert.equal(((await duplicate.json()) as BillingEventResult).action, 'duplicate');
+    }
+  );
+  assert.equal(duplicateCalls.length, 0);
+  assert.equal(
+    (await credits.readCreditBalance(owner.workspaceId, false)).totalCredits,
+    PLANS.basic.creditsPerMonth + 10
+  );
+
+  // The older direct invoice.subscription shape also renews the allowance.
+  await credits.consumeBuildCredit(owner.workspaceId, false);
+  renewalPeriodEnd += 30 * 24 * 3600;
+  const legacyRenewalEvent = {
+    id: 'evt_invoice_renew_paid_legacy',
+    type: 'invoice.paid',
+    created: nextCreated(),
+    data: {
+      object: {
+        id: 'in_invoice_renew_legacy',
+        object: 'invoice',
+        status: 'paid',
+        subscription: subscriptionId,
+      },
+    },
+  };
+  await withStripeFetch(
+    (call) => {
+      if (call.method === 'GET' && call.url.endsWith(`/subscriptions/${subscriptionId}`)) {
+        return jsonResponse(
+          subscriptionObject({
+            id: subscriptionId,
+            customer: customerId,
+            workspaceId: owner.workspaceId,
+            priceId: BASIC_PRICE,
+            status: 'active',
+            periodEnd: renewalPeriodEnd,
+          })
+        );
+      }
+      throw new Error(`unexpected Stripe call ${call.method} ${call.url}`);
+    },
+    async () => {
+      const legacy = await webhookRoute(signedWebhookRequest(legacyRenewalEvent));
+      assert.equal(legacy.status, 200);
+      assert.equal(((await legacy.json()) as BillingEventResult).action, 'processed');
+    }
+  );
+  assert.deepEqual(await credits.readCreditBalance(owner.workspaceId, false), {
+    planCredits: PLANS.basic.creditsPerMonth,
+    packCredits: 10,
+    totalCredits: PLANS.basic.creditsPerMonth + 10,
+  });
+});
+
+test('a local test-mode checkout cannot overwrite an active live subscription', async () => {
+  const owner = await newOwner('cross-mode');
+  let livePlan: BillingEventResult | undefined;
+  await withEnv({ STRIPE_SECRET_KEY: LIVE_STRIPE_SECRET }, async () => {
+    livePlan = await deliverCheckout(owner, 'pro', {
+      session: 'cs_cross_live',
+      subscription: 'sub_cross_live',
+      customer: 'cus_cross_live',
+      livemode: true,
+    });
+  });
+  assert.equal(livePlan?.action, 'processed');
+  assert.equal(livePlan?.plan, 'pro');
+  assert.equal(
+    (await credits.readCreditBalance(owner.workspaceId, true)).planCredits,
+    PLANS.pro.creditsPerMonth
+  );
+
+  const checkoutCalls = await withStripeFetch(
+    () => {
+      throw new Error('a live entitlement must block test-mode plan checkout');
+    },
+    async () => {
+      const response = await checkoutRoute(
+        jsonRequest('http://localhost/api/billing/checkout', { plan: 'basic' }, owner.cookie)
+      );
+      assert.equal(response.status, 409);
+      assert.equal(((await response.json()) as { code: string }).code, 'live_subscription_exists');
+    }
+  );
+  assert.equal(checkoutCalls.length, 0);
+
+  const creditCalls = await withStripeFetch(
+    () => {
+      throw new Error('a live entitlement must block test-mode credit checkout');
+    },
+    async () => {
+      const response = await creditCheckoutRoute(
+        jsonRequest(
+          'http://localhost/api/billing/credits/checkout',
+          { pack: 'credits_10' },
+          owner.cookie
+        )
+      );
+      assert.equal(response.status, 409);
+      assert.equal(((await response.json()) as { code: string }).code, 'live_subscription_exists');
+    }
+  );
+  assert.equal(creditCalls.length, 0);
+
+  // A test-mode checkout for the same workspace is ignored and leaves live
+  // billing and live credits intact.
+  const attempt = await deliverCheckout(owner, 'basic', {
+    session: 'cs_cross_test',
+    subscription: 'sub_cross_test',
+    customer: 'cus_cross_test',
+  });
+  assert.equal(attempt.action, 'ignored');
+  assert.equal(attempt.reason, 'other_mode');
+  const stored = await billing.readWorkspaceBilling(owner.workspaceId);
+  assert.equal(stored?.plan, 'pro');
+  assert.equal(stored?.stripeLivemode, true);
+  assert.equal(stored?.stripeSubscriptionId, 'sub_cross_live');
+  assert.equal(stored?.stripeCustomerId, 'cus_cross_live');
+  assert.equal(
+    (await credits.readCreditBalance(owner.workspaceId, true)).planCredits,
+    PLANS.pro.creditsPerMonth
+  );
+  assert.equal((await credits.readCreditBalance(owner.workspaceId, false)).totalCredits, 0);
+  await withEnv({ STRIPE_SECRET_KEY: LIVE_STRIPE_SECRET }, async () => {
+    assert.equal(await billing.getEffectivePlan(owner.workspaceId), 'pro');
+  });
+});
+
+test('the preview limit follows the plan, and the env override still wins for a paid plan', async () => {
   const owner = await newOwner('preview-limit');
   assert.equal(
     await billing.previewLimitForWorkspace(owner.workspaceId),
     PLANS.free.livePreviews
   );
+  await withEnv({ FORGEPILOT_PREVIEW_LIMIT: '5' }, async () => {
+    assert.equal(
+      await billing.previewLimitForWorkspace(owner.workspaceId),
+      0,
+      'the override cannot give previews to a workspace without a plan'
+    );
+  });
   await deliverCheckout(owner, 'starter', {
     session: 'cs_preview_limit',
     subscription: 'sub_preview_limit',
@@ -985,6 +2013,13 @@ test('the preview limit follows the plan, and the env override still wins', asyn
   });
   await withEnv({ FORGEPILOT_PREVIEW_LIMIT: '0' }, async () => {
     assert.equal(await billing.previewLimitForWorkspace(owner.workspaceId), 0);
+  });
+  await withEnv({ FORGEPILOT_PREVIEW_LIMIT: '5' }, async () => {
+    assert.equal(
+      await billing.previewLimitForWorkspace(owner.workspaceId, {}, { testModeBlocked: true }),
+      0,
+      'the override cannot reopen publishing on a test-key live site'
+    );
   });
 });
 
@@ -1080,7 +2115,10 @@ test('POST /api/billing/sync confirms a returned Checkout Session for its own wo
   assert.equal(body.plan, 'pro');
   assert.equal(body.status, 'active');
   assert.equal(await billing.getEffectivePlan(owner.workspaceId), 'pro');
-  assert.equal(await billing.buildLimitForWorkspace(owner.workspaceId), PLANS.pro.buildsPerHour);
+  assert.equal(
+    (await credits.readCreditBalance(owner.workspaceId, false)).planCredits,
+    PLANS.pro.creditsPerMonth
+  );
 
   // Another signed-in workspace cannot claim someone else's checkout session.
   const foreignHolder: { response?: Response } = {};
@@ -1139,6 +2177,194 @@ test('POST /api/billing/webhook rejects unsigned, stale and missing-secret deliv
     assert.equal(
       ((await missing.json()) as { code: string }).code,
       'billing_webhook_secret_missing'
+    );
+  });
+});
+
+test('the live site blocks test-key Checkout, plan changes, sync, portal and test-card activation', async () => {
+  const owner = await newOwner('live-test-key');
+  // A test-mode Starter plan works on localhost.
+  await deliverCheckout(owner, 'starter', {
+    session: 'cs_live_guard',
+    subscription: 'sub_live_guard',
+    customer: 'cus_live_guard',
+  });
+  assert.equal(await billing.getEffectivePlan(owner.workspaceId), 'starter');
+
+  // Status on the live site reports no active plan and test mode blocked.
+  const liveStatusResponse = await billingStatusRoute(
+    new Request(`${LIVE_SITE}/api/billing/status`, { headers: { cookie: owner.cookie } })
+  );
+  assert.equal(liveStatusResponse.status, 200);
+  const liveStatus = (await liveStatusResponse.json()) as BillingStatusPayload;
+  assert.equal(liveStatus.plan, 'free');
+  assert.equal(liveStatus.subscribedPlan, 'starter');
+  assert.equal(liveStatus.testMode, true);
+  assert.equal(liveStatus.testModeBlocked, true);
+  assert.equal(liveStatus.plans.some((plan) => plan.current), false);
+  assert.equal(liveStatus.hasCustomer, true);
+  assert.deepEqual(
+    liveStatus.credits,
+    { planCredits: 0, packCredits: 0, totalCredits: 0 },
+    'test-mode credits are not spendable on a test-key live site'
+  );
+  assert.equal(
+    await billing.previewLimitForWorkspace(owner.workspaceId, {}, { testModeBlocked: true }),
+    0
+  );
+
+  // A fresh workspace cannot open Checkout on the live site with the test key.
+  const buyer = await newOwner('live-test-key-buyer');
+  const zeroCalls = async (fn: () => Promise<Response>) => {
+    const calls = await withStripeFetch(
+      () => {
+        throw new Error('a blocked request must not call Stripe');
+      },
+      async () => {
+        const response = await fn();
+        assert.equal(response.status, 503);
+        const body = (await response.json()) as { code: string; error: string };
+        assert.equal(body.code, 'test_mode_blocked');
+        assert.match(body.error, /test key/i);
+        assert.doesNotMatch(body.error, /sk_test|sk_live/);
+      }
+    );
+    assert.equal(calls.length, 0);
+  };
+  await zeroCalls(() =>
+    checkoutRoute(
+      jsonRequest(`${LIVE_SITE}/api/billing/checkout`, { plan: 'basic' }, buyer.cookie)
+    )
+  );
+  await zeroCalls(() =>
+    changePlanRoute(
+      jsonRequest(`${LIVE_SITE}/api/billing/change-plan`, { plan: 'pro' }, owner.cookie)
+    )
+  );
+  await zeroCalls(() =>
+    syncRoute(
+      jsonRequest(`${LIVE_SITE}/api/billing/sync`, { sessionId: 'cs_live_guard' }, owner.cookie)
+    )
+  );
+  await zeroCalls(() =>
+    portalRoute(jsonRequest(`${LIVE_SITE}/api/billing/portal`, {}, owner.cookie))
+  );
+
+  // A test-mode webhook on the live site is acknowledged and ignored.
+  const webhookOwner = await newOwner('live-test-webhook');
+  const webhookEvent = {
+    id: 'evt_live_test_guard',
+    type: 'customer.subscription.updated',
+    created: nextCreated(),
+    data: {
+      object: subscriptionObject({
+        id: 'sub_live_test_guard',
+        customer: 'cus_live_test_guard',
+        workspaceId: webhookOwner.workspaceId,
+        priceId: PRO_PRICE,
+        status: 'active',
+      }),
+    },
+  };
+  const ignored = await webhookRoute(
+    signedWebhookRequest(webhookEvent, { url: `${LIVE_SITE}/api/billing/webhook` })
+  );
+  assert.equal(ignored.status, 200);
+  const ignoredBody = (await ignored.json()) as BillingEventResult;
+  assert.equal(ignoredBody.action, 'ignored');
+  assert.equal(ignoredBody.reason, 'test_mode_blocked');
+  assert.equal(await billing.readWorkspaceBilling(webhookOwner.workspaceId), null);
+  assert.equal(await billing.getEffectivePlan(webhookOwner.workspaceId), 'free');
+
+  // Switching to a live key must not activate the earlier test-card plan.
+  await withEnv({ STRIPE_SECRET_KEY: LIVE_STRIPE_SECRET }, async () => {
+    assert.equal(await billing.getEffectivePlan(owner.workspaceId), 'free');
+    assert.deepEqual(await credits.readCreditBalance(owner.workspaceId, true), {
+      planCredits: 0,
+      packCredits: 0,
+      totalCredits: 0,
+    });
+    const liveKeyStatus = await billingStatusRoute(
+      new Request(`${LIVE_SITE}/api/billing/status`, { headers: { cookie: owner.cookie } })
+    );
+    const liveKeyBody = (await liveKeyStatus.json()) as BillingStatusPayload;
+    assert.equal(liveKeyBody.plan, 'free');
+    assert.equal(liveKeyBody.subscribedPlan, 'free');
+    assert.equal(liveKeyBody.status, 'inactive');
+    assert.equal(liveKeyBody.hasCustomer, false);
+    assert.equal(liveKeyBody.testMode, false);
+    assert.equal(liveKeyBody.testModeBlocked, false);
+
+    // The test-mode customer and subscription ids are never sent to live Stripe.
+    const stalePortalCalls = await withStripeFetch(
+      () => {
+        throw new Error('portal must not call Stripe with a test customer on a live key');
+      },
+      async () => {
+        const response = await portalRoute(
+          jsonRequest(`${LIVE_SITE}/api/billing/portal`, {}, owner.cookie)
+        );
+        assert.equal(response.status, 409);
+        assert.equal(((await response.json()) as { code: string }).code, 'no_billing_customer');
+      }
+    );
+    assert.equal(stalePortalCalls.length, 0);
+    const staleChangeCalls = await withStripeFetch(
+      () => {
+        throw new Error('change-plan must not call Stripe with a test subscription on a live key');
+      },
+      async () => {
+        const response = await changePlanRoute(
+          jsonRequest(`${LIVE_SITE}/api/billing/change-plan`, { plan: 'plus' }, owner.cookie)
+        );
+        assert.equal(response.status, 409);
+        assert.equal(((await response.json()) as { code: string }).code, 'no_active_subscription');
+      }
+    );
+    assert.equal(staleChangeCalls.length, 0);
+    let staleCheckoutResponse: Response | undefined;
+    const staleCheckoutCalls = await withStripeFetch(
+      (call) => {
+        if (call.method === 'GET' && call.url === `https://api.stripe.com/v1/prices/${PRO_PRICE}`) {
+          return jsonResponse(PRICE_FIXTURES[PRO_PRICE]);
+        }
+        if (call.method === 'POST' && call.url.endsWith('/checkout/sessions')) {
+          return jsonResponse({
+            id: 'cs_live_after_test',
+            url: 'https://checkout.stripe.test/c/cs_live_after_test',
+          });
+        }
+        throw new Error(`unexpected Stripe call ${call.method} ${call.url}`);
+      },
+      async () => {
+        staleCheckoutResponse = await checkoutRoute(
+          jsonRequest(`${LIVE_SITE}/api/billing/checkout`, { plan: 'pro' }, owner.cookie)
+        );
+      }
+    );
+    assert.ok(staleCheckoutResponse);
+    assert.equal(staleCheckoutResponse.status, 200);
+    assert.equal(staleCheckoutCalls.length, 2);
+    const liveCheckoutParams = new URLSearchParams(staleCheckoutCalls[1].body);
+    assert.equal(
+      liveCheckoutParams.get('customer'),
+      null,
+      'the test-mode customer is not reused on a live key'
+    );
+    assert.equal(liveCheckoutParams.get('customer_email'), owner.email);
+
+    // A live-mode plan row is honored with a live key.
+    const liveOwner = await newOwner('live-plan-owner');
+    await deliverCheckout(liveOwner, 'pro', {
+      session: 'cs_live_plan',
+      subscription: 'sub_live_plan',
+      customer: 'cus_live_plan',
+      livemode: true,
+    });
+    assert.equal(await billing.getEffectivePlan(liveOwner.workspaceId), 'pro');
+    assert.equal(
+      (await credits.readCreditBalance(liveOwner.workspaceId, true)).planCredits,
+      PLANS.pro.creditsPerMonth
     );
   });
 });
@@ -1277,7 +2503,11 @@ test('POST /api/billing/change-plan switches an active subscription between Star
   assert.equal(upgradeParams.get('proration_behavior'), 'always_invoice');
   assert.equal(upgradeParams.get('payment_behavior'), 'error_if_incomplete');
   assert.equal(await billing.getEffectivePlan(owner.workspaceId), 'pro');
-  assert.equal(await billing.buildLimitForWorkspace(owner.workspaceId), PLANS.pro.buildsPerHour);
+  assert.equal(
+    (await credits.readCreditBalance(owner.workspaceId, false)).planCredits,
+    PLANS.pro.creditsPerMonth,
+    'the switch grants the new plan credits'
+  );
   assert.equal(
     await billing.previewLimitForWorkspace(owner.workspaceId),
     PLANS.pro.livePreviews
@@ -1353,7 +2583,11 @@ test('POST /api/billing/change-plan switches an active subscription between Star
   assert.equal(downgradeParams.get('proration_behavior'), 'create_prorations');
   assert.equal(downgradeParams.get('payment_behavior'), null);
   assert.equal(await billing.getEffectivePlan(owner.workspaceId), 'starter');
-  assert.equal(await billing.buildLimitForWorkspace(owner.workspaceId), PLANS.starter.buildsPerHour);
+  assert.equal(
+    (await credits.readCreditBalance(owner.workspaceId, false)).planCredits,
+    PLANS.starter.creditsPerMonth,
+    'the downgrade grants the smaller plan credits'
+  );
 });
 
 test('a declined upgrade payment leaves the workspace on its current plan', async () => {

@@ -120,46 +120,81 @@ ForgePilot is a Next.js 15 app in `app/`, with domain code in `lib/forgepilot/` 
 
 ## Billing
 
-- `lib/forgepilot/plans.ts` is the plan catalog: Free ($0, 5 builds per hour, 3 live
-  previews), Starter ($29 / month, 50 builds per hour, 10 live previews), Pro ($99 /
-  month, 200 builds per hour, 20 live previews). The rolling build window is one hour.
-- `/api/build` reserves quota with the workspace's plan `buildsPerHour`; `POST /api/deploy`
-  caps preview Workers at the plan `livePreviews` (`FORGEPILOT_PREVIEW_LIMIT` still overrides
-  it for operations and tests).
+- `lib/forgepilot/plans.ts` is the plan and credit catalog: Basic ($5 / month, 20 build
+  credits each month, 3 live previews), Plus ($15 / month, 75 and 6), Starter ($29 / month, 175
+  and 10) and Pro ($99 / month, 700 and 20). One-time credit packs add 10 credits for $5, 50
+  credits for $20 or 150 credits for $45. There is no free plan: a workspace with no active
+  paid plan (`free` internally) gets 0 credits and 0 live previews. Each model-backed app
+  build costs one credit.
+- `lib/forgepilot/credits.ts` owns `workspace_credits` (one row per workspace and Stripe mode:
+  `plan_credits`, `pack_credits`, `period_end`) and `credit_purchases` (one row per credited
+  Checkout Session). `/api/build` requires an active paid plan, then spends one credit in a
+  transaction with a row lock (`FOR UPDATE` on Postgres), monthly credits first and pack
+  credits second. No credits returns 402 `credits_exhausted`. Subscription webhooks and
+  `invoice.paid` set the monthly allowance on a new subscription, plan change, new billing
+  period or legacy row (handling both old and new `invoice.paid` shapes), keep spent credits on same-period updates, clear plan credits when
+  the plan ends and never touch pack credits. `POST /api/deploy` caps preview Workers at the plan `livePreviews` and refuses
+  publishing when the plan allows none (`FORGEPILOT_PREVIEW_LIMIT` still overrides it for a
+  paid plan, but cannot bypass the test-mode block or the no-plan rule).
+- Credit packs use one-time Stripe Checkout (`mode=payment`) at
+  `POST /api/billing/credits/checkout`, which needs an active paid plan in the current Stripe
+  mode. The return URL uses `billing=credits_success` and `POST /api/billing/sync` confirms it
+  if the webhook is late. The webhook and sync credit a paid session once per Checkout
+  Session; an unpaid `checkout.session.completed` waits for
+  `checkout.session.async_payment_succeeded`, duplicates add nothing, and a session from the
+  other Stripe mode is ignored.
 - `lib/forgepilot/billing.ts` holds the Stripe REST integration (no SDK: fetch plus HMAC
   webhook verification), the `workspace_billing` entitlement row per workspace and the
   `billing_events` idempotency table. Entitlement uses the stored plan only while the Stripe
-  status is `active`, `trialing` or `past_due`; every other status falls back to Free.
+  status is `active`, `trialing` or `past_due` and the stored `stripe_livemode` matches the
+  current key mode (live subscriptions with a live key, test subscriptions only with a test
+  key); older rows with no mode and every other status fall back to no plan. An active live
+  row is never overwritten by a test-mode event (reason `other_mode`), and Checkout under a
+  test key refuses a workspace with a live row (`live_subscription_exists`).
+- A Stripe test key is blocked outside local development (localhost or a non-production bind
+  address): the live site refuses
+  Checkout (plans and credit packs), plan changes, checkout sync, the billing portal and
+  webhook processing with code `test_mode_blocked`, and `getEffectivePlan` returns no plan when the route passes
+  `testModeBlocked`. A test-card plan therefore never grants paid limits on the live site or
+  after switching to a live key.
 - Webhook changes apply in one transaction with the row locked and are monotonic: an event
   created before `workspace_billing.last_event_created` is ignored, and events for a different
-  subscription never replace the stored one unless a free workspace gets a new paid
+  subscription never replace the stored one unless a no-plan workspace gets a new paid
   subscription. Checkout first reads the Stripe Price and refuses a price that is not an active
-  monthly USD price for the amount shown ($29 Starter, $99 Pro).
-- Routes: `GET /api/billing/status` (signed in), `POST /api/billing/checkout`,
+  monthly USD price for the amount shown ($5 Basic, $15 Plus, $29 Starter, $99 Pro).
+- Routes: `GET /api/billing/status` (signed in; includes plan credits, pack credits and pack
+  prices), `POST /api/billing/checkout`, `POST /api/billing/credits/checkout`,
   `POST /api/billing/change-plan` and `POST /api/billing/portal` (owner only),
   `POST /api/billing/sync` (owner only; confirms a returned Checkout Session directly with
   Stripe if the webhook is late) and `POST /api/billing/webhook` (Stripe signature checked
   with `STRIPE_WEBHOOK_SECRET`).
-- `POST /api/billing/change-plan` switches an active Starter or Pro workspace on its current
-  Stripe subscription. Upgrades change the item price with `proration_behavior=always_invoice`
-  and `payment_behavior=error_if_incomplete`, so the plan changes only after the prorated
-  charge succeeds. Downgrades use `create_prorations`, which credits the unused time on the
-  next invoice. Both prices are checked against the plan amount first, as at checkout. A
-  switch also clears a cancellation scheduled for period end; the Account page shows the
-  charge or credit terms and asks for confirmation before the request is sent.
-- Worker secrets: `STRIPE_SECRET_KEY`, `STRIPE_PRICE_STARTER`, `STRIPE_PRICE_PRO`,
-  `STRIPE_WEBHOOK_SECRET`. Missing settings leave paid plans off; the Account page shows which
-  settings are missing and never shows secret values.
+- `POST /api/billing/change-plan` switches an active paid workspace to another paid plan on
+  its current Stripe subscription. Upgrades change the item price with
+  `proration_behavior=always_invoice` and `payment_behavior=error_if_incomplete`, so the plan
+  changes only after the prorated charge succeeds. Downgrades use `create_prorations`, which
+  credits the unused time on the next invoice. Both prices are checked against the plan amount
+  first, as at checkout. A switch also clears a cancellation scheduled for period end; the
+  Account page shows the charge or credit terms and asks for confirmation before the request
+  is sent.
+- Worker secrets: `STRIPE_SECRET_KEY`, `STRIPE_PRICE_BASIC`, `STRIPE_PRICE_PLUS`,
+  `STRIPE_PRICE_STARTER`, `STRIPE_PRICE_PRO`, `STRIPE_PRICE_CREDITS_10`,
+  `STRIPE_PRICE_CREDITS_50`, `STRIPE_PRICE_CREDITS_150`, `STRIPE_WEBHOOK_SECRET`. Missing
+  settings leave the related purchase off (missing pack prices do not turn off paid plan
+  checkout); the Account page shows which settings are missing and never shows secret values.
 - Stripe setup: `bun run billing:setup` (`scripts/setup-stripe-billing.ts` with
   `lib/forgepilot/stripe-setup.ts`) reads `STRIPE_SECRET_KEY`, then finds or creates the
-  ForgePilot Starter ($29) and Pro ($99) products and recurring monthly USD prices, creates a
-  fresh webhook endpoint at `https://network-x-ai.win/api/billing/webhook` with the four
-  events to get its signing secret, and creates or updates the default Customer Portal
-  configuration (card update, invoice history, cancel, and Starter/Pro switching). It uploads
-  those four values as Worker secrets through the Cloudflare API using
+  ForgePilot Basic ($5), Plus ($15), Starter ($29) and Pro ($99) products with recurring
+  monthly USD prices and the 10-credit ($5), 50-credit ($20) and 150-credit ($45) products
+  with one-time USD prices, creates a fresh webhook endpoint at
+  `https://network-x-ai.win/api/billing/webhook` with the six events (Checkout completion and
+  async payment success, subscription create/update/delete and `invoice.paid`) to get its
+  signing secret, and creates or updates
+  the default Customer Portal configuration (card update,
+  invoice history, cancel, and plan switching; credit packs stay outside the portal). It
+  uploads those nine values as Worker secrets through the Cloudflare API using
   `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`, and only after that removes the previous
   endpoints for the same URL, so a failed upload leaves the old endpoint working. A live key
   needs `allowLive` (`--live` in the script); `--skip-worker-secrets` skips the upload;
   `--webhook-url` and `--worker` override the defaults. It never prints a key or signing
-  secret. The Account page's **Billing & plans** section hosts upgrade, plan switching and
-  Manage billing.
+  secret. The Account page's **Billing & plans** section hosts upgrade, plan switching, credit
+  packs and Manage billing.

@@ -1,4 +1,13 @@
-import { PLANS, type PaidPlanId } from './plans';
+import {
+  CREDIT_PACK_IDS,
+  CREDIT_PACKS,
+  PAID_PLAN_IDS,
+  PLANS,
+  creditPackPriceEnvName,
+  priceEnvNameForPlan,
+  type CreditPackId,
+  type PaidPlanId,
+} from './plans';
 
 /**
  * One-command Stripe billing setup for ForgePilot, used by
@@ -14,9 +23,11 @@ export const DEFAULT_BILLING_WEBHOOK_URL = 'https://network-x-ai.win/api/billing
 export const SETUP_TIMEOUT_MS = 30_000;
 export const BILLING_WEBHOOK_EVENTS = [
   'checkout.session.completed',
+  'checkout.session.async_payment_succeeded',
   'customer.subscription.created',
   'customer.subscription.updated',
   'customer.subscription.deleted',
+  'invoice.paid',
 ] as const;
 
 /**
@@ -42,6 +53,16 @@ export interface PlanSetup {
 }
 
 export const PLAN_SETUPS: Record<PaidPlanId, PlanSetup> = {
+  basic: {
+    plan: 'basic',
+    productName: 'ForgePilot Basic',
+    lookupKey: 'forgepilot_basic_monthly',
+  },
+  plus: {
+    plan: 'plus',
+    productName: 'ForgePilot Plus',
+    lookupKey: 'forgepilot_plus_monthly',
+  },
   starter: {
     plan: 'starter',
     productName: 'ForgePilot Starter',
@@ -51,6 +72,30 @@ export const PLAN_SETUPS: Record<PaidPlanId, PlanSetup> = {
     plan: 'pro',
     productName: 'ForgePilot Pro',
     lookupKey: 'forgepilot_pro_monthly',
+  },
+};
+
+export interface CreditPackSetup {
+  pack: CreditPackId;
+  productName: string;
+  lookupKey: string;
+}
+
+export const CREDIT_PACK_SETUPS: Record<CreditPackId, CreditPackSetup> = {
+  credits_10: {
+    pack: 'credits_10',
+    productName: 'ForgePilot 10 Credits',
+    lookupKey: 'forgepilot_credits_10',
+  },
+  credits_50: {
+    pack: 'credits_50',
+    productName: 'ForgePilot 50 Credits',
+    lookupKey: 'forgepilot_credits_50',
+  },
+  credits_150: {
+    pack: 'credits_150',
+    productName: 'ForgePilot 150 Credits',
+    lookupKey: 'forgepilot_credits_150',
   },
 };
 
@@ -273,6 +318,116 @@ export async function ensurePlanProductAndPrice(
   return { plan: setup.plan, productId, priceId, productCreated, priceCreated };
 }
 
+export interface CreditPackProvisionResult {
+  pack: CreditPackId;
+  productId: string;
+  priceId: string;
+  productCreated: boolean;
+  priceCreated: boolean;
+}
+
+export type CreditPackProvisionResults = Record<CreditPackId, CreditPackProvisionResult>;
+
+/** Finds or creates the product and one-time USD price for one credit pack. */
+export async function ensureCreditPackProductAndPrice(
+  setup: CreditPackSetup,
+  secretKey: string,
+  fetchImpl: FetchLike = fetch,
+  log: (line: string) => void = () => {}
+): Promise<CreditPackProvisionResult> {
+  const definition = CREDIT_PACKS[setup.pack];
+  const products = await stripeListAll<StripeProduct>(
+    secretKey,
+    '/products',
+    { active: 'true' },
+    fetchImpl
+  );
+  let product = products.find(
+    (item) => text(record(item.metadata)?.forgepilot_pack) === setup.pack
+  );
+  if (!product) product = products.find((item) => text(item.name) === setup.productName);
+  let productId = text(product?.id);
+  let productCreated = false;
+  if (!productId) {
+    const params = new URLSearchParams();
+    params.set('name', setup.productName);
+    params.set('metadata[forgepilot_pack]', setup.pack);
+    params.set('metadata[forgepilot_kind]', 'credit_pack');
+    params.set('tax_code', STRIPE_PRODUCT_TAX_CODE);
+    const created = await stripeCall(secretKey, 'POST', '/products', params, fetchImpl);
+    productId = text(created.id);
+    if (!productId) {
+      throw new StripeSetupError(
+        `Stripe returned no product id for ${setup.productName}.`
+      );
+    }
+    productCreated = true;
+    log(`Created Stripe product: ${setup.productName} (${productId})`);
+  } else {
+    log(`Reusing Stripe product: ${setup.productName} (${productId})`);
+  }
+
+  if (product && text(product.tax_code) !== STRIPE_PRODUCT_TAX_CODE) {
+    const params = new URLSearchParams();
+    params.set('tax_code', STRIPE_PRODUCT_TAX_CODE);
+    await stripeCall(
+      secretKey,
+      'POST',
+      `/products/${encodeURIComponent(productId)}`,
+      params,
+      fetchImpl
+    );
+    log(
+      `Updated Stripe product tax code: ${setup.productName} (${productId}) (${STRIPE_PRODUCT_TAX_CODE}, SaaS business use).`
+    );
+  }
+
+  const prices = await stripeListAll<StripePrice>(
+    secretKey,
+    '/prices',
+    { product: productId, active: 'true' },
+    fetchImpl
+  );
+  const matchesPack = (price: StripePrice): boolean => {
+    const recurring = record(price.recurring);
+    return (
+      price.unit_amount === definition.priceUsd * 100 &&
+      text(price.currency).toLowerCase() === 'usd' &&
+      !text(recurring?.interval)
+    );
+  };
+  const keyed = prices.find((price) => text(price.lookup_key) === setup.lookupKey);
+  if (keyed && !matchesPack(keyed)) {
+    throw new StripeSetupError(
+      `The Stripe price with lookup key ${setup.lookupKey} (${text(keyed.id)}) does not match the ${definition.name} credit pack ($${definition.priceUsd} USD one time). Fix or archive that price, then run the setup again.`
+    );
+  }
+  let price: StripePrice | undefined = keyed ?? prices.find(matchesPack);
+  let priceCreated = false;
+  if (!price) {
+    const params = new URLSearchParams();
+    params.set('product', productId);
+    params.set('unit_amount', String(definition.priceUsd * 100));
+    params.set('currency', 'usd');
+    params.set('lookup_key', setup.lookupKey);
+    params.set('nickname', `${definition.name} one time`);
+    params.set('metadata[forgepilot_pack]', setup.pack);
+    params.set('metadata[forgepilot_kind]', 'credit_pack');
+    price = (await stripeCall(secretKey, 'POST', '/prices', params, fetchImpl)) as StripePrice;
+    priceCreated = true;
+  }
+  const priceId = text(price.id);
+  if (!priceId) {
+    throw new StripeSetupError(
+      `Stripe returned no price id for the ${definition.name} credit pack.`
+    );
+  }
+  log(
+    `${priceCreated ? 'Created' : 'Reusing'} Stripe price: ${definition.name} $${definition.priceUsd} USD one time (${priceId})`
+  );
+  return { pack: setup.pack, productId, priceId, productCreated, priceCreated };
+}
+
 export interface WebhookProvisionResult {
   endpointId: string;
   url: string;
@@ -307,7 +462,7 @@ export async function ensureBillingWebhook(
     .filter((id) => id !== '');
   const params = new URLSearchParams();
   params.set('url', webhookUrl);
-  params.set('description', 'ForgePilot billing (Checkout and subscriptions)');
+  params.set('description', 'ForgePilot billing (Checkout, subscriptions and credit packs)');
   for (const event of BILLING_WEBHOOK_EVENTS) params.append('enabled_events[]', event);
   const created = await stripeCall(secretKey, 'POST', '/webhook_endpoints', params, fetchImpl);
   const endpointId = text(created.id);
@@ -354,10 +509,9 @@ export interface PortalProvisionResult {
   created: boolean;
 }
 
-export function portalConfigurationParams(plans: {
-  starter: PlanProvisionResult;
-  pro: PlanProvisionResult;
-}): URLSearchParams {
+export type PlanProvisionResults = Record<PaidPlanId, PlanProvisionResult>;
+
+export function portalConfigurationParams(plans: PlanProvisionResults): URLSearchParams {
   const params = new URLSearchParams();
   params.set('business_profile[headline]', 'ForgePilot billing');
   params.set('features[invoice_history][enabled]', 'true');
@@ -370,20 +524,21 @@ export function portalConfigurationParams(plans: {
   params.set('features[subscription_update][enabled]', 'true');
   params.append('features[subscription_update][default_allowed_updates][]', 'price');
   params.set('features[subscription_update][proration_behavior]', 'create_prorations');
-  params.set('features[subscription_update][products][0][product]', plans.starter.productId);
-  params.append('features[subscription_update][products][0][prices][]', plans.starter.priceId);
-  params.set('features[subscription_update][products][1][product]', plans.pro.productId);
-  params.append('features[subscription_update][products][1][prices][]', plans.pro.priceId);
+  PAID_PLAN_IDS.forEach((planId, index) => {
+    const plan = plans[planId];
+    params.set(`features[subscription_update][products][${index}][product]`, plan.productId);
+    params.append(`features[subscription_update][products][${index}][prices][]`, plan.priceId);
+  });
   return params;
 }
 
 /**
  * Makes the default Customer Portal configuration handle card updates,
- * invoice history, cancellation and switching between Starter and Pro.
+ * invoice history, cancellation and switching between any two paid plans.
  */
 export async function ensureBillingPortal(
   secretKey: string,
-  plans: { starter: PlanProvisionResult; pro: PlanProvisionResult },
+  plans: PlanProvisionResults,
   fetchImpl: FetchLike = fetch,
   log: (line: string) => void = () => {}
 ): Promise<PortalProvisionResult> {
@@ -469,8 +624,8 @@ export async function uploadWorkerSecret(
 }
 
 export interface StripeSetupSummary {
-  starter: PlanProvisionResult;
-  pro: PlanProvisionResult;
+  plans: PlanProvisionResults;
+  creditPacks: CreditPackProvisionResults;
   webhook: WebhookProvisionResult;
   portal: PortalProvisionResult;
   uploadedSecrets: string[];
@@ -497,26 +652,36 @@ export async function runStripeSetup(options: StripeSetupOptions): Promise<Strip
   const fetchImpl = options.fetchImpl ?? fetch;
   const log = options.log ?? (() => {});
   const webhookUrl = options.webhookUrl ?? DEFAULT_BILLING_WEBHOOK_URL;
-  const starter = await ensurePlanProductAndPrice(
-    PLAN_SETUPS.starter,
-    options.secretKey,
-    fetchImpl,
-    log
-  );
-  const pro = await ensurePlanProductAndPrice(PLAN_SETUPS.pro, options.secretKey, fetchImpl, log);
+  const plans = {} as PlanProvisionResults;
+  for (const planId of PAID_PLAN_IDS) {
+    plans[planId] = await ensurePlanProductAndPrice(
+      PLAN_SETUPS[planId],
+      options.secretKey,
+      fetchImpl,
+      log
+    );
+  }
+  const creditPacks = {} as CreditPackProvisionResults;
+  for (const packId of CREDIT_PACK_IDS) {
+    creditPacks[packId] = await ensureCreditPackProductAndPrice(
+      CREDIT_PACK_SETUPS[packId],
+      options.secretKey,
+      fetchImpl,
+      log
+    );
+  }
   const webhook = await ensureBillingWebhook(options.secretKey, webhookUrl, fetchImpl, log);
-  const portal = await ensureBillingPortal(
-    options.secretKey,
-    { starter, pro },
-    fetchImpl,
-    log
-  );
+  const portal = await ensureBillingPortal(options.secretKey, plans, fetchImpl, log);
   const uploadedSecrets: string[] = [];
   const skippedSecrets: string[] = [];
   const workerSecrets: Array<[string, string]> = [
     ['STRIPE_SECRET_KEY', options.secretKey],
-    ['STRIPE_PRICE_STARTER', starter.priceId],
-    ['STRIPE_PRICE_PRO', pro.priceId],
+    ...PAID_PLAN_IDS.map(
+      (planId): [string, string] => [priceEnvNameForPlan(planId), plans[planId].priceId]
+    ),
+    ...CREDIT_PACK_IDS.map(
+      (packId): [string, string] => [creditPackPriceEnvName(packId), creditPacks[packId].priceId]
+    ),
     ['STRIPE_WEBHOOK_SECRET', webhook.secret],
   ];
   if (options.worker) {
@@ -544,5 +709,5 @@ export async function runStripeSetup(options: StripeSetupOptions): Promise<Strip
       log
     );
   }
-  return { starter, pro, webhook, portal, uploadedSecrets, skippedSecrets };
+  return { plans, creditPacks, webhook, portal, uploadedSecrets, skippedSecrets };
 }

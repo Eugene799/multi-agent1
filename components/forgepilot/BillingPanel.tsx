@@ -6,6 +6,7 @@ import { ArrowLeftRight, Check, CreditCard, ExternalLink, RefreshCw } from 'luci
 import {
   PLANS,
   type BillingStatusPayload,
+  type CreditPackId,
   type PaidPlanId,
 } from '@/lib/forgepilot/plans';
 
@@ -13,7 +14,7 @@ type Role = 'owner' | 'admin' | 'member' | 'viewer';
 type Notice = { tone: 'ok' | 'warn' | 'error'; text: string } | null;
 
 function formatPrice(amount: number): string {
-  return amount === 0 ? '$0' : `$${amount} / month`;
+  return `$${amount} / month`;
 }
 
 function formatDate(value: string | null): string | null {
@@ -44,6 +45,12 @@ function statusLine(
   status: BillingStatusPayload,
   renewDate: string | null
 ): { text: string; tone: 'plain' | 'warn' } {
+  if (status.testModeBlocked) {
+    return {
+      text: 'Checkout for paid plans and credit packs is off while the live site uses a Stripe test key. Set a live Stripe key to open Checkout and activate plans. Test-mode checkout still works in local development.',
+      tone: 'warn',
+    };
+  }
   if (status.status === 'past_due') {
     return {
       text: 'Payment is past due. Stripe is retrying the card. Update the payment method in the billing portal to keep the paid plan.',
@@ -73,12 +80,12 @@ function statusLine(
   }
   if (status.subscribedPlan !== 'free' && status.status !== 'inactive') {
     return {
-      text: `The ${PLANS[status.subscribedPlan].name} plan is ${status.status}. This workspace is on the Free plan.`,
+      text: `The ${PLANS[status.subscribedPlan].name} plan is ${status.status}. This workspace has no active plan.`,
       tone: 'plain',
     };
   }
   return {
-    text: 'No paid subscription yet. Choose a plan below to raise these limits.',
+    text: 'No active plan. Choose a plan below to start building and publishing previews.',
     tone: 'plain',
   };
 }
@@ -112,7 +119,11 @@ export function BillingPanel({ role }: { role?: Role }) {
     }
 
     const load = async (): Promise<BillingStatusPayload> => {
-      if (billingResult === 'success' && sessionId && role === 'owner') {
+      if (
+        (billingResult === 'success' || billingResult === 'credits_success') &&
+        sessionId &&
+        role === 'owner'
+      ) {
         await fetch('/api/billing/sync', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -128,7 +139,16 @@ export function BillingPanel({ role }: { role?: Role }) {
         setStatus(payload);
         setLoadError('');
         setConfirmPlan(null);
-        if (billingResult === 'success') {
+        if (billingResult === 'credits_success') {
+          setNotice(
+            payload.credits.packCredits > 0
+              ? { tone: 'ok', text: 'Payment received. Your credit pack is ready.' }
+              : {
+                  tone: 'warn',
+                  text: 'Payment received. Stripe is still confirming your credits. Use Refresh in a moment.',
+                }
+          );
+        } else if (billingResult === 'success') {
           setNotice(
             payload.plan !== 'free'
               ? {
@@ -137,7 +157,7 @@ export function BillingPanel({ role }: { role?: Role }) {
                 }
               : {
                   tone: 'warn',
-                  text: 'Payment received. Stripe is still confirming your plan. Use Refresh plan in a moment.',
+                  text: 'Payment received. Stripe is still confirming your plan. Use Refresh in a moment.',
                 }
           );
         } else if (billingResult === 'cancelled') {
@@ -205,6 +225,8 @@ export function BillingPanel({ role }: { role?: Role }) {
 
   const startCheckout = (plan: PaidPlanId) =>
     redirect('/api/billing/checkout', { plan }, plan);
+  const buyCredits = (pack: CreditPackId) =>
+    redirect('/api/billing/credits/checkout', { pack }, pack);
   const openPortal = () => redirect('/api/billing/portal', {}, 'portal');
 
   const changePlan = async (plan: PaidPlanId) => {
@@ -253,6 +275,7 @@ export function BillingPanel({ role }: { role?: Role }) {
     status &&
       status.hasCustomer &&
       canManage &&
+      !status.testModeBlocked &&
       !status.missingConfig.includes('STRIPE_SECRET_KEY')
   );
 
@@ -264,13 +287,15 @@ export function BillingPanel({ role }: { role?: Role }) {
             Billing &amp; plans
           </h2>
           <p className="text-xs text-muted mt-0.5">
-            Your plan sets the build and preview limits for this workspace.
+            Your plan sets the monthly build credits and live preview limit for this workspace.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 shrink-0">
-          {currentPlan && (
+          {status && (
             <span className="px-3 py-1.5 rounded bg-surface-2 border border-line font-mono text-xs text-text">
-              Current plan: {currentPlan.name}
+              {status.plan === 'free'
+                ? 'No active plan'
+                : `Current plan: ${PLANS[status.plan].name}`}
             </span>
           )}
           {status && (
@@ -283,7 +308,7 @@ export function BillingPanel({ role }: { role?: Role }) {
               <RefreshCw
                 className={`h-3.5 w-3.5 ${busy === 'refresh' ? 'animate-spin' : ''}`}
               />
-              Refresh plan
+              Refresh
             </button>
           )}
           {canPortal && (
@@ -329,11 +354,26 @@ export function BillingPanel({ role }: { role?: Role }) {
 
       {status && (
         <>
-          {currentPlan && line && (
+          {line && (
             <div className="rounded-lg bg-surface-2 border border-line p-3.5 text-xs text-text space-y-1">
+              {currentPlan && status.plan !== 'free' && (
+                <p>
+                  <strong>{currentPlan.name}</strong> plan: {currentPlan.creditsPerMonth}{' '}
+                  build credits each month and {currentPlan.livePreviews} live previews.
+                </p>
+              )}
               <p>
-                <strong>{currentPlan.name}</strong> plan: {currentPlan.buildsPerHour}{' '}
-                builds per hour and {currentPlan.livePreviews} live previews.
+                <strong>{status.credits.totalCredits}</strong>{' '}
+                {status.credits.totalCredits === 1 ? 'build credit' : 'build credits'} left
+                {status.credits.packCredits > 0
+                  ? status.credits.planCredits > 0
+                    ? ` (${status.credits.planCredits} monthly + ${status.credits.packCredits} from credit packs)`
+                    : ` (${status.credits.packCredits} from credit packs)`
+                  : ''}
+                . Each app build costs one credit.
+                {status.plan === 'free' && status.credits.packCredits > 0
+                  ? ' Credit packs need an active plan to spend.'
+                  : ''}
               </p>
               <p className={line.tone === 'warn' ? 'text-amber-800' : 'text-muted'}>
                 {line.text}
@@ -344,9 +384,11 @@ export function BillingPanel({ role }: { role?: Role }) {
           {status.testMode && (
             <div role="status" className={noticeClass('warn')}>
               <strong>Test mode is on.</strong>{' '}
-              {canManage
-                ? 'Payments use Stripe test cards and no real money is charged. Replace STRIPE_SECRET_KEY with a live key and run the billing setup with --live before charging users.'
-                : 'Payments use Stripe test cards and no real money is charged. Ask the workspace owner to switch to a live Stripe key before charging users.'}
+              {status.testModeBlocked
+                ? 'The live site will not open Checkout for plans or credit packs or activate paid plans with a Stripe test key. Test-card checkout still works in local development. Set a live Stripe key to start charging users.'
+                : canManage
+                  ? 'Payments use Stripe test cards and no real money is charged. This works only in local development; the live site blocks test-key Checkout and plan activation. Replace STRIPE_SECRET_KEY with a live key and run the billing setup with --live before charging users.'
+                  : 'Payments use Stripe test cards and no real money is charged. This works only in local development; the live site blocks test-key Checkout and plan activation. Ask the workspace owner to switch to a live Stripe key before charging users.'}
             </div>
           )}
 
@@ -368,21 +410,21 @@ export function BillingPanel({ role }: { role?: Role }) {
             </p>
           )}
 
-          <div className="grid gap-3 md:grid-cols-3">
+          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
             {status.plans.map((plan) => {
-              const isPaid = plan.id === 'starter' || plan.id === 'pro';
+              const planId = plan.id as PaidPlanId;
               const canCheckout = Boolean(
-                isPaid &&
-                  canManage &&
+                canManage &&
                   plan.checkoutReady &&
-                  status.plan === 'free'
+                  status.plan === 'free' &&
+                  !status.testModeBlocked
               );
               const buttonBusy = busy === plan.id;
               const canChange = Boolean(
-                isPaid &&
-                  canManage &&
+                canManage &&
                   plan.checkoutReady &&
-                  status.plan !== 'free'
+                  status.plan !== 'free' &&
+                  !status.testModeBlocked
               );
               const willChargeNow =
                 status.plan !== 'free' &&
@@ -415,7 +457,7 @@ export function BillingPanel({ role }: { role?: Role }) {
                     {plan.description}
                   </p>
                   <ul className="space-y-1.5 text-xs text-text">
-                    <li>{plan.buildsPerHour} builds per hour</li>
+                    <li>{plan.creditsPerMonth} build credits each month</li>
                     <li>{plan.livePreviews} live previews</li>
                     <li>Full source code export</li>
                   </ul>
@@ -423,12 +465,6 @@ export function BillingPanel({ role }: { role?: Role }) {
                     {plan.current ? (
                       <span className="inline-flex min-h-9 w-full items-center justify-center rounded-control border border-line px-3 text-xs font-medium text-muted">
                         Current plan
-                      </span>
-                    ) : !isPaid ? (
-                      <span className="text-[11px] text-muted">
-                        {status.plan !== 'free'
-                          ? 'Cancel the paid plan in the billing portal to return to Free.'
-                          : 'Included with every workspace.'}
                       </span>
                     ) : status.plan !== 'free' ? (
                       confirmPlan === plan.id ? (
@@ -446,7 +482,7 @@ export function BillingPanel({ role }: { role?: Role }) {
                           <div className="flex flex-col gap-1.5">
                             <button
                               type="button"
-                              onClick={() => void changePlan(plan.id as PaidPlanId)}
+                              onClick={() => void changePlan(planId)}
                               disabled={busy !== null}
                               className="inline-flex min-h-9 w-full items-center justify-center gap-1.5 rounded-control bg-ink px-3 text-xs font-semibold text-white hover:bg-ink/90 disabled:opacity-50"
                             >
@@ -468,7 +504,7 @@ export function BillingPanel({ role }: { role?: Role }) {
                         <button
                           type="button"
                           onClick={() => {
-                            setConfirmPlan(plan.id as PaidPlanId);
+                            setConfirmPlan(planId);
                             setNotice(null);
                           }}
                           disabled={!canChange || busy !== null}
@@ -478,9 +514,11 @@ export function BillingPanel({ role }: { role?: Role }) {
                             ? 'Switching plan…'
                             : !canManage
                               ? 'Owner only'
-                              : !plan.checkoutReady
-                                ? 'Not set up yet'
-                                : `Switch to ${plan.name}`}
+                              : status.testModeBlocked
+                                ? 'Test mode blocked'
+                                : !plan.checkoutReady
+                                  ? 'Not set up yet'
+                                  : `Switch to ${plan.name}`}
                           {canChange && !buttonBusy && (
                             <ArrowLeftRight className="h-3.5 w-3.5" />
                           )}
@@ -489,7 +527,7 @@ export function BillingPanel({ role }: { role?: Role }) {
                     ) : (
                       <button
                         type="button"
-                        onClick={() => void startCheckout(plan.id as PaidPlanId)}
+                        onClick={() => void startCheckout(planId)}
                         disabled={!canCheckout || busy !== null}
                         className="inline-flex min-h-9 w-full items-center justify-center gap-1.5 rounded-control bg-ink px-3 text-xs font-semibold text-white hover:bg-ink/90 disabled:opacity-50"
                       >
@@ -497,9 +535,11 @@ export function BillingPanel({ role }: { role?: Role }) {
                           ? 'Opening checkout…'
                           : !canManage
                             ? 'Owner only'
-                            : !plan.checkoutReady
-                              ? 'Not set up yet'
-                              : `Upgrade to ${plan.name}`}
+                            : status.testModeBlocked
+                              ? 'Test mode blocked'
+                              : !plan.checkoutReady
+                                ? 'Not set up yet'
+                                : `Choose ${plan.name}`}
                         {canCheckout && !buttonBusy && (
                           <ExternalLink className="h-3.5 w-3.5" />
                         )}
@@ -509,6 +549,76 @@ export function BillingPanel({ role }: { role?: Role }) {
                 </article>
               );
             })}
+          </div>
+
+          <div className="space-y-3 border-t border-line pt-4">
+            <div>
+              <h3 className="text-sm font-semibold text-text">Credit packs</h3>
+              <p className="text-xs text-muted mt-0.5">
+                Run out of credits? Buy a one-time pack on an active plan. Pack credits carry over and each app build costs one credit.
+              </p>
+              {!status.creditPacksConfigured && (
+                <p role="status" className="text-xs text-amber-800 mt-1">
+                  <strong>Credit packs are not set up yet.</strong>{' '}
+                  {canManage
+                    ? `Add ${
+                        status.missingConfig
+                          .filter(
+                            (name) =>
+                              name.startsWith('STRIPE_PRICE_CREDITS_') ||
+                              name === 'STRIPE_SECRET_KEY' ||
+                              name === 'STRIPE_WEBHOOK_SECRET'
+                          )
+                          .join(', ') || 'the credit pack prices'
+                      } on the server to sell packs.`
+                    : 'Ask the workspace owner to finish the billing setup.'}
+                </p>
+              )}
+            </div>
+            <div className="grid gap-3 sm:grid-cols-3">
+              {status.creditPacks.map((pack) => {
+                const packId = pack.id as CreditPackId;
+                const canBuyPack = Boolean(
+                  canManage &&
+                    pack.checkoutReady &&
+                    !status.testModeBlocked &&
+                    status.plan !== 'free'
+                );
+                const packBusy = busy === pack.id;
+                return (
+                  <article
+                    key={pack.id}
+                    className="rounded-card border border-line bg-surface p-4 flex flex-col gap-2"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <h4 className="text-sm font-semibold text-text">{pack.name}</h4>
+                      <span className="font-mono text-xs text-muted">${pack.priceUsd}</span>
+                    </div>
+                    <p className="text-xs text-muted">
+                      {pack.credits} build credits, one-time payment.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => void buyCredits(packId)}
+                      disabled={!canBuyPack || busy !== null}
+                      className="mt-auto inline-flex min-h-9 w-full items-center justify-center gap-1.5 rounded-control border border-line-strong bg-surface px-3 text-xs font-semibold text-text hover:bg-surface-2 disabled:opacity-50"
+                    >
+                      {packBusy
+                        ? 'Opening checkout…'
+                        : !canManage
+                          ? 'Owner only'
+                          : status.testModeBlocked
+                            ? 'Test mode blocked'
+                            : status.plan === 'free'
+                              ? 'Choose a plan first'
+                              : !pack.checkoutReady
+                                ? 'Not set up yet'
+                                : `Buy ${pack.name} for $${pack.priceUsd}`}
+                    </button>
+                  </article>
+                );
+              })}
+            </div>
           </div>
 
           <p className="text-[11px] text-muted">

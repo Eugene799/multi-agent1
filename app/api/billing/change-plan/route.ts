@@ -3,8 +3,11 @@ import { NextResponse } from 'next/server';
 import { readSessionCookie, resolveSession } from '@/lib/forgepilot/auth';
 import {
   StripeApiError,
+  TEST_MODE_LIVE_MESSAGE,
   changeSubscriptionPlan,
   loadBillingConfig,
+  missingBillingSettings,
+  testBillingBlockedForRequest,
 } from '@/lib/forgepilot/billing';
 import {
   DATABASE_NOT_CONFIGURED_MESSAGE,
@@ -22,8 +25,8 @@ function stripeErrorStatus(status: number): number {
 }
 
 /**
- * Switches an active paid workspace between Starter and Pro on its current
- * Stripe subscription. Checkout is only for a workspace without a paid plan.
+ * Switches an active paid workspace to another paid plan on its current Stripe
+ * subscription. Checkout is only for a workspace without a paid plan.
  */
 export async function POST(request: Request) {
   const headers = { 'Cache-Control': 'no-store' };
@@ -52,7 +55,7 @@ export async function POST(request: Request) {
   }
   if (!isPaidPlanId(body.plan)) {
     return NextResponse.json(
-      { error: 'Choose the Starter or Pro plan.', code: 'invalid_plan' },
+      { error: 'Choose a paid plan.', code: 'invalid_plan' },
       { status: 400, headers }
     );
   }
@@ -60,13 +63,13 @@ export async function POST(request: Request) {
 
   try {
     const { config } = await loadBillingConfig();
-    const missing = config.missing.filter(
-      (name) =>
-        name === 'STRIPE_SECRET_KEY' ||
-        name === 'STRIPE_WEBHOOK_SECRET' ||
-        (plan === 'starter' && name === 'STRIPE_PRICE_STARTER') ||
-        (plan === 'pro' && name === 'STRIPE_PRICE_PRO')
-    );
+    if (testBillingBlockedForRequest(config, request.url)) {
+      return NextResponse.json(
+        { error: TEST_MODE_LIVE_MESSAGE, code: 'test_mode_blocked' },
+        { status: 503, headers }
+      );
+    }
+    const missing = missingBillingSettings(config, plan);
     if (missing.length > 0) {
       return NextResponse.json(
         {

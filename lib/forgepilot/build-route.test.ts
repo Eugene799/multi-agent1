@@ -28,11 +28,10 @@ const {
 } = await import('./auth');
 const {
   readPlatformState,
-  reserveBuildQuota,
-  BUILD_QUOTA_KEY,
   PROJECT_TOMBSTONE_LIMIT,
   PROJECT_TOMBSTONE_MAX_AGE_DAYS,
 } = await import('./store');
+const { consumeBuildCredit } = await import('./credits');
 const { all, run } = await import('./db');
 const { GET: readWorkspaceState, POST: saveWorkspaceState } = await import(
   '@/app/api/projects/route'
@@ -41,18 +40,54 @@ const { createBuildProject, evaluateVerificationGate } = await import('./engine'
 const {
   BUILD_FEEDBACK_MAX_CHARS,
   BUILD_PROMPT_MAX_CHARS,
-  BUILD_QUOTA,
   INITIAL_AGENTS,
 } = await import('./config');
+const { PLANS } = await import('./plans');
+const BUILD_LIMIT = PLANS.basic.creditsPerMonth;
 
 let cookie = '';
 let workspaceId = '';
+let savedStripeKey: string | undefined;
+
+// Keeps these route tests in local test-mode billing: a Basic plan row in
+// test mode is honored on localhost with a test key.
+async function grantPlan(targetWorkspaceId: string): Promise<void> {
+  await run(
+    `INSERT INTO workspace_billing
+       (workspace_id, plan, status, updated_at, stripe_livemode)
+     VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT (workspace_id) DO UPDATE SET
+       plan = excluded.plan,
+       status = excluded.status,
+       stripe_livemode = excluded.stripe_livemode,
+       updated_at = excluded.updated_at`,
+    [targetWorkspaceId, 'basic', 'active', new Date().toISOString(), 0]
+  );
+  await run(
+    `INSERT INTO workspace_credits
+       (workspace_id, stripe_livemode, plan_credits, pack_credits, period_end, updated_at)
+     VALUES (?, 0, ?, 0, ?, ?)
+     ON CONFLICT (workspace_id, stripe_livemode) DO UPDATE SET
+       plan_credits = excluded.plan_credits,
+       pack_credits = 0,
+       period_end = excluded.period_end,
+       updated_at = excluded.updated_at`,
+    [
+      targetWorkspaceId,
+      PLANS.basic.creditsPerMonth,
+      new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
+      new Date().toISOString(),
+    ]
+  );
+}
 
 before(async () => {
   // One bun process runs every file, so each file points the store at its own
   // database before it opens one.
   dbDir = fs.mkdtempSync(path.join(os.tmpdir(), 'forgepilot-build-route-'));
   process.env.FORGEPILOT_DB_PATH = path.join(dbDir, 'test.db');
+  savedStripeKey = process.env.STRIPE_SECRET_KEY;
+  process.env.STRIPE_SECRET_KEY = 'sk_test_build_route';
   await cleanUpTestRun();
   const user = await createAccount({
     email: 'build-route@example.com',
@@ -64,10 +99,13 @@ before(async () => {
   const session = await resolveSession(token);
   assert.ok(session, 'the test account resolves to a session');
   workspaceId = session.workspaceId;
+  await grantPlan(workspaceId);
 });
 
 after(async () => {
   await dropTestSchema();
+  if (savedStripeKey === undefined) delete process.env.STRIPE_SECRET_KEY;
+  else process.env.STRIPE_SECRET_KEY = savedStripeKey;
   fs.rmSync(dbDir, { recursive: true, force: true });
 });
 
@@ -170,36 +208,36 @@ test('POST /api/build returns the model-backed build behind the 11-point gate', 
 
 // Twenty builds in a row, each behind the model gate, outlast the default
 // five seconds on a slower test database.
-test('POST /api/build caps model builds for a workspace in a rolling window', { timeout: 20_000 }, async () => {
+test('POST /api/build spends one credit per build and stops when credits run out', { timeout: 30_000 }, async () => {
   const before = await readPlatformState(workspaceId);
 
-  // The 201 test above already spent one of the workspace's model builds.
-  for (let started = 1; started < BUILD_QUOTA.maxBuildsPerWorkspace; started += 1) {
+  // The 201 test above already spent one of the workspace's build credits.
+  for (let started = 1; started < BUILD_LIMIT; started += 1) {
     const response = await POST(buildRequest(VALID_BODY, cookie));
-    assert.equal(response.status, 201, `build ${started + 1} keeps spending the quota`);
+    assert.equal(response.status, 201, `build ${started + 1} keeps spending credits`);
   }
 
   const limited = await POST(buildRequest(VALID_BODY, cookie));
-  assert.equal(limited.status, 429);
+  assert.equal(limited.status, 402);
   assert.equal(limited.headers.get('cache-control'), 'no-store');
-  assert.ok(Number(limited.headers.get('retry-after')) > 0);
 
   const body = (await limited.json()) as {
     error?: {
       code?: string;
-      details?: { limit?: number; used?: number; retryAfterSeconds?: number };
+      message?: string;
+      details?: { credits?: number; plan?: string };
     };
   };
-  assert.equal(body.error?.code, 'build_quota_exceeded');
-  assert.equal(body.error?.details?.limit, BUILD_QUOTA.maxBuildsPerWorkspace);
-  assert.equal(body.error?.details?.used, BUILD_QUOTA.maxBuildsPerWorkspace);
-  assert.ok((body.error?.details?.retryAfterSeconds ?? 0) > 0);
+  assert.equal(body.error?.code, 'credits_exhausted');
+  assert.match(body.error?.message ?? '', /credit pack/i);
+  assert.equal(body.error?.details?.credits, 0);
+  assert.equal(body.error?.details?.plan, 'basic');
 
   const after = await readPlatformState(workspaceId);
   assert.equal(
     after.projects.length,
     before.projects.length,
-    'a build rejected by the quota creates no project'
+    'a build rejected for no credits creates no project'
   );
 });
 
@@ -209,6 +247,7 @@ test('POST /api/build accepts a long prompt up to the shared limit', async () =>
     password: 'correct-horse-battery-staple',
     name: 'Long Prompt Builder',
   });
+  await grantPlan(builder.workspaceId);
   const token = await createSession(builder.id);
   const longPrompt = (
     'Build a full-stack customer onboarding portal. ' +
@@ -239,6 +278,7 @@ test('POST /api/build accepts GitHub feedback without replacing the saved prompt
     password: 'correct-horse-battery-staple',
     name: 'Feedback Builder',
   });
+  await grantPlan(builder.workspaceId);
   const token = await createSession(builder.id);
   const response = await POST(
     buildRequest(
@@ -280,6 +320,7 @@ test('POST /api/build keeps the build cap per workspace', async () => {
     password: 'correct-horse-battery-staple',
     name: 'Quota Neighbour',
   });
+  await grantPlan(neighbour.workspaceId);
   const token = await createSession(neighbour.id);
 
   const response = await POST(
@@ -298,12 +339,13 @@ test('POST /api/build enforces the cap when builds start in parallel', async () 
     password: 'correct-horse-battery-staple',
     name: 'Quota Race',
   });
+  await grantPlan(racer.workspaceId);
   const token = await createSession(racer.id);
   const racerCookie = `${sessionCookieName()}=${token}`;
 
   // More simultaneous submissions than the cap allows: every one of them passes
   // auth and validation, so only the reservation itself can stop the extras.
-  const attempts = BUILD_QUOTA.maxBuildsPerWorkspace + 10;
+  const attempts = BUILD_LIMIT + 10;
   const responses = await Promise.all(
     Array.from({ length: attempts }, (_, index) =>
       POST(
@@ -317,27 +359,27 @@ test('POST /api/build enforces the cap when builds start in parallel', async () 
 
   const statuses = responses.map((response) => response.status);
   const accepted = statuses.filter((status) => status === 201);
-  const limited = responses.filter((response) => response.status === 429);
+  const limited = responses.filter((response) => response.status === 402);
 
   assert.equal(
     accepted.length,
-    BUILD_QUOTA.maxBuildsPerWorkspace,
-    'parallel builds still stop at the cap instead of overshooting it'
+    BUILD_LIMIT,
+    'parallel builds still stop when credits run out instead of overspending'
   );
   assert.equal(
     limited.length,
-    attempts - BUILD_QUOTA.maxBuildsPerWorkspace,
-    'every build past the cap is rejected'
+    attempts - BUILD_LIMIT,
+    'every build past the credit balance is rejected'
   );
   assert.deepEqual(
-    statuses.filter((status) => status !== 201 && status !== 429),
+    statuses.filter((status) => status !== 201 && status !== 402),
     [],
-    'a reservation failure is never reported as a rejection or an unhandled error'
+    'a credit failure is never reported as an unhandled error'
   );
 
   for (const response of limited) {
     const body = (await response.json()) as { error?: { code?: string } };
-    assert.equal(body.error?.code, 'build_quota_exceeded');
+    assert.equal(body.error?.code, 'credits_exhausted');
     assert.equal(response.headers.get('cache-control'), 'no-store');
   }
 
@@ -350,7 +392,7 @@ test('POST /api/build enforces the cap when builds start in parallel', async () 
         async (response) => ((await response.json()) as { project: BuildProject }).project
       )
   );
-  assert.equal(acceptedProjects.length, BUILD_QUOTA.maxBuildsPerWorkspace);
+  assert.equal(acceptedProjects.length, BUILD_LIMIT);
 
   const { agents } = await readPlatformState(racer.workspaceId);
   const saved = await Promise.all(
@@ -587,72 +629,80 @@ const postgresLockSkip = isLoopbackUrl(postgresUrl)
   ? false
   : 'needs DATABASE_URL set to a local test Postgres';
 
-async function quotaWorkspace(email: string): Promise<string> {
-  const racer = await createAccount({
+async function creditWorkspace(email: string, planCredits: number): Promise<string> {
+  const owner = await createAccount({
     email,
     password: 'correct-horse-battery-staple',
-    name: 'Quota Lock',
+    name: 'Credit Lock',
   });
-  const session = await resolveSession(await createSession(racer.id));
+  const session = await resolveSession(await createSession(owner.id));
   assert.ok(session, 'the lock test account resolves to a session');
+  await run(
+    `INSERT INTO workspace_credits
+       (workspace_id, stripe_livemode, plan_credits, pack_credits, period_end, updated_at)
+     VALUES (?, 0, ?, 0, ?, ?)`,
+    [
+      session.workspaceId,
+      planCredits,
+      new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
+      new Date().toISOString(),
+    ]
+  );
   return session.workspaceId;
 }
 
-async function storedQuotaStarts(workspaceId: string): Promise<number> {
-  const stored = await all<{ value: string }>(
-    'SELECT value FROM settings WHERE workspace_id = ? AND key = ?',
-    [workspaceId, BUILD_QUOTA_KEY]
+async function storedPlanCredits(workspaceId: string): Promise<number> {
+  const stored = await all<{ plan_credits: number | string }>(
+    'SELECT plan_credits FROM workspace_credits WHERE workspace_id = ? AND stripe_livemode = 0',
+    [workspaceId]
   );
-  return (JSON.parse(String(stored[0].value)) as number[]).length;
+  return Number(stored[0]?.plan_credits ?? 0);
 }
 
 test(
-  'the build quota row lock allows one of two simultaneous reservations',
+  'the credit row lock allows one of two simultaneous spends',
   { timeout: 15_000, skip: postgresLockSkip },
   async () => {
-    const workspaceId = await quotaWorkspace('build-quota-lock@example.com');
+    const workspaceId = await creditWorkspace('build-credit-lock@example.com', 1);
 
     const [first, second] = await Promise.all([
-      reserveBuildQuota(workspaceId, 1, 60_000),
-      reserveBuildQuota(workspaceId, 1, 60_000),
+      consumeBuildCredit(workspaceId, false),
+      consumeBuildCredit(workspaceId, false),
     ]);
 
     assert.equal(
-      [first, second].filter((reservation) => reservation.allowed).length,
+      [first, second].filter((spend) => spend.allowed).length,
       1,
-      'with a limit of one, exactly one simultaneous reservation is allowed'
+      'with one credit, exactly one simultaneous build is allowed'
     );
 
-    const limited = first.allowed ? second : first;
-    assert.equal(limited.used, 1);
-    assert.equal(limited.limit, 1);
-    assert.ok(limited.retryAfterSeconds > 0);
-    assert.equal(await storedQuotaStarts(workspaceId), 1);
+    const rejected = first.allowed ? second : first;
+    assert.equal(rejected.remaining, 0);
+    assert.equal(await storedPlanCredits(workspaceId), 0);
   }
 );
 
 test(
-  'the build quota row lock holds when the quota row already exists',
+  'the credit row lock holds when credits remain',
   { timeout: 15_000, skip: postgresLockSkip },
   async () => {
-    const workspaceId = await quotaWorkspace('build-quota-existing@example.com');
+    const workspaceId = await creditWorkspace('build-credit-existing@example.com', 2);
 
-    // The first build creates the quota row, so the racing batch below takes
-    // the lost-update path: without `FOR UPDATE` several of them read one
-    // start, all append, and several are allowed past a limit of two. The
-    // lock makes the outcome exact no matter how the connections interleave.
-    const seeded = await reserveBuildQuota(workspaceId, 2, 60_000);
+    // The seeded spend leaves one credit, so the racing batch below takes the
+    // lost-update path: without `FOR UPDATE` several requests read one credit
+    // and several are allowed. The lock keeps exactly one success.
+    const seeded = await consumeBuildCredit(workspaceId, false);
     assert.equal(seeded.allowed, true);
 
     const racing = await Promise.all(
-      Array.from({ length: 5 }, () => reserveBuildQuota(workspaceId, 2, 60_000))
+      Array.from({ length: 5 }, () => consumeBuildCredit(workspaceId, false))
     );
 
     assert.equal(
-      racing.filter((reservation) => reservation.allowed).length,
+      racing.filter((spend) => spend.allowed).length,
       1,
-      'with one of two builds spent, only one further reservation is allowed'
+      'with one credit left, only one further spend is allowed'
     );
-    assert.equal(await storedQuotaStarts(workspaceId), 2);
+    assert.equal(await storedPlanCredits(workspaceId), 0);
   }
 );

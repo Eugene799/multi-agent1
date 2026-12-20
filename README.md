@@ -220,22 +220,37 @@ reusing I/O across requests; moving to Hyperdrive later only changes the connect
 Paid plans use Stripe Checkout and the Stripe Customer Portal. Put your Stripe secret key in
 `STRIPE_SECRET_KEY` (a project secret or `.env.local`) and run `bun run billing:setup` with a
 test key, or `bun run billing:setup -- --live` with a live key. The script creates or reuses
-the ForgePilot Starter ($29) and Pro ($99) products with recurring monthly USD prices and
-Stripe's SaaS business-use tax code (`txcd_10103001`, required by Managed Payments), sets
-up the webhook at `https://network-x-ai.win/api/billing/webhook` for
-`checkout.session.completed`, `customer.subscription.created`, `customer.subscription.updated`
-and `customer.subscription.deleted`, configures the Customer Portal (card update, cancel and
-Starter/Pro switching), and uploads `STRIPE_SECRET_KEY`, `STRIPE_PRICE_STARTER`,
-`STRIPE_PRICE_PRO` and `STRIPE_WEBHOOK_SECRET` to the Worker with `CLOUDFLARE_API_TOKEN` and
-`CLOUDFLARE_ACCOUNT_ID`. Add `--skip-worker-secrets` to leave the Worker secrets alone. Checkout
-and plan changes read the Stripe Price first and refuse a price that is not that exact monthly
-USD amount, so the plan shown in the app always matches the bill. Customers with an active
-plan switch between Starter and Pro in the Account page; Stripe charges or credits the
-prorated difference. Until the four Worker secrets exist, the Account page shows the plan
-limits and marks paid plans as not active. With a Stripe test key it also shows a Test mode
-warning, because test-card payments never charge real money. Plan limits live in
-`lib/forgepilot/plans.ts` and are enforced by `/api/build` (builds per hour) and
-`POST /api/deploy` (live previews).
+the ForgePilot Basic ($5), Plus ($15), Starter ($29) and Pro ($99) products with recurring
+monthly USD prices, the 10-credit ($5), 50-credit ($20) and 150-credit ($45) one-time credit
+pack products, and Stripe's SaaS business-use tax code (`txcd_10103001`, required by
+Managed Payments), sets up the webhook at `https://network-x-ai.win/api/billing/webhook` for
+`checkout.session.completed`, `checkout.session.async_payment_succeeded`,
+`customer.subscription.created`, `customer.subscription.updated`,
+`customer.subscription.deleted` and `invoice.paid`, configures the Customer Portal (card update, cancel and
+plan switching), and uploads `STRIPE_SECRET_KEY`, the four plan prices
+(`STRIPE_PRICE_BASIC`, `STRIPE_PRICE_PLUS`, `STRIPE_PRICE_STARTER`, `STRIPE_PRICE_PRO`), the
+three credit pack prices (`STRIPE_PRICE_CREDITS_10`, `STRIPE_PRICE_CREDITS_50`,
+`STRIPE_PRICE_CREDITS_150`) and `STRIPE_WEBHOOK_SECRET` to the Worker with
+`CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`. Add `--skip-worker-secrets` to leave the
+Worker secrets alone. Checkout and plan changes read the Stripe Price first and refuse a price
+that is not that exact monthly USD amount, so the plan shown in the app always matches the
+bill. Customers with an active plan switch between plans in the Account page; Stripe charges
+or credits the prorated difference. Until the Worker secrets exist, the Account page shows the
+plan limits and marks paid plans as not active. A Stripe test key works only in local
+development: on the live site a test key cannot open Checkout, change plans, use
+the billing portal, buy credits, publish previews or activate plans and credit packs from
+webhooks, and test-card plans and credits do not grant limits. The Account page shows a Test
+mode warning. Each model-backed app build costs one credit. Paid plans include monthly build
+credits that reset each billing period, and unused plan credits do not carry over. When the
+monthly credits run out, the workspace owner can buy a one-time credit pack; pack credits
+carry over and are spent after monthly plan credits. Plan credits and pack credits live in
+`workspace_credits`, one row per workspace and Stripe mode, so test-mode credits are never
+spendable on a live key. Credit packs are credited once per Checkout Session by the webhook or
+by the return-page sync. Credits and limits live in `lib/forgepilot/plans.ts`; `/api/build`
+requires an active paid plan and spends one credit, and `POST /api/deploy` enforces the live
+preview limit. There is no free plan: Basic is $5 for 20 credits and 3 live previews each
+month, Plus is $15 for 75 and 6, Starter is $29 for 175 and 10, and Pro is $99 for 700 and 20.
+Credit packs can be bought only on an active plan, and pack credits need an active plan to spend.
 
 Account security and team basics live in the Account page. **Two-step sign-in** adds an
 authenticator-app code (TOTP) after the password and shows ten single-use recovery codes once;
