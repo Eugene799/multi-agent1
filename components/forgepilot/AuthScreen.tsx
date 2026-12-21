@@ -539,7 +539,7 @@ export function AuthScreen({
                       htmlFor="auth-email"
                       className="mb-1 block text-xs font-semibold text-text"
                     >
-                      Work email
+                      Email
                     </label>
                     <div className="relative">
                       <Mail
@@ -554,9 +554,15 @@ export function AuthScreen({
                         onChange={(event) => setEmail(event.target.value)}
                         autoComplete="email"
                         className="field w-full pl-9"
-                        placeholder="you@team.dev"
+                        placeholder="you@gmail.com"
+                        aria-describedby={mode === 'signup' ? 'auth-email-note' : undefined}
                       />
                     </div>
+                    {mode === 'signup' && (
+                      <p id="auth-email-note" className="mt-1 text-[11px] text-muted">
+                        Any email address works, including Gmail, Outlook, Yahoo and other personal email.
+                      </p>
+                    )}
                   </div>
                 )}
 

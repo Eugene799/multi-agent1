@@ -159,6 +159,35 @@ test('signup stays signed out until the emailed verification link is used', asyn
   });
 });
 
+test('signup accepts Gmail and other personal email addresses', async () => {
+  const emails = ['new.user@gmail.com', 'new.user@yahoo.com', 'new.user@outlook.com'];
+  const password = 'correct horse battery';
+
+  await withMailStub(async (calls) => {
+    for (const email of emails) {
+      const response = await signup(
+        jsonRequest('https://forgepilot.example/api/auth/signup', {
+          email,
+          password,
+          name: 'Personal Email',
+        })
+      );
+      assert.equal(response.status, 201, `${email} should be accepted`);
+      const body = (await response.json()) as {
+        ok?: boolean;
+        verificationRequired?: boolean;
+      };
+      assert.equal(body.ok, true);
+      assert.equal(body.verificationRequired, true);
+    }
+    assert.equal(calls.length, emails.length, 'each signup sends one verification email');
+    assert.deepEqual(
+      calls.map((call) => (JSON.parse(String(call.init?.body)) as { to: string[] }).to[0]),
+      emails
+    );
+  });
+});
+
 test('a verification token is stored hashed, works once, and records an audit entry', async () => {
   const email = 'verify-lib@team.dev';
   const user = await createAccount({ email, password: 'correct horse battery' });
