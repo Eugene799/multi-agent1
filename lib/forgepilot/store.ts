@@ -382,6 +382,27 @@ export async function writePlatformState(
           )`,
       [workspaceId, workspaceId]
     );
+    // A deleted build must stop being shareable, so its frozen snapshots,
+    // comments and links are removed together with the project tombstone.
+    await tx.run(
+      `DELETE FROM project_review_comments
+        WHERE link_id IN (
+          SELECT id FROM project_review_links
+           WHERE workspace_id = ?
+             AND project_id NOT IN (
+               SELECT id FROM projects WHERE workspace_id = ? AND deleted_at IS NULL
+             )
+        )`,
+      [workspaceId, workspaceId]
+    );
+    await tx.run(
+      `DELETE FROM project_review_links
+        WHERE workspace_id = ?
+          AND project_id NOT IN (
+            SELECT id FROM projects WHERE workspace_id = ? AND deleted_at IS NULL
+          )`,
+      [workspaceId, workspaceId]
+    );
 
     for (const [key, value] of [
       ['concurrencyLimit', String(input.concurrencyLimit)],

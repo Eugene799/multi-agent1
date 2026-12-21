@@ -1,4 +1,5 @@
 import {
+  applyControlledFilePatch,
   applyTemplateScaffolding,
   createBuildProject,
   materializeProjectFiles,
@@ -6,12 +7,13 @@ import {
 } from './engine';
 import { chatWithOllamaCloud } from './ollama-client';
 import {
+  generateModelImprovementWithModel,
   generateProjectFilePlanWithModel,
   type ModelChatFn,
   type ModelChatRequest,
   type ModelChatReply,
 } from './model-generation';
-import type { BuildProject } from './types';
+import type { BuildLogEntry, BuildProject } from './types';
 
 /**
  * Server-only build entry point.
@@ -158,4 +160,155 @@ export async function createBuildProjectWithModel(
   }
 
   return project;
+}
+
+/**
+ * Improves a saved project with a model. The model returns only changed or new
+ * files; every other file is kept byte for byte, so an imported repository is
+ * never replaced by the Next.js template. When the model is unavailable the
+ * files stay unchanged and the log says why.
+ */
+export async function improveBuildProjectWithModel(
+  params: Parameters<typeof createBuildProject>[0] & {
+    existingProject: BuildProject;
+    feedback?: string;
+  },
+  options?: { chat?: ModelChatFn; model?: string }
+): Promise<{ project: BuildProject; improvedFilePaths: string[] }> {
+  const { existingProject, feedback: rawFeedback, ...projectParams } = params;
+  const feedback = rawFeedback?.trim() || '';
+  const key = (process.env.OLLAMA_API_KEY ?? '').trim();
+  const hasOllamaKey = Boolean(key && key !== 'MY_OLLAMA_API_KEY');
+
+  const generate = () =>
+    generateModelImprovementWithModel(
+      {
+        projectName: params.name,
+        prompt: params.prompt,
+        projectType: params.projectType,
+        ...(feedback ? { feedback } : {}),
+        files: existingProject.files,
+      },
+      { chat: options?.chat ?? (hasOllamaKey ? ollamaModelChat : undefined), model: options?.model }
+    );
+
+  let outcome = await generate();
+  if (outcome.source !== 'model' && outcome.retryable) {
+    outcome = await generate();
+  }
+
+  const changedPaths: string[] = [];
+  let files = existingProject.files;
+  if (outcome.source === 'model') {
+    const existingByPath = new Map(existingProject.files.map((file) => [file.path, file]));
+    for (const payload of outcome.files) {
+      const existingFile = existingByPath.get(payload.path);
+      if (existingFile?.content === payload.content) continue;
+      if (existingFile) {
+        files = applyControlledFilePatch(
+          files,
+          payload.path,
+          payload.ownerAgentId,
+          payload.content,
+          payload.summary
+        ).updatedFiles;
+      } else {
+        const [created] = materializeProjectFiles([payload]);
+        if (created) files = [...files, created];
+      }
+      changedPaths.push(payload.path);
+    }
+  }
+
+  const fresh = createBuildProject({
+    ...projectParams,
+    id: existingProject.id,
+    name: existingProject.name,
+    prompt: params.prompt,
+    projectType: params.projectType,
+    profile: params.profile,
+    concurrencyLimit: params.concurrencyLimit,
+    agentsCatalog: params.agentsCatalog,
+    generatedFiles: files,
+  });
+
+  const now = new Date().toISOString();
+  const logs: BuildLogEntry[] = [];
+  if (outcome.source === 'model') {
+    logs.push({
+      id: `log-improvement-${Date.now()}`,
+      timestamp: now,
+      level: changedPaths.length > 0 ? 'success' : 'warn',
+      agentId: 'review-repair-agent',
+      message:
+        changedPaths.length > 0
+          ? `Improved ${changedPaths.length} file(s) with ${outcome.model}: ${changedPaths.join(', ')}. Other files were kept unchanged.`
+          : `The model (${outcome.model}) returned no file changes. Existing files were kept unchanged.`,
+      durationMs: outcome.latencyMs,
+    });
+  } else {
+    logs.push({
+      id: `log-improvement-${Date.now()}`,
+      timestamp: now,
+      level: 'warn',
+      agentId: 'ai-integration-agent',
+      message: `Improvement model unavailable (${outcome.failureReason ?? 'no model reply'}). Existing files were kept unchanged.`,
+      durationMs: outcome.latencyMs,
+    });
+  }
+  if (feedback) {
+    logs.push({
+      id: `log-improvement-feedback-${Date.now()}`,
+      timestamp: now,
+      level: outcome.source === 'model' ? 'info' : 'warn',
+      agentId: 'review-repair-agent',
+      message:
+        outcome.source === 'model'
+          ? 'Included GitHub pull request feedback in the improvement prompt.'
+          : 'GitHub pull request feedback was requested, but the improvement model was unavailable. Existing files were kept unchanged.',
+      durationMs: 0,
+    });
+  }
+  const staticChecks = fresh.checks.filter((check) => check.status !== 'not-run').length;
+  logs.push({
+    id: `log-improvement-checks-${Date.now()}`,
+    timestamp: now,
+    level: 'info',
+    agentId: 'testing-agent',
+    message: `Re-ran ${staticChecks} of ${fresh.checks.length} verification checks on ${files.length} file(s).`,
+    durationMs: 0,
+  });
+
+  const existingBase: BuildProject = { ...existingProject };
+  delete existingBase.sandboxVerification;
+  delete existingBase.sandboxRunRequestedAt;
+  delete existingBase.sandboxDispatchError;
+
+  const project: BuildProject = {
+    ...existingBase,
+    ...fresh,
+    id: existingProject.id,
+    name: existingProject.name,
+    prompt: params.prompt,
+    createdAt: existingProject.createdAt,
+    updatedAt: now,
+    files,
+    repairs: existingProject.repairs,
+    logs: [...logs, ...existingProject.logs].slice(0, 200),
+    deployments: existingProject.deployments,
+    checkpointVersion: existingProject.checkpointVersion,
+    ...(existingProject.importedFromGithub
+      ? { importedFromGithub: existingProject.importedFromGithub }
+      : {}),
+    generationSource: outcome.source,
+    generationModel: outcome.source === 'model' ? outcome.model : undefined,
+    generationNote:
+      outcome.source === 'model'
+        ? changedPaths.length > 0
+          ? `Model ${outcome.model} patched ${changedPaths.length} of ${existingProject.files.length} existing file(s) in ${outcome.latencyMs}ms; ${files.length} file(s) total.`
+          : `Model ${outcome.model} returned no file changes in ${outcome.latencyMs}ms; existing files were kept.`
+        : (outcome.failureReason ?? 'Improvement model unavailable; existing files were kept unchanged.'),
+  };
+
+  return { project, improvedFilePaths: changedPaths };
 }

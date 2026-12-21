@@ -26,6 +26,10 @@ import {
   listComposioConnectedAccounts,
   resolveComposioApiKey,
 } from './composio';
+import {
+  deleteCloudflareZone,
+  detachWorkerDomainRecord,
+} from './custom-domain';
 import { resolveCloudflareCredentials } from './deploy-credentials';
 import { deleteBuildPreview, previewWorkerName } from './deploy-publish';
 import { all, isPostgres, transaction } from './db';
@@ -83,6 +87,8 @@ interface ExternalCleanupPlan {
   githubAccessTokens: string[];
   composioWorkspaceIds: string[];
   deletedProjectIds: string[];
+  deletedDomains: Array<{ projectId: string; domainId: string | null }>;
+  deletedZones: string[];
 }
 
 function hasSubscriptionToStop(billing: WorkspaceBillingRecord | null): boolean {
@@ -242,6 +248,8 @@ async function readExternalCleanupPlan(
     // Best effort: local deletion still removes the encrypted tokens.
   }
   const deletedProjectIds: string[] = [];
+  const deletedDomains: Array<{ projectId: string; domainId: string | null }> = [];
+  const deletedZoneIds = new Set<string>();
   for (const item of managed) {
     if (!item.deleteWorkspace) continue;
     const projectRows = await all<{ id: string }>(
@@ -249,11 +257,37 @@ async function readExternalCleanupPlan(
       [item.workspaceId]
     );
     deletedProjectIds.push(...projectRows.map((row) => String(row.id)));
+    try {
+      const domainRows = await all<{
+        project_id: string;
+        cloudflare_domain_id: string | null;
+      }>(
+        'SELECT project_id, cloudflare_domain_id FROM project_domains WHERE workspace_id = ?',
+        [item.workspaceId]
+      );
+      for (const row of domainRows) {
+        deletedDomains.push({
+          projectId: String(row.project_id),
+          domainId: row.cloudflare_domain_id
+            ? String(row.cloudflare_domain_id)
+            : null,
+        });
+      }
+      const zoneRows = await all<{ zone_id: string }>(
+        'SELECT zone_id FROM domain_zones WHERE workspace_id = ?',
+        [item.workspaceId]
+      );
+      for (const row of zoneRows) deletedZoneIds.add(String(row.zone_id));
+    } catch {
+      // Best effort: the database rows are removed even if this read fails.
+    }
   }
   return {
     githubAccessTokens,
     composioWorkspaceIds: workspaceRows.map((row) => String(row.workspace_id)),
     deletedProjectIds,
+    deletedDomains,
+    deletedZones: [...deletedZoneIds],
   };
 }
 
@@ -279,9 +313,21 @@ async function cleanupExternalData(
 
   try {
     const credentials = resolveCloudflareCredentials();
-    if (credentials.configured && credentials.accountId && plan.deletedProjectIds.length > 0) {
+    if (
+      credentials.configured &&
+      credentials.accountId &&
+      (plan.deletedProjectIds.length > 0 || plan.deletedZones.length > 0)
+    ) {
       const cf = { token: credentials.token, accountId: credentials.accountId };
       for (const projectId of plan.deletedProjectIds) {
+        for (const domain of plan.deletedDomains) {
+          if (domain.projectId !== projectId || !domain.domainId) continue;
+          try {
+            await detachWorkerDomainRecord(domain.domainId, cf);
+          } catch {
+            // Best effort. The local workspace and its project data are gone.
+          }
+        }
         try {
           await deleteBuildPreview(previewWorkerName(projectId), cf);
         } catch {
@@ -291,6 +337,13 @@ async function cleanupExternalData(
           await dropPublishedSchema(projectId);
         } catch {
           // Best effort. The operator can remove a leftover schema later.
+        }
+      }
+      for (const zoneId of plan.deletedZones) {
+        try {
+          await deleteCloudflareZone(zoneId, cf);
+        } catch {
+          // Best effort. The zone stays in the Cloudflare account if this fails.
         }
       }
     }

@@ -200,6 +200,18 @@ async function seedWorkspaceContent(workspaceId: string, userId: string, project
     [workspaceId, projectId, now]
   );
   await run(
+    `INSERT INTO project_review_links
+       (id, workspace_id, project_id, token_hash, checkpoint_version, build_key,
+        snapshot_data, created_by, created_at)
+     VALUES (?, ?, ?, ?, 1, 'build-key', '{}', ?, ?)`,
+    [`crl-${workspaceId}`, workspaceId, projectId, `hash-${workspaceId}`, userId, now]
+  );
+  await run(
+    `INSERT INTO project_review_comments (id, link_id, author_name, body, created_at)
+     VALUES (?, ?, 'Client', 'Ready to publish.', ?)`,
+    [`crc-${workspaceId}`, `crl-${workspaceId}`, now]
+  );
+  await run(
     `INSERT INTO github_connections
        (workspace_id, user_id, github_user_id, github_login, token_encrypted, scopes,
         connected_at, updated_at)
@@ -341,6 +353,7 @@ test('solo account deletion cancels Stripe billing, deletes the customer and rem
     'settings',
     'preview_checks',
     'checkpoint_snapshots',
+    'project_review_links',
     'github_connections',
     'github_repo_links',
     'audit_log',
@@ -354,6 +367,13 @@ test('solo account deletion cancels Stripe billing, deletes the customer and rem
       `${table} rows for the deleted workspace are gone`
     );
   }
+  assert.equal(
+    await countRows('project_review_comments', 'link_id = ?', [
+      `crl-${owner.user.workspaceId}`,
+    ]),
+    0,
+    'review comments for the deleted workspace are gone'
+  );
   assert.equal(await countRows('credit_pack_disputes'), 0);
   assert.equal(
     await countRows('email_delivery_events', 'recipient = ?', [owner.user.email]),
@@ -526,6 +546,11 @@ test('shared workspace keeps data, transfers ownership, anonymizes audit and can
     [workspaceId]
   );
   assert.equal(repoLinks[0]?.linked_by, 'deleted-account');
+  const reviewLinks = await all<{ created_by: string }>(
+    'SELECT created_by FROM project_review_links WHERE workspace_id = ?',
+    [workspaceId]
+  );
+  assert.equal(reviewLinks[0]?.created_by, 'deleted-account');
 
   const auditRows = await all<{ user_id: string; detail: string }>(
     'SELECT user_id, detail FROM audit_log WHERE workspace_id = ? ORDER BY id ASC',

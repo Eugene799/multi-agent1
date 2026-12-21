@@ -8,6 +8,11 @@ export type GithubFetch = typeof fetch;
 
 const MAX_PUSH_FILES = 300;
 const MAX_PUSH_FILE_BYTES = 5 * 1024 * 1024;
+const MAX_IMPORT_FILES = 200;
+const MAX_IMPORT_FILE_BYTES = 256 * 1024;
+const MAX_IMPORT_TOTAL_BYTES = 2 * 1024 * 1024;
+const MAX_IMPORT_SKIPPED_REPORTED = 25;
+const IMPORT_FETCH_CONCURRENCY = 6;
 const API_TIMEOUT_MS = 20_000;
 const FEEDBACK_MAX_COMMENTS = 20;
 const FEEDBACK_MAX_CHECKS = 20;
@@ -60,10 +65,13 @@ export interface GithubRepoListResult {
   hasMore: boolean;
 }
 
+export type GithubFileMode = '100644' | '100755';
+
 export interface GithubPreparedFile {
   path: string;
   content: string;
   blobSha: string;
+  mode?: GithubFileMode;
 }
 
 export interface GithubFileBlock {
@@ -131,8 +139,15 @@ interface RawGithubTree {
     type?: unknown;
     sha?: unknown;
     mode?: unknown;
+    size?: unknown;
   }>;
   truncated?: unknown;
+}
+
+interface RawGithubBlob {
+  content?: unknown;
+  encoding?: unknown;
+  size?: unknown;
 }
 
 interface RawGithubPull {
@@ -549,6 +564,10 @@ export async function fetchGithubRepo(
   return info;
 }
 
+function isNormalGitMode(mode: string): boolean {
+  return mode === '100644' || mode === '100755';
+}
+
 export function gitBlobSha(content: string): string {
   const bytes = Buffer.from(content, 'utf8');
   return createHash('sha1')
@@ -630,7 +649,12 @@ export function prepareGithubFiles(project: BuildProject): GithubFilePreparation
     if (byPath.has(path)) {
       warnings.push(`Duplicate path ${path}: the last version was used.`);
     }
-    byPath.set(path, { path, content, blobSha: gitBlobSha(content) });
+    byPath.set(path, {
+      path,
+      content,
+      blobSha: gitBlobSha(content),
+      mode: file.gitMode === '100755' ? '100755' : '100644',
+    });
   }
 
   const files = [...byPath.values()].sort((a, b) => a.path.localeCompare(b.path));
@@ -728,6 +752,24 @@ async function getCommitTreeSha(
 interface TreeEntry {
   sha: string;
   mode: string;
+  size?: number;
+}
+
+export interface GithubImportedFile {
+  path: string;
+  content: string;
+  sizeBytes: number;
+  mode: GithubFileMode;
+}
+
+export interface GithubRepoImport {
+  repo: GithubRepoInfo;
+  branch: string;
+  commitSha: string;
+  files: GithubImportedFile[];
+  skipped: string[];
+  skippedCount: number;
+  warnings: string[];
 }
 
 async function getTreeEntries(
@@ -750,12 +792,289 @@ async function getTreeEntries(
     const path = typeof entry.path === 'string' ? entry.path : '';
     const sha = typeof entry.sha === 'string' ? entry.sha : '';
     if (!path || !sha) continue;
+    const size = Number(entry.size);
     entries.set(path, {
       sha,
       mode: typeof entry.mode === 'string' ? entry.mode : '100644',
+      ...(Number.isFinite(size) && size >= 0 ? { size } : {}),
     });
   }
   return { entries, truncated: data?.truncated === true };
+}
+
+const IMPORT_IGNORED_SEGMENTS = new Set([
+  'dist',
+  'build',
+  'coverage',
+  'out',
+  'target',
+  '.turbo',
+  '.cache',
+  '.venv',
+  'venv',
+  '__pycache__',
+  '.pytest_cache',
+  '.idea',
+  '.vscode',
+  '.aws',
+  '.ssh',
+]);
+
+const IMPORT_SKIPPED_FILE_NAMES = new Set([
+  'package-lock.json',
+  'npm-shrinkwrap.json',
+  'yarn.lock',
+  'pnpm-lock.yaml',
+  'bun.lock',
+  'bun.lockb',
+  'cargo.lock',
+  'poetry.lock',
+  'composer.lock',
+  'gemfile.lock',
+  '.npmrc',
+  '.netrc',
+  '.pypirc',
+  '.dockercfg',
+  '.git-credentials',
+  '.htpasswd',
+  'credentials.json',
+  'secrets.json',
+  'service-account.json',
+  'serviceaccountkey.json',
+  'id_rsa',
+  'id_ed25519',
+]);
+
+const IMPORT_BINARY_EXTENSION =
+  /\.(png|jpe?g|gif|webp|ico|bmp|tiff?|svg|woff2?|ttf|otf|eot|mp[3-4]|wav|ogg|webm|mov|avi|pdf|zip|gz|tgz|tar|7z|rar|jar|class|so|dylib|dll|exe|bin|wasm|lockb|db|sqlite3?)$/i;
+
+const IMPORT_SENSITIVE_EXTENSION = /\.(pem|key|p12|pfx|jks|keystore|p8|ppk)$/i;
+
+function isSensitiveImportName(path: string): boolean {
+  const base = (path.split('/').pop() || '').toLowerCase();
+  return (
+    IMPORT_SKIPPED_FILE_NAMES.has(base) ||
+    IMPORT_SENSITIVE_EXTENSION.test(base) ||
+    IMPORT_BINARY_EXTENSION.test(base) ||
+    isSecretEnvFile(path)
+  );
+}
+
+function importPathRank(path: string): number {
+  if (!path.includes('/')) return 0;
+  if (/^(src|app|lib|components|pages|server|api|cmd|internal)\//.test(path)) return 1;
+  if (/^(\.github|docs|tests?|__tests__)\//.test(path)) return 3;
+  return 2;
+}
+
+function decodeImportedBlob(data: RawGithubBlob | null):
+  | { ok: true; content: string; sizeBytes: number }
+  | { ok: false; reason: string } {
+  const raw = longText(data?.content);
+  const encoding = longText(data?.encoding).toLowerCase();
+  if (!raw || (encoding !== 'base64' && encoding !== 'utf-8' && encoding !== 'utf8')) {
+    return { ok: false, reason: 'binary' };
+  }
+  const bytes =
+    encoding === 'base64'
+      ? Buffer.from(raw.replace(/\s+/g, ''), 'base64')
+      : Buffer.from(raw, 'utf8');
+  if (bytes.length > MAX_IMPORT_FILE_BYTES) {
+    return { ok: false, reason: 'large' };
+  }
+  if (bytes.includes(0)) return { ok: false, reason: 'binary' };
+  let content: string;
+  try {
+    content = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    return { ok: false, reason: 'binary' };
+  }
+  if (content.includes('\0')) return { ok: false, reason: 'binary' };
+  return { ok: true, content, sizeBytes: bytes.length };
+}
+
+/**
+ * Loads a GitHub repository's default branch as text files the engine can edit.
+ * Binary assets, secret files, generated folders, symlinks, submodules and
+ * lockfiles are skipped. Files stay on GitHub when a later push does not name
+ * them, so a skipped file is not deleted from the repository.
+ */
+export async function fetchGithubRepoForImport(
+  token: string,
+  owner: string,
+  name: string,
+  fetchImpl: GithubFetch = fetch
+): Promise<GithubRepoImport> {
+  const repo = await fetchGithubRepo(token, owner, name, fetchImpl);
+  if (repo.archived) {
+    throw new GithubApiError(
+      'This repository is archived. Unarchive it before importing.',
+      409,
+      'github_repo_archived'
+    );
+  }
+  if (!repo.canPush) {
+    throw new GithubApiError(
+      'Your GitHub account has read-only access to this repository.',
+      403,
+      'github_repo_read_only'
+    );
+  }
+
+  const branch = repo.defaultBranch || 'main';
+  const commitSha = await getRef(token, repo.owner, repo.name, branch, fetchImpl);
+  if (!commitSha) {
+    throw new GithubApiError(
+      'This repository is empty. Push a commit to it before importing.',
+      409,
+      'github_repo_empty'
+    );
+  }
+  const treeSha = await getCommitTreeSha(token, repo.owner, repo.name, commitSha, fetchImpl);
+  const tree = await getTreeEntries(token, repo.owner, repo.name, treeSha, fetchImpl);
+
+  const warnings: string[] = [];
+  const skipped: string[] = [];
+  let skippedCount = 0;
+  const skip = (path: string) => {
+    skippedCount += 1;
+    if (skipped.length < MAX_IMPORT_SKIPPED_REPORTED) skipped.push(path);
+  };
+
+  if (tree.truncated) {
+    warnings.push(
+      'GitHub marked the repository tree as truncated. Files beyond GitHub’s listing limit were not imported.'
+    );
+  }
+
+  type ImportCandidate = TreeEntry & { path: string };
+  const candidates: ImportCandidate[] = [];
+  for (const [path, entry] of tree.entries) {
+    if (entry.mode === '120000') {
+      skip(path);
+      continue;
+    }
+    if (!isSafeGithubPath(path)) {
+      skip(path);
+      continue;
+    }
+    const segments = path.split('/');
+    if (segments.some((segment) => IMPORT_IGNORED_SEGMENTS.has(segment))) {
+      skip(path);
+      continue;
+    }
+    if (isSensitiveImportName(path)) {
+      skip(path);
+      continue;
+    }
+    if (entry.size !== undefined && entry.size > MAX_IMPORT_FILE_BYTES) {
+      skip(path);
+      continue;
+    }
+    candidates.push({ ...entry, path });
+  }
+
+  candidates.sort(
+    (a, b) => importPathRank(a.path) - importPathRank(b.path) || a.path.localeCompare(b.path)
+  );
+
+  let limitOmitted = 0;
+  let plannedBytes = 0;
+  const selected: typeof candidates = [];
+  for (const entry of candidates) {
+    const size = entry.size ?? 0;
+    if (
+      selected.length >= MAX_IMPORT_FILES ||
+      plannedBytes + size > MAX_IMPORT_TOTAL_BYTES
+    ) {
+      limitOmitted += 1;
+      skip(entry.path);
+      continue;
+    }
+    selected.push(entry);
+    plannedBytes += size;
+  }
+  if (limitOmitted > 0) {
+    warnings.push(
+      `${limitOmitted} file(s) were left out because ForgePilot imports at most ${MAX_IMPORT_FILES} files or ${MAX_IMPORT_TOTAL_BYTES / (1024 * 1024)} MB of text at once. Those files stay on GitHub unchanged.`
+    );
+  }
+
+  if (selected.length === 0) {
+    throw new GithubInputError('This repository has no text files that ForgePilot can import.');
+  }
+
+  type Fetched = { entry: ImportCandidate; decoded: ReturnType<typeof decodeImportedBlob> };
+  const fetched: Fetched[] = new Array(selected.length);
+  let cursor = 0;
+  let failure: unknown = null;
+  const worker = async () => {
+    while (failure === null) {
+      const index = cursor;
+      cursor += 1;
+      if (index >= selected.length) return;
+      const entry = selected[index];
+      if (!entry) return;
+      try {
+        const { data } = await githubRequest<RawGithubBlob>(
+          token,
+          'GET',
+          `${encodeRepo(repo.owner, repo.name)}/git/blobs/${encodeURIComponent(entry.sha)}`,
+          undefined,
+          fetchImpl
+        );
+        fetched[index] = { entry, decoded: decodeImportedBlob(data) };
+      } catch (error) {
+        failure = error;
+        return;
+      }
+    }
+  };
+  await Promise.all(
+    Array.from({ length: Math.min(IMPORT_FETCH_CONCURRENCY, selected.length) }, () => worker())
+  );
+  if (failure !== null) throw failure;
+
+  const files: GithubImportedFile[] = [];
+  let totalBytes = 0;
+  let totalLimitHit = false;
+  for (const item of fetched) {
+    if (!item.decoded.ok) {
+      skip(item.entry.path);
+      continue;
+    }
+    if (totalBytes + item.decoded.sizeBytes > MAX_IMPORT_TOTAL_BYTES) {
+      skip(item.entry.path);
+      totalLimitHit = true;
+      continue;
+    }
+    totalBytes += item.decoded.sizeBytes;
+    files.push({
+      path: item.entry.path,
+      content: item.decoded.content,
+      sizeBytes: item.decoded.sizeBytes,
+      mode: item.entry.mode === '100755' ? '100755' : '100644',
+    });
+  }
+  if (totalLimitHit) {
+    warnings.push(
+      `Some files were left out because the imported text reached ${MAX_IMPORT_TOTAL_BYTES / (1024 * 1024)} MB. Those files stay on GitHub unchanged.`
+    );
+  }
+  if (files.length === 0) {
+    throw new GithubInputError('This repository has no text files that ForgePilot can import.');
+  }
+
+  files.sort((a, b) => a.path.localeCompare(b.path));
+  return {
+    repo,
+    branch,
+    commitSha,
+    files,
+    skipped,
+    skippedCount,
+    warnings,
+  };
 }
 
 async function findOpenPullRequest(
@@ -1681,7 +2000,8 @@ export async function pushProjectToGithub(input: GithubPushInput): Promise<Githu
         .filter((file) => {
           const existing = defaultTreeEntries.get(file.path);
           if (!existing) return false;
-          return existing.sha !== file.blobSha || existing.mode !== '100644';
+          if (existing.sha === file.blobSha) return !isNormalGitMode(existing.mode);
+          return true;
         })
         .map((file) => file.path)
     : [];
@@ -1804,7 +2124,7 @@ export async function pushProjectToGithub(input: GithubPushInput): Promise<Githu
 
   for (const file of input.files) {
     const existing = parentTreeEntries.get(file.path);
-    if (existing && existing.sha === file.blobSha && existing.mode === '100644') {
+    if (existing && existing.sha === file.blobSha && isNormalGitMode(existing.mode)) {
       filesUnchanged.push(file.path);
       continue;
     }
@@ -1819,7 +2139,13 @@ export async function pushProjectToGithub(input: GithubPushInput): Promise<Githu
         );
       }
     }
-    treeEntries.push({ path: file.path, mode: '100644', type: 'blob', sha });
+    const mode: GithubFileMode =
+      file.mode === '100755' || file.mode === '100644'
+        ? file.mode
+        : existing && isNormalGitMode(existing.mode)
+          ? (existing.mode as GithubFileMode)
+          : '100644';
+    treeEntries.push({ path: file.path, mode, type: 'blob', sha });
     filesChanged.push(file.path);
   }
 

@@ -300,6 +300,320 @@ test('POST /api/build accepts GitHub feedback without replacing the saved prompt
   );
 });
 
+test('improving a project patches only changed files and keeps imported files intact', async () => {
+  const { improveBuildProjectWithModel } = await import('./model-build');
+  const { buildModelImprovementPrompt, parseModelImprovementPlan } = await import(
+    './model-generation'
+  );
+  const now = new Date().toISOString();
+  const makeFile = (
+    filePath: string,
+    content: string,
+    language: BuildProject['files'][number]['language'],
+    ownerAgentId: BuildProject['files'][number]['ownerAgentId']
+  ): BuildProject['files'][number] => ({
+    path: filePath,
+    language,
+    ownerAgentId,
+    content,
+    sizeBytes: Buffer.byteLength(content, 'utf8'),
+    version: 1,
+    lastModifiedAt: now,
+    secretScanClean: true,
+    patches: [],
+  });
+  const importedFiles = [
+    makeFile(
+      'package.json',
+      '{"name":"demo","dependencies":{"left-pad":"1.3.0"}}\n',
+      'json',
+      'software-architect'
+    ),
+    makeFile('README.md', '# Demo\nOld readme\n', 'markdown', 'docs'),
+    makeFile(
+      'src/app/page.tsx',
+      'export default function Page() { return <main>Old</main>; }\n',
+      'tsx',
+      'frontend-engineer'
+    ),
+  ];
+  const imported = createBuildProject({
+    id: 'proj-improve-unit',
+    name: 'Imported Demo',
+    prompt: 'Imported from GitHub repository octo/demo (main). Keep the existing architecture and improve this project.',
+    projectType: 'fullstack-web-app',
+    profile: 'quick',
+    concurrencyLimit: 6,
+    agentsCatalog: INITIAL_AGENTS,
+    generatedFiles: importedFiles,
+  });
+  imported.importedFromGithub = {
+    owner: 'octo',
+    name: 'demo',
+    defaultBranch: 'main',
+    htmlUrl: 'https://github.com/octo/demo',
+    commitSha: 'abc1234',
+    importedAt: now,
+  };
+  imported.checkpointVersion = 4;
+  imported.deployments = [
+    {
+      id: 'dep-existing',
+      environment: 'preview',
+      provider: 'ForgePilot Preview Sandbox',
+      status: 'deployed',
+      timestamp: now,
+      userAuthorized: true,
+      credentialsConfigured: true,
+      notes: 'Existing deployment record',
+    },
+  ];
+
+  const prompt = buildModelImprovementPrompt({
+    projectName: imported.name,
+    prompt: 'Add a status badge to the header',
+    projectType: imported.projectType,
+    files: imported.files,
+  });
+  assert.match(prompt, /--- FILE: src\/app\/page\.tsx ---/);
+  assert.match(prompt, /Old<\/main>/);
+  assert.match(prompt, /Never add Next\.js files/);
+
+  const parsed = parseModelImprovementPlan(
+    JSON.stringify({
+      files: [
+        {
+          path: 'src/app/page.tsx',
+          content: 'export default function Page() { return <main>New<small>Beta</small></main>; }\n',
+          summary: 'Add the status badge',
+          ownerAgentId: 'frontend-engineer',
+        },
+      ],
+    })
+  );
+  assert.equal(parsed.ok, true);
+  const tooMany = parseModelImprovementPlan(
+    JSON.stringify({
+      files: Array.from({ length: 13 }, (_, index) => ({
+        path: `src/file-${index}.ts`,
+        content: 'export const value = 1;\n',
+      })),
+    })
+  );
+  assert.equal(tooMany.ok, false);
+
+  const chat = async (request: { prompt: string }) => {
+    assert.match(request.prompt, /Instruction: "Add a status badge to the header"/);
+    assert.match(request.prompt, /# Demo\nOld readme/);
+    return {
+      ok: true,
+      model: 'test-improve-model',
+      latencyMs: 25,
+      text: JSON.stringify({
+        files: [
+          {
+            path: 'src/app/page.tsx',
+            content:
+              'export default function Page() { return <main>New<small>Beta</small></main>; }\n',
+            summary: 'Add the status badge',
+            ownerAgentId: 'frontend-engineer',
+          },
+          {
+            path: 'src/components/Badge.tsx',
+            content: 'export function Badge() { return <span>Beta</span>; }\n',
+            summary: 'Add a badge component',
+            ownerAgentId: 'frontend-engineer',
+          },
+        ],
+      }),
+    };
+  };
+
+  const { project, improvedFilePaths } = await improveBuildProjectWithModel(
+    {
+      existingProject: imported,
+      id: imported.id,
+      name: imported.name,
+      prompt: 'Add a status badge to the header',
+      projectType: imported.projectType,
+      profile: imported.profile,
+      concurrencyLimit: imported.concurrencyLimit,
+      agentsCatalog: INITIAL_AGENTS,
+    },
+    { chat }
+  );
+
+  assert.deepEqual(improvedFilePaths.sort(), [
+    'src/app/page.tsx',
+    'src/components/Badge.tsx',
+  ]);
+  assert.equal(project.files.length, 4);
+  assert.match(
+    project.files.find((file) => file.path === 'src/app/page.tsx')?.content ?? '',
+    /New<small>Beta/
+  );
+  assert.ok(
+    project.files.some(
+      (file) =>
+        file.path === 'src/components/Badge.tsx' &&
+        file.content.includes('export function Badge')
+    )
+  );
+  assert.equal(
+    project.files.find((file) => file.path === 'README.md')?.content,
+    '# Demo\nOld readme\n'
+  );
+  assert.equal(
+    project.files.find((file) => file.path === 'package.json')?.content,
+    '{"name":"demo","dependencies":{"left-pad":"1.3.0"}}\n'
+  );
+  assert.equal(project.files.some((file) => file.path === 'tsconfig.json'), false);
+  assert.deepEqual(project.deployments.map((deployment) => deployment.id), ['dep-existing']);
+  assert.equal(project.checkpointVersion, 4);
+  assert.equal(project.createdAt, imported.createdAt);
+  assert.equal(project.importedFromGithub?.owner, 'octo');
+  assert.equal(project.generationSource, 'model');
+  assert.equal(project.generationModel, 'test-improve-model');
+  assert.ok(project.logs.some((entry) => entry.message.includes('Improved 2 file(s)')));
+  assert.ok(project.checks.length === 11);
+});
+
+test('POST /api/build improves a saved imported project without template replacement or manifest pinning', async () => {
+  const importer = await createAccount({
+    email: 'build-import-improve@example.com',
+    password: 'correct-horse-battery-staple',
+    name: 'Import Improver',
+  });
+  await grantPlan(importer.workspaceId);
+  const importerCookie = `${sessionCookieName()}=${await createSession(importer.id)}`;
+  const now = new Date().toISOString();
+  const imported = createBuildProject({
+    id: 'proj-imported-route',
+    name: 'Demo Repo',
+    prompt: 'Imported from GitHub repository octo/demo (main). Keep the existing architecture and improve this project.',
+    projectType: 'fullstack-web-app',
+    profile: 'quick',
+    concurrencyLimit: 6,
+    agentsCatalog: INITIAL_AGENTS,
+    generatedFiles: [
+      {
+        path: 'package.json',
+        language: 'json',
+        ownerAgentId: 'software-architect',
+        content: '{"name":"demo","dependencies":{"next":"14.0.0","left-pad":"1.3.0"}}\n',
+        sizeBytes: 73,
+        version: 1,
+        lastModifiedAt: now,
+        secretScanClean: true,
+        patches: [],
+      },
+      {
+        path: 'src/app/page.tsx',
+        language: 'tsx',
+        ownerAgentId: 'frontend-engineer',
+        content: 'export default function Page() { return <main>Imported</main>; }\n',
+        sizeBytes: 63,
+        version: 1,
+        lastModifiedAt: now,
+        secretScanClean: true,
+        patches: [],
+      },
+    ],
+  });
+  imported.importedFromGithub = {
+    owner: 'octo',
+    name: 'demo',
+    defaultBranch: 'main',
+    htmlUrl: 'https://github.com/octo/demo',
+    commitSha: 'abc1234',
+    importedAt: now,
+  };
+  imported.deployments = [
+    {
+      id: 'dep-existing',
+      environment: 'preview',
+      provider: 'ForgePilot Preview Sandbox',
+      status: 'deployed',
+      timestamp: now,
+      userAuthorized: true,
+      credentialsConfigured: true,
+      notes: 'Existing deployment record',
+    },
+  ];
+
+  const previousDispatchToken = process.env.GITHUB_ACTIONS_TOKEN;
+  delete process.env.GITHUB_ACTIONS_TOKEN;
+  let saved: Response;
+  try {
+    saved = await saveWorkspaceState(
+      saveRequest(
+        {
+          agents: INITIAL_AGENTS,
+          projects: [imported],
+          concurrencyLimit: 6,
+          retentionDays: 90,
+        },
+        importerCookie
+      )
+    );
+  } finally {
+    if (previousDispatchToken !== undefined) {
+      process.env.GITHUB_ACTIONS_TOKEN = previousDispatchToken;
+    }
+  }
+  assert.equal(saved.status, 200);
+  const stored = (await readPlatformState(importer.workspaceId)).projects.find(
+    (project) => project.id === imported.id
+  );
+  assert.equal(
+    stored?.files.find((file) => file.path === 'package.json')?.content,
+    imported.files.find((file) => file.path === 'package.json')?.content,
+    'saving an imported repository keeps its package.json unchanged'
+  );
+
+  const response = await POST(
+    buildRequest(
+      {
+        id: imported.id,
+        name: imported.name,
+        prompt: 'Add a dark mode toggle to the settings area.',
+        projectType: imported.projectType,
+        profile: imported.profile,
+        concurrencyLimit: imported.concurrencyLimit,
+      },
+      importerCookie
+    )
+  );
+  assert.equal(response.status, 200);
+  const body = (await response.json()) as {
+    project: BuildProject;
+    improved: boolean;
+    generationSource: string;
+    generationNote: string;
+  };
+
+  assert.equal(body.improved, false);
+  assert.equal(body.generationSource, 'deterministic-fallback');
+  assert.match(body.generationNote, /OLLAMA_API_KEY is not configured/);
+  assert.deepEqual(
+    body.project.files.map((file) => file.path).sort(),
+    imported.files.map((file) => file.path).sort()
+  );
+  for (const file of imported.files) {
+    assert.equal(
+      body.project.files.find((entry) => entry.path === file.path)?.content,
+      file.content,
+      `${file.path} stays unchanged when the improvement model is unavailable`
+    );
+  }
+  assert.equal(body.project.prompt, 'Add a dark mode toggle to the settings area.');
+  assert.equal(body.project.importedFromGithub?.owner, 'octo');
+  assert.deepEqual(body.project.deployments.map((deployment) => deployment.id), ['dep-existing']);
+  assert.ok(
+    body.project.logs.some((entry) => entry.message.includes('Improvement model unavailable'))
+  );
+});
+
 test('model generation prompt includes GitHub feedback for the next build', async () => {
   const { buildModelGenerationPrompt } = await import('./model-generation');
   const prompt = buildModelGenerationPrompt({

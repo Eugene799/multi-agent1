@@ -264,6 +264,48 @@ async function main() {
     });
     check('workspace can save passing verification checks', savedPassing.status === 200, `status ${savedPassing.status}`);
 
+    const blockedBeforeApproval = await call('/api/deploy', {
+      method: 'POST',
+      cookie,
+      body: { project: { id: project.id }, userAuthorized: true },
+    });
+    const blockedBody = blockedBeforeApproval.json as {
+      code?: string;
+      deployed?: boolean;
+    } | null;
+    check(
+      'deploy waits for client approval before publishing',
+      blockedBeforeApproval.status === 409 &&
+        blockedBody?.code === 'client_approval_required' &&
+        blockedBody?.deployed === false,
+      `status ${blockedBeforeApproval.status} body ${JSON.stringify(blockedBody)}`
+    );
+
+    const reviewLink = await call(`/api/projects/${project.id}/review-links`, {
+      method: 'POST',
+      cookie,
+      body: {},
+    });
+    const reviewBody = reviewLink.json as { reviewUrl?: string } | null;
+    const reviewPath = reviewBody?.reviewUrl
+      ? new URL(reviewBody.reviewUrl).pathname
+      : '';
+    const reviewToken = reviewPath.split('/').filter(Boolean).pop() ?? '';
+    check(
+      'review link can be created for a passing build',
+      reviewLink.status === 201 && Boolean(reviewToken),
+      `status ${reviewLink.status}`
+    );
+    const reviewApproved = await call(`/api/review/${reviewToken}/approve`, {
+      method: 'POST',
+      body: { reviewerName: 'E2E Client', note: 'Approved by the E2E check.' },
+    });
+    check(
+      'client can approve the shared build without an account',
+      reviewApproved.status === 200,
+      `status ${reviewApproved.status}`
+    );
+
     const postedFailing = await call('/api/deploy', {
       method: 'POST',
       cookie,

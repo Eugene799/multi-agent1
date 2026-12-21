@@ -187,6 +187,8 @@ export interface GeneratedProjectFile {
   version: number;
   lastModifiedAt: string;
   secretScanClean: boolean;
+  /** Git file mode preserved for imported files and pushes. */
+  gitMode?: '100644' | '100755';
   patches: FilePatchRecord[];
 }
 
@@ -323,6 +325,19 @@ export interface BuildProject {
   generationSource?: 'model' | 'deterministic-fallback';
   generationModel?: string;
   generationNote?: string;
+  /** Set when the project came from an imported GitHub repository. */
+  importedFromGithub?: {
+    owner: string;
+    name: string;
+    defaultBranch: string;
+    htmlUrl: string;
+    commitSha?: string;
+    importedAt: string;
+  };
+  /** Keeps an imported project's package.json as it is on later saves. */
+  preservePackageManifest?: boolean;
+  /** Import notes shown in the workspace, such as skipped paths or limits. */
+  importWarnings?: string[];
 }
 
 export interface SandboxVerification {

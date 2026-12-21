@@ -5,6 +5,10 @@ import {
   resolveSession,
   type SessionUser,
 } from '@/lib/forgepilot/auth';
+import {
+  detachCustomDomainsForProjects,
+  releaseRemovedProjectDomains,
+} from '@/lib/forgepilot/custom-domain';
 import { resolveCloudflareCredentials } from '@/lib/forgepilot/deploy-credentials';
 import {
   deleteBuildPreview,
@@ -216,6 +220,37 @@ export async function DELETE(request: Request) {
     );
   }
 
+  let domainDetach: { detached: number; failed: number; note: string };
+  try {
+    domainDetach = await detachCustomDomainsForProjects(
+      auth.user.workspaceId,
+      projectIds,
+      auth.credentials
+    );
+  } catch (error) {
+    logError('deploy.domain_detach_failed', error, {
+      workspaceId: auth.user.workspaceId,
+      workerName: name,
+    });
+    return NextResponse.json(
+      {
+        error:
+          "Could not read this app's custom web addresses, so the preview was not deleted.",
+        code: 'domain_detach_failed',
+      },
+      { status: 503 }
+    );
+  }
+  if (domainDetach.failed > 0) {
+    return NextResponse.json(
+      {
+        error: `${domainDetach.note} The preview was not deleted. Check the web addresses and retry.`,
+        code: 'domain_detach_failed',
+      },
+      { status: 502 }
+    );
+  }
+
   const result = await deleteBuildPreview(name, auth.credentials);
   if (!result.deleted) {
     return NextResponse.json(
@@ -224,13 +259,31 @@ export async function DELETE(request: Request) {
     );
   }
 
-  // The Worker is gone, so remove its schema even if the audit write fails.
+  // The Worker is gone, so remove its schema and saved addresses even if the
+  // audit write fails.
   const schemaNote = await dropPreviewSchemas(projectIds, {
     workspaceId: auth.user.workspaceId,
     workerName: name,
     source: 'delete',
   });
-  const message = `${result.detail}${schemaNote}`;
+  let domainReleaseNote = '';
+  try {
+    const released = await releaseRemovedProjectDomains(
+      auth.user.workspaceId,
+      projectIds,
+      auth.credentials
+    );
+    domainReleaseNote = released.note;
+  } catch (error) {
+    logError('deploy.domain_release_failed', error, {
+      workspaceId: auth.user.workspaceId,
+      workerName: name,
+      source: 'delete',
+    });
+    domainReleaseNote =
+      ' Saved custom web addresses could not be cleaned up after the preview was deleted.';
+  }
+  const message = `${result.detail}${domainDetach.note}${domainReleaseNote}${schemaNote}`;
 
   // The delete already happened at Cloudflare, so a failed audit cannot be
   // retried away: report it rather than presenting the delete as clean.
@@ -311,18 +364,55 @@ export async function POST(request: Request) {
   const deleted: string[] = [];
   const failed: string[] = [];
   for (const name of targets) {
+    const projectIds = ownedByWorker.get(name) ?? [];
+    let domainDetach: { detached: number; failed: number; note: string };
+    try {
+      domainDetach = await detachCustomDomainsForProjects(
+        auth.user.workspaceId,
+        projectIds,
+        auth.credentials
+      );
+    } catch (error) {
+      logError('deploy.domain_detach_failed', error, {
+        workspaceId: auth.user.workspaceId,
+        workerName: name,
+      });
+      failed.push(name);
+      continue;
+    }
+    if (domainDetach.failed > 0) {
+      failed.push(name);
+      continue;
+    }
     const result = await deleteBuildPreview(name, auth.credentials);
     if (!result.deleted) {
       failed.push(name);
       continue;
     }
     deleted.push(name);
-    const schemaNote = await dropPreviewSchemas(ownedByWorker.get(name) ?? [], {
+    const schemaNote = await dropPreviewSchemas(projectIds, {
       workspaceId: auth.user.workspaceId,
       workerName: name,
       source: 'sweep',
     });
-    const auditDetail = `${result.detail}${schemaNote}`;
+    let domainReleaseNote = '';
+    try {
+      const released = await releaseRemovedProjectDomains(
+        auth.user.workspaceId,
+        projectIds,
+        auth.credentials
+      );
+      domainReleaseNote = released.note;
+    } catch (error) {
+      logError('deploy.domain_release_failed', error, {
+        workspaceId: auth.user.workspaceId,
+        workerName: name,
+        source: 'sweep',
+      });
+      domainReleaseNote =
+        ' Saved custom web addresses could not be cleaned up after the preview was swept.';
+    }
+    const auditDetail = `${result.detail}${domainDetach.note}${domainReleaseNote}${schemaNote}`;
     // Each delete already happened at Cloudflare, so a failed audit is logged
     // and reported instead of stopping the rest of the sweep.
     try {

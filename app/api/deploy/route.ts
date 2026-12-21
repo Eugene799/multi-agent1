@@ -35,6 +35,7 @@ import {
   type DeployClaim,
 } from '@/lib/forgepilot/store';
 import { logError } from '@/lib/forgepilot/logger';
+import { hasApprovedClientReview } from '@/lib/forgepilot/client-review';
 import { dispatchVerifyRun } from '@/lib/forgepilot/verify-dispatch';
 
 /**
@@ -241,6 +242,43 @@ export async function POST(request: Request) {
           blockingChecks: gate.blockingChecks,
         },
         { status: 409 }
+      );
+    }
+
+    // Publishing waits for the client to approve this exact build through an
+    // active review link. The fingerprint covers the checkpoint version, name
+    // and every file, so an edit needs a fresh approval.
+    let clientApproved: boolean;
+    try {
+      clientApproved = await hasApprovedClientReview(
+        user.workspaceId,
+        project.id,
+        deployFingerprint(project)
+      );
+    } catch (error) {
+      logError('deploy.review_approval_check_failed', error, {
+        workspaceId: user.workspaceId,
+        projectId: project.id,
+      });
+      return NextResponse.json(
+        {
+          deployed: false,
+          code: 'review_approval_unavailable',
+          error:
+            'Could not check client approval for this build, so nothing was published. Retry once the database is reachable.',
+        },
+        { status: 503, headers: { 'Cache-Control': 'no-store' } }
+      );
+    }
+    if (!clientApproved) {
+      return NextResponse.json(
+        {
+          deployed: false,
+          code: 'client_approval_required',
+          error:
+            'Client approval is required before publishing this build. Create a review link and wait for the client to approve this exact build.',
+        },
+        { status: 409, headers: { 'Cache-Control': 'no-store' } }
       );
     }
 
@@ -465,6 +503,42 @@ export async function POST(request: Request) {
     }
 
     try {
+      // The gate can change while the lease is being claimed, so check the
+      // active approval again immediately before any upload starts.
+      let stillApproved: boolean;
+      try {
+        stillApproved = await hasApprovedClientReview(
+          user.workspaceId,
+          project.id,
+          buildKey
+        );
+      } catch (error) {
+        logError('deploy.review_approval_recheck_failed', error, {
+          workspaceId: user.workspaceId,
+          projectId: project.id,
+        });
+        return NextResponse.json(
+          {
+            deployed: false,
+            code: 'review_approval_unavailable',
+            error:
+              'Could not confirm client approval for this build, so nothing was published. Retry once the database is reachable.',
+          },
+          { status: 503, headers: { 'Cache-Control': 'no-store' } }
+        );
+      }
+      if (!stillApproved) {
+        return NextResponse.json(
+          {
+            deployed: false,
+            code: 'client_approval_required',
+            error:
+              'Client approval is no longer active for this build, so nothing was published. Share a review link and wait for the client to approve again.',
+          },
+          { status: 409, headers: { 'Cache-Control': 'no-store' } }
+        );
+      }
+
       // The verification gate above opened, so the built checkpoint is
       // published as its own Worker, never over the platform's Worker.
       const preview = await publishBuildPreview(project, {

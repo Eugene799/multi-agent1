@@ -105,6 +105,21 @@ export function BuildWorkspaceView({
           <h1 className="text-xl font-bold text-text mt-1">
             {project.name}
           </h1>
+          {project.importedFromGithub && (
+            <p className="mt-1 text-xs text-muted">
+              Imported from{' '}
+              <a
+                href={project.importedFromGithub.htmlUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="font-medium text-blue-700 hover:underline"
+              >
+                {project.importedFromGithub.owner}/{project.importedFromGithub.name}
+              </a>{' '}
+              at {project.importedFromGithub.defaultBranch}. Describe an improvement below; files
+              you do not change stay as they are.
+            </p>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-3">
@@ -152,6 +167,17 @@ export function BuildWorkspaceView({
           )}
         </div>
       </div>
+
+      {project.importWarnings && project.importWarnings.length > 0 && (
+        <div
+          role="status"
+          className="space-y-1 rounded-card border border-amber-200 bg-amber-50 p-4 text-xs leading-relaxed text-amber-950"
+        >
+          {project.importWarnings.map((warning, index) => (
+            <p key={index}>{warning}</p>
+          ))}
+        </div>
+      )}
 
       {buildError && (
         <div
@@ -241,7 +267,7 @@ export function BuildWorkspaceView({
             htmlFor="ws-prompt-input"
             className="block text-xs font-semibold text-text mb-1"
           >
-            Prompt Editor (Incremental Change or Full Specification)
+            Prompt Editor (Improvement Instruction)
           </label>
           <div className="flex flex-col sm:flex-row gap-3">
             <textarea
@@ -273,6 +299,10 @@ export function BuildWorkspaceView({
                 : 'Execute Incremental Build'}
             </button>
           </div>
+          <p className="mt-1 text-[11px] text-muted">
+            ForgePilot patches only the files the model changes. Other files in this project stay
+            unchanged.
+          </p>
         </div>
       </div>
 

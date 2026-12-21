@@ -453,7 +453,7 @@ export default function ForgePilotPlatformPage({
     projectType: ProjectType;
     profile: BuildProfileId;
     concurrencyLimit: number;
-  }): Promise<BuildProject> => {
+  }): Promise<{ project: BuildProject; improved?: boolean }> => {
     let response: Response;
     try {
       response = await fetch('/api/build', {
@@ -475,6 +475,7 @@ export default function ForgePilotPlatformPage({
 
     const payload = (await response.json().catch(() => null)) as {
       project?: BuildProject;
+      improved?: boolean;
       error?: { message?: string } | string;
       message?: string;
     } | null;
@@ -496,7 +497,7 @@ export default function ForgePilotPlatformPage({
     ) {
       throw new Error('The build service returned an unexpected response. Try again.');
     }
-    return project;
+    return { project, improved: payload?.improved };
   };
 
   const startNewBuild = async (
@@ -516,10 +517,12 @@ export default function ForgePilotPlatformPage({
 
     let built: BuildProject | null = null;
     try {
-      built = await buildProjectOnServer({
-        id: `proj-${Date.now().toString(36)}`,
-        ...params,
-      });
+      built = (
+        await buildProjectOnServer({
+          id: `proj-${Date.now().toString(36)}`,
+          ...params,
+        })
+      ).project;
     } catch (error) {
       setBuildError(
         error instanceof Error && error.message
@@ -555,6 +558,66 @@ export default function ForgePilotPlatformPage({
     void startNewBuild(params, { openWorkspace: true });
   };
 
+  // The import route saves the project and its GitHub link before it answers.
+  // Adding the project to the client list is enough here: a second save would
+  // post every imported file back and could rewrite the repository manifest.
+  const handleImportRepository = async (repository: string) => {
+    if (isCreatingProjectRef.current) return;
+    isCreatingProjectRef.current = true;
+    setIsCreatingProject(true);
+    setBuildError(null);
+
+    let imported: BuildProject | null = null;
+    try {
+      let response: Response;
+      try {
+        response = await fetch('/api/github/import', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ repository }),
+        });
+      } catch {
+        throw new Error('Could not reach ForgePilot. Check the connection and try again.');
+      }
+      const payload = (await response.json().catch(() => null)) as {
+        project?: BuildProject;
+        error?: string;
+      } | null;
+      if (!response.ok) {
+        throw new Error(
+          payload?.error || `The repository import failed (HTTP ${response.status}).`
+        );
+      }
+      const project = payload?.project;
+      if (
+        !project ||
+        !Array.isArray(project.files) ||
+        !Array.isArray(project.tasks) ||
+        !Array.isArray(project.checks)
+      ) {
+        throw new Error('The import service returned an unexpected response. Try again.');
+      }
+      imported = project;
+    } catch (error) {
+      setBuildError(
+        error instanceof Error && error.message
+          ? error.message
+          : 'The repository could not be imported. Try again.'
+      );
+    } finally {
+      isCreatingProjectRef.current = false;
+      setIsCreatingProject(false);
+    }
+    if (!imported) return;
+
+    const next = [imported, ...projectsRef.current.filter((p) => p.id !== imported.id)];
+    projectsRef.current = next;
+    setProjects(next);
+    setActiveProjectId(imported.id);
+    setSaveStatus('saved');
+    handleNavigate('workspace');
+  };
+
   const handleRunBuildFromWorkspace = async (params: {
     prompt: string;
     projectType: ProjectType;
@@ -588,8 +651,9 @@ export default function ForgePilotPlatformPage({
 
     const projectId = activeProject.id;
     let rebuilt: BuildProject;
+    let serverImproved: boolean | undefined;
     try {
-      rebuilt = await buildProjectOnServer({
+      const result = await buildProjectOnServer({
         id: projectId,
         name: activeProject.name,
         prompt,
@@ -598,6 +662,8 @@ export default function ForgePilotPlatformPage({
         profile: params.profile,
         concurrencyLimit,
       });
+      rebuilt = result.project;
+      serverImproved = result.improved;
     } catch (error) {
       if (buildRunTokenRef.current !== runToken) {
         return { ok: false, error: 'The build was cancelled or replaced.' };
@@ -625,12 +691,15 @@ export default function ForgePilotPlatformPage({
     setIsRunningBuild(false);
 
     // A project may have been created while this build ran; update only the
-    // built project so that new one is not dropped.
-    let checkpointVersion = activeProject.checkpointVersion + 1;
+    // built project so that new one is not dropped. An improvement that
+    // changed no files keeps the checkpoint number instead of saving an empty
+    // new checkpoint.
+    let checkpointVersion = activeProject.checkpointVersion;
     commitProjects((current) =>
       current.map((p) => {
         if (p.id !== projectId) return p;
-        checkpointVersion = p.checkpointVersion + 1;
+        checkpointVersion =
+          serverImproved === false ? p.checkpointVersion : p.checkpointVersion + 1;
         return { ...rebuilt, checkpointVersion };
       })
     );
@@ -1083,6 +1152,8 @@ export default function ForgePilotPlatformPage({
             buildError={buildError}
             onDismissBuildError={() => setBuildError(null)}
             onCreateProject={handleCreateProject}
+            onImportRepository={handleImportRepository}
+            onOpenIntegrations={() => handleNavigate('integrations')}
           />
         ) : emptyWorkspaceContent(activeTab) === 'integrations' ? (
           <IntegrationsView
@@ -1228,6 +1299,8 @@ export default function ForgePilotPlatformPage({
               buildError={buildError}
               onDismissBuildError={() => setBuildError(null)}
               onCreateProject={handleCreateProject}
+              onImportRepository={handleImportRepository}
+              onOpenIntegrations={() => handleNavigate('integrations')}
             />
           )}
 

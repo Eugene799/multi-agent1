@@ -19,7 +19,12 @@ import {
   getGithubRepoLink,
   saveGithubRepoLink,
 } from '@/lib/forgepilot/github-store';
-import { getProjectById, recordAudit } from '@/lib/forgepilot/store';
+import {
+  getProjectById,
+  readPlatformState,
+  recordAudit,
+  writePlatformState,
+} from '@/lib/forgepilot/store';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -145,6 +150,34 @@ export async function POST(request: Request, context: RouteContext) {
       privateRepo: info.privateRepo,
       linkedBy: user.id,
     });
+
+    // A project that came from another repository must stop saying it was
+    // imported from that repository. Its files still came from an existing
+    // repo, so keep the manifest exemption even after the import origin clears.
+    const importedRepo = project.importedFromGithub;
+    const sameRepo = Boolean(
+      importedRepo &&
+        importedRepo.owner.toLowerCase() === info.owner.toLowerCase() &&
+        importedRepo.name.toLowerCase() === info.name.toLowerCase()
+    );
+    if (importedRepo && !sameRepo) {
+      const state = await readPlatformState(user.workspaceId);
+      const updatedProject = {
+        ...project,
+        preservePackageManifest: true,
+        updatedAt: new Date().toISOString(),
+      };
+      delete updatedProject.importedFromGithub;
+      await writePlatformState(user.workspaceId, {
+        agents: state.agents,
+        projects: state.projects.map((entry) =>
+          entry.id === id ? updatedProject : entry
+        ),
+        concurrencyLimit: state.concurrencyLimit,
+        retentionDays: state.retentionDays,
+      });
+    }
+
     await recordAudit(
       user.workspaceId,
       user.id,

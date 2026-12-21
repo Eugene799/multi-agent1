@@ -8,6 +8,7 @@ import type { BuildProject, VerificationCheckResult } from './types';
 
 let dbDir = '';
 let cookie = '';
+let ownerId = '';
 let savedStripeKey: string | undefined;
 // Project settings inject DATABASE_URL into every command. Tests keep their
 // isolated temp SQLite database unless they explicitly opt into Postgres.
@@ -49,6 +50,7 @@ const { resetCloudflareTokenVerifyCacheForTests } = await import(
   './deploy-credentials'
 );
 const { createAccount, createSession, sessionCookieName } = await import('./auth');
+const { approveClientReview, createClientReviewLink } = await import('./client-review');
 
 const ACCOUNT_ID = 'acct-preview-test';
 
@@ -110,7 +112,10 @@ async function withCloudflareStub(
   }
 }
 
-async function savePassingProject(projectId?: string): Promise<BuildProject> {
+async function savePassingProject(
+  projectId?: string,
+  options: { approved?: boolean } = {}
+): Promise<BuildProject> {
   const [seed] = createInitialProjects(INITIAL_AGENTS);
   assert.ok(seed, 'seed project should exist');
   const passed = withFreshVerification(withCheckStatus(seed, 'passed'));
@@ -125,7 +130,23 @@ async function savePassingProject(projectId?: string): Promise<BuildProject> {
     concurrencyLimit: PLATFORM_CONFIG.defaultConcurrency,
     retentionDays: 90,
   });
+  if (options.approved !== false) await approveProject(savedPassing);
   return savedPassing;
+}
+
+/** Records an approved review link for a build the test already saved. */
+async function approveProject(
+  project: BuildProject,
+  workspaceId = LEGACY_WORKSPACE_ID,
+  createdBy = ownerId
+): Promise<void> {
+  const { token } = await createClientReviewLink({
+    workspaceId,
+    projectId: project.id,
+    project,
+    createdBy,
+  });
+  await approveClientReview(token, { reviewerName: 'Client Reviewer' });
 }
 
 function withCheckStatus(
@@ -179,6 +200,7 @@ before(async () => {
     LEGACY_WORKSPACE_ID,
     'the first account adopts the seeded workspace these tests write into'
   );
+  ownerId = user.id;
   cookie = `${sessionCookieName()}=${await createSession(user.id)}`;
   // Publishing a preview needs a plan; Basic allows three live previews in
   // test mode, which this local test server honors.
@@ -266,6 +288,7 @@ test('POST /api/deploy publishes a preview without waiting for the full-stack ch
     concurrencyLimit: PLATFORM_CONFIG.defaultConcurrency,
     retentionDays: 90,
   });
+  await approveProject(staticOnly);
 
   const { response, calls } = await withCloudflareStub(publishStub, () =>
     POST(deployRequest(staticOnly))
@@ -338,6 +361,7 @@ test('POST /api/deploy uses saved passing checks even when the body claims failu
     concurrencyLimit: PLATFORM_CONFIG.defaultConcurrency,
     retentionDays: 90,
   });
+  await approveProject(savedPassing);
 
   const response = await POST(deployRequest(claimedFailing));
 
@@ -359,6 +383,55 @@ test('POST /api/deploy uses saved passing checks even when the body claims failu
     stored.checks.every((check) => check.status === 'passed'),
     'the posted failing checks must not overwrite the saved state'
   );
+});
+
+test('POST /api/deploy waits for client approval before publishing', async () => {
+  const savedPassing = await savePassingProject('preview-approval-gate-test', {
+    approved: false,
+  });
+
+  const { response, calls } = await withCloudflareStub(publishStub, () =>
+    POST(deployRequest(savedPassing))
+  );
+  assert.equal(response.status, 409, 'an unapproved build cannot publish');
+  const body = (await response.json()) as {
+    deployed?: boolean;
+    code?: string;
+    error?: string;
+  };
+  assert.equal(body.deployed, false);
+  assert.equal(body.code, 'client_approval_required');
+  assert.match(body.error ?? '', /client approval/i);
+  assert.equal(calls.length, 0, 'nothing reaches Cloudflare before approval');
+
+  const noPlan = await withCloudflareStub(publishStub, () =>
+    POST(deployRequest(savedPassing))
+  );
+  assert.equal(noPlan.calls.length, 0, 'a retry without an approval still uploads nothing');
+
+  const { token } = await createClientReviewLink({
+    workspaceId: LEGACY_WORKSPACE_ID,
+    projectId: savedPassing.id,
+    project: savedPassing,
+    createdBy: ownerId,
+  });
+  const pending = await POST(deployRequest(savedPassing));
+  assert.equal(pending.status, 409, 'a link waiting for the client does not open the gate');
+  assert.equal(
+    ((await pending.json()) as { code?: string }).code,
+    'client_approval_required'
+  );
+
+  await approveClientReview(token, { reviewerName: 'Client Reviewer' });
+  const approved = await withCloudflareStub(publishStub, () =>
+    POST(deployRequest(savedPassing))
+  );
+  assert.equal(approved.response.status, 200, 'client approval opens the publish gate');
+  assert.equal(
+    ((await approved.response.json()) as { deployed?: boolean }).deployed,
+    true
+  );
+  assert.equal(uploads(approved.calls), 1, 'the approved build uploads once');
 });
 
 test('POST /api/deploy publishes a verified build to its own Worker and returns the live URL', async () => {
@@ -1055,6 +1128,7 @@ test('the publish record names the classes the preview cannot style', async () =
     concurrencyLimit: PLATFORM_CONFIG.defaultConcurrency,
     retentionDays: 90,
   });
+  await approveProject(withModelClasses);
 
   const { response } = await withCloudflareStub(publishStub, () =>
     POST(deployRequest(withModelClasses))
@@ -1105,6 +1179,7 @@ test('the publish record names a class the page chooses at runtime', async () =>
     concurrencyLimit: PLATFORM_CONFIG.defaultConcurrency,
     retentionDays: 90,
   });
+  await approveProject(withRuntimeClass);
 
   const { response } = await withCloudflareStub(publishStub, () =>
     POST(deployRequest(withRuntimeClass))
@@ -1281,6 +1356,7 @@ test('an upload whose URL does not answer is recorded as pending with its publis
     concurrencyLimit: PLATFORM_CONFIG.defaultConcurrency,
     retentionDays: 90,
   });
+  await approveProject(withRuntimeClass);
 
   const { response } = await withCloudflareStub(unreachablePreviewStub, () =>
     POST(deployRequest(withRuntimeClass))
@@ -1355,6 +1431,7 @@ test('the record note starts the style note as a new sentence', async () => {
     concurrencyLimit: PLATFORM_CONFIG.defaultConcurrency,
     retentionDays: 90,
   });
+  await approveProject(withRuntimeClass);
 
   const { response } = await withCloudflareStub(publishStub, () =>
     POST(deployRequest(withRuntimeClass))
@@ -1370,11 +1447,12 @@ test('the record note starts the style note as a new sentence', async () => {
   );
 });
 
-test('an edited build at the same checkpoint still publishes', async () => {
+test('an edited build at the same checkpoint needs a new client approval before it publishes', async () => {
   const savedPassing = await savePassingProject('preview-edited-test');
 
   const { calls } = await withCloudflareStub(publishStub, async () => {
-    await POST(deployRequest(savedPassing));
+    const first = await POST(deployRequest(savedPassing));
+    assert.equal(first.status, 200, 'the approved original build publishes');
 
     const firstFile = savedPassing.files[0];
     assert.ok(firstFile, 'the build carries files');
@@ -1392,6 +1470,13 @@ test('an edited build at the same checkpoint still publishes', async () => {
       retentionDays: 90,
     });
 
+    const blocked = await POST(deployRequest(edited));
+    assert.equal(blocked.status, 409, 'edited files need a fresh approval');
+    const blockedBody = (await blocked.json()) as { code?: string; replayed?: boolean };
+    assert.equal(blockedBody.code, 'client_approval_required');
+    assert.equal(blockedBody.replayed, undefined);
+
+    await approveProject(edited);
     const second = await POST(deployRequest(edited));
     const secondBody = (await second.json()) as { replayed?: boolean };
     assert.equal(
@@ -1402,7 +1487,7 @@ test('an edited build at the same checkpoint still publishes', async () => {
     return jsonResponse({ ok: true });
   });
 
-  assert.equal(uploads(calls), 2, 'the edited build reaches Cloudflare');
+  assert.equal(uploads(calls), 2, 'the approved edited build reaches Cloudflare');
 });
 
 test('POST /api/deploy refuses a workspace with no active plan before anything is uploaded', async () => {
@@ -1420,6 +1505,7 @@ test('POST /api/deploy refuses a workspace with no active plan before anything i
     concurrencyLimit: PLATFORM_CONFIG.defaultConcurrency,
     retentionDays: 90,
   });
+  await approveProject(savedPassing, unplanned.workspaceId, unplanned.id);
   const noPlanCookie = `${sessionCookieName()}=${await createSession(unplanned.id)}`;
 
   const { response, calls } = await withCloudflareStub(publishStub, () =>

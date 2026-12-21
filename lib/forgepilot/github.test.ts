@@ -40,13 +40,14 @@ const {
 } = await import('./auth');
 const { createInitialProjects } = await import('./engine');
 const { INITIAL_AGENTS, PLATFORM_CONFIG } = await import('./config');
-const { listAudit, writePlatformState } = await import('./store');
+const { listAudit, readPlatformState, writePlatformState } = await import('./store');
 const { cleanUpTestRun, dropTestSchema } = await import('./test-run');
 const { GET: startOAuth } = await import('@/app/api/github/oauth/start/route');
 const { GET: oauthCallback } = await import('@/app/api/github/oauth/callback/route');
 const { GET: githubStatus } = await import('@/app/api/github/status/route');
 const { POST: githubDisconnect } = await import('@/app/api/github/disconnect/route');
 const { GET: listRepos } = await import('@/app/api/github/repos/route');
+const { POST: importRepo } = await import('@/app/api/github/import/route');
 const {
   GET: readLink,
   POST: linkRepo,
@@ -483,6 +484,217 @@ test('linking a repository verifies write access and saves the link', async () =
   );
   const readBody = (await read.json()) as { link: { owner: string; name: string } | null };
   assert.equal(readBody.link?.name, 'demo-app');
+});
+
+test('importing a repository saves a linked project with only safe text files', async () => {
+  const before = await readPlatformState(workspaceId);
+  let authHeader = '';
+  const blobs: Record<string, string> = {
+    'sha-package': Buffer.from(
+      '{"name":"demo-app","dependencies":{"left-pad":"1.3.0"}}\n',
+      'utf8'
+    ).toString('base64'),
+    'sha-page': Buffer.from(
+      'export default function Page() { return <main>Old demo</main>; }\n',
+      'utf8'
+    ).toString('base64'),
+    'sha-readme': Buffer.from('# Demo App\n', 'utf8').toString('base64'),
+    'sha-script': Buffer.from('#!/usr/bin/env bash\necho deploy\n', 'utf8').toString('base64'),
+    'sha-binary': Buffer.from([0x89, 0x50, 0x00, 0x01]).toString('base64'),
+  };
+
+  const response = await withFetch(
+    async (input, init) => {
+      const url = String(input);
+      const method = (init?.method ?? 'GET').toUpperCase();
+      authHeader = new Headers(init?.headers).get('authorization') ?? authHeader;
+      if (url === 'https://api.github.com/repos/octo-tester/demo-app' && method === 'GET') {
+        return jsonResponse(repoDetail);
+      }
+      if (url.endsWith('/git/ref/heads/main') && method === 'GET') {
+        return jsonResponse({ object: { sha: 'import-commit' } });
+      }
+      if (url.endsWith('/git/commits/import-commit') && method === 'GET') {
+        return jsonResponse({ tree: { sha: 'import-tree' } });
+      }
+      if (url.includes('/git/trees/import-tree?recursive=1') && method === 'GET') {
+        return jsonResponse({
+          truncated: false,
+          tree: [
+            { path: 'package.json', type: 'blob', sha: 'sha-package', mode: '100644', size: 60 },
+            { path: 'src/app/page.tsx', type: 'blob', sha: 'sha-page', mode: '100644', size: 69 },
+            { path: 'README.md', type: 'blob', sha: 'sha-readme', mode: '100644', size: 12 },
+            { path: 'scripts/deploy.sh', type: 'blob', sha: 'sha-script', mode: '100755', size: 30 },
+            { path: '.env', type: 'blob', sha: 'sha-env', mode: '100644', size: 30 },
+            { path: 'logo.png', type: 'blob', sha: 'sha-logo', mode: '100644', size: 100 },
+            { path: 'link.ts', type: 'blob', sha: 'sha-link', mode: '120000', size: 10 },
+            { path: 'node_modules/pkg/index.js', type: 'blob', sha: 'sha-nm', mode: '100644', size: 10 },
+            { path: 'assets/data.txt', type: 'blob', sha: 'sha-binary', mode: '100644', size: 4 },
+            { path: 'huge.txt', type: 'blob', sha: 'sha-huge', mode: '100644', size: 300_000 },
+            { path: 'vendor', type: 'commit', sha: 'sha-submodule', mode: '160000' },
+          ],
+        });
+      }
+      if (url.includes('/git/blobs/') && method === 'GET') {
+        const sha = decodeURIComponent(url.split('/git/blobs/')[1] ?? '');
+        const content = blobs[sha];
+        if (content) return jsonResponse({ content, encoding: 'base64', size: 1 });
+        return jsonResponse({ message: 'Not Found' }, 404);
+      }
+      throw new Error(`Unexpected GitHub call ${method} ${url}`);
+    },
+    () =>
+      importRepo(
+        authRequest('https://app.example.test/api/github/import', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ repository: `${REPO_URL}.git` }),
+        })
+      )
+  );
+
+  assert.equal(response.status, 201);
+  assert.equal(authHeader, `Bearer ${TOKEN_VALUE}`);
+  const body = (await response.json()) as {
+    project: {
+      id: string;
+      name: string;
+      files: Array<{ path: string; content: string; gitMode?: string }>;
+      tasks: Array<{ targetFiles: string[] }>;
+      logs: Array<{ message: string }>;
+      importedFromGithub?: { owner: string; name: string; commitSha?: string };
+      preservePackageManifest?: boolean;
+      importWarnings?: string[];
+    };
+    link: { owner: string; name: string; defaultBranch: string };
+    summary: {
+      importedFiles: number;
+      skippedCount: number;
+      skippedPaths: string[];
+      branch: string;
+      commitSha: string;
+    };
+  };
+
+  assert.match(body.project.id, /^proj-import-/);
+  assert.equal(body.project.name, 'demo-app');
+  assert.deepEqual(
+    body.project.files.map((file) => file.path).sort(),
+    ['package.json', 'README.md', 'scripts/deploy.sh', 'src/app/page.tsx'].sort()
+  );
+  assert.match(
+    body.project.files.find((file) => file.path === 'package.json')?.content ?? '',
+    /left-pad/
+  );
+  assert.equal(
+    body.project.files.find((file) => file.path === 'scripts/deploy.sh')?.gitMode,
+    '100755'
+  );
+  assert.equal(body.project.files.some((file) => file.path === '.env'), false);
+  assert.equal(body.project.importedFromGithub?.commitSha, 'import-commit');
+  assert.equal(body.project.preservePackageManifest, true);
+  assert.ok(body.project.tasks.length > 0);
+  assert.ok(
+    body.project.tasks.every((task) =>
+      task.targetFiles.includes('scripts/deploy.sh')
+    )
+  );
+  assert.match(body.project.importWarnings?.[0] ?? '', /skipped/);
+  assert.equal(body.summary.importedFiles, 4);
+  assert.ok(body.summary.skippedCount >= 5);
+  assert.ok(body.summary.skippedPaths.includes('.env'));
+  assert.ok(body.summary.skippedPaths.includes('node_modules/pkg/index.js'));
+  assert.ok(body.summary.skippedPaths.includes('assets/data.txt'));
+  assert.ok(body.project.logs.some((entry) => entry.message.includes('Imported GitHub repository')));
+
+  const link = await getGithubRepoLink(workspaceId, body.project.id);
+  assert.equal(link?.owner, 'octo-tester');
+  assert.equal(link?.name, 'demo-app');
+
+  const after = await readPlatformState(workspaceId);
+  assert.equal(after.projects.length, before.projects.length + 1);
+  assert.ok(
+    after.projects.some(
+      (project) =>
+        project.id === body.project.id && project.importedFromGithub?.name === 'demo-app'
+    )
+  );
+  const audit = await listAudit(workspaceId);
+  assert.ok(
+    audit.some(
+      (entry) =>
+        entry.action === 'github.repo.imported' &&
+        entry.detail.includes('octo-tester/demo-app')
+    )
+  );
+
+  // Linking a different repository clears the old import origin so the
+  // workspace does not keep naming the first repository.
+  const relink = await withFetch(
+    async (input) => {
+      const url = String(input);
+      if (url === 'https://api.github.com/repos/octo-tester/other-app') {
+        return jsonResponse({
+          ...repoDetail,
+          id: 9003,
+          name: 'other-app',
+          full_name: 'octo-tester/other-app',
+          owner: { login: 'octo-tester' },
+        });
+      }
+      throw new Error(`Unexpected GitHub call ${url}`);
+    },
+    () =>
+      linkRepo(
+        authRequest(
+          `https://app.example.test/api/projects/${body.project.id}/github`,
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ repository: 'octo-tester/other-app' }),
+          }
+        ),
+        params(body.project.id)
+      )
+  );
+  assert.equal(relink.status, 200);
+  const relinked = (await readPlatformState(workspaceId)).projects.find(
+    (project) => project.id === body.project.id
+  );
+  assert.equal(relinked?.importedFromGithub, undefined);
+  assert.equal(relinked?.preservePackageManifest, true);
+  assert.equal((await getGithubRepoLink(workspaceId, body.project.id))?.name, 'other-app');
+});
+
+test('importing a repository rejects a repository the account cannot push to', async () => {
+  const before = await readPlatformState(workspaceId);
+  const response = await withFetch(
+    async (input) => {
+      const url = String(input);
+      if (url === 'https://api.github.com/repos/octo-tester/read-only') {
+        return jsonResponse({
+          ...repoDetail,
+          id: 9002,
+          name: 'read-only',
+          full_name: 'octo-tester/read-only',
+          permissions: { push: false },
+        });
+      }
+      throw new Error(`Unexpected GitHub call ${url}`);
+    },
+    () =>
+      importRepo(
+        authRequest('https://app.example.test/api/github/import', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ repository: 'octo-tester/read-only' }),
+        })
+      )
+  );
+  assert.equal(response.status, 403);
+  const body = (await response.json()) as { code?: string };
+  assert.equal(body.code, 'github_repo_read_only');
+  assert.equal((await readPlatformState(workspaceId)).projects.length, before.projects.length);
 });
 
 function createPushFetch() {
@@ -1948,6 +2160,104 @@ test('push refuses to overwrite a different existing file even when it was pushe
       error instanceof GithubOverwriteError &&
       error.collisions.length === 1 &&
       error.collisions[0] === 'src/app/page.tsx'
+  );
+});
+
+test('push keeps an unchanged executable file and preserves the mode of a changed executable', async () => {
+  const unchangedContent = '#!/usr/bin/env bash\necho ok\n';
+  const changedContent = '#!/usr/bin/env bash\necho better\n';
+  const files = [
+    {
+      path: 'scripts/run.sh',
+      content: unchangedContent,
+      blobSha: gitBlobSha(unchangedContent),
+      mode: '100755' as const,
+    },
+    {
+      path: 'scripts/deploy.sh',
+      content: changedContent,
+      blobSha: gitBlobSha(changedContent),
+      mode: '100755' as const,
+    },
+  ];
+  let treeBody: Record<string, unknown> | null = null;
+  const fetchImpl = (async (input: string | URL | Request, init: RequestInit = {}) => {
+    const url = String(input);
+    const method = (init.method ?? 'GET').toUpperCase();
+    const body =
+      typeof init.body === 'string' && init.body
+        ? (JSON.parse(init.body) as Record<string, unknown>)
+        : null;
+    if (url === 'https://api.github.com/repos/octo-tester/demo-app' && method === 'GET') {
+      return jsonResponse(repoDetail);
+    }
+    if (url.endsWith('/git/ref/heads/main') && method === 'GET') {
+      return jsonResponse({ object: { sha: 'base-commit' } });
+    }
+    if (url.includes('/git/ref/heads/') && method === 'GET') {
+      return jsonResponse({ message: 'Not Found' }, 404);
+    }
+    if (url.endsWith('/git/commits/base-commit') && method === 'GET') {
+      return jsonResponse({ tree: { sha: 'base-tree' } });
+    }
+    if (url.includes('/git/trees/base-tree?recursive=1') && method === 'GET') {
+      return jsonResponse({
+        truncated: false,
+        tree: [
+          {
+            path: 'scripts/run.sh',
+            type: 'blob',
+            sha: gitBlobSha(unchangedContent),
+            mode: '100755',
+          },
+          { path: 'scripts/deploy.sh', type: 'blob', sha: 'old-sha', mode: '100755' },
+        ],
+      });
+    }
+    if (url.endsWith('/git/blobs') && method === 'POST') return jsonResponse({ sha: 'new-blob' });
+    if (url.endsWith('/git/trees') && method === 'POST') {
+      treeBody = body;
+      return jsonResponse({ sha: 'new-tree' });
+    }
+    if (url.endsWith('/git/commits') && method === 'POST') return jsonResponse({ sha: 'new-commit' });
+    if (url.endsWith('/git/refs') && method === 'POST') return jsonResponse({ ref: body?.ref });
+    if (url.includes('/pulls?state=open') && method === 'GET') return jsonResponse([]);
+    if (url.endsWith('/pulls') && method === 'POST') {
+      return jsonResponse({
+        number: 12,
+        html_url: 'https://github.com/octo-tester/demo-app/pull/12',
+      });
+    }
+    throw new Error(`Unexpected GitHub call: ${method} ${url}`);
+  }) as typeof fetch;
+
+  const outcome = await pushProjectToGithub({
+    token: 'token',
+    link: {
+      owner: 'octo-tester',
+      name: 'demo-app',
+      defaultBranch: 'main',
+      htmlUrl: REPO_URL,
+      pushedPaths: [],
+    },
+    project: { id: 'proj-exec', name: 'Exec Repo', checkpointVersion: 1 },
+    files,
+    openPullRequest: true,
+    allowOverwrite: true,
+    fetchImpl,
+  });
+
+  assert.equal(outcome.pushed, true);
+  assert.deepEqual(outcome.collisions, ['scripts/deploy.sh']);
+  assert.deepEqual(outcome.filesUnchanged, ['scripts/run.sh']);
+  assert.deepEqual(outcome.filesChanged, ['scripts/deploy.sh']);
+  const entries =
+    (treeBody as { tree?: Array<{ path: string; mode: string }> } | null)?.tree ?? [];
+  assert.equal(entries.find((entry) => entry.path === 'scripts/deploy.sh')?.mode, '100755');
+  assert.equal(
+    entries.some((entry) => entry.path === 'scripts/run.sh'),
+    false,
+    'an unchanged executable file is not rewritten'
   );
 });
 

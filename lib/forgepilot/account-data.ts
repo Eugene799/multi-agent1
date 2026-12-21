@@ -47,6 +47,9 @@ export const WORKSPACE_CONTENT_TABLES = [
   'projects',
   'preview_checks',
   'checkpoint_snapshots',
+  'project_review_links',
+  'domain_zones',
+  'project_domains',
   'github_connections',
   'github_repo_links',
   'team_invites',
@@ -64,6 +67,11 @@ export async function deleteWorkspaceData(tx: Db, workspaceId: string): Promise<
   await tx.run(
     `DELETE FROM credit_pack_disputes
       WHERE session_id IN (SELECT session_id FROM credit_purchases WHERE workspace_id = ?)`,
+    [workspaceId]
+  );
+  await tx.run(
+    `DELETE FROM project_review_comments
+      WHERE link_id IN (SELECT id FROM project_review_links WHERE workspace_id = ?)`,
     [workspaceId]
   );
   for (const table of WORKSPACE_DELETE_TABLES) {
@@ -137,6 +145,18 @@ export async function purgeAccountIdentity(
   ]);
   await tx.run('DELETE FROM github_connections WHERE user_id = ?', [input.userId]);
   await tx.run('UPDATE github_repo_links SET linked_by = ? WHERE linked_by = ?', [
+    ANONYMIZED_USER_ID,
+    input.userId,
+  ]);
+  await tx.run('UPDATE project_review_links SET created_by = ? WHERE created_by = ?', [
+    ANONYMIZED_USER_ID,
+    input.userId,
+  ]);
+  await tx.run('UPDATE project_domains SET created_by = ? WHERE created_by = ?', [
+    ANONYMIZED_USER_ID,
+    input.userId,
+  ]);
+  await tx.run('UPDATE domain_zones SET created_by = ? WHERE created_by = ?', [
     ANONYMIZED_USER_ID,
     input.userId,
   ]);

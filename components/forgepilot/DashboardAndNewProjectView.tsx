@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BUILD_PROFILES,
   BUILD_PROMPT_MAX_CHARS,
@@ -987,6 +987,15 @@ interface NewProjectViewProps {
     profile: BuildProfileId;
     concurrencyLimit: number;
   }) => void;
+  onImportRepository?: (repository: string) => void;
+  onOpenIntegrations?: () => void;
+}
+
+interface ImportRepoOption {
+  id: string;
+  fullName: string;
+  defaultBranch: string;
+  privateRepo: boolean;
 }
 
 export function NewProjectView({
@@ -996,14 +1005,89 @@ export function NewProjectView({
   buildError = null,
   onDismissBuildError,
   onCreateProject,
+  onImportRepository,
+  onOpenIntegrations,
 }: NewProjectViewProps) {
+  const [mode, setMode] = useState<'new' | 'import'>('new');
   const [name, setName] = useState('PulseOps Incident & SLA Console');
   const [projectType, setProjectType] = useState<ProjectType>('fullstack-web-app');
   const [profile, setProfile] = useState<BuildProfileId>('quick');
   const [prompt, setPrompt] = useState(PROJECT_TYPE_CATALOG['fullstack-web-app'].samplePrompt);
   const [concurrency, setConcurrency] = useState(defaultConcurrency);
   const [validationError, setValidationError] = useState('');
+  const [repository, setRepository] = useState('');
+  const [repos, setRepos] = useState<ImportRepoOption[]>([]);
+  const [repoPage, setRepoPage] = useState(1);
+  const [hasMoreRepos, setHasMoreRepos] = useState(false);
+  const [reposLoading, setReposLoading] = useState(false);
+  const [reposLoaded, setReposLoaded] = useState(false);
+  const [reposError, setReposError] = useState('');
   const errorMessage = validationError || buildError || '';
+
+  const loadRepos = useCallback(async (pageToLoad: number, append: boolean) => {
+    setReposLoading(true);
+    setReposError('');
+    try {
+      const response = await fetch(`/api/github/repos?page=${pageToLoad}`, {
+        cache: 'no-store',
+      });
+      const data = (await response.json().catch(() => null)) as {
+        repos?: ImportRepoOption[];
+        page?: number;
+        hasMore?: boolean;
+        error?: unknown;
+      } | null;
+      if (!response.ok) {
+        const message =
+          typeof data?.error === 'string'
+            ? data.error
+            : 'Could not load GitHub repositories.';
+        throw new Error(message);
+      }
+      const next = Array.isArray(data?.repos) ? data.repos : [];
+      setRepos((current) => {
+        if (!append) return next;
+        const seen = new Set(current.map((repo) => repo.id));
+        return [...current, ...next.filter((repo) => !seen.has(repo.id))];
+      });
+      setRepoPage(typeof data?.page === 'number' ? data.page : pageToLoad);
+      setHasMoreRepos(Boolean(data?.hasMore));
+      setReposLoaded(true);
+    } catch (error) {
+      setReposError(
+        error instanceof Error && error.message
+          ? error.message
+          : 'Could not load GitHub repositories.'
+      );
+      setReposLoaded(true);
+    } finally {
+      setReposLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (mode !== 'import' || reposLoaded || reposLoading) return;
+    const timer = window.setTimeout(() => {
+      void loadRepos(1, false);
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [mode, reposLoaded, reposLoading, loadRepos]);
+
+  const handleImportSubmit = (event: React.FormEvent) => {
+    event.preventDefault();
+    const value = repository.trim();
+    if (!value) {
+      setValidationError('Enter a repository as owner/name or a GitHub URL.');
+      return;
+    }
+    setValidationError('');
+    onDismissBuildError?.();
+    onImportRepository?.(value);
+  };
+
+  const repoSelectValue = repos.some((repo) => repo.fullName === repository)
+    ? repository
+    : '';
 
   const plannedAgentIds = selectAgentGroupForBuild(projectType, profile, prompt);
   const plannedAgents = agents.filter((a) => plannedAgentIds.includes(a.id));
@@ -1070,16 +1154,59 @@ export function NewProjectView({
   return (
     <div className="mx-auto max-w-5xl space-y-6">
       <header>
-        <p className="eyebrow">Build studio · New build</p>
+        <p className="eyebrow">
+          Build studio · {mode === 'new' ? 'New build' : 'Import repository'}
+        </p>
         <h1 className="mt-2 text-[28px] leading-tight font-semibold sm:text-[32px]">
-          Describe what to ship
+          {mode === 'new' ? 'Describe what to ship' : 'Import a GitHub repository'}
         </h1>
         <p className="mt-1.5 max-w-2xl text-sm leading-relaxed text-muted">
-          One prompt becomes a planned, generated and verified codebase. Choose an architecture
-          template and the execution profile, then start the pipeline.
+          {mode === 'new'
+            ? 'One prompt becomes a planned, generated and verified codebase. Choose an architecture template and the execution profile, then start the pipeline.'
+            : 'Load an existing repository into ForgePilot, then describe changes in the workspace. The imported files stay linked to GitHub, so you can push improvements back as a branch or pull request.'}
         </p>
       </header>
 
+      <div
+        role="tablist"
+        aria-label="Build studio mode"
+        className="inline-flex rounded-control border border-line bg-surface p-1"
+      >
+        <button
+          type="button"
+          role="tab"
+          aria-selected={mode === 'new'}
+          onClick={() => {
+            setMode('new');
+            setValidationError('');
+            onDismissBuildError?.();
+          }}
+          className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
+            mode === 'new' ? 'bg-accent-soft text-accent' : 'text-muted hover:text-text'
+          }`}
+        >
+          <Sparkles className="h-3.5 w-3.5" />
+          New build
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={mode === 'import'}
+          onClick={() => {
+            setMode('import');
+            setValidationError('');
+            onDismissBuildError?.();
+          }}
+          className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
+            mode === 'import' ? 'bg-accent-soft text-accent' : 'text-muted hover:text-text'
+          }`}
+        >
+          <FolderGit2 className="h-3.5 w-3.5" />
+          Import repo
+        </button>
+      </div>
+
+      {mode === 'new' ? (
       <form onSubmit={handleSubmit} className="space-y-6">
         {errorMessage && (
           <div
@@ -1296,6 +1423,152 @@ export function NewProjectView({
           </div>
         </section>
       </form>
+      ) : (
+      <form onSubmit={handleImportSubmit} className="space-y-6">
+        {errorMessage && (
+          <div
+            role="alert"
+            className="flex items-start justify-between gap-3 rounded-card border border-danger/25 bg-danger-soft p-4"
+          >
+            <div className="flex items-start gap-3 min-w-0">
+              <CircleAlert className="mt-0.5 h-4 w-4 shrink-0 text-danger" />
+              <p className="text-xs font-medium leading-relaxed text-danger">{errorMessage}</p>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setValidationError('');
+                onDismissBuildError?.();
+              }}
+              className="shrink-0 text-xs font-medium text-danger underline"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+
+        <section className="surface space-y-5 p-5 sm:p-6">
+          <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
+            <div>
+              <label className="field-label" htmlFor="import-repo-select">
+                Choose a repository
+              </label>
+              <select
+                id="import-repo-select"
+                className="field"
+                value={repoSelectValue}
+                disabled={reposLoading && repos.length === 0}
+                onChange={(event) => {
+                  setRepository(event.target.value);
+                  setValidationError('');
+                  onDismissBuildError?.();
+                }}
+              >
+                <option value="">
+                  {reposLoading && repos.length === 0
+                    ? 'Loading repositories…'
+                    : repos.length === 0
+                      ? 'No repositories loaded'
+                      : 'Choose a repository'}
+                </option>
+                {repos.map((repo) => (
+                  <option key={repo.id} value={repo.fullName}>
+                    {repo.fullName} · {repo.privateRepo ? 'private' : 'public'} ·{' '}
+                    {repo.defaultBranch}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="field-label" htmlFor="import-repo-input">
+                Or enter owner/repository
+              </label>
+              <input
+                id="import-repo-input"
+                type="text"
+                className="field"
+                value={repository}
+                onChange={(event) => {
+                  setRepository(event.target.value);
+                  setValidationError('');
+                  onDismissBuildError?.();
+                }}
+                placeholder="owner/repository or https://github.com/owner/repository"
+              />
+            </div>
+          </div>
+
+          {hasMoreRepos && (
+            <button
+              type="button"
+              disabled={reposLoading}
+              onClick={() => void loadRepos(repoPage + 1, true)}
+              className="btn-secondary !min-h-9 text-xs disabled:opacity-60"
+            >
+              {reposLoading ? 'Loading…' : 'Load more repositories'}
+            </button>
+          )}
+
+          {reposError && (
+            <div className="space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-[11px] text-amber-950">
+              <p role="alert">{reposError}</p>
+              <button
+                type="button"
+                disabled={reposLoading}
+                onClick={() => void loadRepos(1, false)}
+                className="btn-secondary !min-h-8 text-xs disabled:opacity-60"
+              >
+                {reposLoading ? 'Reloading…' : 'Reload repositories'}
+              </button>
+            </div>
+          )}
+
+          <div className="rounded-control border border-line bg-surface-2 p-4 text-xs leading-relaxed text-muted">
+            <p className="font-medium text-text">What gets imported</p>
+            <ul className="mt-2 list-disc space-y-1 pl-4">
+              <li>Text files from the default branch, up to 200 files and 2 MB.</li>
+              <li>
+                Binary files, .env files, lockfiles, generated folders, symlinks and submodules
+                are skipped. Skipped files stay on GitHub unchanged.
+              </li>
+              <li>
+                After import, open the Workspace and describe an improvement. Only the files the
+                model changes are patched; every other file stays as it is.
+              </li>
+            </ul>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line pt-4">
+            <p className="text-[11px] text-muted">
+              Only repositories where your GitHub account can push are listed.{' '}
+              {onOpenIntegrations && (
+                <button
+                  type="button"
+                  onClick={onOpenIntegrations}
+                  className="font-medium text-accent underline"
+                >
+                  Open Integrations
+                </button>
+              )}
+            </p>
+            <button
+              type="submit"
+              disabled={isCreatingProject || !repository.trim() || !onImportRepository}
+              aria-busy={isCreatingProject}
+              className="btn-primary shrink-0 disabled:cursor-wait disabled:opacity-60"
+            >
+              {isCreatingProject ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <FolderGit2 className="h-4 w-4" />
+              )}
+              {isCreatingProject ? 'Importing repository…' : 'Import repository'}
+            </button>
+          </div>
+        </section>
+      </form>
+      )}
     </div>
   );
 }

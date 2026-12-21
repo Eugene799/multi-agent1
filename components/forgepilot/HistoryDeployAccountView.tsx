@@ -28,6 +28,8 @@ import {
   resolveTokenBadge,
 } from '@/lib/forgepilot/deploy-badge';
 import { InteractiveProjectPreview } from './InteractiveProjectPreview';
+import { CustomDomainPanel } from './CustomDomainPanel';
+import { ClientReviewPanel } from './ClientReviewPanel';
 import { GitHubPanel } from './GitHubPanel';
 import { BillingPanel } from './BillingPanel';
 import { AccountDeletionPanel, AccountSecurityPanel, TeamPanel } from './AccountTeamView';
@@ -46,6 +48,26 @@ import {
   ShieldCheck,
   Trash2,
 } from 'lucide-react';
+
+// The panel remounts when the build changes, including edits saved at the same
+// checkpoint number. The server still owns the approval decision; this key
+// only clears stale UI state before the panel reads the new status.
+function reviewUiBuildKey(project: BuildProject): string {
+  let hash = 2166136261;
+  const push = (text: string) => {
+    for (let index = 0; index < text.length; index += 1) {
+      hash ^= text.charCodeAt(index);
+      hash = Math.imul(hash, 16777619);
+    }
+  };
+  push(`v${project.checkpointVersion}`);
+  push(project.name);
+  for (const file of [...project.files].sort((a, b) => a.path.localeCompare(b.path))) {
+    push(file.path);
+    push(file.content);
+  }
+  return `${project.id}:${(hash >>> 0).toString(16)}`;
+}
 
 type ReadinessTone = 'ok' | 'pending' | 'bad';
 
@@ -621,6 +643,19 @@ export function DeploymentSettingsView({
   const [userAuthorized, setUserAuthorized] = useState(false);
   const [deployMessage, setDeployMessage] = useState('');
   const [isDeploying, setIsDeploying] = useState(false);
+  const [clientApproval, setClientApproval] = useState<{
+    buildKey: string;
+    approved: boolean;
+  }>({ buildKey: '', approved: false });
+  const reviewBuildKey = React.useMemo(() => reviewUiBuildKey(project), [project]);
+  const clientApproved =
+    clientApproval.buildKey === reviewBuildKey && clientApproval.approved;
+  const handleClientApprovalChange = React.useCallback(
+    (approved: boolean) => {
+      setClientApproval({ buildKey: reviewBuildKey, approved });
+    },
+    [reviewBuildKey]
+  );
   const [showEmbeddedPreview, setShowEmbeddedPreview] = useState(true);
   const serverDeployStatus = useServerDeployStatus();
 
@@ -708,6 +743,12 @@ export function DeploymentSettingsView({
       setDeployMessage(previewGate.reason);
       return;
     }
+    if (!clientApproved) {
+      setDeployMessage(
+        'Publishing waits for client approval. Create a review link in section 3 and wait for the client to approve this exact build.'
+      );
+      return;
+    }
     setIsDeploying(true);
     try {
       const outcome = await onTriggerProductionDeploy({
@@ -734,6 +775,12 @@ export function DeploymentSettingsView({
   };
 
   const envExampleFile = project.files.find((f) => f.path === '.env.example');
+  const hasPublishedApp = project.deployments.some(
+    (deployment) =>
+      deployment.environment === 'preview' &&
+      Boolean(deployment.url) &&
+      (deployment.status === 'deployed' || deployment.status === 'pending')
+  );
 
   return (
     <div className="space-y-6">
@@ -962,6 +1009,26 @@ export function DeploymentSettingsView({
                 )}
             </div>
 
+            <div
+              data-testid="client-review-gate"
+              className={`p-3 rounded-lg border text-xs ${
+                clientApproved
+                  ? 'bg-[#ecfdf5] border-[#a7f3d0] text-[#065f46]'
+                  : 'bg-[#fffbeb] border-[#fde68a] text-[#92400e]'
+              }`}
+            >
+              <div className="font-semibold">
+                {clientApproved
+                  ? 'Client approval received'
+                  : 'Waiting for client approval'}
+              </div>
+              <div className="mt-0.5">
+                {clientApproved
+                  ? 'A client approved this exact build. Publishing can continue after the verification and authorization checks.'
+                  : 'Create a client review link in section 3 and wait for the client to approve this exact build. Publishing stays blocked until then.'}
+              </div>
+            </div>
+
             <label className="flex items-start gap-2.5 text-xs text-text cursor-pointer">
               <input
                 type="checkbox"
@@ -979,13 +1046,20 @@ export function DeploymentSettingsView({
 
             <button
               type="submit"
-              disabled={isDeploying || !previewGate.open}
+              disabled={isDeploying || !previewGate.open || !clientApproved}
               className="w-full py-2.5 px-4 rounded-lg bg-ink text-white text-xs font-semibold hover:bg-ink-2 disabled:opacity-50 transition-colors"
             >
               {isDeploying
                 ? `Promoting to ${provider}...`
-                : `Deploy Checkpoint v${project.checkpointVersion} via ${provider}`}
+                : !clientApproved
+                  ? 'Waiting for client approval'
+                  : `Deploy Checkpoint v${project.checkpointVersion} via ${provider}`}
             </button>
+            <p className="text-[11px] text-muted">
+              {clientApproved
+                ? 'Client approval is recorded for this exact build.'
+                : 'Publishing waits for client approval of this exact build.'}
+            </p>
           </form>
 
           {/* Deployment Records Ledger */}
@@ -1060,6 +1134,22 @@ export function DeploymentSettingsView({
           </div>
         </div>
       </div>
+
+      <CustomDomainPanel
+        key={`${project.id}:${project.deployments.length}`}
+        projectId={project.id}
+        projectName={project.name}
+        published={hasPublishedApp}
+        role={role}
+      />
+
+      <ClientReviewPanel
+        key={reviewBuildKey}
+        projectId={project.id}
+        checkpointVersion={project.checkpointVersion}
+        role={role}
+        onApprovalChange={handleClientApprovalChange}
+      />
 
       <GitHubPanel
         project={project}

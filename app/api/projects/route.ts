@@ -76,6 +76,10 @@ export async function POST(request: Request) {
     // package.json are written here. A plan can name a version npm cannot
     // resolve, and then the install stops before tsc or the build can run.
     const projects = result.state.projects.map((project) => {
+      // Imported repositories keep the manifest they came with. Adding the
+      // Next.js sandbox versions would change an unrelated project's file and
+      // its next push would send those changes to GitHub.
+      if (project.importedFromGithub || project.preservePackageManifest) return project;
       const pinned = pinFilesManifest(project.files);
       return pinned.changed ? { ...project, files: pinned.files } : project;
     });

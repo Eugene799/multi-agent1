@@ -9,7 +9,7 @@ import { createInitialProjects } from './engine';
 
 export const LEGACY_WORKSPACE_ID = 'ws-default';
 const DEFAULT_RETENTION_DAYS = 90;
-const SCHEMA_VERSION = 21;
+const SCHEMA_VERSION = 24;
 
 export interface Db {
   all<T = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<T[]>;
@@ -630,6 +630,93 @@ const SQLITE_MIGRATIONS: Array<{ version: number; sql: string }> = [
         ON users (created_at) WHERE email_verified_at IS NULL;
     `,
   },
+  {
+    // Client review links freeze one shared checkpoint so a reviewer always
+    // sees the build that was sent. Only the token hash is stored. Comments
+    // belong to one link and go when the link is deleted.
+    version: 22,
+    sql: `
+      CREATE TABLE IF NOT EXISTS project_review_links (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        project_id TEXT NOT NULL,
+        token_hash TEXT NOT NULL UNIQUE,
+        checkpoint_version INTEGER NOT NULL,
+        build_key TEXT NOT NULL,
+        snapshot_data TEXT NOT NULL,
+        created_by TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        revoked_at TEXT,
+        approved_at TEXT,
+        approved_by_name TEXT,
+        approval_note TEXT
+      );
+      CREATE INDEX IF NOT EXISTS project_review_links_project_idx
+        ON project_review_links (workspace_id, project_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS project_review_links_approval_idx
+        ON project_review_links (workspace_id, project_id, build_key);
+      CREATE TABLE IF NOT EXISTS project_review_comments (
+        id TEXT PRIMARY KEY,
+        link_id TEXT NOT NULL REFERENCES project_review_links(id) ON DELETE CASCADE,
+        author_name TEXT NOT NULL,
+        body TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS project_review_comments_link_idx
+        ON project_review_comments (link_id, created_at ASC, id ASC);
+    `,
+  },
+  {
+    // A custom web address keeps its Cloudflare zone and Worker domain ids so
+    // status checks and disconnects reach the same resources later. A hostname
+    // can belong to only one app across the whole platform.
+    version: 23,
+    sql: `
+      CREATE TABLE IF NOT EXISTS project_domains (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        project_id TEXT NOT NULL,
+        hostname TEXT NOT NULL UNIQUE,
+        zone_id TEXT NOT NULL,
+        zone_name TEXT NOT NULL,
+        zone_status TEXT NOT NULL DEFAULT 'pending',
+        name_servers TEXT NOT NULL DEFAULT '[]',
+        worker_name TEXT NOT NULL,
+        cloudflare_domain_id TEXT,
+        certificate_id TEXT,
+        status TEXT NOT NULL DEFAULT 'pending_dns',
+        https_status TEXT NOT NULL DEFAULT 'pending',
+        last_error TEXT,
+        created_by TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        last_checked_at TEXT,
+        verified_at TEXT
+      );
+      CREATE INDEX IF NOT EXISTS project_domains_project_idx
+        ON project_domains (workspace_id, project_id, created_at ASC);
+    `,
+  },
+  {
+    // A zone added by this feature belongs to the workspace that added it, so
+    // another workspace cannot attach its own app to a subdomain of that zone.
+    // Zones in the Cloudflare account without this record stay reserved.
+    version: 24,
+    sql: `
+      CREATE TABLE IF NOT EXISTS domain_zones (
+        zone_id TEXT PRIMARY KEY,
+        zone_name TEXT NOT NULL UNIQUE,
+        workspace_id TEXT NOT NULL,
+        zone_status TEXT NOT NULL DEFAULT 'pending',
+        name_servers TEXT NOT NULL DEFAULT '[]',
+        created_by TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS domain_zones_workspace_idx
+        ON domain_zones (workspace_id);
+    `,
+  },
 ];
 
 const POSTGRES_SCHEMA = `
@@ -812,6 +899,69 @@ const POSTGRES_SCHEMA = `
   );
   CREATE INDEX IF NOT EXISTS checkpoint_snapshots_project_idx
     ON checkpoint_snapshots (workspace_id, project_id, checkpoint_version DESC);
+  CREATE TABLE IF NOT EXISTS project_review_links (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    project_id TEXT NOT NULL,
+    token_hash TEXT NOT NULL UNIQUE,
+    checkpoint_version INTEGER NOT NULL,
+    build_key TEXT NOT NULL,
+    snapshot_data TEXT NOT NULL,
+    created_by TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    revoked_at TEXT,
+    approved_at TEXT,
+    approved_by_name TEXT,
+    approval_note TEXT
+  );
+  CREATE INDEX IF NOT EXISTS project_review_links_project_idx
+    ON project_review_links (workspace_id, project_id, created_at DESC);
+  CREATE INDEX IF NOT EXISTS project_review_links_approval_idx
+    ON project_review_links (workspace_id, project_id, build_key);
+  CREATE TABLE IF NOT EXISTS project_review_comments (
+    id TEXT PRIMARY KEY,
+    link_id TEXT NOT NULL REFERENCES project_review_links(id) ON DELETE CASCADE,
+    author_name TEXT NOT NULL,
+    body TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS project_review_comments_link_idx
+    ON project_review_comments (link_id, created_at ASC, id ASC);
+  CREATE TABLE IF NOT EXISTS project_domains (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    project_id TEXT NOT NULL,
+    hostname TEXT NOT NULL UNIQUE,
+    zone_id TEXT NOT NULL,
+    zone_name TEXT NOT NULL,
+    zone_status TEXT NOT NULL DEFAULT 'pending',
+    name_servers TEXT NOT NULL DEFAULT '[]',
+    worker_name TEXT NOT NULL,
+    cloudflare_domain_id TEXT,
+    certificate_id TEXT,
+    status TEXT NOT NULL DEFAULT 'pending_dns',
+    https_status TEXT NOT NULL DEFAULT 'pending',
+    last_error TEXT,
+    created_by TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    last_checked_at TEXT,
+    verified_at TEXT
+  );
+  CREATE INDEX IF NOT EXISTS project_domains_project_idx
+    ON project_domains (workspace_id, project_id, created_at ASC);
+  CREATE TABLE IF NOT EXISTS domain_zones (
+    zone_id TEXT PRIMARY KEY,
+    zone_name TEXT NOT NULL UNIQUE,
+    workspace_id TEXT NOT NULL,
+    zone_status TEXT NOT NULL DEFAULT 'pending',
+    name_servers TEXT NOT NULL DEFAULT '[]',
+    created_by TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS domain_zones_workspace_idx
+    ON domain_zones (workspace_id);
   CREATE TABLE IF NOT EXISTS github_connections (
     workspace_id TEXT NOT NULL,
     user_id TEXT NOT NULL,

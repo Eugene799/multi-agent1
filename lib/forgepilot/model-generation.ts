@@ -23,6 +23,14 @@ export const MODEL_GENERATION_MAX_FILE_CHARS = 40_000;
 export const MODEL_GENERATION_MAX_TOTAL_CHARS = 180_000;
 export const MODEL_GENERATION_MIN_FILES = 3;
 
+export const MODEL_IMPROVEMENT_FILE_LIMIT = 12;
+export const MODEL_IMPROVEMENT_MAX_FILE_CHARS = 40_000;
+export const MODEL_IMPROVEMENT_MAX_TOTAL_CHARS = 120_000;
+export const MODEL_IMPROVEMENT_MIN_FILES = 1;
+export const MODEL_IMPROVEMENT_CONTEXT_CHAR_BUDGET = 80_000;
+export const MODEL_IMPROVEMENT_CONTEXT_FILE_CHARS = 24_000;
+export const MODEL_IMPROVEMENT_CONTEXT_FILE_LIMIT = 24;
+
 const SAFE_PATH = /^[A-Za-z0-9._/-]+$/;
 const BLOCKED_SEGMENTS = new Set([
   '..',
@@ -99,6 +107,10 @@ export interface ModelGenerationInput {
   feedback?: string;
 }
 
+export interface ModelImprovementInput extends ModelGenerationInput {
+  files: GeneratedProjectFile[];
+}
+
 export interface ModelGenerationOutcome {
   files: ModelFilePayload[];
   source: 'model' | 'deterministic-fallback';
@@ -160,6 +172,150 @@ export function buildModelGenerationPrompt(input: ModelGenerationInput): string 
     '- List every package the code imports in package.json. Import no package that is not in that file. If the code uses pg, add "pg":"^8.14.0" and "@types/pg":"^8.11.10".',
     '- Import a file in src with the alias form "@/lib/data", never "../../lib/data". Every import must name a file in the plan.',
     '- Type every event handler. Give each button a prop with its own type, for example onRemove: (id: number) => void, and call it as onClick={() => onRemove(id)}. Never pass a handler that takes an argument straight to onClick, and never leave the event parameter implicit.',
+  ].join('\n');
+}
+
+const IMPROVEMENT_STOP_WORDS = new Set([
+  'the',
+  'and',
+  'for',
+  'with',
+  'that',
+  'this',
+  'from',
+  'into',
+  'make',
+  'add',
+  'use',
+  'using',
+  'project',
+  'code',
+  'file',
+  'files',
+  'page',
+  'component',
+  'feature',
+  'change',
+  'update',
+  'build',
+  'please',
+  'should',
+  'keep',
+  'only',
+  'when',
+  'then',
+  'have',
+  'has',
+  'are',
+  'was',
+  'were',
+  'will',
+  'not',
+  'but',
+  'all',
+  'any',
+  'can',
+  'you',
+  'your',
+  'its',
+  'their',
+  'our',
+  'app',
+  'application',
+]);
+
+function improvementFocusWords(text: string): string[] {
+  const words = (text.toLowerCase().match(/[a-z0-9][a-z0-9_.-]{2,}/g) ?? []).filter(
+    (word) => !IMPROVEMENT_STOP_WORDS.has(word)
+  );
+  return [...new Set(words)].slice(0, 40);
+}
+
+function improvementFileScore(file: GeneratedProjectFile, words: string[]): number {
+  const path = file.path.toLowerCase();
+  let score = 0;
+  if (
+    !path.includes('/') &&
+    /^(package\.json|readme\.md|pyproject\.toml|cargo\.toml|go\.mod|tsconfig\.json|requirements\.txt)$/.test(path)
+  ) {
+    score += 8;
+  }
+  if (/^(src\/)?(app|pages|components|lib|server|api)\//.test(path)) score += 2;
+  const content = file.content.toLowerCase();
+  for (const word of words) {
+    if (path.includes(word)) score += 6;
+    if (content.includes(word)) score += 2;
+  }
+  return score;
+}
+
+/**
+ * Picks the files whose current content the improvement prompt shows to the
+ * model. The ranked order puts files named by the instruction first, then the
+ * files a project usually needs. Files that fit are included whole; a large
+ * file is left out rather than shown cut, so the model cannot overwrite it
+ * with a partial copy.
+ */
+export function selectImprovementContextFiles(
+  files: GeneratedProjectFile[],
+  focusText: string
+): GeneratedProjectFile[] {
+  const words = improvementFocusWords(focusText);
+  const ranked = files
+    .map((file, index) => ({ file, index, score: improvementFileScore(file, words) }))
+    .filter((item) => item.file.content.length <= MODEL_IMPROVEMENT_CONTEXT_FILE_CHARS)
+    .sort((a, b) => b.score - a.score || a.index - b.index);
+
+  const picked: typeof ranked = [];
+  let chars = 0;
+  for (const item of ranked) {
+    if (picked.length >= MODEL_IMPROVEMENT_CONTEXT_FILE_LIMIT) break;
+    if (chars + item.file.content.length > MODEL_IMPROVEMENT_CONTEXT_CHAR_BUDGET) continue;
+    picked.push(item);
+    chars += item.file.content.length;
+  }
+  picked.sort((a, b) => a.index - b.index);
+  return picked.map((item) => item.file);
+}
+
+export function buildModelImprovementPrompt(input: ModelImprovementInput): string {
+  const contextFiles = selectImprovementContextFiles(input.files, `${input.prompt}\n${input.feedback ?? ''}`);
+  const paths = input.files.map((file) => file.path).sort((a, b) => a.localeCompare(b));
+  const context = contextFiles.flatMap((file) => [
+    `--- FILE: ${file.path} ---`,
+    file.content,
+    `--- END FILE: ${file.path} ---`,
+    '',
+  ]);
+
+  return [
+    'You are improving an existing project in ForgePilot. Return only the files whose contents must change or that must be added. Files you do not return stay exactly as they are.',
+    `Project name: "${input.projectName}"`,
+    `Project type: ${input.projectType}`,
+    `Instruction: "${input.prompt}"`,
+    ...(input.feedback?.trim()
+      ? ['', 'Additional feedback to fix in this build:', input.feedback.trim(), 'Resolve every item above.']
+      : []),
+    '',
+    `Existing project paths (${paths.length}):`,
+    ...paths.map((path) => `- ${path}`),
+    '',
+    'Current contents of files you may edit:',
+    ...(context.length > 0 ? context : ['(No existing file fits in the context. You may only add new files.)']),
+    '',
+    'Return JSON with exactly this shape:',
+    '{"files":[{"path":"relative/file/path","content":"complete file body","summary":"one short sentence","ownerAgentId":"frontend-engineer"}]}',
+    '',
+    'Rules:',
+    `- Return ${MODEL_IMPROVEMENT_MIN_FILES} to ${MODEL_IMPROVEMENT_FILE_LIMIT} files that must change or be added. Never return a file whose content did not change.`,
+    '- Every "content" is the complete file body, never a description, diff, or placeholder comment.',
+    '- Edit an existing file only when its current content appears under "Current contents of files you may edit". Do not guess the content of a file that is not shown.',
+    '- You may create a new file at a safe path when the instruction needs one.',
+    '- Preserve the existing framework, language, package manager, folder layout, dependencies, imports, and working behavior unless the instruction asks to change them.',
+    '- Never add Next.js files, template scaffolding, or template dependencies to a project that does not already use them.',
+    '- "path" is relative, uses forward slashes, and never starts with "/" or contains "..". Never edit files in node_modules, .git, .next, dist, build or coverage, and never create .env files.',
+    `- "ownerAgentId" is one of: ${MODEL_OWNER_AGENTS.join(', ')}.`,
+    '- Never include real secrets or API keys; read them from process.env instead.',
   ].join('\n');
 }
 
@@ -237,7 +393,14 @@ export function inferOwnerForPath(path: string): AgentId {
  * the whole plan, because silently dropping a file would ship a build that does
  * not match what the model produced.
  */
-export function parseModelFilePlan(raw: string): ParseModelFilePlanResult {
+interface ModelPlanLimits {
+  minFiles: number;
+  maxFiles: number;
+  maxFileChars: number;
+  maxTotalChars: number;
+}
+
+function parseModelPlan(raw: string, limits: ModelPlanLimits): ParseModelFilePlanResult {
   const text = stripCodeFences(raw);
   const objectStart = text.indexOf('{');
   const objectEnd = text.lastIndexOf('}');
@@ -266,16 +429,16 @@ export function parseModelFilePlan(raw: string): ParseModelFilePlanResult {
   if (!entries) {
     return { ok: false, reason: 'The model reply did not contain a "files" array.' };
   }
-  if (entries.length < MODEL_GENERATION_MIN_FILES) {
+  if (entries.length < limits.minFiles) {
     return {
       ok: false,
-      reason: `The model plan held ${entries.length} file(s); at least ${MODEL_GENERATION_MIN_FILES} are required.`,
+      reason: `The model plan held ${entries.length} file(s); at least ${limits.minFiles} are required.`,
     };
   }
-  if (entries.length > MODEL_GENERATION_FILE_LIMIT) {
+  if (entries.length > limits.maxFiles) {
     return {
       ok: false,
-      reason: `The model plan held ${entries.length} files; at most ${MODEL_GENERATION_FILE_LIMIT} are accepted.`,
+      reason: `The model plan held ${entries.length} files; at most ${limits.maxFiles} are accepted.`,
     };
   }
 
@@ -304,18 +467,18 @@ export function parseModelFilePlan(raw: string): ParseModelFilePlanResult {
     if (typeof entry.content !== 'string' || entry.content.trim().length === 0) {
       return { ok: false, reason: `${label}.content must be a non-empty string.` };
     }
-    if (entry.content.length > MODEL_GENERATION_MAX_FILE_CHARS) {
+    if (entry.content.length > limits.maxFileChars) {
       return {
         ok: false,
-        reason: `${label}.content exceeds ${MODEL_GENERATION_MAX_FILE_CHARS} characters.`,
+        reason: `${label}.content exceeds ${limits.maxFileChars} characters.`,
       };
     }
 
     totalChars += entry.content.length;
-    if (totalChars > MODEL_GENERATION_MAX_TOTAL_CHARS) {
+    if (totalChars > limits.maxTotalChars) {
       return {
         ok: false,
-        reason: `The model plan exceeds ${MODEL_GENERATION_MAX_TOTAL_CHARS} total characters.`,
+        reason: `The model plan exceeds ${limits.maxTotalChars} total characters.`,
       };
     }
 
@@ -335,6 +498,24 @@ export function parseModelFilePlan(raw: string): ParseModelFilePlanResult {
   }
 
   return { ok: true, files };
+}
+
+export function parseModelFilePlan(raw: string): ParseModelFilePlanResult {
+  return parseModelPlan(raw, {
+    minFiles: MODEL_GENERATION_MIN_FILES,
+    maxFiles: MODEL_GENERATION_FILE_LIMIT,
+    maxFileChars: MODEL_GENERATION_MAX_FILE_CHARS,
+    maxTotalChars: MODEL_GENERATION_MAX_TOTAL_CHARS,
+  });
+}
+
+export function parseModelImprovementPlan(raw: string): ParseModelFilePlanResult {
+  return parseModelPlan(raw, {
+    minFiles: MODEL_IMPROVEMENT_MIN_FILES,
+    maxFiles: MODEL_IMPROVEMENT_FILE_LIMIT,
+    maxFileChars: MODEL_IMPROVEMENT_MAX_FILE_CHARS,
+    maxTotalChars: MODEL_IMPROVEMENT_MAX_TOTAL_CHARS,
+  });
 }
 
 /**
@@ -397,6 +578,84 @@ export async function generateProjectFilePlanWithModel(
   }
 
   const parsedPlan = parseModelFilePlan(reply.text);
+  if (!parsedPlan.ok) {
+    return {
+      files: [],
+      source: 'deterministic-fallback',
+      model: reply.model || model,
+      latencyMs: reply.latencyMs,
+      failureReason: parsedPlan.reason,
+      retryable: true,
+    };
+  }
+
+  return {
+    files: parsedPlan.files,
+    source: 'model',
+    model: reply.model || model,
+    latencyMs: reply.latencyMs,
+  };
+}
+
+/**
+ * Asks the model for only the files an improvement changes. A failed or
+ * unusable reply returns no files and a reason, so the caller keeps the
+ * existing project files instead of replacing them.
+ */
+export async function generateModelImprovementWithModel(
+  input: ModelImprovementInput,
+  options?: { chat?: ModelChatFn; model?: string }
+): Promise<ModelGenerationOutcome> {
+  const model =
+    (options?.model ?? process.env.FORGEPILOT_MODEL ?? '').trim() ||
+    DEFAULT_MODEL_GENERATION_MODEL;
+  const chat = options?.chat;
+
+  if (!chat) {
+    const key = (process.env.OLLAMA_API_KEY ?? '').trim();
+    return {
+      files: [],
+      source: 'deterministic-fallback',
+      model,
+      latencyMs: 0,
+      failureReason:
+        !key || key === 'MY_OLLAMA_API_KEY'
+          ? 'OLLAMA_API_KEY is not configured, so the existing files were kept unchanged.'
+          : 'No model chat client was supplied, so the existing files were kept unchanged.',
+    };
+  }
+
+  const startedAt = Date.now();
+  let reply: ModelChatReply;
+
+  try {
+    reply = await chat({
+      model,
+      systemPrompt: MODEL_GENERATION_SYSTEM_PROMPT,
+      prompt: buildModelImprovementPrompt(input),
+    });
+  } catch (error) {
+    return {
+      files: [],
+      source: 'deterministic-fallback',
+      model,
+      latencyMs: Date.now() - startedAt,
+      failureReason: `The model call failed: ${error instanceof Error ? error.message : 'unknown error'}`,
+    };
+  }
+
+  if (!reply.ok) {
+    return {
+      files: [],
+      source: 'deterministic-fallback',
+      model: reply.model || model,
+      latencyMs: reply.latencyMs,
+      failureReason: reply.failureReason || 'The model did not return a usable reply.',
+      retryable: reply.retryable === true,
+    };
+  }
+
+  const parsedPlan = parseModelImprovementPlan(reply.text);
   if (!parsedPlan.ok) {
     return {
       files: [],

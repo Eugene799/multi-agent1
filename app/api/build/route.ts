@@ -19,7 +19,11 @@ import {
 import { consumeBuildCredit } from '@/lib/forgepilot/credits';
 import { isEmailSuppressed } from '@/lib/forgepilot/email-delivery';
 import { logError, logWarn } from '@/lib/forgepilot/logger';
-import { createBuildProjectWithModel } from '@/lib/forgepilot/model-build';
+import {
+  createBuildProjectWithModel,
+  improveBuildProjectWithModel,
+} from '@/lib/forgepilot/model-build';
+import { getProjectById } from '@/lib/forgepilot/store';
 import type { AgentDefinition, BuildProfileId, ProjectType } from '@/lib/forgepilot/types';
 
 export const dynamic = 'force-dynamic';
@@ -174,6 +178,30 @@ export async function POST(request: Request) {
     );
   }
 
+  // A saved project with this id is improved in place: the model patches only
+  // the files it changes and the rest of the imported or existing project is
+  // kept. A new build uses a fresh id that is not saved yet.
+  let existingProject = null;
+  if (requestedId.length > 0) {
+    try {
+      existingProject = await getProjectById(id, user.workspaceId);
+    } catch (error) {
+      logError('build.project_lookup_failed', error, {
+        workspaceId: user.workspaceId,
+        userId: user.id,
+      });
+      return NextResponse.json(
+        {
+          error: {
+            code: 'build_unavailable',
+            message: 'Could not load the project to improve. Please retry.',
+          },
+        },
+        { status: 503 }
+      );
+    }
+  }
+
   // Each model-backed build costs one credit, before any request reaches the
   // model provider. A workspace needs an active plan for the current Stripe
   // mode; credit packs add to the balance when the monthly credits run out.
@@ -240,6 +268,32 @@ export async function POST(request: Request) {
   }
 
   try {
+    if (existingProject) {
+      const { project, improvedFilePaths } = await improveBuildProjectWithModel({
+        existingProject,
+        id,
+        name,
+        prompt,
+        feedback: feedback || undefined,
+        projectType: projectType as ProjectType,
+        profile: profile as BuildProfileId,
+        concurrencyLimit,
+        agentsCatalog,
+      });
+
+      return NextResponse.json(
+        {
+          project,
+          improved: improvedFilePaths.length > 0,
+          improvedFilePaths,
+          generationSource: project.generationSource ?? 'deterministic-fallback',
+          generationModel: project.generationModel ?? null,
+          generationNote: project.generationNote ?? null,
+        },
+        { status: 200, headers: { 'Cache-Control': 'no-store' } }
+      );
+    }
+
     const project = await createBuildProjectWithModel({
       id,
       name,
@@ -254,6 +308,7 @@ export async function POST(request: Request) {
     return NextResponse.json(
       {
         project,
+        improved: true,
         generationSource: project.generationSource ?? 'deterministic-fallback',
         generationModel: project.generationModel ?? null,
         generationNote: project.generationNote ?? null,

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { BuildProject, DatabaseChanges, PostPublishCheck } from './types';
 import { chooseApiProbe } from './full-stack-check';
 import { describePostPublishCheck, fetchPostPublishApiEvidence } from './preview-verify';
@@ -166,12 +167,12 @@ async function callCloudflare(
  * an edited build with the same checkpoint version is not, and publishes.
  */
 export function deployFingerprint(project: BuildProject): string {
-  let hash = 2166136261;
+  const hash = createHash('sha256');
   const push = (text: string) => {
-    for (let index = 0; index < text.length; index += 1) {
-      hash ^= text.charCodeAt(index);
-      hash = Math.imul(hash, 16777619);
-    }
+    // Length prefixes keep adjacent fields distinct even when text contains
+    // separators of its own.
+    hash.update(`${text.length}:`);
+    hash.update(text);
   };
 
   push(`v${project.checkpointVersion}`);
@@ -181,7 +182,7 @@ export function deployFingerprint(project: BuildProject): string {
     push(file.content);
   }
 
-  return (hash >>> 0).toString(16);
+  return hash.digest('hex');
 }
 
 export interface PreviewVerification {
