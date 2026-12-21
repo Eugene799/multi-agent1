@@ -57,6 +57,7 @@ test('health reports a missing model key without failing the endpoint', async ()
   assert.equal(body.modelGeneration.endpoint, 'https://ollama.com');
   assert.deepEqual(body.warnings, [
     'OLLAMA_API_KEY is not set, so builds fall back to the deterministic template tree.',
+    'The unverified-account cleanup has never recorded a run.',
     'RESEND_API_KEY or ALERT_EMAIL_TO is not set, so no alert mail is sent.',
   ]);
 });
@@ -68,7 +69,10 @@ test('health reports a configured model key with no warning', async () => {
   assert.equal(body.modelGeneration.configured, true);
   assert.deepEqual(
     body.warnings,
-    ['RESEND_API_KEY or ALERT_EMAIL_TO is not set, so no alert mail is sent.'],
+    [
+      'The unverified-account cleanup has never recorded a run.',
+      'RESEND_API_KEY or ALERT_EMAIL_TO is not set, so no alert mail is sent.',
+    ],
     'the model key is set, so only the mail key is still missing'
   );
 });
@@ -121,9 +125,10 @@ test('health warns when account mail uses the shared onboarding sender', async (
     assert.equal(body.alertMail.hasApiKey, true);
     assert.equal(body.alertMail.hasRecipient, true);
     assert.equal(body.alertMail.sender, 'onboarding@resend.dev');
-    assert.equal(body.warnings.length, 1);
-    assert.match(body.warnings[0], /onboarding@resend\.dev/);
-    assert.match(body.warnings[0], /ALERT_EMAIL_FROM/);
+    assert.equal(body.warnings.length, 2);
+    assert.equal(body.warnings[0], 'The unverified-account cleanup has never recorded a run.');
+    assert.match(body.warnings[1], /onboarding@resend\.dev/);
+    assert.match(body.warnings[1], /ALERT_EMAIL_FROM/);
   } finally {
     if (savedKey === undefined) delete process.env.RESEND_API_KEY;
     else process.env.RESEND_API_KEY = savedKey;
@@ -145,7 +150,11 @@ test('health shows no warning when account mail uses a custom sender', async () 
     const { body } = await withKey('test-key-not-a-real-secret', health);
 
     assert.equal(body.alertMail.sender, 'noreply@example.test');
-    assert.deepEqual(body.warnings, [], 'nothing is missing');
+    assert.deepEqual(
+      body.warnings,
+      ['The unverified-account cleanup has never recorded a run.'],
+      'the job with no recorded run is the only warning'
+    );
   } finally {
     if (savedKey === undefined) delete process.env.RESEND_API_KEY;
     else process.env.RESEND_API_KEY = savedKey;
@@ -358,7 +367,7 @@ test('health says why outsideCheck is null when no token is set', async () => {
 // The unverified-account cleanup shares the cron. Health must show its last
 // run so a failed or stopped cleanup is visible without the Worker logs.
 
-test('health shows a cleanup that never recorded a run as stale', async () => {
+test('health warns when the unverified-account cleanup has never recorded a run', async () => {
   const { run } = await import('./db');
   const { UNVERIFIED_ACCOUNT_CLEANUP_STATUS_KEY } = await import(
     './unverified-account-cleanup-status'
@@ -370,10 +379,10 @@ test('health shows a cleanup that never recorded a run as stale', async () => {
   assert.equal(body.unverifiedAccountCleanup.lastRunAt, null);
   assert.equal(body.unverifiedAccountCleanup.ageSeconds, null);
   assert.equal(body.unverifiedAccountCleanup.stale, true);
-  assert.equal(
-    body.warnings.some((line: string) => /unverified-account cleanup/i.test(line)),
-    false,
-    'a never-run job stays quiet until a run is recorded'
+  assert.deepEqual(
+    body.warnings.filter((line: string) => /unverified-account cleanup/i.test(line)),
+    ['The unverified-account cleanup has never recorded a run.'],
+    'the Operations panel shows the job that never started'
   );
 });
 

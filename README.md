@@ -216,7 +216,8 @@ The deployed Worker also runs a Cron Trigger every 15 minutes (`triggers.crons` 
 not depend on GitHub's scheduler, which drops scheduled runs under load. The same cron
 also deletes unverified accounts older than 7 days, together with each empty personal
 workspace, in bounded batches. `/api/health` reports the last cleanup in
-`unverifiedAccountCleanup` and adds a warning when it failed or is more than 30 minutes old.
+`unverifiedAccountCleanup` and adds a warning when it has never recorded a run, failed or
+last ran more than 30 minutes ago.
 Keep `GITHUB_ACTIONS_TOKEN` set as a Worker secret: the cron and the save path both use it.
 
 Locally, `npm run preview` reads `.dev.vars` (gitignored; template in `.dev.vars.example`).

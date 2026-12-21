@@ -70,7 +70,7 @@ export function describeUnverifiedAccountCleanupStatus(
   };
 }
 
-/** A warning line for /api/health when the cleanup failed or stopped running. */
+/** A warning line for /api/health when the cleanup never ran, failed or stopped. */
 export function unverifiedAccountCleanupWarning(
   health: UnverifiedAccountCleanupHealth
 ): string | null {
@@ -84,7 +84,11 @@ export function unverifiedAccountCleanupWarning(
     return 'The unverified-account cleanup failed.';
   }
 
-  if (health.stale && health.lastRunAt) {
+  if (!health.lastRunAt) {
+    return 'The unverified-account cleanup has never recorded a run.';
+  }
+
+  if (health.stale) {
     const minutes = health.ageSeconds === null ? 'unknown' : Math.round(health.ageSeconds / 60);
     return `The unverified-account cleanup is stale: the last run was at ${health.lastRunAt} (${minutes} min ago).`;
   }

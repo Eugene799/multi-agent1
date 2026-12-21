@@ -10,7 +10,7 @@ import {
 const NOW = Date.parse('2026-12-21T12:00:00.000Z');
 const at = (msAgo: number) => new Date(NOW - msAgo).toISOString();
 
-test('a cleanup that never recorded a run is stale', () => {
+test('a cleanup that never recorded a run is stale with a warning', () => {
   const health = describeUnverifiedAccountCleanupStatus(null, NOW);
 
   assert.deepEqual(health, {
@@ -22,7 +22,10 @@ test('a cleanup that never recorded a run is stale', () => {
     deletedWorkspaces: 0,
     failed: 0,
   });
-  assert.equal(unverifiedAccountCleanupWarning(health), null);
+  assert.equal(
+    unverifiedAccountCleanupWarning(health),
+    'The unverified-account cleanup has never recorded a run.'
+  );
 });
 
 test('a recent successful cleanup is not stale and adds no warning', () => {
