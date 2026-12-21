@@ -354,3 +354,101 @@ test('health says why outsideCheck is null when no token is set', async () => {
     resetOutsideCheckCache();
   }
 });
+
+// The unverified-account cleanup shares the cron. Health must show its last
+// run so a failed or stopped cleanup is visible without the Worker logs.
+
+test('health shows a cleanup that never recorded a run as stale', async () => {
+  const { run } = await import('./db');
+  const { UNVERIFIED_ACCOUNT_CLEANUP_STATUS_KEY } = await import(
+    './unverified-account-cleanup-status'
+  );
+  await run('DELETE FROM meta WHERE key = ?', [UNVERIFIED_ACCOUNT_CLEANUP_STATUS_KEY]);
+
+  const { body } = await withKey('test-key-not-a-real-secret', health);
+
+  assert.equal(body.unverifiedAccountCleanup.lastRunAt, null);
+  assert.equal(body.unverifiedAccountCleanup.ageSeconds, null);
+  assert.equal(body.unverifiedAccountCleanup.stale, true);
+  assert.equal(
+    body.warnings.some((line: string) => /unverified-account cleanup/i.test(line)),
+    false,
+    'a never-run job stays quiet until a run is recorded'
+  );
+});
+
+test('health reports a recent successful cleanup without a warning', async () => {
+  const { recordUnverifiedAccountCleanupStatus } = await import(
+    './unverified-account-cleanup-status'
+  );
+  const ranAt = new Date().toISOString();
+  await recordUnverifiedAccountCleanupStatus({
+    at: ranAt,
+    outcome: 'ok',
+    examined: 3,
+    deletedAccounts: 2,
+    deletedWorkspaces: 1,
+    failed: 0,
+  });
+
+  const { body } = await withKey('test-key-not-a-real-secret', health);
+
+  assert.equal(body.unverifiedAccountCleanup.lastRunAt, ranAt);
+  assert.equal(body.unverifiedAccountCleanup.outcome, 'ok');
+  assert.equal(body.unverifiedAccountCleanup.stale, false);
+  assert.equal(body.unverifiedAccountCleanup.examined, 3);
+  assert.equal(body.unverifiedAccountCleanup.deletedAccounts, 2);
+  assert.equal(body.unverifiedAccountCleanup.deletedWorkspaces, 1);
+  assert.equal(body.unverifiedAccountCleanup.failed, 0);
+  assert.equal(
+    body.warnings.some((line: string) => /unverified-account cleanup/i.test(line)),
+    false
+  );
+});
+
+test('health warns when the unverified-account cleanup failed', async () => {
+  const { recordUnverifiedAccountCleanupStatus } = await import(
+    './unverified-account-cleanup-status'
+  );
+  await recordUnverifiedAccountCleanupStatus({
+    at: new Date().toISOString(),
+    outcome: 'failed',
+    examined: 2,
+    deletedAccounts: 1,
+    deletedWorkspaces: 1,
+    failed: 1,
+    reason: '1 account could not be cleaned.',
+  });
+
+  const { body } = await withKey('test-key-not-a-real-secret', health);
+
+  assert.equal(body.unverifiedAccountCleanup.outcome, 'failed');
+  assert.equal(body.unverifiedAccountCleanup.failed, 1);
+  assert.equal(body.unverifiedAccountCleanup.reason, '1 account could not be cleaned.');
+  assert.match(
+    body.warnings.join(' '),
+    /The unverified-account cleanup failed: 1 account could not be cleaned\./
+  );
+});
+
+test('health warns when the unverified-account cleanup is stale', async () => {
+  const { recordUnverifiedAccountCleanupStatus } = await import(
+    './unverified-account-cleanup-status'
+  );
+  await recordUnverifiedAccountCleanupStatus({
+    at: new Date(Date.now() - 31 * 60 * 1000).toISOString(),
+    outcome: 'ok',
+    examined: 0,
+    deletedAccounts: 0,
+    deletedWorkspaces: 0,
+    failed: 0,
+  });
+
+  const { body } = await withKey('test-key-not-a-real-secret', health);
+
+  assert.equal(body.unverifiedAccountCleanup.stale, true);
+  assert.match(
+    body.warnings.join(' '),
+    /The unverified-account cleanup is stale: the last run was at/
+  );
+});

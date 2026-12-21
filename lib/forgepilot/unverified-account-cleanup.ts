@@ -9,6 +9,10 @@ import {
 } from './account-data';
 import { all, isPostgres, LEGACY_WORKSPACE_ID, transaction, type Db } from './db';
 import { logError, logInfo } from './logger';
+import {
+  recordUnverifiedAccountCleanupStatus,
+  type UnverifiedAccountCleanupStatus,
+} from './unverified-account-cleanup-status';
 
 /** Unverified accounts this old are removed by the scheduled cleanup. */
 export const UNVERIFIED_ACCOUNT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -167,70 +171,114 @@ export async function runUnverifiedAccountCleanup(
     skipped: 0,
     failed: 0,
   };
-  const lock = (await isPostgres()) ? ' FOR UPDATE' : '';
-  const startedAt = Date.now();
-  const attempted: string[] = [];
 
-  while (attempted.length < limit) {
-    if (
-      attempted.length > 0 &&
-      Date.now() - startedAt >= UNVERIFIED_ACCOUNT_CLEANUP_BUDGET_MS
-    ) {
-      break;
-    }
-    const remaining = limit - attempted.length;
-    const batchLimit = Math.min(UNVERIFIED_ACCOUNT_CLEANUP_BATCH_SIZE, remaining);
-    const excludeClause =
-      attempted.length > 0
-        ? ` AND id NOT IN (${attempted.map(() => '?').join(', ')})`
-        : '';
-    const candidates = await all<{ id: string }>(
-      `SELECT id FROM users
-        WHERE email_verified_at IS NULL AND created_at <= ?${excludeClause}
-        ORDER BY created_at ASC, id ASC
-        LIMIT ${batchLimit}`,
-      [cutoffIso, ...attempted]
-    );
-    if (candidates.length === 0) break;
+  try {
+    const lock = (await isPostgres()) ? ' FOR UPDATE' : '';
+    const startedAt = Date.now();
+    const attempted: string[] = [];
 
-    for (const candidate of candidates) {
-      const userId = String(candidate.id);
-      attempted.push(userId);
-      result.examined += 1;
-      try {
-        const outcome = await cleanupOneUnverifiedAccount(
-          userId,
-          cutoffIso,
-          lock
-        );
-        if (!outcome) {
-          result.skipped += 1;
-          continue;
-        }
-        result.deletedAccounts += 1;
-        result.deletedWorkspaces += outcome.deletedWorkspaces;
-        result.keptPersonalWorkspaces += outcome.keptPersonalWorkspaces;
-        result.transferredWorkspaces += outcome.transferredWorkspaces;
-      } catch (error) {
-        result.failed += 1;
-        logError('account.unverified_cleanup_failed', error, { userId });
+    while (attempted.length < limit) {
+      if (
+        attempted.length > 0 &&
+        Date.now() - startedAt >= UNVERIFIED_ACCOUNT_CLEANUP_BUDGET_MS
+      ) {
+        break;
       }
+      const remaining = limit - attempted.length;
+      const batchLimit = Math.min(UNVERIFIED_ACCOUNT_CLEANUP_BATCH_SIZE, remaining);
+      const excludeClause =
+        attempted.length > 0
+          ? ` AND id NOT IN (${attempted.map(() => '?').join(', ')})`
+          : '';
+      const candidates = await all<{ id: string }>(
+        `SELECT id FROM users
+          WHERE email_verified_at IS NULL AND created_at <= ?${excludeClause}
+          ORDER BY created_at ASC, id ASC
+          LIMIT ${batchLimit}`,
+        [cutoffIso, ...attempted]
+      );
+      if (candidates.length === 0) break;
+
+      for (const candidate of candidates) {
+        const userId = String(candidate.id);
+        attempted.push(userId);
+        result.examined += 1;
+        try {
+          const outcome = await cleanupOneUnverifiedAccount(
+            userId,
+            cutoffIso,
+            lock
+          );
+          if (!outcome) {
+            result.skipped += 1;
+            continue;
+          }
+          result.deletedAccounts += 1;
+          result.deletedWorkspaces += outcome.deletedWorkspaces;
+          result.keptPersonalWorkspaces += outcome.keptPersonalWorkspaces;
+          result.transferredWorkspaces += outcome.transferredWorkspaces;
+        } catch (error) {
+          result.failed += 1;
+          logError('account.unverified_cleanup_failed', error, { userId });
+        }
+      }
+
+      if (candidates.length < batchLimit) break;
     }
 
-    if (candidates.length < batchLimit) break;
-  }
+    if (result.deletedAccounts > 0 || result.failed > 0) {
+      logInfo('account.unverified_cleanup', {
+        examined: result.examined,
+        deletedAccounts: result.deletedAccounts,
+        deletedWorkspaces: result.deletedWorkspaces,
+        keptPersonalWorkspaces: result.keptPersonalWorkspaces,
+        transferredWorkspaces: result.transferredWorkspaces,
+        skipped: result.skipped,
+        failed: result.failed,
+      });
+    }
 
-  if (result.deletedAccounts > 0 || result.failed > 0) {
-    logInfo('account.unverified_cleanup', {
+    await saveCleanupStatus({
+      at: new Date().toISOString(),
+      outcome: result.failed > 0 ? 'failed' : 'ok',
       examined: result.examined,
       deletedAccounts: result.deletedAccounts,
       deletedWorkspaces: result.deletedWorkspaces,
-      keptPersonalWorkspaces: result.keptPersonalWorkspaces,
-      transferredWorkspaces: result.transferredWorkspaces,
-      skipped: result.skipped,
       failed: result.failed,
+      ...(result.failed > 0
+        ? {
+            reason: `${result.failed} account${
+              result.failed === 1 ? '' : 's'
+            } could not be cleaned.`,
+          }
+        : {}),
     });
-  }
 
-  return result;
+    return result;
+  } catch (error) {
+    await saveCleanupStatus({
+      at: new Date().toISOString(),
+      outcome: 'failed',
+      examined: result.examined,
+      deletedAccounts: result.deletedAccounts,
+      deletedWorkspaces: result.deletedWorkspaces,
+      failed: result.failed,
+      reason: cleanupFailureReason(error),
+    });
+    throw error;
+  }
+}
+
+function cleanupFailureReason(error: unknown): string {
+  const message = error instanceof Error ? error.message.trim() : '';
+  return (message || 'The cleanup run failed.').slice(0, 300);
+}
+
+async function saveCleanupStatus(status: UnverifiedAccountCleanupStatus): Promise<void> {
+  try {
+    await recordUnverifiedAccountCleanupStatus(status);
+  } catch (error) {
+    // A status write failure must not turn a completed cleanup into a failure.
+    logError('account.unverified_cleanup_status_failed', error);
+  }
 }

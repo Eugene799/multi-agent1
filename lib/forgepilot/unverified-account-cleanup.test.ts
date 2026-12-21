@@ -27,6 +27,9 @@ const {
   UNVERIFIED_ACCOUNT_CLEANUP_LIMIT,
   UNVERIFIED_ACCOUNT_TTL_MS,
 } = await import('./unverified-account-cleanup');
+const { readUnverifiedAccountCleanupStatus } = await import(
+  './unverified-account-cleanup-status'
+);
 const { cleanUpTestRun, dropTestSchema } = await import('./test-run');
 
 const PASSWORD = 'correct horse battery staple';
@@ -81,6 +84,11 @@ test('an old unverified account in the legacy workspace is removed and the seede
   assert.equal(result.deletedWorkspaces, 0);
   assert.equal(result.keptPersonalWorkspaces, 1);
   assert.equal(result.failed, 0);
+  const status = await readUnverifiedAccountCleanupStatus();
+  assert.equal(status?.outcome, 'ok');
+  assert.equal(status?.examined, 1);
+  assert.equal(status?.deletedAccounts, 1);
+  assert.equal(status?.failed, 0);
   assert.equal(await countRows('users', 'id = ?', [legacy.id]), 0);
   assert.equal(await countRows('workspaces', 'id = ?', [LEGACY_WORKSPACE_ID]), 1);
   assert.equal(await countRows('memberships', 'user_id = ?', [legacy.id]), 0);
@@ -475,6 +483,10 @@ test('an old unverified owner of a shared workspace with active billing is left 
   assert.equal(result.failed, 1);
   assert.equal(result.deletedAccounts, 0);
   assert.equal(result.transferredWorkspaces, 0);
+  const status = await readUnverifiedAccountCleanupStatus();
+  assert.equal(status?.outcome, 'failed');
+  assert.equal(status?.failed, 1);
+  assert.match(status?.reason ?? '', /1 account could not be cleaned\./);
   assert.equal(await countRows('users', 'id = ?', [owner.id]), 1);
   assert.equal(await countRows('workspaces', 'id = ?', [owner.workspaceId]), 1);
   const roles = await all<{ role: string }>(
@@ -494,4 +506,30 @@ test('an old unverified owner of a shared workspace with active billing is left 
   assert.equal(billing[0]?.plan, 'plus');
   assert.equal(billing[0]?.status, 'active');
   assert.equal(billing[0]?.stripe_subscription_id, 'sub_unverified_billing');
+});
+
+test('a cleanup run that throws records a failed status that health reports', async () => {
+  await run('ALTER TABLE users RENAME TO users_cleanup_failure');
+  const savedConsoleError = console.error;
+  console.error = () => undefined;
+  try {
+    await assert.rejects(runUnverifiedAccountCleanup({ now: NOW }), /no such table: users/i);
+  } finally {
+    console.error = savedConsoleError;
+    await run('ALTER TABLE users_cleanup_failure RENAME TO users');
+  }
+
+  const status = await readUnverifiedAccountCleanupStatus();
+  assert.equal(status?.outcome, 'failed');
+  assert.equal(status?.failed, 0);
+  assert.match(status?.reason ?? '', /no such table: users/i);
+
+  const { GET } = await import('@/app/api/health/route');
+  const response = await GET();
+  const body = await response.json();
+  assert.equal(body.unverifiedAccountCleanup.outcome, 'failed');
+  assert.match(
+    body.warnings.join(' '),
+    /The unverified-account cleanup failed: no such table: users/i
+  );
 });
