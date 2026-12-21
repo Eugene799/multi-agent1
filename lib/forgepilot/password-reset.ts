@@ -6,6 +6,7 @@ import {
   sendAccountEmail,
   type AccountMailConfig,
   type AccountMailResult,
+  type AccountMailSendOptions,
 } from './account-email';
 
 export const PASSWORD_RESET_MAIL_TIMEOUT_MS = ACCOUNT_MAIL_TIMEOUT_MS;
@@ -58,7 +59,8 @@ export async function sendPasswordResetEmail(
   input: PasswordResetMailInput,
   config: PasswordResetMailConfig = passwordResetMailConfig(),
   send: typeof fetch = fetch,
-  timeoutMs: number = PASSWORD_RESET_MAIL_TIMEOUT_MS
+  timeoutMs: number = PASSWORD_RESET_MAIL_TIMEOUT_MS,
+  options: AccountMailSendOptions = {}
 ): Promise<PasswordResetMailResult> {
   const message = buildPasswordResetEmail(input);
   return sendAccountEmail(
@@ -70,6 +72,7 @@ export async function sendPasswordResetEmail(
     },
     config,
     send,
-    timeoutMs
+    timeoutMs,
+    options
   );
 }

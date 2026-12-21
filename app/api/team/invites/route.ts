@@ -36,6 +36,9 @@ function inviteMessage(email: string, outcome: string): string {
   if (outcome === 'skipped') {
     return 'Invite created. Email is not set up on this server, so share the invite link below.';
   }
+  if (outcome === 'capped') {
+    return 'Invite created. The email was not sent because the hourly account mail limit was reached. Share the invite link below.';
+  }
   return 'Invite created, but the email could not be sent. Share the invite link below.';
 }
 

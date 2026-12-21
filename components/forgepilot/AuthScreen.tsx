@@ -2,6 +2,8 @@
 
 import React, { useEffect, useState } from 'react';
 import { ArrowRight, KeyRound, Loader2, Lock, Mail, ShieldCheck, User } from 'lucide-react';
+import { TURNSTILE_ACTIONS } from '@/lib/forgepilot/turnstile-actions';
+import { TurnstileWidget } from './TurnstileWidget';
 
 export interface AuthUser {
   id: string;
@@ -21,6 +23,7 @@ export interface AuthScreenProps {
   verifyToken?: string;
   inviteToken?: string;
   initialNotice?: string | null;
+  turnstileSiteKey?: string;
 }
 
 interface InvitePreview {
@@ -37,6 +40,7 @@ export function AuthScreen({
   verifyToken = '',
   inviteToken = '',
   initialNotice = null,
+  turnstileSiteKey = '',
 }: AuthScreenProps) {
   const [mode, setMode] = useState<Mode>(
     initialMode === 'reset' && !resetToken
@@ -57,6 +61,15 @@ export function AuthScreen({
   const [code, setCode] = useState('');
   const [invite, setInvite] = useState<InvitePreview | null>(null);
   const [inviteLookupFailed, setInviteLookupFailed] = useState(false);
+  const [turnstileToken, setTurnstileToken] = useState('');
+  const [turnstileReset, setTurnstileReset] = useState(0);
+
+  const siteKey = turnstileSiteKey.trim();
+  const turnstileRequired = Boolean(siteKey);
+  const resetTurnstile = () => {
+    setTurnstileToken('');
+    setTurnstileReset((count) => count + 1);
+  };
 
   useEffect(() => {
     if (!inviteToken) return;
@@ -106,6 +119,10 @@ export function AuthScreen({
     if (mode === 'twofactor' && !challengeToken) {
       setError('This sign-in attempt expired. Sign in with your password again.');
       setMode('signin');
+      return;
+    }
+    if ((mode === 'signup' || mode === 'forgot') && turnstileRequired && !turnstileToken) {
+      setError('Complete the bot check and try again.');
       return;
     }
 
@@ -161,7 +178,7 @@ export function AuthScreen({
         const response = await fetch('/api/auth/forgot-password', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ email }),
+          body: JSON.stringify({ email, turnstileToken: turnstileToken || undefined }),
         });
         const data = (await response.json().catch(() => null)) as
           | { message?: string; error?: string }
@@ -203,6 +220,7 @@ export function AuthScreen({
             password,
             name: name || undefined,
             inviteToken: inviteToken || undefined,
+            turnstileToken: turnstileToken || undefined,
           }),
         });
         const data = (await response.json().catch(() => null)) as
@@ -227,7 +245,8 @@ export function AuthScreen({
         setConfirmPassword('');
         if (data?.verificationSent === false) {
           setNotice(
-            'The account is created, but the verification email was not sent. Ask the site operator to check mail settings, then use Resend verification email.'
+            data.message ||
+              'The account is created, but the verification email was not sent. Ask the site operator to check mail settings, then use Resend verification email.'
           );
         }
         setMode('verify-pending');
@@ -252,7 +271,9 @@ export function AuthScreen({
 
       if (!response.ok) {
         setError(data?.error || `The server responded with HTTP ${response.status}.`);
-        setCanResend(response.status === 403 && data?.code === 'email_not_verified');
+        const nextCanResend = response.status === 403 && data?.code === 'email_not_verified';
+        if (nextCanResend !== canResend) resetTurnstile();
+        setCanResend(nextCanResend);
         return;
       }
       if (data?.twoFactorRequired) {
@@ -276,6 +297,7 @@ export function AuthScreen({
     } catch {
       setError('Could not reach the server. Check your connection and try again.');
     } finally {
+      if (mode === 'signup' || mode === 'forgot') resetTurnstile();
       setBusy(false);
     }
   };
@@ -286,6 +308,10 @@ export function AuthScreen({
       setError('Enter the email for your account first.');
       return;
     }
+    if (turnstileRequired && !turnstileToken) {
+      setError('Complete the bot check and try again.');
+      return;
+    }
     setBusy(true);
     setError(null);
     setNotice(null);
@@ -293,7 +319,7 @@ export function AuthScreen({
       const response = await fetch('/api/auth/resend-verification', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email }),
+        body: JSON.stringify({ email, turnstileToken: turnstileToken || undefined }),
       });
       const data = (await response.json().catch(() => null)) as
         | { message?: string; error?: string; verificationSent?: boolean }
@@ -311,12 +337,14 @@ export function AuthScreen({
     } catch {
       setError('Could not reach the server. Check your connection and try again.');
     } finally {
+      resetTurnstile();
       setBusy(false);
     }
   };
 
   const switchMode = (next: Mode) => {
     setMode(next);
+    resetTurnstile();
     setError(null);
     setNotice(null);
     setConfirmPassword('');
@@ -331,6 +359,16 @@ export function AuthScreen({
   const showEmail = mode !== 'reset' && mode !== 'verify' && mode !== 'twofactor';
   const showPassword = mode === 'signin' || mode === 'signup' || mode === 'reset';
   const showConfirm = mode === 'reset';
+  const formTurnstileAction =
+    mode === 'signup'
+      ? TURNSTILE_ACTIONS.signup
+      : mode === 'forgot'
+        ? TURNSTILE_ACTIONS.forgotPassword
+        : mode === 'signin' && canResend
+          ? TURNSTILE_ACTIONS.resendVerification
+          : null;
+  const submitNeedsTurnstile = mode === 'signup' || mode === 'forgot';
+  const turnstileBlocked = submitNeedsTurnstile && turnstileRequired && !turnstileToken;
 
   const submitLabel =
     mode === 'twofactor'
@@ -372,7 +410,7 @@ export function AuthScreen({
           </span>
           <div>
             <p className="font-display text-lg font-semibold tracking-tight text-text">ForgePilot</p>
-            <p className="text-xs text-muted">Your team&apos;s AI software factory</p>
+            <p className="text-xs text-muted">Your own AI software factory</p>
           </div>
         </div>
 
@@ -411,10 +449,17 @@ export function AuthScreen({
               {errorBox}
               {noticeBox}
 
+              <TurnstileWidget
+                siteKey={siteKey}
+                action={TURNSTILE_ACTIONS.resendVerification}
+                resetKey={turnstileReset}
+                onToken={setTurnstileToken}
+              />
+
               <button
                 type="button"
                 onClick={resendVerification}
-                disabled={busy}
+                disabled={busy || (turnstileRequired && !turnstileToken)}
                 className="btn-primary w-full justify-center"
               >
                 {busy ? (
@@ -554,7 +599,7 @@ export function AuthScreen({
                         onChange={(event) => setEmail(event.target.value)}
                         autoComplete="email"
                         className="field w-full pl-9"
-                        placeholder="you@gmail.com"
+                        placeholder="name@example.com"
                         aria-describedby={mode === 'signup' ? 'auth-email-note' : undefined}
                       />
                     </div>
@@ -666,18 +711,64 @@ export function AuthScreen({
                 {errorBox}
                 {noticeBox}
 
+                {formTurnstileAction && (
+                  <TurnstileWidget
+                    siteKey={siteKey}
+                    action={formTurnstileAction}
+                    resetKey={turnstileReset}
+                    onToken={setTurnstileToken}
+                  />
+                )}
+
                 {canResend && mode === 'signin' && (
                   <button
                     type="button"
                     onClick={resendVerification}
-                    disabled={busy}
+                    disabled={busy || (turnstileRequired && !turnstileToken)}
                     className="w-full text-center text-xs font-medium text-muted underline hover:text-text"
                   >
                     Resend verification email
                   </button>
                 )}
 
-                <button type="submit" disabled={busy} className="btn-primary w-full justify-center">
+                {mode === 'signup' && (
+                  <p className="text-[11px] leading-relaxed text-muted">
+                    By creating an account, you agree to our{' '}
+                    <a
+                      href="/terms"
+                      target="_blank"
+                      rel="noreferrer"
+                      className="font-medium text-text underline hover:text-accent"
+                    >
+                      Terms of Service
+                    </a>{' '}
+                    and{' '}
+                    <a
+                      href="/privacy"
+                      target="_blank"
+                      rel="noreferrer"
+                      className="font-medium text-text underline hover:text-accent"
+                    >
+                      Privacy Policy
+                    </a>
+                    . See our{' '}
+                    <a
+                      href="/refunds"
+                      target="_blank"
+                      rel="noreferrer"
+                      className="font-medium text-text underline hover:text-accent"
+                    >
+                      Refund and Cancellation Policy
+                    </a>
+                    .
+                  </p>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={busy || turnstileBlocked}
+                  className="btn-primary w-full justify-center"
+                >
                   {busy ? (
                     <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
                   ) : (
@@ -720,6 +811,23 @@ export function AuthScreen({
                           ? 'An authenticator code works once. Recovery codes work once each.'
                           : 'Sessions stay signed in for 30 days on this device.'}
               </p>
+
+              <nav
+                aria-label="Policies"
+                className="mt-4 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-[11px] text-muted"
+              >
+                <a href="/terms" className="underline hover:text-text">
+                  Terms
+                </a>
+                <span aria-hidden="true">·</span>
+                <a href="/privacy" className="underline hover:text-text">
+                  Privacy
+                </a>
+                <span aria-hidden="true">·</span>
+                <a href="/refunds" className="underline hover:text-text">
+                  Refund &amp; cancellation
+                </a>
+              </nav>
             </>
           )}
         </div>

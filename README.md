@@ -159,6 +159,9 @@ Copy `.env.example` to `.env.local` and configure your server-side credentials (
 | `CLOUDFLARE_ACCOUNT_ID` | *(Account id)* | Cloudflare account the build previews publish into (required by `/api/deploy`) |
 | `FORGEPILOT_MAX_CONCURRENCY` | `6` (max `16`) | Concurrent DAG agent execution slots |
 | `FORGEPILOT_FAST_BUILD_TARGET_SECONDS` | `180` | Quick-Build SLA target in seconds |
+| `TURNSTILE_SITE_KEY` | *(Public)* | Cloudflare Turnstile site key for signup, resend-verification and forgot-password |
+| `TURNSTILE_SECRET_KEY` | *(Worker secret)* | Cloudflare Turnstile secret used to validate tokens; required in production |
+| `ACCOUNT_MAIL_HOURLY_CAP` | `60` | Maximum account emails sent per hour before sends pause |
 
 ---
 
@@ -210,8 +213,10 @@ After deploying a code change, check `https://<worker-host>/api/health`. `databa
 
 The deployed Worker also runs a Cron Trigger every 15 minutes (`triggers.crons` in
 `wrangler.jsonc`). It dispatches the verify workflow, so the periodic sandbox refresh does
-not depend on GitHub's scheduler, which drops scheduled runs under load. Keep
-`GITHUB_ACTIONS_TOKEN` set as a Worker secret: the cron and the save path both use it.
+not depend on GitHub's scheduler, which drops scheduled runs under load. The same cron
+also deletes unverified accounts older than 7 days, together with each empty personal
+workspace, in bounded batches. Keep `GITHUB_ACTIONS_TOKEN` set as a Worker secret: the cron
+and the save path both use it.
 
 Locally, `npm run preview` reads `.dev.vars` (gitignored; template in `.dev.vars.example`).
 The database layer opens one Postgres connection per query or transaction because Workers forbid
@@ -257,6 +262,8 @@ requires an active paid plan and spends one credit, and `POST /api/deploy` enfor
 preview limit. There is no free plan: Basic is $5 for 5 credits and 3 live previews each
 month, Plus is $15 for 15 and 6, Starter is $29 for 29 and 10, and Pro is $99 for 99 and 20.
 Credit packs can be bought only on an active plan, and pack credits need an active plan to spend.
+
+Signup, verification resend and forgot-password use Cloudflare Turnstile when `TURNSTILE_SITE_KEY` and `TURNSTILE_SECRET_KEY` are set; public production hosts refuse these email actions when the secret is missing, while local loopback requests skip the check. Account mail (verification, password reset and invites) also stops at a global hourly cap (`ACCOUNT_MAIL_HOURLY_CAP`, default 60) and a six-per-hour ceiling per address; when the cap is full, signup is turned away before the account is made and existing links stay valid.
 
 Account security and team basics live in the Account page. **Two-step sign-in** adds an
 authenticator-app code (TOTP) after the password and shows ten single-use recovery codes once;

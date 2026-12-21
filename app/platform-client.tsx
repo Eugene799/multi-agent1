@@ -114,14 +114,31 @@ export default function ForgePilotPlatformPage({
   verifyToken = '',
   verifiedDone = false,
   inviteToken = '',
+  accountDeleted = false,
+  turnstileSiteKey = '',
 }: {
   resetToken?: string;
   resetDone?: boolean;
   verifyToken?: string;
   verifiedDone?: boolean;
   inviteToken?: string;
+  accountDeleted?: boolean;
+  turnstileSiteKey?: string;
 }) {
   const [activeTab, setActiveTab] = useState<NavigationTabId>('dashboard');
+
+  const [accountDeletedNotice, setAccountDeletedNotice] = useState(accountDeleted);
+
+  // Show the post-deletion notice once, then remove the marker from the URL so
+  // a later reload or sign-out does not show it again.
+  useEffect(() => {
+    if (!accountDeleted) return;
+    const url = new URL(window.location.href);
+    if (url.searchParams.has('account_deleted')) {
+      url.searchParams.delete('account_deleted');
+      window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`);
+    }
+  }, [accountDeleted]);
 
   // OAuth callbacks and shared links name the tab in the URL, for example
   // ?tab=integrations&github=connected.
@@ -934,6 +951,7 @@ export default function ForgePilotPlatformPage({
     return (
       <AuthScreen
         onSignedIn={(user) => {
+          setAccountDeletedNotice(false);
           setAuthUser(user);
           setAuthChecked(true);
           setStateLoaded(false);
@@ -942,12 +960,15 @@ export default function ForgePilotPlatformPage({
         resetToken={resetToken}
         verifyToken={verifyToken}
         inviteToken={pendingInviteToken}
+        turnstileSiteKey={turnstileSiteKey}
         initialNotice={
           verifiedDone && !verifyToken
             ? 'Email verified. Sign in with your password.'
             : resetDone && !resetToken
               ? 'Password updated. Sign in with your new password.'
-              : null
+              : accountDeletedNotice
+                ? 'Your account was deleted.'
+                : null
         }
       />
     );

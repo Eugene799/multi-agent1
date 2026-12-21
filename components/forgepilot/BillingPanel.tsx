@@ -629,7 +629,34 @@ export function BillingPanel({ role }: { role?: Role }) {
           <p className="text-[11px] text-muted">
             Payments are handled by Stripe. Plan changes take effect at once and
             Stripe charges or credits the prorated difference. Manage billing
-            opens Stripe&apos;s secure page to change the card or cancel.
+            opens Stripe&apos;s secure page to change the card or cancel. See the{' '}
+            <a
+              href="/refunds"
+              target="_blank"
+              rel="noreferrer"
+              className="font-medium text-text underline hover:text-accent"
+            >
+              Refund and Cancellation Policy
+            </a>
+            ,{' '}
+            <a
+              href="/terms"
+              target="_blank"
+              rel="noreferrer"
+              className="font-medium text-text underline hover:text-accent"
+            >
+              Terms of Service
+            </a>{' '}
+            and{' '}
+            <a
+              href="/privacy"
+              target="_blank"
+              rel="noreferrer"
+              className="font-medium text-text underline hover:text-accent"
+            >
+              Privacy Policy
+            </a>
+            .
           </p>
         </>
       )}

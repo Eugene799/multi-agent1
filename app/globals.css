@@ -191,6 +191,19 @@
     scrollbar-width: thin;
     scrollbar-color: var(--line-strong) transparent;
   }
+
+  .legal-copy {
+    @apply space-y-2.5 text-sm leading-relaxed text-muted;
+  }
+  .legal-copy a {
+    @apply font-medium text-text underline hover:text-accent;
+  }
+  .legal-copy ul {
+    @apply list-disc space-y-1.5 pl-5;
+  }
+  .legal-copy strong {
+    @apply font-semibold text-text;
+  }
 }
 
 @keyframes fp-fade-rise {

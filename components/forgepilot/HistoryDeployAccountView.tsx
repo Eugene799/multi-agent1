@@ -30,7 +30,7 @@ import {
 import { InteractiveProjectPreview } from './InteractiveProjectPreview';
 import { GitHubPanel } from './GitHubPanel';
 import { BillingPanel } from './BillingPanel';
-import { AccountSecurityPanel, TeamPanel } from './AccountTeamView';
+import { AccountDeletionPanel, AccountSecurityPanel, TeamPanel } from './AccountTeamView';
 import type { AuthUser } from './AuthScreen';
 import {
   CheckCircle2,
@@ -1415,6 +1415,8 @@ export function AccountSettingsView({
       <AccountSecurityPanel />
 
       {account && <TeamPanel account={account} onUserChanged={onUserChanged} />}
+
+      <AccountDeletionPanel account={account} />
 
       <div className="surface p-6 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-line pb-3">

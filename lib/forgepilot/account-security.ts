@@ -194,6 +194,21 @@ export async function createLoginChallenge(
   return { token, expiresAt };
 }
 
+/** Returns the account behind a live sign-in challenge token, without using a code. */
+export async function findLoginChallengeUserId(
+  rawToken: string,
+  options: { now?: number } = {}
+): Promise<string | null> {
+  const token = String(rawToken ?? '').trim();
+  if (!token) return null;
+  const now = options.now ?? Date.now();
+  const rows = await all<{ user_id: string }>(
+    'SELECT user_id FROM two_factor_challenges WHERE token_hash = ? AND expires_at > ?',
+    [hashChallengeToken(token), now]
+  );
+  return rows[0] ? String(rows[0].user_id) : null;
+}
+
 export type LoginChallengeResult =
   | { ok: true; userId: string; method: 'totp' | 'recovery_code' }
   | {

@@ -1,12 +1,20 @@
 import { NextResponse } from 'next/server';
 import {
+  clearTwoFactorSignInRateLimit,
+  consumeTwoFactorSignInRateLimit,
+  signInRateLimitResponseBody,
+} from '@/lib/forgepilot/account-rate-limit';
+import {
   createSession,
   findSessionUser,
   recordUserAudit,
   sessionCookieName,
   sessionCookieOptions,
 } from '@/lib/forgepilot/auth';
-import { verifyLoginChallenge } from '@/lib/forgepilot/account-security';
+import {
+  findLoginChallengeUserId,
+  verifyLoginChallenge,
+} from '@/lib/forgepilot/account-security';
 import { DATABASE_NOT_CONFIGURED_MESSAGE, isDatabaseNotConfigured } from '@/lib/forgepilot/db';
 import { logError } from '@/lib/forgepilot/logger';
 
@@ -30,11 +38,24 @@ export async function POST(request: Request) {
     );
   }
 
+  const challengeToken = typeof body.challengeToken === 'string' ? body.challengeToken : '';
+  const code = typeof body.code === 'string' ? body.code : '';
+
   try {
-    const result = await verifyLoginChallenge(
-      typeof body.challengeToken === 'string' ? body.challengeToken : '',
-      typeof body.code === 'string' ? body.code : ''
-    );
+    const now = Date.now();
+    const accountId = await findLoginChallengeUserId(challengeToken, { now });
+    const limit = await consumeTwoFactorSignInRateLimit({ accountId, request, now });
+    if (!limit.allowed) {
+      return NextResponse.json(signInRateLimitResponseBody(limit.retryAfterSeconds), {
+        status: 429,
+        headers: {
+          ...headers,
+          'Retry-After': String(limit.retryAfterSeconds),
+        },
+      });
+    }
+
+    const result = await verifyLoginChallenge(challengeToken, code, { now });
     if (!result.ok) {
       const status =
         result.code === 'too_many_attempts' ? 429 : result.code === 'invalid_challenge' ? 401 : 400;
@@ -61,6 +82,7 @@ export async function POST(request: Request) {
       );
     }
 
+    await clearTwoFactorSignInRateLimit(result.userId);
     const token = await createSession(result.userId);
     await recordUserAudit(
       result.userId,

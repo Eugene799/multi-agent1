@@ -1,3 +1,5 @@
+import { loadAccountEnvironment } from '@/lib/forgepilot/account-email';
+import { turnstileSiteKey } from '@/lib/forgepilot/turnstile';
 import ForgePilotPlatformPage from './platform-client';
 
 // The panel reads live workspace, build and deployment state, so serving it from
@@ -12,6 +14,7 @@ type PageProps = {
     verify_email_token?: string | string[];
     verified?: string | string[];
     invite_token?: string | string[];
+    account_deleted?: string | string[];
   }>;
 };
 
@@ -25,6 +28,9 @@ export default async function Page({ searchParams }: PageProps) {
   const verifiedDone = params.verified === 'done';
   const inviteToken =
     typeof params.invite_token === 'string' ? params.invite_token : '';
+  const accountDeleted = params.account_deleted === '1';
+  const env = await loadAccountEnvironment();
+  const siteKey = turnstileSiteKey(env);
   return (
     <ForgePilotPlatformPage
       resetToken={resetToken}
@@ -32,6 +38,8 @@ export default async function Page({ searchParams }: PageProps) {
       verifyToken={verifyToken}
       verifiedDone={verifiedDone}
       inviteToken={inviteToken}
+      accountDeleted={accountDeleted}
+      turnstileSiteKey={siteKey}
     />
   );
 }

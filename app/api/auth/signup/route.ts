@@ -1,12 +1,20 @@
 import { NextResponse } from 'next/server';
 import {
+  accountMailHourlyCapResponse,
   consumeAccountEmailRateLimit,
   rateLimitResponseBody,
+  reserveAccountMailSendSlot,
+  type AccountMailSendSlot,
 } from '@/lib/forgepilot/account-rate-limit';
 import { AuthError, createAccount } from '@/lib/forgepilot/auth';
 import { DATABASE_NOT_CONFIGURED_MESSAGE, isDatabaseNotConfigured } from '@/lib/forgepilot/db';
-import { issueEmailVerification } from '@/lib/forgepilot/email-verification';
+import {
+  issueEmailVerification,
+  loadVerificationEnvironment,
+  verificationMailConfig,
+} from '@/lib/forgepilot/email-verification';
 import { logError } from '@/lib/forgepilot/logger';
+import { checkTurnstile, TURNSTILE_ACTIONS } from '@/lib/forgepilot/turnstile';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -14,7 +22,13 @@ export const runtime = 'nodejs';
 const SIGNUP_MESSAGE = 'Check your email to verify your account before signing in.';
 
 export async function POST(request: Request) {
-  let body: { email?: string; password?: string; name?: string; inviteToken?: string };
+  let body: {
+    email?: string;
+    password?: string;
+    name?: string;
+    inviteToken?: string;
+    turnstileToken?: unknown;
+  };
   try {
     body = await request.json();
   } catch {
@@ -26,8 +40,21 @@ export async function POST(request: Request) {
   const inviteOption = /^[a-f0-9]{32,128}$/i.test(inviteToken)
     ? { inviteToken: inviteToken.toLowerCase() }
     : {};
+  let slot: AccountMailSendSlot | undefined;
 
   try {
+    const botCheck = await checkTurnstile({
+      request,
+      token: body.turnstileToken,
+      action: TURNSTILE_ACTIONS.signup,
+    });
+    if (!botCheck.ok) {
+      return NextResponse.json(
+        { error: botCheck.error, code: botCheck.code },
+        { status: botCheck.status, headers: { 'Cache-Control': 'no-store' } }
+      );
+    }
+
     const limit = await consumeAccountEmailRateLimit(email, { request });
     if (!limit.allowed) {
       return NextResponse.json(rateLimitResponseBody(limit.retryAfterSeconds), {
@@ -37,6 +64,17 @@ export async function POST(request: Request) {
           'Retry-After': String(limit.retryAfterSeconds),
         },
       });
+    }
+
+    const env = await loadVerificationEnvironment();
+    const mailConfig = verificationMailConfig(env);
+    if (mailConfig.apiKey) {
+      const reservation = await reserveAccountMailSendSlot(email, { cap: mailConfig.hourlyCap });
+      if (!reservation.allowed) {
+        const capped = accountMailHourlyCapResponse(reservation.retryAfterSeconds);
+        return NextResponse.json(capped.body, capped.init);
+      }
+      slot = reservation.slot;
     }
 
     let accountEmail = email;
@@ -53,9 +91,14 @@ export async function POST(request: Request) {
       // fresh link; a verified account gets no mail but the same reply.
     }
 
+    const handoff = slot;
+    slot = undefined;
     let result: Awaited<ReturnType<typeof issueEmailVerification>>;
     try {
-      result = await issueEmailVerification(request.url, accountEmail, undefined, inviteOption);
+      result = await issueEmailVerification(request.url, accountEmail, env, {
+        ...inviteOption,
+        slot: handoff,
+      });
     } catch (error) {
       logError('auth.signup_verification_failed', error);
       return NextResponse.json(
@@ -119,5 +162,13 @@ export async function POST(request: Request) {
       { error: 'Could not create the account. Please retry.' },
       { status: 503 }
     );
+  } finally {
+    if (slot) {
+      try {
+        await slot.release();
+      } catch (releaseError) {
+        logError('auth.signup_mail_slot_release_failed', releaseError);
+      }
+    }
   }
 }

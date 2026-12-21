@@ -9,7 +9,7 @@ import { createInitialProjects } from './engine';
 
 export const LEGACY_WORKSPACE_ID = 'ws-default';
 const DEFAULT_RETENTION_DAYS = 90;
-const SCHEMA_VERSION = 19;
+const SCHEMA_VERSION = 21;
 
 export interface Db {
   all<T = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<T[]>;
@@ -606,6 +606,30 @@ const SQLITE_MIGRATIONS: Array<{ version: number; sql: string }> = [
       );
     `,
   },
+  {
+    // Fixed-window counters for password and two-step sign-in attempts, keyed
+    // by hashes of the address, account id and client IP.
+    version: 20,
+    sql: `
+      CREATE TABLE IF NOT EXISTS login_rate_limits (
+        key TEXT PRIMARY KEY,
+        window_started_at INTEGER NOT NULL,
+        window_count INTEGER NOT NULL,
+        last_request_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS login_rate_limits_last_idx
+        ON login_rate_limits (last_request_at);
+    `,
+  },
+  {
+    // The unverified-account cleanup reads the oldest unverified accounts by
+    // creation time. A partial index keeps that read small.
+    version: 21,
+    sql: `
+      CREATE INDEX IF NOT EXISTS users_unverified_created_idx
+        ON users (created_at) WHERE email_verified_at IS NULL;
+    `,
+  },
 ];
 
 const POSTGRES_SCHEMA = `
@@ -648,6 +672,8 @@ const POSTGRES_SCHEMA = `
     email_verified_at TEXT
   );
   ALTER TABLE users ADD COLUMN IF NOT EXISTS email_verified_at TEXT;
+  CREATE INDEX IF NOT EXISTS users_unverified_created_idx
+    ON users (created_at) WHERE email_verified_at IS NULL;
   CREATE TABLE IF NOT EXISTS sessions (
     token_hash TEXT PRIMARY KEY,
     user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -683,6 +709,14 @@ const POSTGRES_SCHEMA = `
   );
   CREATE INDEX IF NOT EXISTS account_email_limits_last_idx
     ON account_email_limits (last_request_at);
+  CREATE TABLE IF NOT EXISTS login_rate_limits (
+    key TEXT PRIMARY KEY,
+    window_started_at BIGINT NOT NULL,
+    window_count INTEGER NOT NULL,
+    last_request_at BIGINT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS login_rate_limits_last_idx
+    ON login_rate_limits (last_request_at);
   CREATE TABLE IF NOT EXISTS email_delivery_events (
     event_id TEXT NOT NULL,
     event_type TEXT NOT NULL,

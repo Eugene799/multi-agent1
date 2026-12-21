@@ -272,6 +272,32 @@ export async function getComposioTools(params: {
   return { sessionId, tools };
 }
 
+/**
+ * Deletes one Composio connected account and asks Composio to revoke the
+ * upstream grant as well. A missing account counts as already gone.
+ */
+export async function deleteComposioConnectedAccount(params: {
+  apiKey: string;
+  connectedAccountId: string;
+  fetchImpl?: ComposioFetch;
+}): Promise<boolean> {
+  const id = params.connectedAccountId.trim();
+  if (!id) return false;
+  const url = new URL(`${COMPOSIO_API_BASE}/connected_accounts/${encodeURIComponent(id)}`);
+  url.searchParams.set('revoke_on_delete', 'true');
+  try {
+    const response = await (params.fetchImpl ?? fetch)(url, {
+      method: 'DELETE',
+      headers: { 'x-api-key': params.apiKey },
+      cache: 'no-store',
+      signal: AbortSignal.timeout(12000),
+    });
+    return response.ok || response.status === 404;
+  } catch {
+    return false;
+  }
+}
+
 export async function executeComposioTool(params: {
   apiKey: string;
   userId: string;

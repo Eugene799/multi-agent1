@@ -1,11 +1,13 @@
 import { NextResponse } from 'next/server';
 import {
+  accountMailHourlyCapResponse,
   consumeAccountEmailRateLimit,
   rateLimitResponseBody,
 } from '@/lib/forgepilot/account-rate-limit';
 import { DATABASE_NOT_CONFIGURED_MESSAGE, isDatabaseNotConfigured } from '@/lib/forgepilot/db';
 import { issueEmailVerification } from '@/lib/forgepilot/email-verification';
 import { logError } from '@/lib/forgepilot/logger';
+import { checkTurnstile, TURNSTILE_ACTIONS } from '@/lib/forgepilot/turnstile';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -14,7 +16,7 @@ const GENERIC_MESSAGE =
   'If an unverified account exists for that email, we sent a new verification link.';
 
 export async function POST(request: Request) {
-  let body: { email?: string };
+  let body: { email?: string; turnstileToken?: unknown };
   try {
     body = await request.json();
   } catch {
@@ -30,6 +32,18 @@ export async function POST(request: Request) {
   }
 
   try {
+    const botCheck = await checkTurnstile({
+      request,
+      token: body.turnstileToken,
+      action: TURNSTILE_ACTIONS.resendVerification,
+    });
+    if (!botCheck.ok) {
+      return NextResponse.json(
+        { error: botCheck.error, code: botCheck.code },
+        { status: botCheck.status, headers: { 'Cache-Control': 'no-store' } }
+      );
+    }
+
     const limit = await consumeAccountEmailRateLimit(email, { request });
     if (!limit.allowed) {
       return NextResponse.json(rateLimitResponseBody(limit.retryAfterSeconds), {
@@ -42,6 +56,10 @@ export async function POST(request: Request) {
     }
 
     const result = await issueEmailVerification(request.url, email);
+    if (result.capped) {
+      const capped = accountMailHourlyCapResponse(result.retryAfterSeconds ?? 3600);
+      return NextResponse.json(capped.body, capped.init);
+    }
     if (result.issued && result.mail?.outcome === 'failed') {
       return NextResponse.json(
         {

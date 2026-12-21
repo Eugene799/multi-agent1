@@ -1,4 +1,8 @@
 import { createHash, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
+import {
+  clearPasswordSignInRateLimit,
+  clearTwoFactorSignInRateLimit,
+} from './account-rate-limit';
 import { INITIAL_AGENTS } from './config';
 import { all, run, transaction, LEGACY_WORKSPACE_ID } from './db';
 import { recordAudit, type WorkspaceRole } from './store';
@@ -331,6 +335,7 @@ export async function resetPasswordWithToken(
   const tokenHash = hashToken(rawToken);
   const now = Date.now();
   let userId = '';
+  let userEmail = '';
   let workspaceId = '';
 
   const changed = await transaction(async (tx) => {
@@ -348,6 +353,10 @@ export async function resetPasswordWithToken(
       [hashPassword(password), new Date(now).toISOString(), userId]
     );
     await tx.run('DELETE FROM sessions WHERE user_id = ?', [userId]);
+    const users = await tx.all<{ email: string }>('SELECT email FROM users WHERE id = ?', [
+      userId,
+    ]);
+    userEmail = users[0] ? String(users[0].email) : '';
     const memberships = await tx.all<{ workspace_id: string }>(
       `SELECT m.workspace_id FROM memberships m
        JOIN workspaces w ON w.id = m.workspace_id
@@ -358,6 +367,11 @@ export async function resetPasswordWithToken(
     return true;
   });
 
+  if (changed) {
+    // Proving mailbox control with a reset link should end any sign-in lockout.
+    if (userEmail) await clearPasswordSignInRateLimit(userEmail);
+    await clearTwoFactorSignInRateLimit(userId);
+  }
   if (changed && workspaceId) {
     await recordAudit(workspaceId, userId, 'account.password_reset', 'Password changed by reset link');
   }

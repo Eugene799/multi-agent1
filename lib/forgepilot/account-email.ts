@@ -1,5 +1,10 @@
 import { getCloudflareContext } from '@opennextjs/cloudflare';
 import { ALERT_FROM_DEFAULT, RESEND_ENDPOINT } from './alerts';
+import {
+  accountMailHourlyCap,
+  consumeAccountMailSendLimit,
+  type AccountMailSendSlot,
+} from './account-rate-limit';
 import { emailSuppressionFor } from './email-delivery';
 import { logError, logInfo, logWarn } from './logger';
 
@@ -8,12 +13,14 @@ export const ACCOUNT_MAIL_TIMEOUT_MS = 5_000;
 export interface AccountMailConfig {
   apiKey?: string;
   from?: string;
+  hourlyCap?: number;
 }
 
 export interface AccountMailResult {
-  outcome: 'sent' | 'skipped' | 'suppressed' | 'failed';
+  outcome: 'sent' | 'skipped' | 'suppressed' | 'capped' | 'failed';
   id?: string;
   reason?: string;
+  retryAfterSeconds?: number;
 }
 
 export interface AccountMailInput {
@@ -23,7 +30,12 @@ export interface AccountMailInput {
   text: string;
 }
 
-function clean(raw: unknown): string | undefined {
+export interface AccountMailSendOptions {
+  /** A slot already reserved before token or account changes. */
+  reservedSlot?: AccountMailSendSlot;
+}
+
+export function cleanEnvValue(raw: unknown): string | undefined {
   if (typeof raw !== 'string') return undefined;
   const value = raw.trim();
   if (!value) return undefined;
@@ -37,8 +49,9 @@ export function accountMailConfig(
   env: Record<string, string | undefined> = process.env as Record<string, string | undefined>
 ): AccountMailConfig {
   return {
-    apiKey: clean(env.RESEND_API_KEY),
-    from: clean(env.ALERT_EMAIL_FROM),
+    apiKey: cleanEnvValue(env.RESEND_API_KEY),
+    from: cleanEnvValue(env.ALERT_EMAIL_FROM),
+    hourlyCap: accountMailHourlyCap(env),
   };
 }
 
@@ -52,7 +65,7 @@ export async function loadAccountEnvironment(): Promise<Record<string, string | 
 }
 
 function publicOrigin(raw: string | undefined): string | null {
-  const value = clean(raw);
+  const value = cleanEnvValue(raw);
   if (!value) return null;
   try {
     const url = new URL(value);
@@ -93,13 +106,27 @@ function sentId(body: string): string | undefined {
  * request route still gives its generic reply, and the operator sees the
  * skipped send in the log.
  */
+async function releaseSlotQuietly(
+  slot: AccountMailSendSlot | undefined,
+  kind: AccountMailInput['kind']
+): Promise<void> {
+  if (!slot) return;
+  try {
+    await slot.release();
+  } catch (error) {
+    logError(`${kind}.mail_slot_release_failed`, error);
+  }
+}
+
 export async function sendAccountEmail(
   input: AccountMailInput,
   config: AccountMailConfig = accountMailConfig(),
   send: typeof fetch = fetch,
-  timeoutMs: number = ACCOUNT_MAIL_TIMEOUT_MS
+  timeoutMs: number = ACCOUNT_MAIL_TIMEOUT_MS,
+  options: AccountMailSendOptions = {}
 ): Promise<AccountMailResult> {
   if (!config.apiKey) {
+    await releaseSlotQuietly(options.reservedSlot, input.kind);
     const reason = 'RESEND_API_KEY is not set';
     logWarn(`${input.kind}.mail_skipped`, { reason });
     return { outcome: 'skipped', reason };
@@ -109,16 +136,40 @@ export async function sendAccountEmail(
   try {
     suppression = await emailSuppressionFor(input.to);
   } catch (error) {
+    await releaseSlotQuietly(options.reservedSlot, input.kind);
     const reason = 'the suppression list could not be checked';
     logError(`${input.kind}.mail_failed`, error, { reason });
     return { outcome: 'failed', reason };
   }
   if (suppression) {
+    await releaseSlotQuietly(options.reservedSlot, input.kind);
     const reason = `the address is blocked after ${
       suppression.reason === 'complaint' ? 'a spam complaint' : 'a hard bounce'
     }`;
     logWarn(`${input.kind}.mail_suppressed`, { reason: suppression.reason });
     return { outcome: 'suppressed', reason };
+  }
+
+  if (!options.reservedSlot) {
+    let sendLimit;
+    try {
+      sendLimit = await consumeAccountMailSendLimit(input.to, { cap: config.hourlyCap });
+    } catch (error) {
+      const reason = 'the hourly account mail limit could not be checked';
+      logError(`${input.kind}.mail_failed`, error, { reason });
+      return { outcome: 'failed', reason };
+    }
+    if (!sendLimit.allowed) {
+      const reason = 'the hourly account mail limit was reached';
+      logWarn(`${input.kind}.mail_capped`, {
+        retryAfterSeconds: sendLimit.retryAfterSeconds,
+      });
+      return {
+        outcome: 'capped',
+        reason,
+        retryAfterSeconds: sendLimit.retryAfterSeconds,
+      };
+    }
   }
 
   const controller = new AbortController();

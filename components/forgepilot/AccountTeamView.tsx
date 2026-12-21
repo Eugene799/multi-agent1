@@ -663,8 +663,8 @@ export function TeamPanel({ account, onUserChanged }: TeamPanelProps) {
             Team
           </h2>
           <p className="text-xs text-muted mt-0.5 max-w-2xl">
-            Invite people to this workspace and choose what they can do. Pending invites expire
-            after 7 days.
+            Use this workspace on your own, or invite people when you want to work together.
+            Pending invites expire after 7 days.
           </p>
         </div>
         {account && (
@@ -790,7 +790,7 @@ export function TeamPanel({ account, onUserChanged }: TeamPanelProps) {
             onSubmit={createInvite}
             className="space-y-2.5 rounded-card border border-line bg-surface-2 p-3.5"
           >
-            <p className="text-xs font-semibold text-text">Invite a teammate</p>
+            <p className="text-xs font-semibold text-text">Invite someone</p>
             <div className="grid gap-2.5 sm:grid-cols-[minmax(0,1fr)_160px_auto] sm:items-end">
               <div>
                 <label htmlFor="team-invite-email" className="mb-1 block text-xs font-semibold text-text">
@@ -804,7 +804,7 @@ export function TeamPanel({ account, onUserChanged }: TeamPanelProps) {
                   onChange={(event) => setInviteEmail(event.target.value)}
                   autoComplete="off"
                   className="field w-full"
-                  placeholder="teammate@team.dev"
+                  placeholder="name@example.com"
                 />
               </div>
               <div>
@@ -852,7 +852,7 @@ export function TeamPanel({ account, onUserChanged }: TeamPanelProps) {
               <p className="text-muted">
                 {createdInvite.mailOutcome === 'sent'
                   ? 'The email was sent. You can also share this link directly.'
-                  : 'Share this link with your teammate. It works once and expires after 7 days.'}
+                  : 'Share this link with the person you invited. It works once and expires after 7 days.'}
               </p>
               <div className="flex flex-wrap gap-2">
                 <input
@@ -899,6 +899,198 @@ export function TeamPanel({ account, onUserChanged }: TeamPanelProps) {
             Refresh team
           </button>
         </div>
+      )}
+    </section>
+  );
+}
+
+/**
+ * Self-serve account deletion. Password and a typed DELETE are required.
+ * Deletion cancels owned Stripe billing and removes or anonymizes data on
+ * the server before the browser returns to the sign-in screen.
+ */
+export function AccountDeletionPanel({
+  account,
+}: {
+  account?: {
+    email: string;
+    workspaceName: string;
+    role?: Role;
+    workspaceId?: string;
+  };
+}) {
+  const [confirming, setConfirming] = useState(false);
+  const [password, setPassword] = useState('');
+  const [confirmText, setConfirmText] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const canDelete = !busy && password.length > 0 && confirmText.trim() === 'DELETE';
+
+  const submit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const response = await fetch('/api/account/delete', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password, confirm: confirmText.trim() }),
+      });
+      const data = (await response.json().catch(() => null)) as
+        | { ok?: boolean; message?: string; error?: string; code?: string }
+        | null;
+      if (!response.ok) {
+        if (response.status === 401 && data?.code === 'unauthenticated') {
+          window.location.assign('/');
+          return;
+        }
+        setError(readError(data, response.status));
+        return;
+      }
+      try {
+        window.localStorage.removeItem('forgepilot:pending-save');
+      } catch {
+        // Storage may be disabled; deletion already succeeded on the server.
+      }
+      window.location.assign('/?account_deleted=1');
+    } catch {
+      setError('Could not reach the server. Check your connection and try again.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section
+      aria-labelledby="account-deletion-heading"
+      className="surface p-6 space-y-4 border-red-200"
+    >
+      <div className="flex flex-wrap items-start justify-between gap-3 border-b border-line pb-3">
+        <div>
+          <h2 id="account-deletion-heading" className="text-base font-semibold text-text">
+            Delete account
+          </h2>
+          <p className="text-xs text-muted mt-0.5 max-w-2xl">
+            Permanently delete {account?.email ? account.email : 'your account'} and personal data.
+            You must confirm with your password.
+          </p>
+        </div>
+      </div>
+
+      {error && <Notice tone="error" text={error} />}
+
+      {!confirming ? (
+        <div className="space-y-3">
+          <ul className="list-disc space-y-1.5 pl-5 text-xs leading-relaxed text-muted">
+            <li>
+              Workspaces where you are the only member are deleted with their projects, agents,
+              settings, checkpoints and credits. Other workspaces stay with their members.
+            </li>
+            <li>
+              If you solely own a workspace that has other members, ownership passes to another
+              member and any active paid plan on that workspace is canceled now.
+            </li>
+            <li>
+              Published preview Workers for workspaces that are deleted are removed when
+              Cloudflare can be reached. Code pushed to GitHub, exported copies, and previews on
+              workspaces that stay with other members are not removed automatically.
+            </li>
+            <li>
+              Read the{' '}
+              <a href="/privacy" className="underline hover:text-text">
+                Privacy Policy
+              </a>{' '}
+              and{' '}
+              <a href="/refunds" className="underline hover:text-text">
+                Refund and Cancellation Policy
+              </a>{' '}
+              for what is removed, canceled or kept.
+            </li>
+          </ul>
+          <button
+            type="button"
+            onClick={() => {
+              setConfirming(true);
+              setPassword('');
+              setConfirmText('');
+              setError(null);
+            }}
+            className="inline-flex min-h-9 items-center gap-1.5 rounded-control border border-red-300 bg-red-50 px-3 text-xs font-semibold text-red-700 hover:bg-red-100"
+          >
+            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+            Delete account
+          </button>
+        </div>
+      ) : (
+        <form
+          onSubmit={submit}
+          className="space-y-3 rounded-card border border-red-200 bg-red-50/50 p-3.5"
+        >
+          <p className="text-xs leading-relaxed text-text">
+            This cannot be undone. Enter your password and type{' '}
+            <span className="font-mono font-semibold">DELETE</span> to confirm.
+          </p>
+          <div>
+            <label
+              htmlFor="account-delete-password"
+              className="mb-1 block text-xs font-semibold text-text"
+            >
+              Password
+            </label>
+            <input
+              id="account-delete-password"
+              type="password"
+              required
+              autoComplete="current-password"
+              value={password}
+              onChange={(event) => setPassword(event.target.value)}
+              className="field w-full"
+            />
+          </div>
+          <div>
+            <label
+              htmlFor="account-delete-confirm"
+              className="mb-1 block text-xs font-semibold text-text"
+            >
+              Type DELETE to confirm
+            </label>
+            <input
+              id="account-delete-confirm"
+              type="text"
+              required
+              autoComplete="off"
+              value={confirmText}
+              onChange={(event) => setConfirmText(event.target.value)}
+              className="field w-full font-mono"
+              placeholder="DELETE"
+            />
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="submit"
+              disabled={!canDelete}
+              className="inline-flex min-h-9 items-center gap-1.5 rounded-control border border-red-300 bg-red-600 px-3 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-50"
+            >
+              {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
+              Delete my account
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setConfirming(false);
+                setPassword('');
+                setConfirmText('');
+                setError(null);
+              }}
+              disabled={busy}
+              className="inline-flex min-h-9 items-center gap-1.5 rounded-control border border-line-strong bg-surface px-3 text-xs font-medium text-text hover:bg-surface-2 disabled:opacity-60"
+            >
+              Cancel
+            </button>
+          </div>
+        </form>
       )}
     </section>
   );

@@ -1,5 +1,10 @@
 import { NextResponse } from 'next/server';
 import {
+  clearPasswordSignInRateLimit,
+  consumePasswordSignInRateLimit,
+  signInRateLimitResponseBody,
+} from '@/lib/forgepilot/account-rate-limit';
+import {
   authenticate,
   createSession,
   emailIsVerified,
@@ -21,14 +26,29 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: 'Request body must be valid JSON.' }, { status: 400 });
   }
 
+  const email = String(body.email ?? '');
+  const password = String(body.password ?? '');
+
   try {
-    const user = await authenticate(String(body.email ?? ''), String(body.password ?? ''));
+    const limit = await consumePasswordSignInRateLimit(email, { request });
+    if (!limit.allowed) {
+      return NextResponse.json(signInRateLimitResponseBody(limit.retryAfterSeconds), {
+        status: 429,
+        headers: {
+          'Cache-Control': 'no-store',
+          'Retry-After': String(limit.retryAfterSeconds),
+        },
+      });
+    }
+
+    const user = await authenticate(email, password);
     if (!user) {
       return NextResponse.json(
         { error: 'Email or password is incorrect.', code: 'invalid_credentials' },
         { status: 401 }
       );
     }
+    await clearPasswordSignInRateLimit(email);
 
     if (!(await emailIsVerified(user.id))) {
       return NextResponse.json(

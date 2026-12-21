@@ -6,7 +6,13 @@ import {
   sendAccountEmail,
   type AccountMailConfig,
   type AccountMailResult,
+  type AccountMailSendOptions,
 } from './account-email';
+import {
+  reserveAccountMailSendSlot,
+  type AccountMailSendSlot,
+} from './account-rate-limit';
+import { logError } from './logger';
 
 export interface VerificationMailInput {
   to: string;
@@ -52,10 +58,20 @@ export function buildVerificationEmail(input: {
   };
 }
 
+async function releaseSlotQuietly(slot: AccountMailSendSlot | undefined): Promise<void> {
+  if (!slot) return;
+  try {
+    await slot.release();
+  } catch (error) {
+    logError('email_verification.mail_slot_release_failed', error);
+  }
+}
+
 export async function sendVerificationEmail(
   input: VerificationMailInput,
   config: VerificationMailConfig = verificationMailConfig(),
-  send: typeof fetch = fetch
+  send: typeof fetch = fetch,
+  options: AccountMailSendOptions = {}
 ): Promise<VerificationMailResult> {
   const message = buildVerificationEmail(input);
   return sendAccountEmail(
@@ -66,39 +82,77 @@ export async function sendVerificationEmail(
       text: message.text,
     },
     config,
-    send
+    send,
+    undefined,
+    options
   );
 }
 
 export interface IssueVerificationResult {
   issued: boolean;
   mail?: VerificationMailResult;
+  capped?: boolean;
+  retryAfterSeconds?: number;
+}
+
+export interface IssueVerificationOptions {
+  inviteToken?: string;
+  slot?: AccountMailSendSlot;
 }
 
 /**
  * Creates a fresh link and mails it only for an unverified account. Unknown or
  * already verified addresses return issued: false so routes keep one reply.
+ * The hourly mail slot is reserved before the old link is replaced, so a full
+ * cap leaves the current link valid and returns the same reply for any address.
  */
 export async function issueEmailVerification(
   requestUrl: string,
   email: string,
   env?: Record<string, string | undefined>,
-  options: { inviteToken?: string } = {}
+  options: IssueVerificationOptions = {}
 ): Promise<IssueVerificationResult> {
   const resolvedEnv = env ?? (await loadAccountEnvironment());
-  const verification = await createEmailVerificationToken(email);
-  if (!verification) return { issued: false };
+  const config = verificationMailConfig(resolvedEnv);
+  let slot = options.slot;
 
-  const origin = resolveVerificationOrigin(requestUrl, resolvedEnv);
-  const params = new URLSearchParams({ verify_email_token: verification.token });
-  const inviteToken = String(options.inviteToken ?? '').trim();
-  if (/^[a-f0-9]{32,128}$/i.test(inviteToken)) {
-    params.set('invite_token', inviteToken.toLowerCase());
+  if (!slot && config.apiKey) {
+    const reservation = await reserveAccountMailSendSlot(email, { cap: config.hourlyCap });
+    if (!reservation.allowed) {
+      return {
+        issued: false,
+        capped: true,
+        retryAfterSeconds: reservation.retryAfterSeconds,
+      };
+    }
+    slot = reservation.slot;
   }
-  const verificationUrl = `${origin}/?${params.toString()}`;
-  const mail = await sendVerificationEmail(
-    { to: verification.email, verificationUrl, expiresAt: verification.expiresAt },
-    verificationMailConfig(resolvedEnv)
-  );
-  return { issued: true, mail };
+
+  let handedOff = false;
+  try {
+    const verification = await createEmailVerificationToken(email);
+    if (!verification) {
+      await releaseSlotQuietly(slot);
+      return { issued: false };
+    }
+
+    const origin = resolveVerificationOrigin(requestUrl, resolvedEnv);
+    const params = new URLSearchParams({ verify_email_token: verification.token });
+    const inviteToken = String(options.inviteToken ?? '').trim();
+    if (/^[a-f0-9]{32,128}$/i.test(inviteToken)) {
+      params.set('invite_token', inviteToken.toLowerCase());
+    }
+    const verificationUrl = `${origin}/?${params.toString()}`;
+    handedOff = true;
+    const mail = await sendVerificationEmail(
+      { to: verification.email, verificationUrl, expiresAt: verification.expiresAt },
+      config,
+      fetch,
+      { reservedSlot: slot }
+    );
+    return { issued: true, mail };
+  } catch (error) {
+    if (!handedOff) await releaseSlotQuietly(slot);
+    throw error;
+  }
 }

@@ -647,7 +647,7 @@ export function parseStripeSubscription(value: unknown): ParsedStripeSubscriptio
 }
 
 async function stripeRequest(
-  method: 'GET' | 'POST',
+  method: 'GET' | 'POST' | 'DELETE',
   path: string,
   secretKey: string,
   params?: URLSearchParams
@@ -709,6 +709,78 @@ async function retrieveSubscription(
     `/subscriptions/${encodeURIComponent(subscriptionId)}`,
     secretKey
   );
+}
+
+/**
+ * Cancels a Stripe subscription at once, for account closure. A subscription
+ * that Stripe no longer has, or that is already canceled or expired, counts as
+ * inactive so a retry after a partial failure can finish.
+ */
+export async function cancelSubscriptionImmediately(
+  subscriptionId: string,
+  secretKey: string
+): Promise<'canceled' | 'already_inactive'> {
+  const id = String(subscriptionId ?? '').trim();
+  if (!id) return 'already_inactive';
+  let current: Record<string, unknown>;
+  try {
+    current = await retrieveSubscription(id, secretKey);
+  } catch (error) {
+    if (error instanceof StripeApiError && error.status === 404) return 'already_inactive';
+    throw error;
+  }
+  const status = (text(current.status) ?? '').toLowerCase();
+  if (status === 'canceled' || status === 'incomplete_expired') return 'already_inactive';
+  let canceled: Record<string, unknown>;
+  try {
+    canceled = await stripeRequest(
+      'DELETE',
+      `/subscriptions/${encodeURIComponent(id)}`,
+      secretKey
+    );
+  } catch (error) {
+    if (error instanceof StripeApiError && error.status === 404) return 'already_inactive';
+    throw error;
+  }
+  const finalStatus = (text(canceled.status) ?? '').toLowerCase();
+  if (canceled.deleted !== true && finalStatus !== 'canceled') {
+    throw new StripeApiError(
+      'Stripe did not confirm that the subscription was canceled.',
+      502,
+      'invalid_response'
+    );
+  }
+  return 'canceled';
+}
+
+/**
+ * Deletes a Stripe customer, for account closure. A missing customer counts as
+ * already gone so a retry after a partial failure can finish.
+ */
+export async function deleteStripeCustomer(
+  customerId: string,
+  secretKey: string
+): Promise<'deleted' | 'already_gone'> {
+  const id = String(customerId ?? '').trim();
+  if (!id) return 'already_gone';
+  try {
+    const deleted = await stripeRequest(
+      'DELETE',
+      `/customers/${encodeURIComponent(id)}`,
+      secretKey
+    );
+    if (deleted.deleted === false) {
+      throw new StripeApiError(
+        'Stripe did not confirm that the customer was deleted.',
+        502,
+        'invalid_response'
+      );
+    }
+    return 'deleted';
+  } catch (error) {
+    if (error instanceof StripeApiError && error.status === 404) return 'already_gone';
+    throw error;
+  }
 }
 
 export interface CheckoutSessionInput {

@@ -11,6 +11,15 @@ OLLAMA_DEFAULT_MODEL=""
 # Public origin used for cookies and absolute links.
 APP_URL="http://localhost:8787"
 
+# Local Cloudflare Turnstile test keys (work on localhost; public production
+# hosts reject test secrets). Leave the secret empty only for local loopback
+# tests, which skip the bot check.
+TURNSTILE_SITE_KEY="1x00000000000000000000AA"
+TURNSTILE_SECRET_KEY="1x0000000000000000000000000000000AA"
+
+# Maximum account emails per hour before sends pause (default 60).
+ACCOUNT_MAIL_HOURLY_CAP="60"
+
 # Optional: external error webhook (JSON POST on warn/error).
 ERROR_REPORT_URL=""
 
