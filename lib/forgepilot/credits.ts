@@ -495,11 +495,9 @@ export async function revokeCreditPackPurchase(
         eventCreated != null &&
         eventCreated < previous.lastEventCreated;
       // A closed dispute is final. Only a later funds reinstatement may still
-      // change it. This stops a late open-status event from revoking credits again.
-      const afterClosed =
-        previous?.closed === true &&
-        !input.dispute.closed &&
-        !input.dispute.reinstatesFunds;
+      // change it. This stops a late open-status or contradictory closed event
+      // from revoking or restoring credits again.
+      const afterClosed = previous?.closed === true && !input.dispute.reinstatesFunds;
       if (staleCreated || afterClosed) {
         disputeSkipReason = 'stale_event';
       } else {
@@ -509,7 +507,8 @@ export async function revokeCreditPackPurchase(
         );
         if (input.dispute.held && amount <= 0) amount = basis;
         const held = input.dispute.held;
-        const closed = input.dispute.closed || previous?.closed === true;
+        const closed =
+          input.dispute.closed || input.dispute.reinstatesFunds || previous?.closed === true;
         const lastEventCreated = eventCreated ?? previous?.lastEventCreated ?? null;
         const changed =
           !previous ||
