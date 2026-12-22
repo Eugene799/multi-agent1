@@ -50,6 +50,8 @@ export const WORKSPACE_CONTENT_TABLES = [
   'project_review_links',
   'domain_zones',
   'project_domains',
+  'project_releases',
+  'project_app_settings',
   'github_connections',
   'github_repo_links',
   'team_invites',
@@ -157,6 +159,14 @@ export async function purgeAccountIdentity(
     input.userId,
   ]);
   await tx.run('UPDATE domain_zones SET created_by = ? WHERE created_by = ?', [
+    ANONYMIZED_USER_ID,
+    input.userId,
+  ]);
+  await tx.run('UPDATE project_releases SET created_by = ? WHERE created_by = ?', [
+    ANONYMIZED_USER_ID,
+    input.userId,
+  ]);
+  await tx.run('UPDATE project_app_settings SET created_by = ? WHERE created_by = ?', [
     ANONYMIZED_USER_ID,
     input.userId,
   ]);

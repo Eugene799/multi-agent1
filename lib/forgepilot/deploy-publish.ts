@@ -17,16 +17,32 @@ import {
 } from './published-db';
 import {
   buildPublishedWorkerApiParts,
+  type PublishedWorkerAppEnv,
   type PublishedWorkerDatabase,
 } from './published-worker';
+import {
+  APP_SETTINGS_KEY_ENV,
+  publishedAppEnvToken,
+  resolveAppSettingsKeyAsync,
+} from './app-settings';
 import {
   verifyRenderedPreview,
   type RenderedPreview,
   type RenderCredentials,
 } from './preview-render';
 
-import { isPreviewWorkerName, previewWorkerName } from './preview-names';
-export { previewWorkerName, isPreviewWorkerName } from './preview-names';
+import {
+  isPreviewWorkerName,
+  isProductionWorkerName,
+  previewWorkerName,
+  productionWorkerName,
+} from './preview-names';
+export {
+  previewWorkerName,
+  isPreviewWorkerName,
+  productionWorkerName,
+  isProductionWorkerName,
+} from './preview-names';
 
 const WORKER_SCRIPT_FILE = 'worker.mjs';
 const WORKER_COMPATIBILITY_DATE = '2026-12-01';
@@ -37,6 +53,8 @@ export interface PreviewWorkerOptions {
   api?: CompiledPublishedApi;
   /** Project id and token for the platform's database route. */
   database?: PublishedWorkerDatabase | null;
+  /** Project id and signed token for the platform's server-only app env route. */
+  appEnv?: PublishedWorkerAppEnv | null;
 }
 
 /**
@@ -72,7 +90,11 @@ export function buildPreviewWorker(
   const api =
     options.api && options.api.routes.length > 0 ? options.api : undefined;
   const apiParts = api
-    ? buildPublishedWorkerApiParts(api, options.database ?? null)
+    ? buildPublishedWorkerApiParts(
+        api,
+        options.database ?? null,
+        options.appEnv ?? null
+      )
     : { imports: '', definitions: '' };
   const hasApi = Boolean(api);
   const apiDispatch = hasApi
@@ -120,6 +142,7 @@ ${apiDispatch}    if (request.method !== 'GET' && request.method !== 'HEAD') {
 
 interface CloudflareReply {
   ok: boolean;
+  status: number;
   data: {
     success?: boolean;
     result?: unknown;
@@ -148,6 +171,7 @@ async function callCloudflare(
     const reason = describeCloudflareError(data?.errors, res.status);
     return {
       ok,
+      status: res.status,
       data,
       detail: ok
         ? `Cloudflare accepted the request (HTTP ${res.status}).`
@@ -155,7 +179,12 @@ async function callCloudflare(
     };
   } catch (error) {
     const reason = error instanceof Error ? error.message : 'unknown error';
-    return { ok: false, data: null, detail: `Cloudflare request failed: ${reason}` };
+    return {
+      ok: false,
+      status: 0,
+      data: null,
+      detail: `Cloudflare request failed: ${reason}`,
+    };
   } finally {
     clearTimeout(timer);
   }
@@ -379,11 +408,22 @@ export async function verifyPublishedPreview(
   };
 }
 
+export interface PublishedWorkerArtifact {
+  workerName: string;
+  module: string;
+  metadata: string;
+  url: string;
+  checkpointVersion: number;
+  buildKey: string;
+}
+
 export interface PreviewPublishResult {
   published: boolean;
   url?: string;
   workerName: string;
   detail: string;
+  /** Exact uploaded Worker code, kept when the caller asks for a release artifact. */
+  artifact?: PublishedWorkerArtifact;
   /** API routes bundled and database setup for this publish. */
   apiDetail?: string;
   /** Whether the published URL answered with the app; absent if not published. */
@@ -459,6 +499,10 @@ export function describeDatabaseChanges(
 }
 
 export interface PublishPreviewOptions {
+  /** A production release uploads to the stable production Worker instead. */
+  mode?: 'preview' | 'production';
+  /** Returns the exact Worker module and metadata after a successful upload. */
+  captureArtifact?: boolean;
   /** Test seam: substitutes the database migration runner. */
   migrate?: (
     projectId: string,
@@ -466,6 +510,8 @@ export interface PublishPreviewOptions {
   ) => Promise<MigrationRunResult>;
   /** Test seam: resolves the database signing secret. */
   databaseSecret?: () => Promise<string | undefined>;
+  /** Test seam: resolves the app settings key that signs the runtime env token. */
+  appSettingsKey?: () => Promise<string | undefined>;
 }
 
 export interface PreviewListResult {
@@ -583,13 +629,17 @@ export async function publishBuildPreview(
   fetchImpl: typeof fetch = fetch,
   options: PublishPreviewOptions = {}
 ): Promise<PreviewPublishResult> {
-  const workerName = previewWorkerName(project.id);
+  const isRelease = options.mode === 'production';
+  const workerName = isRelease
+    ? productionWorkerName(project.id)
+    : previewWorkerName(project.id);
+  const noun = isRelease ? 'production release' : 'preview';
   const built = compilePreviewApp(project);
   if (!built.ok) {
     return {
       published: false,
       workerName,
-      detail: `The preview was not published because the app did not build: ${built.error}`,
+      detail: `The ${noun} was not published because the app did not build: ${built.error}`,
     };
   }
   const publishedApi = compilePublishedApi(project);
@@ -597,12 +647,35 @@ export async function publishBuildPreview(
     return {
       published: false,
       workerName,
-      detail: `The preview was not published because an API route did not build: ${publishedApi.error}`,
+      detail: `The ${noun} was not published because an API route did not build: ${publishedApi.error}`,
     };
   }
 
   const apiRoutes = publishedApi.api.routes.map((route) => route.path);
   const migrations = collectPublishedMigrations(project);
+  let appEnv: PublishedWorkerAppEnv | null = null;
+  let appEnvDetail = '';
+  if (apiRoutes.length > 0) {
+    let appKey: string | undefined;
+    let appKeyError: string | null = null;
+    if (options.appSettingsKey) {
+      appKey = await options.appSettingsKey().catch(() => undefined);
+    } else {
+      const resolved = await resolveAppSettingsKeyAsync();
+      appKey = resolved.key || undefined;
+      appKeyError = resolved.error;
+    }
+    if (appKey) {
+      appEnv = {
+        projectId: project.id,
+        token: publishedAppEnvToken(project.id, appKey),
+      };
+    } else {
+      appEnvDetail = `Saved app settings and secret keys did not load into this build's API routes: ${
+        appKeyError || `${APP_SETTINGS_KEY_ENV} is not configured.`
+      } Publish or release again after the key is fixed.`;
+    }
+  }
   let database: PublishedWorkerDatabase | null = null;
   let dataDetail = '';
   let databaseState:
@@ -641,14 +714,14 @@ export async function publishBuildPreview(
           return {
             published: false,
             workerName,
-            detail: `The preview was not published because a database migration failed: ${reason} ${databaseChanges.detail}`,
+            detail: `The ${noun} was not published because a database migration failed: ${reason} ${databaseChanges.detail}`,
             databaseChanges,
           };
         }
         return {
           published: false,
           workerName,
-          detail: `The preview was not published because a database migration failed: ${reason}`,
+          detail: `The ${noun} was not published because a database migration failed: ${reason}`,
         };
       }
     } else {
@@ -661,6 +734,7 @@ export async function publishBuildPreview(
   const apiDetail = [
     apiRoutes.length > 0 ? `API routes bundled: ${apiRoutes.join(', ')}.` : '',
     dataDetail,
+    appEnvDetail,
   ]
     .filter(Boolean)
     .map((part) => ` ${part}`)
@@ -698,19 +772,16 @@ export async function publishBuildPreview(
     ];
   }
 
+  const workerModule = buildPreviewWorker(built.app, {
+    api: publishedApi.api,
+    database,
+    appEnv,
+  });
   const form = new FormData();
   form.append('metadata', JSON.stringify(metadata));
   form.append(
     WORKER_SCRIPT_FILE,
-    new Blob(
-      [
-        buildPreviewWorker(built.app, {
-          api: publishedApi.api,
-          database,
-        }),
-      ],
-      { type: 'application/javascript+module' }
-    ),
+    new Blob([workerModule], { type: 'application/javascript+module' }),
     WORKER_SCRIPT_FILE
   );
 
@@ -791,5 +862,97 @@ export async function publishBuildPreview(
     ...(databaseChanges ? { databaseChanges } : {}),
     styleGaps: built.app.styleGaps,
     runtimeClassNames: built.app.runtimeClassNames,
+    ...(options.captureArtifact
+      ? {
+          artifact: {
+            workerName,
+            module: workerModule,
+            metadata: JSON.stringify(metadata),
+            url,
+            checkpointVersion: project.checkpointVersion,
+            buildKey: deployFingerprint(project),
+          },
+        }
+      : {}),
   };
+}
+
+/** Publishes the approved build to the stable production Worker and keeps its artifact. */
+export async function publishBuildRelease(
+  project: BuildProject,
+  credentials: { token: string; accountId: string },
+  fetchImpl: typeof fetch = fetch,
+  options: PublishPreviewOptions = {}
+): Promise<PreviewPublishResult> {
+  return publishBuildPreview(project, credentials, fetchImpl, {
+    ...options,
+    mode: 'production',
+    captureArtifact: true,
+  });
+}
+
+/** Uploads a stored production release module during a rollback. */
+export async function uploadWorkerArtifact(
+  workerName: string,
+  credentials: { token: string; accountId: string },
+  artifact: { module: string; metadata: string },
+  fetchImpl: typeof fetch = fetch
+): Promise<{ ok: boolean; detail: string }> {
+  if (!isProductionWorkerName(workerName)) {
+    return {
+      ok: false,
+      detail: `"${workerName}" is not a production Worker this platform named, so nothing was uploaded.`,
+    };
+  }
+  const form = new FormData();
+  form.append('metadata', artifact.metadata);
+  form.append(
+    WORKER_SCRIPT_FILE,
+    new Blob([artifact.module], { type: 'application/javascript+module' }),
+    WORKER_SCRIPT_FILE
+  );
+  const reply = await callCloudflare(
+    fetchImpl,
+    `${CLOUDFLARE_API_BASE}/accounts/${credentials.accountId}/workers/scripts/${workerName}`,
+    {
+      method: 'PUT',
+      headers: { Authorization: `Bearer ${credentials.token}` },
+      body: form,
+    }
+  );
+  return {
+    ok: reply.ok,
+    detail: reply.ok
+      ? `Cloudflare accepted the stored release upload for "${workerName}".`
+      : reply.detail,
+  };
+}
+
+/** Deletes a project's production Worker when its workspace or account is removed. */
+export async function deleteProductionWorker(
+  projectId: string,
+  credentials: { token: string; accountId: string },
+  fetchImpl: typeof fetch = fetch
+): Promise<{ deleted: boolean; workerName: string; detail: string }> {
+  const workerName = productionWorkerName(projectId);
+  const reply = await callCloudflare(
+    fetchImpl,
+    `${CLOUDFLARE_API_BASE}/accounts/${credentials.accountId}/workers/scripts/${workerName}`,
+    { method: 'DELETE', headers: { Authorization: `Bearer ${credentials.token}` } }
+  );
+  if (reply.ok) {
+    return {
+      deleted: true,
+      workerName,
+      detail: `Cloudflare deleted the production Worker "${workerName}".`,
+    };
+  }
+  if (reply.status === 404) {
+    return {
+      deleted: true,
+      workerName,
+      detail: `Cloudflare had no production Worker "${workerName}".`,
+    };
+  }
+  return { deleted: false, workerName, detail: reply.detail };
 }

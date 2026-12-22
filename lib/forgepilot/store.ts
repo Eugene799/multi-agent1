@@ -382,6 +382,16 @@ export async function writePlatformState(
           )`,
       [workspaceId, workspaceId]
     );
+    // A removed app loses its saved secrets at once, even if a tombstone or a
+    // release row lingers.
+    await tx.run(
+      `DELETE FROM project_app_settings
+        WHERE workspace_id = ?
+          AND project_id NOT IN (
+            SELECT id FROM projects WHERE workspace_id = ? AND deleted_at IS NULL
+          )`,
+      [workspaceId, workspaceId]
+    );
     // A deleted build must stop being shareable, so its frozen snapshots,
     // comments and links are removed together with the project tombstone.
     await tx.run(

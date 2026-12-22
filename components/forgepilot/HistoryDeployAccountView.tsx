@@ -29,7 +29,9 @@ import {
 } from '@/lib/forgepilot/deploy-badge';
 import { InteractiveProjectPreview } from './InteractiveProjectPreview';
 import { CustomDomainPanel } from './CustomDomainPanel';
+import { AppSettingsPanel } from './AppSettingsPanel';
 import { ClientReviewPanel } from './ClientReviewPanel';
+import { ProductionReleasePanel } from './ProductionReleasePanel';
 import { GitHubPanel } from './GitHubPanel';
 import { BillingPanel } from './BillingPanel';
 import { AccountDeletionPanel, AccountSecurityPanel, TeamPanel } from './AccountTeamView';
@@ -586,6 +588,17 @@ export function DeploymentSettingsView({
   onFixGithubFeedback,
 }: DeploymentSettingsViewProps) {
   const [previewRefreshKey, setPreviewRefreshKey] = useState(0);
+  const [releaseRefreshKey, setReleaseRefreshKey] = useState(0);
+  const [releaseActive, setReleaseActive] = useState({
+    projectId: '',
+    active: false,
+  });
+  const handleActiveReleaseChange = React.useCallback(
+    (active: boolean) => {
+      setReleaseActive({ projectId: project.id, active });
+    },
+    [project.id]
+  );
   // Every outside check keeps its own copy of a settled publish. A row whose note
   // or verify time no longer matches that copy is marked here and rebuilt on click.
   const [damagedIds, setDamagedIds] = useState<string[]>([]);
@@ -775,12 +788,15 @@ export function DeploymentSettingsView({
   };
 
   const envExampleFile = project.files.find((f) => f.path === '.env.example');
-  const hasPublishedApp = project.deployments.some(
-    (deployment) =>
-      deployment.environment === 'preview' &&
-      Boolean(deployment.url) &&
-      (deployment.status === 'deployed' || deployment.status === 'pending')
-  );
+  const hasPublishedApp =
+    (releaseActive.projectId === project.id && releaseActive.active) ||
+    project.deployments.some((deployment) => {
+      if (!deployment.url) return false;
+      if (deployment.environment === 'preview') {
+        return deployment.status === 'deployed' || deployment.status === 'pending';
+      }
+      return deployment.environment === 'production' && deployment.status === 'deployed';
+    });
 
   return (
     <div className="space-y-6">
@@ -1135,20 +1151,42 @@ export function DeploymentSettingsView({
         </div>
       </div>
 
-      <CustomDomainPanel
-        key={`${project.id}:${project.deployments.length}`}
-        projectId={project.id}
-        projectName={project.name}
-        published={hasPublishedApp}
-        role={role}
-      />
-
       <ClientReviewPanel
         key={reviewBuildKey}
         projectId={project.id}
         checkpointVersion={project.checkpointVersion}
         role={role}
         onApprovalChange={handleClientApprovalChange}
+      />
+
+      <ProductionReleasePanel
+        key={`${project.id}:${reviewBuildKey}`}
+        projectId={project.id}
+        projectName={project.name}
+        checkpointVersion={project.checkpointVersion}
+        role={role}
+        approvalSignal={`${reviewBuildKey}:${clientApproved ? 'approved' : 'waiting'}`}
+        onReloadProjects={onReloadProjects}
+        onReleaseChanged={() => setReleaseRefreshKey((key) => key + 1)}
+        onActiveReleaseChange={handleActiveReleaseChange}
+      />
+
+      <CustomDomainPanel
+        key={`${project.id}:${project.deployments.length}:${releaseRefreshKey}`}
+        projectId={project.id}
+        projectName={project.name}
+        published={hasPublishedApp}
+        role={role}
+      />
+
+      <AppSettingsPanel
+        key={project.id}
+        projectId={project.id}
+        projectName={project.name}
+        role={role}
+        hasApiRoutes={project.files.some((file) =>
+          /^(?:src\/)?app\/api\/(?:.*\/)?route\.(?:tsx?|jsx?|mjs)$/.test(file.path)
+        )}
       />
 
       <GitHubPanel

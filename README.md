@@ -100,10 +100,11 @@ Power the 5 Advanced Autonomous Engineering Suites:
 8. **6. Build History (`Checkpoints`)**: Checkpoint creation, retention controls, and rollback recovery.
 9. **7. Project Files (`05 Code Editor`)**: Single-owner file lock inspector, AST diff summary, controlled patch simulator, JSON bundle export, and a split-pane **sandboxed preview of the generated app**.
 10. **8. Test Results (`05 Verification Lab`)**: 11-point verification gate runner, controlled fault injector, and automated repair loop (`review-repair-agent`).
-11. **9. Deployment Settings (`06 Deployment Center`)**: Gated preview publication of a finished build to its own **Cloudflare Worker** via `POST /api/deploy`, returning the live `*.workers.dev` URL, using the server-side `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`. Cloudflare Workers is the only wired target; every other provider path has been removed. The publish builds the checkpoint's `src/app/page.tsx` into a browser app (`lib/forgepilot/preview-build.ts`: TypeScript/JSX transpiled to CommonJS modules, inlined React runtime, fixed utility stylesheet), so the preview URL runs the product instead of listing its source. The React runtime is bundled offline by `scripts/build-preview-runtime.mjs` into `lib/forgepilot/preview-runtime.generated.ts`; rerun it after upgrading React. Publishing also waits for client approval: create a review link under **Deployment → 4. Client review link**, send `/review/<token>` to the client, and wait for them to approve that exact checkpoint. The link freezes the shared build and shows a sandboxed, read-only preview with comments and an approve button. Creating a new link or revoking it closes the old approval, and an edited build needs a fresh approval. Only the token hash is stored; the full URL is shown once when the link is created. Below the publish gate, **Deployment → 3. Custom web address & HTTPS** connects a domain or subdomain the user owns to the published Worker. ForgePilot adds the domain's zone to the Cloudflare account, shows the Cloudflare name servers to set at the registrar when the zone is still pending, attaches the Worker custom domain once the zone is active, and confirms the active HTTPS certificate before marking the address live. Up to five addresses can be connected per app. Each Cloudflare zone is owned by the workspace that added it, so another workspace cannot attach an app to the same zone. Disconnecting removes the Cloudflare route. When the last address for a zone is disconnected, ForgePilot also deletes that zone from the Cloudflare account and tells the user to change the name servers back at their registrar.
+11. **9. Deployment Settings (`06 Deployment Center`)**: Gated preview publication of a finished build to its own **Cloudflare Worker** via `POST /api/deploy`, returning the live `*.workers.dev` URL, using the server-side `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`. Cloudflare Workers is the only wired target; every other provider path has been removed. The publish builds the checkpoint's `src/app/page.tsx` into a browser app (`lib/forgepilot/preview-build.ts`: TypeScript/JSX transpiled to CommonJS modules, inlined React runtime, fixed utility stylesheet), so the preview URL runs the product instead of listing its source. The React runtime is bundled offline by `scripts/build-preview-runtime.mjs` into `lib/forgepilot/preview-runtime.generated.ts`; rerun it after upgrading React. Publishing also waits for client approval: create a review link under **Deployment → 3. Client review link**, send `/review/<token>` to the client, and wait for them to approve that exact checkpoint. The link freezes the shared build and shows a sandboxed, read-only preview with comments and an approve button. Creating a new link or revoking it closes the old approval, and an edited build needs a fresh approval. Only the token hash is stored; the full URL is shown once when the link is created. Once the build has client approval and the full-stack verification gate passes, **Deployment → 4. Production releases & one-click rollback** releases it to the app's stable production Worker. Each release stores the exact uploaded Worker module and metadata (the last 10 releases are kept). Custom web addresses switch to that production Worker and keep serving it across later releases and rollbacks. Rolling back re-uploads an earlier stored module in one click without rebuilding the app or running database migrations; database changes are not reversed. Viewer accounts can read releases but cannot create or roll them back. **Deployment → 5. Custom web address & HTTPS** connects a domain or subdomain the user owns to the active production release, or to the preview Worker before the first release. The default **CNAME record** option keeps the user's current DNS: ForgePilot creates a Cloudflare for SaaS custom hostname and Worker routes on the platform SaaS zone (`CLOUDFLARE_SAAS_ZONE`, enabled in the Cloudflare dashboard), returns the CNAME target to add at the user's DNS provider, and marks the address live only after both the hostname and its HTTPS certificate are active. The user's name servers, email and other websites do not change, and a CNAME only works on a subdomain such as `app.example.com`; if the user's domain is on Cloudflare the record must be DNS only, not Proxied. The **Cloudflare name servers** option remains available: ForgePilot adds the domain's zone to the Cloudflare account, shows the Cloudflare name servers to set at the registrar when the zone is still pending, attaches the Worker custom domain once the zone is active, and confirms the active HTTPS certificate before marking the address live. Up to five addresses can be connected per app. Each name-server zone is owned by the workspace that added it, so another workspace cannot attach an app to the same zone. Disconnecting a CNAME address removes its Worker routes and custom hostname and leaves the user's DNS untouched; disconnecting a name-server route removes the Cloudflare route and, when the last address for that zone is disconnected, deletes the zone from the Cloudflare account and tells the user to change the name servers back at their registrar. Published (live) addresses get a health check every 15 minutes from the Worker cron: DNS uses DNS-over-HTTPS to confirm the saved CNAME target or Cloudflare name servers, HTTPS confirms a trusted certificate through an HTTPS request, and uptime confirms the site answers without a network error or HTTP 5xx. Each live address shows its last DNS, HTTPS and uptime results, details and check time in the panel. One email goes to `ALERT_EMAIL_TO` (through `RESEND_API_KEY` and subject to the Resend suppression check) when a check newly breaks; it is not repeated until that check recovers and breaks again, and a failed send is retried on the next run.
 
    **Interactive preview.** The panel (`components/forgepilot/InteractiveProjectPreview.tsx` → `PreviewFrame.tsx`) no longer draws stand-in records: it fetches `GET /api/preview/app?project=<id>`, which compiles the saved checkpoint into one self-contained document, and mounts it with `srcDoc` in a frame carrying `sandbox="allow-scripts allow-forms allow-modals"` and **no** `allow-same-origin`. Because the stylesheet and script are inlined the frame requests nothing, and its origin is opaque: the generated app cannot read this workspace's session cookie, storage or page. No second site is involved, so there is no sandbox host to configure or deploy.
-12. **10. Account Settings (`08 Admin & Readiness`)**: 10-phase architectural readiness report and workspace isolation boundaries.
+12. **10. App settings & secret keys (`06 Deployment Center`)**: **Deployment → 6. App settings & secret keys** stores per-app settings and secret keys encrypted with AES-256-GCM using `FORGEPILOT_APP_SECRETS_KEY`. Secret key values are write-only and never returned after save; non-secret settings are visible to workspace members. The published app's server-side API runtime loads the decrypted values for each API request over its `PLATFORM` service binding using a token signed with that key, so values never enter the uploaded Worker script, release artifacts, page HTML or browser bundle. Generated API routes read them as `process.env.NAME`. Changes apply on the next API request without a redeploy, including code that reads `process.env` at module load. Secret key values stay hidden in the panel after save. Values that cannot be decrypted with the current key are marked unreadable until a new value is saved.
+13. **11. Account Settings (`08 Admin & Readiness`)**: 10-phase architectural readiness report and workspace isolation boundaries.
 
 ---
 
@@ -155,10 +156,13 @@ Copy `.env.example` to `.env.local` and configure your server-side credentials (
 | `OLLAMA_API_KEY` | *(Server-side secret)* | Bearer token for Ollama Cloud (`https://ollama.com/api/chat` & `/api/tags`) |
 | `OLLAMA_BASE_URL` | `https://ollama.com` | Ollama Cloud API host |
 | `OLLAMA_DEFAULT_MODEL` | `glm-5.3-flash` | Default model for low-latency agent routing |
-| `CLOUDFLARE_API_TOKEN` | *(Server-side secret)* | Cloudflare API token (Workers Scripts: Edit; for custom web addresses also Zone: Read, Zone: Edit and SSL and Certificates: Read); verified by `/api/deploy` before any promotion |
+| `CLOUDFLARE_API_TOKEN` | *(Server-side secret)* | Cloudflare API token (Workers Scripts: Edit; for custom web addresses also Zone: Read, Zone: Edit and SSL and Certificates: Read; for CNAME web addresses also DNS: Edit, Workers Routes: Edit and SSL and Certificates: Edit); verified by `/api/deploy` before any promotion |
 | `CLOUDFLARE_ACCOUNT_ID` | *(Account id)* | Cloudflare account the build previews publish into (required by `/api/deploy`) |
+| `CLOUDFLARE_SAAS_ZONE` | Zone of `APP_URL` | Cloudflare zone in the same account that hosts CNAME custom hostnames; Cloudflare for SaaS must be enabled for it |
+| `CLOUDFLARE_CNAME_TARGET` | `customers.<CLOUDFLARE_SAAS_ZONE>` | Optional CNAME target hostname inside the SaaS zone that users point their DNS record to |
 | `FORGEPILOT_MAX_CONCURRENCY` | `6` (max `16`) | Concurrent DAG agent execution slots |
 | `FORGEPILOT_FAST_BUILD_TARGET_SECONDS` | `180` | Quick-Build SLA target in seconds |
+| `FORGEPILOT_APP_SECRETS_KEY` | *(Worker secret)* | AES-256-GCM key for per-app settings and secret keys; set a random value of at least 32 bytes and keep it stable |
 | `TURNSTILE_SITE_KEY` | *(Public)* | Cloudflare Turnstile site key for signup, resend-verification and forgot-password |
 | `TURNSTILE_SECRET_KEY` | *(Worker secret)* | Cloudflare Turnstile secret used to validate tokens; required in production |
 | `ACCOUNT_MAIL_HOURLY_CAP` | `60` | Maximum account emails sent per hour before sends pause |
@@ -215,13 +219,50 @@ The deployed Worker also runs a Cron Trigger every 15 minutes (`triggers.crons` 
 `wrangler.jsonc`). It dispatches the verify workflow, so the periodic sandbox refresh does
 not depend on GitHub's scheduler, which drops scheduled runs under load. The same cron
 also deletes unverified accounts older than 7 days, together with each empty personal
-workspace, in bounded batches. Client review links are stored in `project_review_links`
+workspace, in bounded batches, and checks up to 25 published custom web addresses at a
+time (oldest check first) for DNS, HTTPS and uptime, emailing newly broken checks to
+`ALERT_EMAIL_TO`. `wrangler.jsonc` enables `global_fetch_strictly_public` so the cron can
+fetch custom hostnames in its own zone through Cloudflare's public front door instead of
+failing with same-zone Worker fetch error 1042; the flag applies to every global `fetch()`
+in the platform Worker. Client review links are stored in `project_review_links`
 and their comments in `project_review_comments`; custom web addresses are stored in
-`project_domains` and their zone owners in `domain_zones`. Deleting a workspace or account
-removes all of these. `/api/health` reports the last cleanup in
+`project_domains` and their zone owners in `domain_zones`; production releases are stored in
+`project_releases`; per-app settings and secret keys are stored encrypted in
+`project_app_settings`. CNAME addresses also store their Cloudflare for SaaS hostname id and
+their Worker route id, and their removal deletes those Cloudflare resources without touching
+the user's DNS. Deleting a workspace or account removes all of these, together with the
+project's preview and production Workers. `/api/health` reports the last cleanup in
 `unverifiedAccountCleanup` and adds a warning when it has never recorded a run, failed or
 last ran more than 30 minutes ago.
 Keep `GITHUB_ACTIONS_TOKEN` set as a Worker secret: the cron and the save path both use it.
+
+Per-app settings and secret keys under **Deployment → 6. App settings & secret keys** are
+encrypted with AES-256-GCM keyed by `FORGEPILOT_APP_SECRETS_KEY` before they enter
+`project_app_settings`. Make a random key of at least 32 bytes (for example
+`openssl rand -base64 32`) and set it as a Worker secret named
+`FORGEPILOT_APP_SECRETS_KEY`; keep it stable. Secret key values are write-only and never
+returned after save, while non-secret settings are visible to workspace members. A published
+Worker's API runtime calls `/api/deploy/app-env` over its `PLATFORM` service binding with a
+per-project token signed with that key, and reads the values as `process.env.NAME`. The route
+accepts only the internal `platform.internal` service-binding host, so a token cannot be
+redeemed from a public origin. Values never enter the uploaded Worker script, release
+metadata, page HTML or browser bundle. Changes apply on the next API request without a
+redeploy, including code that reads `process.env` at module load, and rollbacks keep working
+because stored release artifacts hold only the signed token. Publishing warns when API routes
+cannot load settings because `FORGEPILOT_APP_SECRETS_KEY` is not configured. Existing
+published apps need one new publish or release to include the loader. A different key makes saved values unreadable and
+invalidates existing tokens, so save the values again and publish or release each app after
+a key change. Deleting an app, workspace or account removes its saved settings.
+
+CNAME custom web addresses use Cloudflare for SaaS. In the Cloudflare dashboard, enable
+Cloudflare for SaaS on the zone named by `CLOUDFLARE_SAAS_ZONE` (default: the zone of
+`APP_URL`), keep that zone active in `CLOUDFLARE_ACCOUNT_ID`, and give the API token Zone:
+Read, DNS: Edit, Workers Routes: Edit and SSL and Certificates: Edit (plus the existing
+Workers Scripts: Edit, Zone: Edit and SSL and Certificates: Read). ForgePilot creates the
+fallback origin and CNAME target records in that zone the first time a CNAME address is
+connected. Users add one DNS-only CNAME record for the subdomain they choose and keep their
+name servers, email and other websites unchanged; a connection is marked live only when the
+custom hostname and certificate are both active.
 
 Locally, `npm run preview` reads `.dev.vars` (gitignored; template in `.dev.vars.example`).
 The database layer opens one Postgres connection per query or transaction because Workers forbid

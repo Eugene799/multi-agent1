@@ -18,9 +18,10 @@ export const runtime = 'nodejs';
 type RouteContext = { params: Promise<{ id: string }> };
 
 /**
- * Reads the zone and certificate state from Cloudflare. Once the name servers
- * are active it also attaches the published app's Worker, so a saved address
- * moves from pending_dns to pending_certificate or active.
+ * Reads the Cloudflare state and finishes connecting the address. Name-server
+ * addresses attach the Worker once the zone is active. CNAME addresses ensure
+ * the validation bypass and Worker routes and wait for the custom hostname
+ * and its HTTPS certificate to become active.
  */
 export async function POST(request: Request, context: RouteContext) {
   const auth = await authorizeDomainRequest(request, { write: true });

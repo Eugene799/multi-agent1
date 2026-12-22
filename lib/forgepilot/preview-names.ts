@@ -29,3 +29,32 @@ export function isPreviewWorkerName(name: string): boolean {
     `^${CLOUDFLARE_WORKER_NAME}-preview-[a-z0-9][a-z0-9-]*$`
   ).test(name);
 }
+
+/**
+ * The stable Worker that serves a project's active production release. Custom
+ * web addresses point here, so a release or rollback replaces its script
+ * without changing DNS or a Worker domain route.
+ */
+export function productionWorkerName(projectId: string): string {
+  const slug = projectId
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  // A short hash of the exact id keeps two ids with the same slug or a shared
+  // long prefix from sharing one production Worker and its custom addresses.
+  let hash = 2166136261;
+  for (let index = 0; index < projectId.length; index += 1) {
+    hash ^= projectId.charCodeAt(index);
+    hash = Math.imul(hash, 16777619);
+  }
+  const suffix = `-${(hash >>> 0).toString(16).padStart(8, '0')}`;
+  const base = `${CLOUDFLARE_WORKER_NAME}-production-${slug || 'build'}`;
+  return `${base.slice(0, 63 - suffix.length).replace(/-+$/, '')}${suffix}`;
+}
+
+/** True only for a production Worker this platform named. */
+export function isProductionWorkerName(name: string): boolean {
+  return new RegExp(
+    `^${CLOUDFLARE_WORKER_NAME}-production-[a-z0-9][a-z0-9-]*$`
+  ).test(name);
+}

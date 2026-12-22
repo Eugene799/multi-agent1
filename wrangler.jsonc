@@ -5,7 +5,11 @@
 	// the Cron Trigger below calls. `.open-next/worker.js` exports only `fetch`.
 	"main": "worker.ts",
 	"compatibility_date": "2026-12-01",
-	"compatibility_flags": ["nodejs_compat"],
+	// global_fetch_strictly_public sends same-zone global fetch() calls through
+	// Cloudflare's public front door. The cron needs it to probe custom hostnames
+	// routed on this zone without error 1042 (same-zone Worker fetch). It applies
+	// to every global fetch in this Worker.
+	"compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
 	"assets": { "directory": ".open-next/assets", "binding": "ASSETS" },
 	// The custom domain routes every path to this Worker; Wrangler creates the DNS record and certificate.
 	"routes": [{ "pattern": "network-x-ai.win", "custom_domain": true }],

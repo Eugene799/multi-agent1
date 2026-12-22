@@ -24,6 +24,10 @@ import {
 } from '@/lib/forgepilot/store';
 import { dropPublishedSchema } from '@/lib/forgepilot/published-db';
 import {
+  hasActiveProductionRelease,
+  retireDeletedProjectProduction,
+} from '@/lib/forgepilot/production-releases';
+import {
   PREVIEW_MAX_AGE_DAYS,
   selectPreviewSweep,
 } from '@/lib/forgepilot/preview-sweep';
@@ -117,7 +121,32 @@ async function dropPreviewSchemas(
 ): Promise<string> {
   let dropped = false;
   let failed = false;
+  let kept = false;
   for (const projectId of projectIds) {
+    // A preview and the production release share one published schema. Removing
+    // a preview must not drop tables that a live production release serves.
+    let activeRelease: boolean | null;
+    try {
+      activeRelease = await hasActiveProductionRelease(
+        context.workspaceId,
+        projectId
+      );
+    } catch (error) {
+      logError('deploy.preview_release_check_failed', error, {
+        ...context,
+        projectId,
+      });
+      activeRelease = null;
+    }
+    if (activeRelease === true) {
+      kept = true;
+      continue;
+    }
+    if (activeRelease === null) {
+      // Never drop data when the active-release check could not be read.
+      failed = true;
+      continue;
+    }
     try {
       if ((await dropPublishedSchema(projectId)).dropped) dropped = true;
     } catch (error) {
@@ -128,9 +157,15 @@ async function dropPreviewSchemas(
       });
     }
   }
-  if (failed) return ' The published database schema could not be removed.';
-  if (dropped) return ' The published database schema was removed.';
-  return '';
+  const parts: string[] = [];
+  if (failed) parts.push(' The published database schema could not be removed.');
+  if (dropped) parts.push(' The published database schema was removed.');
+  if (kept) {
+    parts.push(
+      ' The published database schema was kept because this app has an active production release.'
+    );
+  }
+  return parts.join('');
 }
 
 export async function GET(request: Request) {
@@ -283,7 +318,29 @@ export async function DELETE(request: Request) {
     domainReleaseNote =
       ' Saved custom web addresses could not be cleaned up after the preview was deleted.';
   }
-  const message = `${result.detail}${domainDetach.note}${domainReleaseNote}${schemaNote}`;
+  let retirementNote = '';
+  try {
+    const states = await listWorkspaceProjectStates(auth.user.workspaceId);
+    const deletedIds = states
+      .filter((state) => state.deleted && projectIds.includes(state.id))
+      .map((state) => state.id);
+    if (deletedIds.length > 0) {
+      const retired = await retireDeletedProjectProduction({
+        workspaceId: auth.user.workspaceId,
+        projectIds: deletedIds,
+        credentials: auth.credentials,
+      });
+      retirementNote = retired.note ? ` ${retired.note}` : '';
+    }
+  } catch (error) {
+    logError('deploy.preview_removed_app_cleanup_failed', error, {
+      workspaceId: auth.user.workspaceId,
+      workerName: name,
+      source: 'delete',
+    });
+    retirementNote = ' Production cleanup for the removed app could not run.';
+  }
+  const message = `${result.detail}${domainDetach.note}${domainReleaseNote}${schemaNote}${retirementNote}`;
 
   // The delete already happened at Cloudflare, so a failed audit cannot be
   // retried away: report it rather than presenting the delete as clean.
@@ -347,6 +404,9 @@ export async function POST(request: Request) {
     );
   }
 
+  const deletedProjectIds = new Set(
+    projects.filter((project) => project.deleted).map((project) => project.id)
+  );
   const ownedByWorker = previewProjectsByWorker(projects.map((project) => project.id));
 
   const targets = selectPreviewSweep({
@@ -412,7 +472,28 @@ export async function POST(request: Request) {
       domainReleaseNote =
         ' Saved custom web addresses could not be cleaned up after the preview was swept.';
     }
-    const auditDetail = `${result.detail}${domainDetach.note}${domainReleaseNote}${schemaNote}`;
+    let retirementNote = '';
+    const retiredIds = projectIds.filter((projectId) =>
+      deletedProjectIds.has(projectId)
+    );
+    if (retiredIds.length > 0) {
+      try {
+        const retired = await retireDeletedProjectProduction({
+          workspaceId: auth.user.workspaceId,
+          projectIds: retiredIds,
+          credentials: auth.credentials,
+        });
+        retirementNote = retired.note ? ` ${retired.note}` : '';
+      } catch (error) {
+        logError('deploy.preview_removed_app_cleanup_failed', error, {
+          workspaceId: auth.user.workspaceId,
+          workerName: name,
+          source: 'sweep',
+        });
+        retirementNote = ' Production cleanup for the removed app could not run.';
+      }
+    }
+    const auditDetail = `${result.detail}${domainDetach.note}${domainReleaseNote}${schemaNote}${retirementNote}`;
     // Each delete already happened at Cloudflare, so a failed audit is logged
     // and reported instead of stopping the rest of the sweep.
     try {

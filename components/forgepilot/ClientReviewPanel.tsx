@@ -249,7 +249,7 @@ export function ClientReviewPanel({
         <div>
           <p className="eyebrow">Stakeholder sign-off</p>
           <h2 className="mt-1 text-base font-semibold text-text">
-            4. Client review link
+            3. Client review link
           </h2>
           <p className="mt-0.5 max-w-2xl text-xs text-muted">
             Share a read-only preview of this exact build. The client can add

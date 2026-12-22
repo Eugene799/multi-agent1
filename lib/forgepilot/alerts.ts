@@ -1,16 +1,18 @@
 import { logError, logInfo, logWarn } from './logger';
 
 /**
- * One alert email. Four things are worth an email: a build that failed, a
+ * One alert email. Five things are worth an email: a build that failed, a
  * publish that no outside check answered, an outside check that failed twice in
- * a row, and an outside check that could not be read at all. All are rare, so
- * one mail each is enough and nothing here sends on a normal build.
+ * a row, an outside check that could not be read at all, and a published
+ * custom domain whose DNS, HTTPS or uptime check broke. All are rare, so one
+ * mail each is enough and nothing here sends on a normal build.
  */
 export type AlertKind =
   | 'build_failed'
   | 'preview_overdue'
   | 'outside_check_failed'
-  | 'outside_check_unreadable';
+  | 'outside_check_unreadable'
+  | 'domain_unhealthy';
 
 export interface AlertMessage {
   kind: AlertKind;
@@ -150,6 +152,63 @@ export function outsideCheckUnreadableAlert(
       'A dead token or a GitHub outage stays silent until this is fixed. A publish may have no result.',
     ].join('\n'),
   };
+}
+
+export type DomainHealthComponent = 'dns' | 'https' | 'uptime';
+
+export const DOMAIN_HEALTH_COMPONENT_LABELS: Record<DomainHealthComponent, string> = {
+  dns: 'DNS',
+  https: 'HTTPS',
+  uptime: 'Uptime',
+};
+
+export interface DomainHealthAlertIssue {
+  component: DomainHealthComponent;
+  detail: string;
+}
+
+export interface DomainHealthAlertNotice {
+  hostname: string;
+  projectId: string;
+  workspaceId: string;
+  checkedAt: string;
+  issues: DomainHealthAlertIssue[];
+}
+
+/** A published custom domain whose DNS, HTTPS or uptime check broke. */
+export function domainHealthAlert(
+  notices: DomainHealthAlertNotice[],
+  at: string
+): AlertMessage {
+  const count = notices.length;
+  const first = notices[0];
+  const firstParts = first
+    ? first.issues.map((issue) => DOMAIN_HEALTH_COMPONENT_LABELS[issue.component]).join(', ')
+    : '';
+  const subject =
+    count === 1
+      ? `Custom domain problem: ${first?.hostname ?? 'published address'}${firstParts ? ` (${firstParts})` : ''}`
+      : `${count} custom domains have problems`;
+  const lines = [
+    count === 1
+      ? `1 published custom domain has a DNS, HTTPS or uptime problem at ${at}.`
+      : `${count} published custom domains have DNS, HTTPS or uptime problems at ${at}.`,
+    '',
+  ];
+  for (const notice of notices) {
+    lines.push(
+      `${notice.hostname} (project ${notice.projectId}, workspace ${notice.workspaceId}) checked at ${notice.checkedAt}:`
+    );
+    for (const issue of notice.issues) {
+      lines.push(`- ${DOMAIN_HEALTH_COMPONENT_LABELS[issue.component]}: ${issue.detail}`);
+    }
+    lines.push('');
+  }
+  lines.push(
+    'Open the Deployment page for the app to see its custom web addresses.',
+    'The check runs every 15 minutes. This alert repeats only when another check breaks or a fixed check breaks again.'
+  );
+  return { kind: 'domain_unhealthy', subject, text: lines.join('\n') };
 }
 
 /**

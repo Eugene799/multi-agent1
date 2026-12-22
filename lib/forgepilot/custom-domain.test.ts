@@ -651,7 +651,7 @@ test('an active zone connects at once, and duplicate or unpublished addresses ar
   assert.equal(blocked.calls.length, 0);
   const blockedBody = (await blocked.response.json()) as { code?: string; error?: string };
   assert.equal(blockedBody.code, 'project_not_published');
-  assert.match(blockedBody.error ?? '', /Publish this app first/);
+  assert.match(blockedBody.error ?? '', /Publish( or release)? this app first/);
 
   const invalid = await withCloudflareStub(
     () => {

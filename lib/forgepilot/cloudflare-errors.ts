@@ -21,7 +21,7 @@ const GUIDANCE: Record<number, string> = {
   10031:
     'That workers.dev subdomain is unavailable. Choose a different one under Cloudflare → Workers & Pages → Your subdomain, then retry.',
   9109:
-    'The token is missing a permission this call needs. Add Workers Scripts: Edit (and Account Settings: Read) to the token, then retry. Custom web addresses also need Zone: Read, Zone: Edit and SSL and Certificates: Read.',
+    'The token is missing a permission this call needs. Add Workers Scripts: Edit (and Account Settings: Read) to the token, then retry. Custom web addresses also need Zone: Read, Zone: Edit and SSL and Certificates: Read. CNAME web addresses also need DNS: Edit, Workers Routes: Edit and SSL and Certificates: Edit.',
   100116:
     'This web address is already attached to another Worker. Disconnect it there first, or use another address.',
   1049:

@@ -4,6 +4,7 @@ import { describeCloudflareError } from './cloudflare-errors';
 import { CLOUDFLARE_API_BASE } from './deploy-credentials';
 import { previewWorkerName } from './preview-names';
 import type { BuildProject } from './types';
+import type { DomainHealthState, DomainHealthStatus } from './domain-health';
 
 export const CUSTOM_DOMAIN_LIMIT = 5;
 const CLOUDFLARE_TIMEOUT_MS = 20_000;
@@ -15,34 +16,94 @@ const DEFAULT_PLATFORM_HOSTS = ['network-x-ai.win'];
  */
 const MULTI_PART_PUBLIC_SUFFIXES = new Set([
   'ac.uk',
+  'ac.jp',
+  'ac.nz',
+  'co.ae',
+  'co.ao',
+  'co.bw',
+  'co.ck',
   'co.id',
   'co.il',
   'co.in',
   'co.jp',
   'co.ke',
   'co.kr',
+  'co.mz',
   'co.nz',
   'co.th',
+  'co.tz',
+  'co.ug',
   'co.uk',
   'co.za',
+  'co.zm',
+  'co.zw',
+  'com.af',
   'com.ar',
   'com.au',
+  'com.bd',
+  'com.bh',
+  'com.bn',
+  'com.bo',
   'com.br',
+  'com.bz',
   'com.cn',
   'com.co',
+  'com.cr',
+  'com.do',
+  'com.dz',
+  'com.ec',
+  'com.eg',
+  'com.et',
+  'com.fj',
+  'com.gh',
+  'com.gt',
+  'com.gu',
+  'com.gy',
   'com.hk',
+  'com.hn',
+  'com.iq',
+  'com.jm',
+  'com.jo',
+  'com.kh',
+  'com.kw',
+  'com.la',
+  'com.lb',
+  'com.lk',
+  'com.ly',
+  'com.ma',
+  'com.mm',
+  'com.mo',
   'com.mx',
   'com.my',
   'com.ng',
+  'com.ni',
+  'com.np',
+  'com.om',
+  'com.pa',
   'com.pe',
+  'com.pg',
   'com.ph',
   'com.pk',
+  'com.pr',
+  'com.py',
+  'com.qa',
+  'com.sa',
+  'com.sb',
+  'com.sd',
   'com.sg',
+  'com.sr',
+  'com.sv',
+  'com.tn',
   'com.tr',
+  'com.tt',
   'com.tw',
   'com.ua',
+  'com.uy',
+  'com.ve',
   'com.vn',
+  'com.vu',
   'edu.au',
+  'go.jp',
   'gov.uk',
   'me.uk',
   'ne.jp',
@@ -52,13 +113,13 @@ const MULTI_PART_PUBLIC_SUFFIXES = new Set([
   'net.in',
   'net.nz',
   'net.za',
+  'or.jp',
   'org.au',
   'org.br',
   'org.cn',
   'org.in',
   'org.nz',
   'org.uk',
-  'or.jp',
 ]);
 
 export type CustomDomainStatus =
@@ -69,8 +130,13 @@ export type CustomDomainStatus =
 
 export type CustomDomainHttpsStatus = 'pending' | 'active';
 
+export type CustomDomainConnection = 'nameservers' | 'cname';
+
 export type CustomDomainErrorCode =
   | 'invalid_hostname'
+  | 'invalid_connection'
+  | 'cname_not_configured'
+  | 'saas_failed'
   | 'project_not_found'
   | 'project_not_published'
   | 'hostname_in_use'
@@ -105,6 +171,11 @@ export interface CustomDomainRecord {
   zoneStatus: string;
   nameServers: string[];
   workerName: string;
+  connectionMode: CustomDomainConnection;
+  cnameTarget: string | null;
+  saasZoneId: string | null;
+  customHostnameId: string | null;
+  saasRouteId: string | null;
   cloudflareDomainId: string | null;
   certificateId: string | null;
   status: CustomDomainStatus;
@@ -114,6 +185,12 @@ export interface CustomDomainRecord {
   updatedAt: string;
   lastCheckedAt: string | null;
   verifiedAt: string | null;
+  healthStatus: DomainHealthStatus | null;
+  healthDns: DomainHealthState | null;
+  healthHttps: DomainHealthState | null;
+  healthUptime: DomainHealthState | null;
+  healthDetail: string | null;
+  healthCheckedAt: string | null;
 }
 
 export interface CloudflareCredentialsInput {
@@ -139,6 +216,11 @@ interface DomainRow {
   zone_status: string;
   name_servers: string;
   worker_name: string;
+  connection_mode: string | null;
+  cname_target: string | null;
+  saas_zone_id: string | null;
+  custom_hostname_id: string | null;
+  saas_route_id: string | null;
   cloudflare_domain_id: string | null;
   certificate_id: string | null;
   status: string;
@@ -149,6 +231,13 @@ interface DomainRow {
   updated_at: string;
   last_checked_at: string | null;
   verified_at: string | null;
+  health_status: string | null;
+  health_dns: string | null;
+  health_https: string | null;
+  health_uptime: string | null;
+  health_detail: string | null;
+  health_checked_at: string | null;
+  health_alerted: string | null;
 }
 
 interface DomainZoneRow {
@@ -307,6 +396,67 @@ export function platformReservedHostnames(
   return [...hosts];
 }
 
+export interface CnameSaasConfig {
+  zoneName: string;
+  cnameTarget: string;
+  fallbackOrigin: string;
+}
+
+/**
+ * Resolves the platform Cloudflare zone that hosts CNAME custom hostnames.
+ * CLOUDFLARE_SAAS_ZONE names it explicitly; otherwise the zone of APP_URL is
+ * used. Cloudflare for SaaS must already be enabled on that zone in the
+ * Cloudflare dashboard.
+ */
+export function resolveCnameSaasConfig(
+  env: Record<string, string | undefined> = process.env
+): CnameSaasConfig | null {
+  let zoneName = '';
+  const configuredZone = (env.CLOUDFLARE_SAAS_ZONE ?? '').trim();
+  if (configuredZone) {
+    try {
+      zoneName = parseHostInput(configuredZone);
+    } catch {
+      return null;
+    }
+  } else {
+    for (const key of ['APP_URL', 'NEXT_PUBLIC_APP_URL']) {
+      const value = (env[key] ?? '').trim();
+      if (!value) continue;
+      try {
+        const host = new URL(value).hostname.toLowerCase().replace(/\.$/, '');
+        const candidate = registrableDomainFor(host);
+        if (isValidHostname(candidate)) {
+          zoneName = candidate;
+          break;
+        }
+      } catch {
+        // An invalid APP_URL cannot identify a SaaS zone.
+      }
+    }
+  }
+  if (!zoneName) return null;
+
+  let cnameTarget = `customers.${zoneName}`;
+  const configuredTarget = (env.CLOUDFLARE_CNAME_TARGET ?? '').trim();
+  if (configuredTarget) {
+    try {
+      cnameTarget = parseHostInput(configuredTarget);
+    } catch {
+      return null;
+    }
+  }
+  const fallbackOrigin = `proxy-fallback.${zoneName}`;
+  if (
+    cnameTarget === zoneName ||
+    !cnameTarget.endsWith(`.${zoneName}`) ||
+    cnameTarget === fallbackOrigin
+  ) {
+    return null;
+  }
+  return { zoneName, cnameTarget, fallbackOrigin };
+}
+
 export function certificateCoversHostname(
   pattern: string,
   hostname: string
@@ -407,12 +557,24 @@ export function hostHasActiveCertificate(
 }
 
 export function hasPublishedPreview(project: BuildProject): boolean {
-  return (project.deployments ?? []).some(
-    (deployment) =>
-      deployment.environment === 'preview' &&
-      Boolean(deployment.url) &&
-      (deployment.status === 'deployed' || deployment.status === 'pending')
+  return (project.deployments ?? []).some((deployment) => {
+    if (!deployment.url) return false;
+    if (deployment.environment === 'preview') {
+      return deployment.status === 'deployed' || deployment.status === 'pending';
+    }
+    return deployment.environment === 'production' && deployment.status === 'deployed';
+  });
+}
+
+/** The Worker that serves the active production release, when one exists. */
+async function activeProductionWorkerName(projectId: string): Promise<string | null> {
+  const rows = await all<{ worker_name: string }>(
+    `SELECT worker_name FROM project_releases
+      WHERE project_id = ? AND is_active = 1
+      ORDER BY created_at DESC LIMIT 1`,
+    [projectId]
   );
+  return rows[0]?.worker_name ? String(rows[0].worker_name) : null;
 }
 
 async function callCloudflare(
@@ -858,6 +1020,875 @@ export async function detachWorkerDomainRecord(
   return { ok: false, status: reply.status, detail: reply.detail };
 }
 
+interface CloudflareDnsRecord {
+  id: string;
+  type: string;
+  name: string;
+  content: string;
+  proxied: boolean;
+}
+
+interface CloudflareWorkerRoute {
+  id: string;
+  pattern: string;
+  script: string | null;
+}
+
+interface CustomHostnameState {
+  id: string;
+  hostname: string;
+  status: string;
+  sslStatus: string;
+  verificationErrors: string[];
+  sslValidationErrors: string[];
+}
+
+interface CnameSaasTarget {
+  saasZoneId: string;
+  cnameTarget: string;
+}
+
+const CNAME_VALIDATION_PATHS = [
+  '/.well-known/pki-validation/*',
+  '/.well-known/acme-challenge/*',
+  '/.well-known/cf-custom-hostname-challenge/*',
+];
+
+const CNAME_SETUP_HINT =
+  'In Cloudflare, enable Cloudflare for SaaS for the SaaS zone and make sure the API token has Zone: Read, DNS: Edit, Workers Routes: Edit and SSL and Certificates: Edit.';
+
+const ACTIVE_CUSTOM_HOSTNAME_STATUSES = new Set(['active', 'active_redeploying']);
+const FAILED_CUSTOM_HOSTNAME_STATUSES = new Set([
+  'blocked',
+  'deleted',
+  'failed',
+  'inactive',
+  'moved',
+  'pending_blocked',
+  'pending_deletion',
+  'test_blocked',
+  'test_failed',
+]);
+const FAILED_CUSTOM_HOSTNAME_SSL_STATUSES = new Set([
+  'canceled',
+  'cancelled',
+  'deactivated',
+  'deleted',
+  'deployment_timed_out',
+  'expired',
+  'failed',
+  'holding_deployment',
+  'inactive',
+  'initializing_timed_out',
+  'issuance_timed_out',
+  'pending_cleanup',
+  'pending_deletion',
+  'pending_expiration',
+  'revoked',
+  'validation_failed',
+  'validation_timed_out',
+]);
+
+function cloudflareReason(detail: string): string {
+  return detail
+    .replace(/^Cloudflare rejected the request:\s*/, '')
+    .replace(/^Cloudflare request failed:\s*/, '');
+}
+
+function parseCloudflareErrorMessages(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  const messages: string[] = [];
+  for (const item of value) {
+    if (typeof item === 'string' && item.trim()) {
+      messages.push(item.trim());
+    } else if (item && typeof item === 'object') {
+      const message = (item as { message?: unknown }).message;
+      if (typeof message === 'string' && message.trim()) {
+        messages.push(message.trim());
+      }
+    }
+  }
+  return messages;
+}
+
+function cleanHost(value: unknown): string {
+  return typeof value === 'string'
+    ? value.trim().toLowerCase().replace(/\.$/, '')
+    : '';
+}
+
+function parseDnsRecord(value: unknown): CloudflareDnsRecord | null {
+  if (!value || typeof value !== 'object') return null;
+  const raw = value as {
+    id?: unknown;
+    type?: unknown;
+    name?: unknown;
+    content?: unknown;
+    proxied?: unknown;
+  };
+  if (
+    typeof raw.id !== 'string' ||
+    typeof raw.type !== 'string' ||
+    typeof raw.name !== 'string'
+  ) {
+    return null;
+  }
+  return {
+    id: raw.id,
+    type: raw.type.toUpperCase(),
+    name: cleanHost(raw.name),
+    content: typeof raw.content === 'string' ? raw.content.trim() : '',
+    proxied: raw.proxied === true,
+  };
+}
+
+function parseWorkerRoute(value: unknown): CloudflareWorkerRoute | null {
+  if (!value || typeof value !== 'object') return null;
+  const raw = value as { id?: unknown; pattern?: unknown; script?: unknown };
+  if (typeof raw.id !== 'string' || typeof raw.pattern !== 'string') return null;
+  return {
+    id: raw.id,
+    pattern: raw.pattern,
+    script:
+      typeof raw.script === 'string' && raw.script.trim() ? raw.script : null,
+  };
+}
+
+function parseCustomHostname(value: unknown): CustomHostnameState | null {
+  if (!value || typeof value !== 'object') return null;
+  const raw = value as {
+    id?: unknown;
+    hostname?: unknown;
+    status?: unknown;
+    verification_errors?: unknown;
+    ssl?: unknown;
+  };
+  if (typeof raw.id !== 'string' || typeof raw.hostname !== 'string') return null;
+  const ssl =
+    raw.ssl && typeof raw.ssl === 'object'
+      ? (raw.ssl as {
+          status?: unknown;
+          validation_errors?: unknown;
+        })
+      : null;
+  const sslValidationErrors: string[] = [];
+  if (ssl && Array.isArray(ssl.validation_errors)) {
+    for (const item of ssl.validation_errors) {
+      if (typeof item === 'string' && item.trim()) {
+        sslValidationErrors.push(item.trim());
+      } else if (item && typeof item === 'object') {
+        const message = (item as { message?: unknown }).message;
+        if (typeof message === 'string' && message.trim()) {
+          sslValidationErrors.push(message.trim());
+        }
+      }
+    }
+  }
+  return {
+    id: raw.id,
+    hostname: cleanHost(raw.hostname),
+    status:
+      typeof raw.status === 'string' ? raw.status.trim().toLowerCase() : 'pending',
+    sslStatus:
+      ssl && typeof ssl.status === 'string'
+        ? ssl.status.trim().toLowerCase()
+        : 'pending',
+    verificationErrors: Array.isArray(raw.verification_errors)
+      ? raw.verification_errors.filter(
+          (item): item is string => typeof item === 'string' && item.trim() !== ''
+        )
+      : [],
+    sslValidationErrors,
+  };
+}
+
+async function listDnsRecords(
+  credentials: CloudflareCredentialsInput,
+  zoneId: string,
+  name: string,
+  fetchImpl: typeof fetch
+): Promise<
+  | { ok: true; records: CloudflareDnsRecord[] }
+  | { ok: false; detail: string }
+> {
+  const reply = await callCloudflare(
+    fetchImpl,
+    `${CLOUDFLARE_API_BASE}/zones/${encodeURIComponent(zoneId)}/dns_records?name=${encodeURIComponent(name)}&per_page=100`,
+    {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${credentials.token}` },
+    }
+  );
+  if (!reply.ok) {
+    return {
+      ok: false,
+      detail: `Cloudflare could not read DNS records for ${name}: ${cloudflareReason(reply.detail)}`,
+    };
+  }
+  const list = Array.isArray(reply.result) ? reply.result : [];
+  const wanted = cleanHost(name);
+  return {
+    ok: true,
+    records: list
+      .map(parseDnsRecord)
+      .filter(
+        (record): record is CloudflareDnsRecord =>
+          record !== null && record.name === wanted
+      ),
+  };
+}
+
+async function createDnsRecord(
+  credentials: CloudflareCredentialsInput,
+  zoneId: string,
+  body: Record<string, unknown>,
+  fetchImpl: typeof fetch
+): Promise<{ ok: true } | { ok: false; detail: string }> {
+  const reply = await callCloudflare(
+    fetchImpl,
+    `${CLOUDFLARE_API_BASE}/zones/${encodeURIComponent(zoneId)}/dns_records`,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${credentials.token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(body),
+    }
+  );
+  return reply.ok
+    ? { ok: true }
+    : { ok: false, detail: cloudflareReason(reply.detail) };
+}
+
+async function ensureCnameFallbackOrigin(
+  credentials: CloudflareCredentialsInput,
+  zoneId: string,
+  zoneName: string,
+  fallbackHost: string,
+  fetchImpl: typeof fetch
+): Promise<{ ok: true; origin: string } | { ok: false; detail: string }> {
+  const read = await callCloudflare(
+    fetchImpl,
+    `${CLOUDFLARE_API_BASE}/zones/${encodeURIComponent(zoneId)}/custom_hostnames/fallback_origin`,
+    {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${credentials.token}` },
+    }
+  );
+  if (read.ok) {
+    const raw = (read.result ?? {}) as {
+      origin?: unknown;
+      status?: unknown;
+      errors?: unknown;
+    };
+    const origin = cleanHost(raw.origin);
+    const status =
+      typeof raw.status === 'string' ? raw.status.trim().toLowerCase() : '';
+    const errors = parseCloudflareErrorMessages(raw.errors);
+    if (origin && status !== 'pending_deletion' && status !== 'deleted') {
+      const statusNote = status ? ` (status: ${status})` : '';
+      if (
+        errors.length > 0 ||
+        ['deployment_timed_out', 'failed', 'inactive'].includes(status)
+      ) {
+        return {
+          ok: false,
+          detail: `Cloudflare reports that the current fallback origin ${origin} for ${zoneName} is not ready${statusNote}${errors.length > 0 ? `: ${errors.join(' ')}` : ''}. ${CNAME_SETUP_HINT}`,
+        };
+      }
+      if (
+        ['initializing', 'pending', 'pending_deployment'].includes(status)
+      ) {
+        return {
+          ok: false,
+          detail: `Cloudflare is still preparing the fallback origin ${origin} for ${zoneName} (status: ${status}). Retry in a few minutes.`,
+        };
+      }
+      return { ok: true, origin };
+    }
+    if (origin && status === 'pending_deletion') {
+      return {
+        ok: false,
+        detail: `Cloudflare is still deleting the previous fallback origin for ${zoneName}. Retry in a few minutes.`,
+      };
+    }
+  } else if (read.status !== 404) {
+    return {
+      ok: false,
+      detail: `Cloudflare could not read the CNAME fallback origin for ${zoneName}: ${cloudflareReason(read.detail)}. ${CNAME_SETUP_HINT}`,
+    };
+  }
+
+  const existing = await listDnsRecords(
+    credentials,
+    zoneId,
+    fallbackHost,
+    fetchImpl
+  );
+  if (!existing.ok) {
+    return { ok: false, detail: `${existing.detail}. ${CNAME_SETUP_HINT}` };
+  }
+  const proxied = existing.records.find(
+    (record) =>
+      record.proxied && ['A', 'AAAA', 'CNAME'].includes(record.type)
+  );
+  if (!proxied) {
+    if (existing.records.length > 0) {
+      return {
+        ok: false,
+        detail: `Cloudflare DNS for ${zoneName} already has an unproxied record at ${fallbackHost}. Make it a proxied A, AAAA or CNAME record so Cloudflare for SaaS can use it as the fallback origin.`,
+      };
+    }
+    const created = await createDnsRecord(
+      credentials,
+      zoneId,
+      {
+        type: 'AAAA',
+        name: fallbackHost,
+        content: '100::',
+        proxied: true,
+        ttl: 1,
+      },
+      fetchImpl
+    );
+    if (!created.ok) {
+      return {
+        ok: false,
+        detail: `Cloudflare could not add the fallback origin DNS record ${fallbackHost}: ${created.detail}. ${CNAME_SETUP_HINT}`,
+      };
+    }
+  }
+
+  const update = await callCloudflare(
+    fetchImpl,
+    `${CLOUDFLARE_API_BASE}/zones/${encodeURIComponent(zoneId)}/custom_hostnames/fallback_origin`,
+    {
+      method: 'PUT',
+      headers: {
+        Authorization: `Bearer ${credentials.token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ origin: fallbackHost }),
+    }
+  );
+  if (!update.ok) {
+    return {
+      ok: false,
+      detail: `Cloudflare could not set ${fallbackHost} as the fallback origin for ${zoneName}: ${cloudflareReason(update.detail)}. ${CNAME_SETUP_HINT}`,
+    };
+  }
+  const updated = (update.result ?? {}) as { status?: unknown; errors?: unknown };
+  const updatedStatus =
+    typeof updated.status === 'string'
+      ? updated.status.trim().toLowerCase()
+      : '';
+  const updatedErrors = parseCloudflareErrorMessages(updated.errors);
+  if (
+    updatedErrors.length > 0 ||
+    ['deleted', 'deployment_timed_out', 'failed', 'inactive', 'pending_deletion'].includes(
+      updatedStatus
+    )
+  ) {
+    return {
+      ok: false,
+      detail: `Cloudflare could not activate ${fallbackHost} as the fallback origin for ${zoneName}${updatedStatus ? ` (status: ${updatedStatus})` : ''}${updatedErrors.length > 0 ? `: ${updatedErrors.join(' ')}` : ''}. ${CNAME_SETUP_HINT}`,
+    };
+  }
+  return { ok: true, origin: fallbackHost };
+}
+
+async function ensureCnameTargetRecord(
+  credentials: CloudflareCredentialsInput,
+  zoneId: string,
+  zoneName: string,
+  target: string,
+  originHost: string,
+  fetchImpl: typeof fetch
+): Promise<{ ok: true } | { ok: false; detail: string }> {
+  const existing = await listDnsRecords(credentials, zoneId, target, fetchImpl);
+  if (!existing.ok) {
+    return { ok: false, detail: `${existing.detail}. ${CNAME_SETUP_HINT}` };
+  }
+  if (existing.records.length > 0) {
+    const match = existing.records.find(
+      (record) =>
+        record.type === 'CNAME' &&
+        record.proxied &&
+        cleanHost(record.content) === cleanHost(originHost)
+    );
+    if (match) return { ok: true };
+    return {
+      ok: false,
+      detail: `Cloudflare DNS for ${zoneName} already has a record at ${target} that cannot be used as the CNAME target. Remove or change that record, or set CLOUDFLARE_CNAME_TARGET to another subdomain of ${zoneName}.`,
+    };
+  }
+  const created = await createDnsRecord(
+    credentials,
+    zoneId,
+    {
+      type: 'CNAME',
+      name: target,
+      content: originHost,
+      proxied: true,
+      ttl: 1,
+    },
+    fetchImpl
+  );
+  if (!created.ok) {
+    return {
+      ok: false,
+      detail: `Cloudflare could not add the CNAME target record ${target}: ${created.detail}. ${CNAME_SETUP_HINT}`,
+    };
+  }
+  return { ok: true };
+}
+
+async function prepareCnameSaas(
+  credentials: CloudflareCredentialsInput,
+  config: CnameSaasConfig,
+  fetchImpl: typeof fetch
+): Promise<CnameSaasTarget> {
+  const lookup = await findZoneByName(credentials, config.zoneName, fetchImpl);
+  if (!lookup.ok) {
+    throw new CustomDomainError(
+      lookup.inOtherAccount
+        ? `CNAME connections use ${config.zoneName}, which is in another Cloudflare account. Add a zone to the platform Cloudflare account or set CLOUDFLARE_SAAS_ZONE to a zone in this account.`
+        : `Cloudflare could not check the CNAME zone ${config.zoneName}: ${cloudflareReason(lookup.detail)}. ${CNAME_SETUP_HINT}`,
+      lookup.inOtherAccount ? 'cname_not_configured' : 'saas_failed',
+      lookup.inOtherAccount ? 503 : 502
+    );
+  }
+  if (!lookup.zone) {
+    throw new CustomDomainError(
+      `CNAME connections need an active Cloudflare zone in the platform account for Cloudflare for SaaS. Add ${config.zoneName} to the account, enable Cloudflare for SaaS for it, and set CLOUDFLARE_SAAS_ZONE if this is not the APP_URL zone.`,
+      'cname_not_configured',
+      503
+    );
+  }
+  if (lookup.zone.status !== 'active') {
+    throw new CustomDomainError(
+      `CNAME connections need ${config.zoneName} to be active in Cloudflare. Cloudflare reports the zone as ${lookup.zone.status}; activate it first.`,
+      'cname_not_configured',
+      503
+    );
+  }
+  const fallback = await ensureCnameFallbackOrigin(
+    credentials,
+    lookup.zone.id,
+    lookup.zone.name,
+    config.fallbackOrigin,
+    fetchImpl
+  );
+  if (!fallback.ok) {
+    throw new CustomDomainError(fallback.detail, 'saas_failed', 502);
+  }
+  const target = await ensureCnameTargetRecord(
+    credentials,
+    lookup.zone.id,
+    lookup.zone.name,
+    config.cnameTarget,
+    fallback.origin,
+    fetchImpl
+  );
+  if (!target.ok) {
+    throw new CustomDomainError(target.detail, 'saas_failed', 502);
+  }
+  return {
+    saasZoneId: lookup.zone.id,
+    cnameTarget: config.cnameTarget,
+  };
+}
+
+async function findCustomHostname(
+  credentials: CloudflareCredentialsInput,
+  saasZoneId: string,
+  hostname: string,
+  fetchImpl: typeof fetch
+): Promise<{ ok: true; id: string | null } | { ok: false; detail: string }> {
+  const reply = await callCloudflare(
+    fetchImpl,
+    `${CLOUDFLARE_API_BASE}/zones/${encodeURIComponent(saasZoneId)}/custom_hostnames?hostname=${encodeURIComponent(hostname)}&per_page=50`,
+    {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${credentials.token}` },
+    }
+  );
+  if (!reply.ok) {
+    return {
+      ok: false,
+      detail: `${cloudflareReason(reply.detail)}. ${CNAME_SETUP_HINT}`,
+    };
+  }
+  const list = Array.isArray(reply.result) ? reply.result : [];
+  const matching = list
+    .map(parseCustomHostname)
+    .find((item) => item !== null && item.hostname === cleanHost(hostname));
+  return { ok: true, id: matching?.id ?? null };
+}
+
+async function createCustomHostname(
+  credentials: CloudflareCredentialsInput,
+  saasZoneId: string,
+  hostname: string,
+  fetchImpl: typeof fetch
+): Promise<{ ok: true; id: string } | { ok: false; detail: string }> {
+  const reply = await callCloudflare(
+    fetchImpl,
+    `${CLOUDFLARE_API_BASE}/zones/${encodeURIComponent(saasZoneId)}/custom_hostnames`,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${credentials.token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        hostname,
+        ssl: { method: 'http', type: 'dv' },
+      }),
+    }
+  );
+  if (!reply.ok) {
+    return {
+      ok: false,
+      detail: `Cloudflare rejected the CNAME connection for ${hostname}: ${cloudflareReason(reply.detail)}. ${CNAME_SETUP_HINT}`,
+    };
+  }
+  const state = parseCustomHostname(reply.result);
+  if (!state?.id) {
+    return {
+      ok: false,
+      detail: `Cloudflare created the CNAME connection for ${hostname} but did not return its id. Click Check status to read it again.`,
+    };
+  }
+  return { ok: true, id: state.id };
+}
+
+async function readCustomHostname(
+  credentials: CloudflareCredentialsInput,
+  saasZoneId: string,
+  customHostnameId: string,
+  fetchImpl: typeof fetch
+): Promise<
+  | { ok: true; state: CustomHostnameState }
+  | { ok: false; status: number; detail: string }
+> {
+  const reply = await callCloudflare(
+    fetchImpl,
+    `${CLOUDFLARE_API_BASE}/zones/${encodeURIComponent(saasZoneId)}/custom_hostnames/${encodeURIComponent(customHostnameId)}`,
+    {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${credentials.token}` },
+    }
+  );
+  if (!reply.ok) {
+    return {
+      ok: false,
+      status: reply.status,
+      detail: `${cloudflareReason(reply.detail)}. ${CNAME_SETUP_HINT}`,
+    };
+  }
+  const state = parseCustomHostname(reply.result);
+  if (!state) {
+    return {
+      ok: false,
+      status: 502,
+      detail: 'Cloudflare returned an incomplete CNAME record.',
+    };
+  }
+  return { ok: true, state };
+}
+
+async function ensureCnameRoutes(
+  credentials: CloudflareCredentialsInput,
+  input: {
+    saasZoneId: string;
+    hostname: string;
+    workerName: string;
+    fetchImpl: typeof fetch;
+  }
+): Promise<{ ok: true; routeId: string } | { ok: false; detail: string }> {
+  const { saasZoneId, hostname, workerName, fetchImpl } = input;
+  const routesUrl = `${CLOUDFLARE_API_BASE}/zones/${encodeURIComponent(saasZoneId)}/workers/routes`;
+  const headers = {
+    Authorization: `Bearer ${credentials.token}`,
+    'Content-Type': 'application/json',
+  };
+  const listed = await callCloudflare(fetchImpl, routesUrl, {
+    method: 'GET',
+    headers: { Authorization: `Bearer ${credentials.token}` },
+  });
+  if (!listed.ok) {
+    return {
+      ok: false,
+      detail: `Cloudflare could not read Worker routes for ${hostname}: ${cloudflareReason(listed.detail)}`,
+    };
+  }
+  const routes = (Array.isArray(listed.result) ? listed.result : [])
+    .map(parseWorkerRoute)
+    .filter((route): route is CloudflareWorkerRoute => route !== null);
+
+  // Cloudflare edge serves HTTP DCV and ownership tokens for SaaS hostnames.
+  // More specific routes without a Worker keep our app from intercepting them.
+  for (const suffix of CNAME_VALIDATION_PATHS) {
+    const pattern = `${hostname}${suffix}`;
+    const existing = routes.find(
+      (route) => route.pattern.toLowerCase() === pattern.toLowerCase()
+    );
+    if (existing && !existing.script) continue;
+    if (existing) {
+      const removed = await callCloudflare(
+        fetchImpl,
+        `${routesUrl}/${encodeURIComponent(existing.id)}`,
+        { method: 'DELETE', headers }
+      );
+      if (!removed.ok && removed.status !== 404) {
+        return {
+          ok: false,
+          detail: `Cloudflare could not replace the Worker route ${pattern}: ${cloudflareReason(removed.detail)}`,
+        };
+      }
+    }
+    const created = await callCloudflare(fetchImpl, routesUrl, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ pattern }),
+    });
+    if (!created.ok) {
+      return {
+        ok: false,
+        detail: `Cloudflare could not add the validation bypass route ${pattern}: ${cloudflareReason(created.detail)}. Check that the API token has Workers Routes: Edit for the SaaS zone.`,
+      };
+    }
+  }
+
+  const workerPattern = `${hostname}/*`;
+  const existingWorker = routes.find(
+    (route) => route.pattern.toLowerCase() === workerPattern.toLowerCase()
+  );
+  if (existingWorker) {
+    if (existingWorker.script === workerName) {
+      return { ok: true, routeId: existingWorker.id };
+    }
+    const updated = await callCloudflare(
+      fetchImpl,
+      `${routesUrl}/${encodeURIComponent(existingWorker.id)}`,
+      {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify({ pattern: workerPattern, script: workerName }),
+      }
+    );
+    if (!updated.ok) {
+      return {
+        ok: false,
+        detail: `Cloudflare could not route ${hostname} to ${workerName}: ${cloudflareReason(updated.detail)}. Check that the API token has Workers Routes: Edit for the SaaS zone.`,
+      };
+    }
+    const raw = (updated.result ?? {}) as { id?: unknown };
+    return {
+      ok: true,
+      routeId:
+        typeof raw.id === 'string' && raw.id ? raw.id : existingWorker.id,
+    };
+  }
+  const created = await callCloudflare(fetchImpl, routesUrl, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ pattern: workerPattern, script: workerName }),
+  });
+  if (!created.ok) {
+    return {
+      ok: false,
+      detail: `Cloudflare could not route ${hostname} to ${workerName}: ${cloudflareReason(created.detail)}. Check that the API token has Workers Routes: Edit for the SaaS zone.`,
+    };
+  }
+  const raw = (created.result ?? {}) as { id?: unknown };
+  const routeId = typeof raw.id === 'string' ? raw.id : '';
+  if (!routeId) {
+    return {
+      ok: false,
+      detail: `Cloudflare routed ${hostname} but did not return the route id. Click Check status to refresh it.`,
+    };
+  }
+  return { ok: true, routeId };
+}
+
+async function removeCnameRoutes(
+  credentials: CloudflareCredentialsInput,
+  saasZoneId: string,
+  hostname: string,
+  fetchImpl: typeof fetch,
+  knownRouteId?: string | null
+): Promise<
+  | { ok: true; removed: number }
+  | { ok: false; removed: number; detail: string }
+> {
+  const routesUrl = `${CLOUDFLARE_API_BASE}/zones/${encodeURIComponent(saasZoneId)}/workers/routes`;
+  const listed = await callCloudflare(fetchImpl, routesUrl, {
+    method: 'GET',
+    headers: { Authorization: `Bearer ${credentials.token}` },
+  });
+  if (!listed.ok) {
+    if (listed.status === 404) return { ok: true, removed: 0 };
+    const listDetail = `Cloudflare could not read Worker routes for ${hostname}: ${cloudflareReason(listed.detail)}`;
+    if (knownRouteId) {
+      const fallback = await callCloudflare(
+        fetchImpl,
+        `${routesUrl}/${encodeURIComponent(knownRouteId)}`,
+        {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${credentials.token}` },
+        }
+      );
+      if (fallback.ok) {
+        return {
+          ok: false,
+          removed: 1,
+          detail: `${listDetail}. Removed the saved Worker route; try again to finish cleanup.`,
+        };
+      }
+      if (fallback.status !== 404) {
+        return {
+          ok: false,
+          removed: 0,
+          detail: `${listDetail}. The saved Worker route could not be removed either: ${cloudflareReason(fallback.detail)}`,
+        };
+      }
+    }
+    return { ok: false, removed: 0, detail: listDetail };
+  }
+  const patterns = new Set(
+    [`${hostname}/*`, ...CNAME_VALIDATION_PATHS.map((suffix) => `${hostname}${suffix}`)].map(
+      (pattern) => pattern.toLowerCase()
+    )
+  );
+  const routes = (Array.isArray(listed.result) ? listed.result : [])
+    .map(parseWorkerRoute)
+    .filter(
+      (route): route is CloudflareWorkerRoute =>
+        route !== null && patterns.has(route.pattern.toLowerCase())
+    );
+  let removed = 0;
+  for (const route of routes) {
+    const reply = await callCloudflare(
+      fetchImpl,
+      `${routesUrl}/${encodeURIComponent(route.id)}`,
+      {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${credentials.token}` },
+      }
+    );
+    if (!reply.ok && reply.status !== 404) {
+      return {
+        ok: false,
+        removed,
+        detail: `Cloudflare could not remove the Worker route ${route.pattern}: ${cloudflareReason(reply.detail)}`,
+      };
+    }
+    if (reply.ok) removed += 1;
+  }
+  return { ok: true, removed };
+}
+
+async function deleteCustomHostname(
+  credentials: CloudflareCredentialsInput,
+  saasZoneId: string,
+  customHostnameId: string,
+  fetchImpl: typeof fetch
+): Promise<
+  | { ok: true; removed: boolean }
+  | { ok: false; detail: string }
+> {
+  const reply = await callCloudflare(
+    fetchImpl,
+    `${CLOUDFLARE_API_BASE}/zones/${encodeURIComponent(saasZoneId)}/custom_hostnames/${encodeURIComponent(customHostnameId)}`,
+    {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${credentials.token}` },
+    }
+  );
+  if (reply.ok) return { ok: true, removed: true };
+  if (reply.status === 404) return { ok: true, removed: false };
+  return {
+    ok: false,
+    detail: `Cloudflare could not remove the CNAME connection: ${cloudflareReason(reply.detail)}`,
+  };
+}
+
+export interface CleanupCnameResourcesInput {
+  hostname: string;
+  saasZoneId?: string | null;
+  customHostnameId?: string | null;
+  saasRouteId?: string | null;
+  credentials: CloudflareCredentialsInput;
+  fetchImpl?: typeof fetch;
+}
+
+/** Removes the Worker routes and SaaS custom hostname; user DNS stays untouched. */
+export async function cleanupCnameResources(
+  input: CleanupCnameResourcesInput
+): Promise<{ ok: boolean; removed: boolean; detail: string }> {
+  const fetchImpl = input.fetchImpl ?? fetch;
+  const saasZoneId = input.saasZoneId ? String(input.saasZoneId) : '';
+  if (!saasZoneId) {
+    if (!input.customHostnameId && !input.saasRouteId) {
+      return { ok: true, removed: false, detail: '' };
+    }
+    return {
+      ok: false,
+      removed: false,
+      detail: `The Cloudflare SaaS zone for ${input.hostname} was not saved, so its CNAME connection could not be removed.`,
+    };
+  }
+  const routes = await removeCnameRoutes(
+    input.credentials,
+    saasZoneId,
+    input.hostname,
+    fetchImpl,
+    input.saasRouteId
+  );
+  if (!routes.ok) {
+    return { ok: false, removed: routes.removed > 0, detail: routes.detail };
+  }
+  let removed = routes.removed > 0;
+  let customHostnameId = input.customHostnameId
+    ? String(input.customHostnameId)
+    : '';
+  if (!customHostnameId) {
+    // A saved row can exist without the hostname id when an earlier request was
+    // interrupted after Cloudflare created the hostname. Look it up by name so
+    // cleanup does not leave an orphan behind.
+    const found = await findCustomHostname(
+      input.credentials,
+      saasZoneId,
+      input.hostname,
+      fetchImpl
+    );
+    if (!found.ok) {
+      return {
+        ok: false,
+        removed,
+        detail: `Cloudflare could not look up the CNAME connection for ${input.hostname}: ${found.detail}`,
+      };
+    }
+    customHostnameId = found.id ?? '';
+  }
+  if (customHostnameId) {
+    const deleted = await deleteCustomHostname(
+      input.credentials,
+      saasZoneId,
+      customHostnameId,
+      fetchImpl
+    );
+    if (!deleted.ok) {
+      return { ok: false, removed, detail: deleted.detail };
+    }
+    if (deleted.removed) removed = true;
+  }
+  return { ok: true, removed, detail: '' };
+}
+
 async function readHttpsCertificate(
   credentials: CloudflareCredentialsInput,
   zoneId: string,
@@ -906,6 +1937,16 @@ function httpsStatus(value: string): CustomDomainHttpsStatus {
   return value === 'active' ? 'active' : 'pending';
 }
 
+function healthStatusValue(value: string | null | undefined): DomainHealthStatus | null {
+  return value === 'healthy' || value === 'unhealthy' || value === 'unknown'
+    ? value
+    : null;
+}
+
+function healthStateValue(value: string | null | undefined): DomainHealthState | null {
+  return value === 'ok' || value === 'broken' || value === 'unknown' ? value : null;
+}
+
 function recordFromRow(row: DomainRow): CustomDomainRecord {
   return {
     id: String(row.id),
@@ -916,6 +1957,13 @@ function recordFromRow(row: DomainRow): CustomDomainRecord {
     zoneStatus: String(row.zone_status),
     nameServers: parseNameServers(String(row.name_servers ?? '[]')),
     workerName: String(row.worker_name),
+    connectionMode: row.connection_mode === 'cname' ? 'cname' : 'nameservers',
+    cnameTarget: row.cname_target ? String(row.cname_target) : null,
+    saasZoneId: row.saas_zone_id ? String(row.saas_zone_id) : null,
+    customHostnameId: row.custom_hostname_id
+      ? String(row.custom_hostname_id)
+      : null,
+    saasRouteId: row.saas_route_id ? String(row.saas_route_id) : null,
     cloudflareDomainId: row.cloudflare_domain_id ? String(row.cloudflare_domain_id) : null,
     certificateId: row.certificate_id ? String(row.certificate_id) : null,
     status: domainStatus(String(row.status)),
@@ -925,6 +1973,12 @@ function recordFromRow(row: DomainRow): CustomDomainRecord {
     updatedAt: String(row.updated_at),
     lastCheckedAt: row.last_checked_at ? String(row.last_checked_at) : null,
     verifiedAt: row.verified_at ? String(row.verified_at) : null,
+    healthStatus: healthStatusValue(row.health_status),
+    healthDns: healthStateValue(row.health_dns),
+    healthHttps: healthStateValue(row.health_https),
+    healthUptime: healthStateValue(row.health_uptime),
+    healthDetail: row.health_detail ? String(row.health_detail) : null,
+    healthCheckedAt: row.health_checked_at ? String(row.health_checked_at) : null,
   };
 }
 
@@ -962,19 +2016,266 @@ export function customDomainMessage(
     case 'active':
       return `${domain.hostname} is connected to ${projectName}, and HTTPS is on.`;
     case 'pending_dns':
+      if (domain.connectionMode === 'cname') {
+        return domain.cnameTarget
+          ? `${domain.hostname} is saved. At your DNS provider, add a CNAME record for ${domain.hostname} with the target ${domain.cnameTarget}. Keep your name servers, email and other DNS records unchanged. Then click Check status.`
+          : `${domain.hostname} is saved. Add the CNAME record shown by ForgePilot at your DNS provider, then click Check status.`;
+      }
       return domain.nameServers.length > 0
         ? `${domain.hostname} is saved. At your domain registrar, change the name servers to ${domain.nameServers.join(' and ')}. Then click Check status.`
         : `${domain.hostname} is saved. Cloudflare did not return name servers yet; click Check status to read them again.`;
     case 'pending_certificate':
+      if (domain.connectionMode === 'cname') {
+        return domain.lastError
+          ? `${domain.hostname} is saved, but HTTPS is not confirmed yet.`
+          : `${domain.hostname} is connected to ${projectName}. Cloudflare is still validating the CNAME record and issuing the HTTPS certificate. Click Check status in a few minutes.`;
+      }
       return domain.lastError
         ? `${domain.hostname} is connected to ${projectName}, but HTTPS is not confirmed yet.`
         : `${domain.hostname} is connected to ${projectName}. Cloudflare is still issuing the HTTPS certificate. Click Check status in a few minutes.`;
     case 'error':
-      return (
-        domain.lastError ||
-        `Cloudflare could not finish connecting ${domain.hostname}. Click Check status to try again.`
-      );
+      if (domain.lastError) return domain.lastError;
+      return domain.connectionMode === 'cname' && domain.cnameTarget
+        ? `Cloudflare could not finish connecting ${domain.hostname}. Make sure the CNAME record points to ${domain.cnameTarget}, then click Check status to try again.`
+        : `Cloudflare could not finish connecting ${domain.hostname}. Click Check status to try again.`;
   }
+}
+
+async function syncCnameDomain(
+  row: DomainRow,
+  credentials: CloudflareCredentialsInput,
+  fetchImpl: typeof fetch,
+  nowMs: number
+): Promise<DomainRow> {
+  const checkedAt = new Date(nowMs).toISOString();
+  const hostname = String(row.hostname);
+  const workerName = String(row.worker_name);
+  const saasZoneId = row.saas_zone_id ? String(row.saas_zone_id) : '';
+  const target = row.cname_target ? String(row.cname_target) : null;
+  const finish = async (
+    patch: Record<string, string | null>
+  ): Promise<DomainRow> => {
+    await updateDomainRow(row.id, {
+      last_checked_at: checkedAt,
+      updated_at: checkedAt,
+      ...patch,
+    });
+    return (await readDomainRowById(row.id)) as DomainRow;
+  };
+  if (!saasZoneId) {
+    const detail = `The CNAME connection for ${hostname} has no saved Cloudflare SaaS zone. Disconnect the address and connect it again.`;
+    await finish({
+      status: 'error',
+      https_status: 'pending',
+      last_error: detail,
+      verified_at: null,
+    });
+    throw new CustomDomainError(detail, 'saas_failed', 502);
+  }
+
+  let customHostnameId = row.custom_hostname_id
+    ? String(row.custom_hostname_id)
+    : null;
+  let state: CustomHostnameState | null = null;
+  let statusReadError = '';
+  if (customHostnameId) {
+    const read = await readCustomHostname(
+      credentials,
+      saasZoneId,
+      customHostnameId,
+      fetchImpl
+    );
+    if (read.ok) {
+      state = read.state;
+    } else if (read.status === 404) {
+      customHostnameId = null;
+    } else {
+      statusReadError = `Cloudflare's CNAME status could not be read for ${hostname}: ${cloudflareReason(read.detail)}`;
+    }
+  }
+
+  if (!customHostnameId) {
+    const found = await findCustomHostname(
+      credentials,
+      saasZoneId,
+      hostname,
+      fetchImpl
+    );
+    if (!found.ok) {
+      const detail = `Cloudflare could not look up the CNAME connection for ${hostname}: ${found.detail}`;
+      await finish({
+        status: 'error',
+        https_status: 'pending',
+        last_error: detail,
+        verified_at: null,
+      });
+      throw new CustomDomainError(detail, 'saas_failed', 502);
+    }
+    customHostnameId = found.id;
+    if (!customHostnameId) {
+      const created = await createCustomHostname(
+        credentials,
+        saasZoneId,
+        hostname,
+        fetchImpl
+      );
+      if (created.ok) {
+        customHostnameId = created.id;
+      } else {
+        // Another request or an interrupted retry may have created it already.
+        const retry = await findCustomHostname(
+          credentials,
+          saasZoneId,
+          hostname,
+          fetchImpl
+        );
+        if (retry.ok && retry.id) {
+          customHostnameId = retry.id;
+        } else {
+          const detail = created.detail;
+          await finish({
+            status: 'error',
+            https_status: 'pending',
+            last_error: detail,
+            verified_at: null,
+          });
+          throw new CustomDomainError(detail, 'saas_failed', 502);
+        }
+      }
+    }
+    statusReadError = '';
+  }
+
+  const routes = await ensureCnameRoutes(credentials, {
+    saasZoneId,
+    hostname,
+    workerName,
+    fetchImpl,
+  });
+  if (!routes.ok) {
+    await finish({
+      custom_hostname_id: customHostnameId,
+      saas_zone_id: saasZoneId,
+      status: 'error',
+      https_status: 'pending',
+      last_error: routes.detail,
+      verified_at: null,
+    });
+    throw new CustomDomainError(routes.detail, 'saas_failed', 502);
+  }
+  const routeFields: Record<string, string | null> = {
+    connection_mode: 'cname',
+    custom_hostname_id: customHostnameId,
+    saas_zone_id: saasZoneId,
+    saas_route_id: routes.routeId,
+  };
+
+  if (statusReadError) {
+    return finish({
+      ...routeFields,
+      status: 'pending_certificate',
+      https_status: 'pending',
+      last_error: statusReadError,
+      verified_at: null,
+    });
+  }
+
+  if (!state) {
+    const read = await readCustomHostname(
+      credentials,
+      saasZoneId,
+      customHostnameId,
+      fetchImpl
+    );
+    if (!read.ok) {
+      if (read.status === 404) {
+        return finish({
+          ...routeFields,
+          custom_hostname_id: null,
+          status: 'pending_dns',
+          https_status: 'pending',
+          last_error: `Cloudflare no longer has the CNAME connection for ${hostname}. Click Check status to create it again.`,
+          verified_at: null,
+        });
+      }
+      const detail = `Cloudflare's CNAME status could not be read for ${hostname}: ${cloudflareReason(read.detail)}`;
+      return finish({
+        ...routeFields,
+        status: 'pending_certificate',
+        https_status: 'pending',
+        last_error: detail,
+        verified_at: null,
+      });
+    }
+    state = read.state;
+  }
+
+  const issueText = [
+    ...state.verificationErrors,
+    ...state.sslValidationErrors,
+  ]
+    .filter(Boolean)
+    .join(' ');
+  if (FAILED_CUSTOM_HOSTNAME_STATUSES.has(state.status)) {
+    const hint = target
+      ? `Make sure the CNAME record for ${hostname} points to ${target}, then click Check status to try again, or disconnect and connect the address again.`
+      : 'Click Check status to try again, or disconnect and connect the address again.';
+    const detail = `Cloudflare reports that ${hostname} is ${state.status}.${issueText ? ` ${issueText}` : ''} ${hint}`;
+    return finish({
+      ...routeFields,
+      status: 'error',
+      https_status: 'pending',
+      last_error: detail,
+      verified_at: null,
+    });
+  }
+  if (FAILED_CUSTOM_HOSTNAME_SSL_STATUSES.has(state.sslStatus)) {
+    const hint = target
+      ? `Check that the CNAME record points to ${target} and that any CAA records allow the certificate authority, then click Check status, or disconnect and connect the address again.`
+      : 'Click Check status to try again, or disconnect and connect the address again.';
+    const detail = `Cloudflare could not issue the HTTPS certificate for ${hostname} (certificate status: ${state.sslStatus}).${issueText ? ` ${issueText}` : ''} ${hint}`;
+    return finish({
+      ...routeFields,
+      status: 'error',
+      https_status: 'pending',
+      last_error: detail,
+      verified_at: null,
+    });
+  }
+  if (
+    ACTIVE_CUSTOM_HOSTNAME_STATUSES.has(state.status) &&
+    state.sslStatus === 'active'
+  ) {
+    return finish({
+      ...routeFields,
+      status: 'active',
+      https_status: 'active',
+      last_error: null,
+      verified_at: checkedAt,
+    });
+  }
+  if (ACTIVE_CUSTOM_HOSTNAME_STATUSES.has(state.status)) {
+    const detail = issueText
+      ? `Cloudflare is still checking ${hostname} and the HTTPS certificate: ${issueText}`
+      : null;
+    return finish({
+      ...routeFields,
+      status: 'pending_certificate',
+      https_status: 'pending',
+      last_error: detail,
+      verified_at: null,
+    });
+  }
+  const detail = issueText
+    ? `Cloudflare has not validated ${hostname} yet: ${issueText}`
+    : null;
+  return finish({
+    ...routeFields,
+    status: 'pending_dns',
+    https_status: 'pending',
+    last_error: detail,
+    verified_at: null,
+  });
 }
 
 async function syncCustomDomain(
@@ -983,6 +2284,9 @@ async function syncCustomDomain(
   fetchImpl: typeof fetch,
   nowMs: number
 ): Promise<DomainRow> {
+  if (String(row.connection_mode) === 'cname') {
+    return syncCnameDomain(row, credentials, fetchImpl, nowMs);
+  }
   const checkedAt = new Date(nowMs).toISOString();
   const zoneReply = await readZoneById(credentials, String(row.zone_id), fetchImpl);
   if (!zoneReply.ok) {
@@ -1182,6 +2486,8 @@ export interface ConnectCustomDomainInput {
   project: BuildProject;
   rawHostname: string;
   zoneName?: string;
+  /** How DNS points at ForgePilot: keep current DNS with a CNAME, or move name servers. */
+  connection?: string;
   createdBy: string;
   credentials: CloudflareCredentialsInput;
   fetchImpl?: typeof fetch;
@@ -1197,9 +2503,11 @@ export interface ConnectCustomDomainResult {
 }
 
 /**
- * Adds the domain's zone to the platform Cloudflare account, stores the link,
- * and starts the Worker custom domain as soon as the zone is active. While the
- * zone waits for the registrar's name servers, the row stays in pending_dns.
+ * Connects a custom web address in one of two ways. A CNAME keeps the user's
+ * current DNS and email and adds a Cloudflare for SaaS custom hostname plus
+ * Worker routes on the platform SaaS zone. The name-server option adds the
+ * user's zone to the platform Cloudflare account and attaches a Worker custom
+ * domain once the zone is active.
  */
 export async function connectCustomDomain(
   input: ConnectCustomDomainInput
@@ -1208,18 +2516,66 @@ export async function connectCustomDomain(
   const nowMs = input.now ?? Date.now();
   const nowIso = new Date(nowMs).toISOString();
 
-  if (!hasPublishedPreview(input.project)) {
+  const requestedConnection = (input.connection ?? 'nameservers').trim().toLowerCase();
+  if (requestedConnection !== 'nameservers' && requestedConnection !== 'cname') {
     throw new CustomDomainError(
-      'Publish this app first. After it has a live address, connect your own web address.',
+      'Choose either the CNAME record option or the Cloudflare name-server option.',
+      'invalid_connection',
+      400
+    );
+  }
+  const connectionMode: CustomDomainConnection =
+    requestedConnection === 'cname' ? 'cname' : 'nameservers';
+
+  if (
+    !hasPublishedPreview(input.project) &&
+    !(await activeProductionWorkerName(input.projectId))
+  ) {
+    throw new CustomDomainError(
+      'Publish or release this app first. After it has a live address, connect your own web address.',
       'project_not_published',
       409
     );
   }
 
-  const { hostname, zoneName } = normalizeCustomHostname(input.rawHostname, {
-    zoneName: input.zoneName,
-    reservedHostnames: input.reservedHostnames ?? platformReservedHostnames(),
-  });
+  const { hostname, zoneName } =
+    connectionMode === 'cname'
+      ? normalizeCustomHostname(input.rawHostname, {
+          reservedHostnames: input.reservedHostnames ?? platformReservedHostnames(),
+        })
+      : normalizeCustomHostname(input.rawHostname, {
+          zoneName: input.zoneName,
+          reservedHostnames: input.reservedHostnames ?? platformReservedHostnames(),
+        });
+
+  let cnameConfig: CnameSaasConfig | null = null;
+  if (connectionMode === 'cname') {
+    if (hostname === zoneName) {
+      throw new CustomDomainError(
+        `A CNAME record cannot be added to the root domain ${zoneName}. Use a subdomain such as www.${zoneName}, or choose the name-server option.`,
+        'invalid_hostname',
+        400
+      );
+    }
+    cnameConfig = resolveCnameSaasConfig();
+    if (!cnameConfig) {
+      throw new CustomDomainError(
+        'CNAME connections are not set up on this ForgePilot server. Add an active Cloudflare zone with Cloudflare for SaaS enabled and set CLOUDFLARE_SAAS_ZONE (or APP_URL), or choose the name-server option.',
+        'cname_not_configured',
+        503
+      );
+    }
+    if (
+      hostname === cnameConfig.zoneName ||
+      hostname.endsWith(`.${cnameConfig.zoneName}`)
+    ) {
+      throw new CustomDomainError(
+        'This web address belongs to ForgePilot. Enter a domain or subdomain you own.',
+        'invalid_hostname',
+        400
+      );
+    }
+  }
 
   const existing = await all<DomainRow>(
     'SELECT * FROM project_domains WHERE hostname = ?',
@@ -1250,7 +2606,23 @@ export async function connectCustomDomain(
     }
     // The app that owned this row was deleted. Its old route is free to
     // remove so the address can move to the new app without waiting for a sweep.
-    if (existing[0].cloudflare_domain_id) {
+    if (String(existing[0].connection_mode ?? 'nameservers') === 'cname') {
+      const cleaned = await cleanupCnameResources({
+        hostname,
+        saasZoneId: existing[0].saas_zone_id,
+        customHostnameId: existing[0].custom_hostname_id,
+        saasRouteId: existing[0].saas_route_id,
+        credentials: input.credentials,
+        fetchImpl,
+      });
+      if (!cleaned.ok) {
+        throw new CustomDomainError(
+          `This web address is still connected to a deleted app, and Cloudflare could not clean up its CNAME connection: ${cleaned.detail}`,
+          'hostname_in_use',
+          409
+        );
+      }
+    } else if (existing[0].cloudflare_domain_id) {
       const detached = await detachWorkerDomainRecord(
         String(existing[0].cloudflare_domain_id),
         input.credentials,
@@ -1279,53 +2651,99 @@ export async function connectCustomDomain(
     );
   }
 
-  const ensured = await ensureZone(
-    input.credentials,
-    {
-      workspaceId: input.workspaceId,
-      zoneName,
-      hostname,
-      createdBy: input.createdBy,
-      nowIso,
-    },
-    fetchImpl
-  );
-  const workName = previewWorkerName(input.projectId);
+  const workName =
+    (await activeProductionWorkerName(input.projectId)) ??
+    previewWorkerName(input.projectId);
   const id = `dom_${randomBytes(9).toString('hex')}`;
+  let createdZone = false;
 
-  try {
-    await run(
-      `INSERT INTO project_domains
-         (id, workspace_id, project_id, hostname, zone_id, zone_name, zone_status,
-          name_servers, worker_name, cloudflare_domain_id, certificate_id, status,
-          https_status, last_error, created_by, created_at, updated_at,
-          last_checked_at, verified_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, 'pending', NULL, ?, ?, ?, NULL, NULL)`,
-      [
-        id,
-        input.workspaceId,
-        input.projectId,
-        hostname,
-        ensured.zone.id,
-        ensured.zone.name,
-        ensured.zone.status,
-        JSON.stringify(ensured.zone.nameServers),
-        workName,
-        ensured.zone.status === 'active' ? 'pending_certificate' : 'pending_dns',
-        input.createdBy,
-        nowIso,
-        nowIso,
-      ]
+  if (connectionMode === 'cname') {
+    const saas = await prepareCnameSaas(
+      input.credentials,
+      cnameConfig as CnameSaasConfig,
+      fetchImpl
     );
-  } catch (error) {
-    if (isUniqueViolation(error)) {
-      throw new CustomDomainError(
-        'This web address is already connected to an app. Reload and check the connected addresses.',
-        'hostname_in_use',
-        409
+    try {
+      await run(
+        `INSERT INTO project_domains
+           (id, workspace_id, project_id, hostname, zone_id, zone_name, zone_status,
+            name_servers, worker_name, cloudflare_domain_id, certificate_id, status,
+            https_status, last_error, created_by, created_at, updated_at,
+            last_checked_at, verified_at, connection_mode, custom_hostname_id,
+            saas_zone_id, saas_route_id, cname_target)
+         VALUES (?, ?, ?, ?, '', ?, 'external', '[]', ?, NULL, NULL, 'pending_dns',
+                 'pending', NULL, ?, ?, ?, NULL, NULL, 'cname', NULL, ?, NULL, ?)`,
+        [
+          id,
+          input.workspaceId,
+          input.projectId,
+          hostname,
+          zoneName,
+          workName,
+          input.createdBy,
+          nowIso,
+          nowIso,
+          saas.saasZoneId,
+          saas.cnameTarget,
+        ]
       );
+    } catch (error) {
+      if (isUniqueViolation(error)) {
+        throw new CustomDomainError(
+          'This web address is already connected to an app. Reload and check the connected addresses.',
+          'hostname_in_use',
+          409
+        );
+      }
+      throw error;
     }
-    throw error;
+  } else {
+    const ensured = await ensureZone(
+      input.credentials,
+      {
+        workspaceId: input.workspaceId,
+        zoneName,
+        hostname,
+        createdBy: input.createdBy,
+        nowIso,
+      },
+      fetchImpl
+    );
+    createdZone = ensured.created;
+    try {
+      await run(
+        `INSERT INTO project_domains
+           (id, workspace_id, project_id, hostname, zone_id, zone_name, zone_status,
+            name_servers, worker_name, cloudflare_domain_id, certificate_id, status,
+            https_status, last_error, created_by, created_at, updated_at,
+            last_checked_at, verified_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, 'pending', NULL, ?, ?, ?, NULL, NULL)`,
+        [
+          id,
+          input.workspaceId,
+          input.projectId,
+          hostname,
+          ensured.zone.id,
+          ensured.zone.name,
+          ensured.zone.status,
+          JSON.stringify(ensured.zone.nameServers),
+          workName,
+          ensured.zone.status === 'active' ? 'pending_certificate' : 'pending_dns',
+          input.createdBy,
+          nowIso,
+          nowIso,
+        ]
+      );
+    } catch (error) {
+      if (isUniqueViolation(error)) {
+        throw new CustomDomainError(
+          'This web address is already connected to an app. Reload and check the connected addresses.',
+          'hostname_in_use',
+          409
+        );
+      }
+      throw error;
+    }
   }
 
   const stored = await readDomainRowById(id);
@@ -1341,7 +2759,7 @@ export async function connectCustomDomain(
   const domain = recordFromRow(synced);
   return {
     domain,
-    createdZone: ensured.created,
+    createdZone,
     message: customDomainMessage(domain, input.project.name),
     ...(domain.lastError ? { warning: domain.lastError } : {}),
   };
@@ -1396,9 +2814,39 @@ export async function disconnectCustomDomain(
       404
     );
   }
+  if (String(row.connection_mode ?? 'nameservers') === 'cname') {
+    const cleaned = await cleanupCnameResources({
+      hostname: String(row.hostname),
+      saasZoneId: row.saas_zone_id,
+      customHostnameId: row.custom_hostname_id,
+      saasRouteId: row.saas_route_id,
+      credentials: input.credentials,
+      fetchImpl,
+    });
+    if (!cleaned.ok) {
+      const detail = `Could not disconnect ${row.hostname} from Cloudflare: ${cleaned.detail}`;
+      await updateDomainRow(row.id, {
+        status: 'error',
+        last_error: detail,
+        updated_at: nowIso,
+      });
+      throw new CustomDomainError(detail, 'detach_failed', 502);
+    }
+    await run(
+      'DELETE FROM project_domains WHERE workspace_id = ? AND id = ?',
+      [input.workspaceId, row.id]
+    );
+    return {
+      domain: recordFromRow(row),
+      detached: cleaned.removed,
+      message: cleaned.removed
+        ? `${row.hostname} was disconnected from ${row.worker_name}. Cloudflare removed the CNAME connection. Your DNS records are unchanged; remove the CNAME record at your DNS provider when you no longer need it.`
+        : `${row.hostname} was removed. It had not been connected to Cloudflare yet. Your DNS records are unchanged.`,
+    };
+  }
   const hadRoute = Boolean(row.cloudflare_domain_id);
   const otherAddresses = await all<{ count: number | string }>(
-    'SELECT COUNT(*) AS count FROM project_domains WHERE zone_id = ? AND id <> ?',
+    "SELECT COUNT(*) AS count FROM project_domains WHERE zone_id = ? AND id <> ? AND connection_mode = 'nameservers'",
     [row.zone_id, row.id]
   );
   const lastForZone = Number(otherAddresses[0]?.count ?? 0) === 0;
@@ -1470,11 +2918,19 @@ export interface ProjectDomainDetachResult {
  * state until the Worker delete succeeds, so a failed delete can be retried
  * and the user can still see or reconnect the addresses.
  */
+export interface ProjectDomainCleanupOptions {
+  /** Also detach or remove addresses that point at the production Worker. */
+  includeProduction?: boolean;
+  /** The whole app is removed, not only its preview Worker. */
+  removedProject?: boolean;
+}
+
 export async function detachCustomDomainsForProjects(
   workspaceId: string,
   projectIds: string[],
   credentials: CloudflareCredentialsInput,
-  fetchImpl: typeof fetch = fetch
+  fetchImpl: typeof fetch = fetch,
+  options: ProjectDomainCleanupOptions = {}
 ): Promise<ProjectDomainDetachResult> {
   if (projectIds.length === 0) {
     return { detached: 0, failed: 0, note: '' };
@@ -1489,6 +2945,53 @@ export async function detachCustomDomainsForProjects(
   let detached = 0;
   let failed = 0;
   for (const row of rows) {
+    // A saved address on the production Worker must keep serving it when a
+    // preview Worker is removed, unless the whole app is being retired.
+    if (
+      !options.includeProduction &&
+      String(row.worker_name) !== previewWorkerName(String(row.project_id))
+    ) {
+      continue;
+    }
+    const removedMessage = options.removedProject
+      ? 'The app was removed, so this address was disconnected.'
+      : options.includeProduction
+        ? 'The production Worker was being removed, so this address was disconnected.'
+        : 'The preview Worker was being removed, so this address was disconnected. Click Check status to connect it again, or Disconnect to remove it.';
+    if (String(row.connection_mode ?? 'nameservers') === 'cname') {
+      if (!row.saas_zone_id && !row.custom_hostname_id && !row.saas_route_id) {
+        continue;
+      }
+      const cleaned = await cleanupCnameResources({
+        hostname: String(row.hostname),
+        saasZoneId: row.saas_zone_id,
+        customHostnameId: row.custom_hostname_id,
+        saasRouteId: row.saas_route_id,
+        credentials,
+        fetchImpl,
+      });
+      if (!cleaned.ok) {
+        failed += 1;
+        await updateDomainRow(row.id, {
+          status: 'error',
+          last_error: `Could not disconnect ${row.hostname} from Cloudflare: ${cleaned.detail}`,
+          updated_at: new Date().toISOString(),
+        });
+        continue;
+      }
+      detached += 1;
+      await updateDomainRow(row.id, {
+        custom_hostname_id: null,
+        saas_zone_id: null,
+        saas_route_id: null,
+        status: 'error',
+        https_status: 'pending',
+        last_error: removedMessage,
+        verified_at: null,
+        updated_at: new Date().toISOString(),
+      });
+      continue;
+    }
     if (!row.cloudflare_domain_id) continue;
     const result = await detachWorkerDomainRecord(
       String(row.cloudflare_domain_id),
@@ -1510,15 +3013,18 @@ export async function detachCustomDomainsForProjects(
       certificate_id: null,
       status: 'error',
       https_status: 'pending',
-      last_error:
-        'The preview Worker was being removed, so this address was disconnected. Click Check status to connect it again, or Disconnect to remove it.',
+      last_error: removedMessage,
       updated_at: new Date().toISOString(),
     });
   }
   const parts: string[] = [];
   if (detached > 0) {
     parts.push(
-      `${detached} custom web address(es) were disconnected while the preview was being removed.`
+      options.removedProject
+        ? `${detached} custom web address(es) were disconnected because the app was removed.`
+        : options.includeProduction
+          ? `${detached} custom web address(es) were disconnected while the production Worker was being removed.`
+          : `${detached} custom web address(es) were disconnected while the preview was being removed.`
     );
   }
   if (failed > 0) {
@@ -1543,7 +3049,8 @@ export async function releaseRemovedProjectDomains(
   workspaceId: string,
   projectIds: string[],
   credentials: CloudflareCredentialsInput,
-  fetchImpl: typeof fetch = fetch
+  fetchImpl: typeof fetch = fetch,
+  options: ProjectDomainCleanupOptions = {}
 ): Promise<ProjectDomainReleaseResult> {
   if (projectIds.length === 0) {
     return { removed: 0, zonesDeleted: 0, note: '' };
@@ -1555,23 +3062,34 @@ export async function releaseRemovedProjectDomains(
       ORDER BY created_at ASC, id ASC`,
     [workspaceId, ...projectIds]
   );
-  if (rows.length === 0) {
+  const removableRows = options.includeProduction
+    ? rows
+    : rows.filter(
+        (row) =>
+          String(row.worker_name) === previewWorkerName(String(row.project_id))
+      );
+  if (removableRows.length === 0) {
     return { removed: 0, zonesDeleted: 0, note: '' };
   }
   const zones = new Map<string, string>();
-  for (const row of rows) {
+  for (const row of removableRows) {
+    // CNAME connections keep the user's DNS; only name-server rows own a
+    // Cloudflare zone that this platform may delete.
+    if (String(row.connection_mode ?? 'nameservers') === 'cname') continue;
+    if (!row.zone_id) continue;
     zones.set(String(row.zone_id), String(row.zone_name));
   }
-  await run(
-    `DELETE FROM project_domains
-      WHERE workspace_id = ? AND project_id IN (${placeholders})`,
-    [workspaceId, ...projectIds]
-  );
+  for (const row of removableRows) {
+    await run('DELETE FROM project_domains WHERE workspace_id = ? AND id = ?', [
+      workspaceId,
+      row.id,
+    ]);
+  }
   let zonesDeleted = 0;
   const failedZones: string[] = [];
   for (const [zoneId, zoneName] of zones) {
     const remaining = await all<{ count: number | string }>(
-      'SELECT COUNT(*) AS count FROM project_domains WHERE zone_id = ?',
+      "SELECT COUNT(*) AS count FROM project_domains WHERE zone_id = ? AND connection_mode = 'nameservers'",
       [zoneId]
     );
     if (Number(remaining[0]?.count ?? 0) > 0) continue;
@@ -1586,7 +3104,11 @@ export async function releaseRemovedProjectDomains(
     ]);
     zonesDeleted += 1;
   }
-  const parts = [`${rows.length} custom web address(es) were removed with the preview.`];
+  const parts = [
+    options.includeProduction
+      ? `${removableRows.length} custom web address(es) were removed with the app.`
+      : `${removableRows.length} preview custom web address(es) were removed with the preview.`,
+  ];
   if (zonesDeleted > 0) {
     parts.push(
       `${zonesDeleted} Cloudflare zone(s) were deleted; change their name servers at the registrar to your previous DNS provider.`
@@ -1597,5 +3119,137 @@ export async function releaseRemovedProjectDomains(
       `Cloudflare zones ${failedZones.join(', ')} could not be deleted and stay in the Cloudflare account.`
     );
   }
-  return { removed: rows.length, zonesDeleted, note: parts.join(' ') };
+  return { removed: removableRows.length, zonesDeleted, note: parts.join(' ') };
+}
+
+export interface MoveProjectDomainsInput {
+  workspaceId: string;
+  projectId: string;
+  workerName: string;
+  credentials: CloudflareCredentialsInput;
+  fetchImpl?: typeof fetch;
+  now?: number;
+}
+
+export interface ProjectDomainMoveResult {
+  moved: number;
+  failed: number;
+  note: string;
+}
+
+/**
+ * Switches every custom address of a project to the stable production Worker
+ * when the first release is created. Later releases and rollbacks keep the
+ * same Worker route and only replace its script.
+ */
+export async function moveProjectDomainsToWorker(
+  input: MoveProjectDomainsInput
+): Promise<ProjectDomainMoveResult> {
+  const fetchImpl = input.fetchImpl ?? fetch;
+  const nowMs = input.now ?? Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  const rows = await all<DomainRow>(
+    `SELECT * FROM project_domains
+      WHERE workspace_id = ? AND project_id = ?
+      ORDER BY created_at ASC, id ASC`,
+    [input.workspaceId, input.projectId]
+  );
+  let moved = 0;
+  let failed = 0;
+  for (const row of rows) {
+    if (String(row.worker_name) === input.workerName) continue;
+    if (String(row.connection_mode ?? 'nameservers') === 'cname') {
+      const saasZoneId = row.saas_zone_id ? String(row.saas_zone_id) : '';
+      if (!saasZoneId) {
+        failed += 1;
+        await updateDomainRow(row.id, {
+          status: 'error',
+          last_error: `Could not move ${row.hostname} to the production Worker: its Cloudflare SaaS zone is not saved. Disconnect and connect the address again.`,
+          updated_at: nowIso,
+        });
+        continue;
+      }
+      const routes = await ensureCnameRoutes(input.credentials, {
+        saasZoneId,
+        hostname: String(row.hostname),
+        workerName: input.workerName,
+        fetchImpl,
+      });
+      if (!routes.ok) {
+        failed += 1;
+        await updateDomainRow(row.id, {
+          status: 'error',
+          last_error: `Could not move ${row.hostname} to the production Worker: ${routes.detail} The address stays on the preview Worker. Retry the release, or disconnect and connect the address again.`,
+          updated_at: nowIso,
+        });
+        continue;
+      }
+      await updateDomainRow(row.id, {
+        worker_name: input.workerName,
+        saas_route_id: routes.routeId,
+        last_error: null,
+        updated_at: nowIso,
+      });
+      const updatedCname = await readDomainRowById(row.id);
+      if (!updatedCname) {
+        failed += 1;
+        continue;
+      }
+      try {
+        await syncCustomDomain(updatedCname, input.credentials, fetchImpl, nowMs);
+        moved += 1;
+      } catch {
+        failed += 1;
+      }
+      continue;
+    }
+    if (row.cloudflare_domain_id) {
+      const detached = await detachWorkerDomainRecord(
+        String(row.cloudflare_domain_id),
+        input.credentials,
+        fetchImpl
+      );
+      if (!detached.ok) {
+        failed += 1;
+        await updateDomainRow(row.id, {
+          status: 'error',
+          last_error: `Could not move ${row.hostname} to the production Worker: ${detached.detail.replace(/^Cloudflare rejected the request:\s*/, '')} The address stays on the preview Worker. Retry the release, or disconnect and connect the address again.`,
+          updated_at: nowIso,
+        });
+        continue;
+      }
+    }
+    await updateDomainRow(row.id, {
+      worker_name: input.workerName,
+      cloudflare_domain_id: null,
+      certificate_id: null,
+      status: row.zone_status === 'active' ? 'pending_certificate' : 'pending_dns',
+      https_status: 'pending',
+      last_error: null,
+      verified_at: null,
+      updated_at: nowIso,
+    });
+    const updated = await readDomainRowById(row.id);
+    if (!updated) {
+      failed += 1;
+      continue;
+    }
+    try {
+      await syncCustomDomain(updated, input.credentials, fetchImpl, nowMs);
+      moved += 1;
+    } catch {
+      // syncCustomDomain saved the error on the row when it could.
+      failed += 1;
+    }
+  }
+  const parts: string[] = [];
+  if (moved > 0) {
+    parts.push(`${moved} custom web address(es) were switched to the production Worker.`);
+  }
+  if (failed > 0) {
+    parts.push(
+      `${failed} custom web address(es) could not switch to the production release. Retry the release, or disconnect and connect them again in section 5.`
+    );
+  }
+  return { moved, failed, note: parts.join(' ') };
 }

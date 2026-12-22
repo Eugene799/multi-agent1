@@ -805,3 +805,155 @@ test('the published Worker serves the app shell and its assets', async () => {
   );
   assert.equal(write.status, 405);
 });
+
+test('published API routes receive saved app settings only on the server side', async () => {
+  const files = [
+    {
+      path: 'src/app/page.tsx',
+      content: 'export default function Page() { return <main>Settings app</main>; }\n',
+    },
+    {
+      path: 'src/app/api/config/route.ts',
+      content:
+        "import { NextResponse } from 'next/server';\n" +
+        'const bootValue = process.env.BOOT_SETTING;\n' +
+        'export async function GET() {\n' +
+        '  return NextResponse.json({\n' +
+        '    appName: process.env.APP_NAME,\n' +
+        '    secret: process.env.STRIPE_SECRET_KEY,\n' +
+        '    bootValue,\n' +
+        '    dbUrl: process.env.DATABASE_URL,\n' +
+        "    hasSecret: 'STRIPE_SECRET_KEY' in process.env,\n" +
+        "    secretKeys: Object.keys(process.env).filter((key) => key === 'STRIPE_SECRET_KEY'),\n" +
+        '  });\n' +
+        '}\n',
+    },
+  ];
+  const compiledApi = compilePublishedApi({ name: 'Settings App', files });
+  if (!compiledApi.ok) throw new Error(compiledApi.error);
+  const source = buildPreviewWorker(build(), {
+    api: compiledApi.api,
+    database: { projectId: 'proj-settings-runtime', token: 'db-token' },
+    appEnv: { projectId: 'proj-settings-runtime', token: 'env-token' },
+  });
+  assert.equal(source.includes('sk_live_runtime_secret'), false, 'no saved value is embedded');
+  assert.equal(source.includes('Settle Portal'), false, 'no setting value is embedded');
+  assert.equal(source.includes('test-app-secrets-key'), false);
+
+  const worker = new Function(source.replace('export default', 'return'))() as {
+    fetch: (request: Request, env?: unknown) => Promise<Response>;
+  };
+  const calls: Array<{ url: string; token: string | null; body: unknown }> = [];
+  let envPayload: Record<string, string> = {
+    APP_NAME: 'Settle Portal',
+    STRIPE_SECRET_KEY: 'sk_live_runtime_secret',
+    BOOT_SETTING: 'booted',
+  };
+  let unavailable = false;
+  const env = {
+    PLATFORM: {
+      fetch: async (request: Request) => {
+        calls.push({
+          url: request.url,
+          token: request.headers.get('x-forgepilot-app-env-token'),
+          body: await request.json(),
+        });
+        if (unavailable) {
+          return new Response(JSON.stringify({ error: 'unavailable' }), { status: 503 });
+        }
+        return new Response(JSON.stringify({ ok: true, env: envPayload }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      },
+    },
+  };
+
+  const script = await worker.fetch(
+    new Request('https://settings-app.workers.dev/assets/app.js'),
+    env
+  );
+  assert.equal(script.status, 200);
+  assert.equal((await script.text()).includes('sk_live_runtime_secret'), false);
+  const shell = await worker.fetch(
+    new Request('https://settings-app.workers.dev/'),
+    env
+  );
+  assert.equal((await shell.text()).includes('Settle Portal'), false);
+  assert.equal(calls.length, 0, 'browser asset requests never load saved settings');
+
+  const first = await worker.fetch(
+    new Request('https://settings-app.workers.dev/api/config'),
+    env
+  );
+  assert.equal(first.status, 200);
+  assert.deepEqual(await first.json(), {
+    appName: 'Settle Portal',
+    secret: 'sk_live_runtime_secret',
+    bootValue: 'booted',
+    dbUrl: 'postgres://published-database.invalid/app',
+    hasSecret: true,
+    secretKeys: ['STRIPE_SECRET_KEY'],
+  });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0]?.url, 'https://platform.internal/api/deploy/app-env');
+  assert.equal(calls[0]?.token, 'env-token');
+  assert.deepEqual(calls[0]?.body, { projectId: 'proj-settings-runtime' });
+
+  envPayload = {
+    APP_NAME: 'Settle Portal',
+    STRIPE_SECRET_KEY: 'sk_live_updated_secret',
+    BOOT_SETTING: 'booted-again',
+  };
+  const second = await worker.fetch(
+    new Request('https://settings-app.workers.dev/api/config'),
+    env
+  );
+  const secondBody = (await second.json()) as { secret?: string; bootValue?: string };
+  assert.equal(secondBody.secret, 'sk_live_updated_secret');
+  assert.equal(
+    secondBody.bootValue,
+    'booted-again',
+    'module-level reads reload when saved settings change'
+  );
+  assert.equal(calls.length, 2);
+
+  unavailable = true;
+  const failed = await worker.fetch(
+    new Request('https://settings-app.workers.dev/api/config'),
+    env
+  );
+  assert.equal(failed.status, 200);
+  const failedBody = (await failed.json()) as {
+    appName?: string;
+    secret?: string;
+    bootValue?: string;
+    hasSecret: boolean;
+    dbUrl: string;
+  };
+  assert.equal(failedBody.appName, undefined);
+  assert.equal(failedBody.secret, undefined, 'a failed load does not keep the previous secret');
+  assert.equal(
+    failedBody.bootValue,
+    undefined,
+    'a failed load also clears module-level reads'
+  );
+  assert.equal(failedBody.hasSecret, false);
+  assert.equal(failedBody.dbUrl, 'postgres://published-database.invalid/app');
+
+  unavailable = false;
+  envPayload = {
+    STRIPE_SECRET_KEY: 'sk_live_after_secret',
+    BOOT_SETTING: 'recovered',
+  };
+  const recovered = await worker.fetch(
+    new Request('https://settings-app.workers.dev/api/config'),
+    env
+  );
+  const recoveredBody = (await recovered.json()) as {
+    secret?: string;
+    bootValue?: string;
+  };
+  assert.equal(recoveredBody.secret, 'sk_live_after_secret');
+  assert.equal(recoveredBody.bootValue, 'recovered');
+});

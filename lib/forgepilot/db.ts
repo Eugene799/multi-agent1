@@ -9,7 +9,7 @@ import { createInitialProjects } from './engine';
 
 export const LEGACY_WORKSPACE_ID = 'ws-default';
 const DEFAULT_RETENTION_DAYS = 90;
-const SCHEMA_VERSION = 24;
+const SCHEMA_VERSION = 28;
 
 export interface Db {
   all<T = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<T[]>;
@@ -110,7 +110,14 @@ export async function databaseKind(): Promise<
   return isWorkersRuntime() ? 'unconfigured' : 'sqlite';
 }
 
-const SQLITE_MIGRATIONS: Array<{ version: number; sql: string }> = [
+interface SqliteMigration {
+  version: number;
+  sql: string;
+  /** Columns added only when absent, so a replayed migration stays safe. */
+  addColumns?: Array<{ table: string; column: string; definition: string }>;
+}
+
+const SQLITE_MIGRATIONS: SqliteMigration[] = [
   {
     version: 1,
     sql: `
@@ -717,6 +724,96 @@ const SQLITE_MIGRATIONS: Array<{ version: number; sql: string }> = [
         ON domain_zones (workspace_id);
     `,
   },
+  {
+    // Each release keeps the exact Worker module uploaded to production, so a
+    // rollback can restore an earlier approved build without rebuilding it.
+    // One row is active at a time; custom web addresses stay on the stable
+    // production Worker and follow the active row.
+    version: 25,
+    sql: `
+      CREATE TABLE IF NOT EXISTS project_releases (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        project_id TEXT NOT NULL,
+        checkpoint_version INTEGER NOT NULL,
+        build_key TEXT NOT NULL,
+        worker_name TEXT NOT NULL,
+        worker_url TEXT NOT NULL,
+        worker_module TEXT NOT NULL,
+        worker_metadata TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'active',
+        is_active INTEGER NOT NULL DEFAULT 0,
+        created_by TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        activated_at TEXT NOT NULL,
+        superseded_at TEXT,
+        notes TEXT NOT NULL DEFAULT ''
+      );
+      CREATE INDEX IF NOT EXISTS project_releases_project_idx
+        ON project_releases (workspace_id, project_id, created_at DESC, id DESC);
+      CREATE INDEX IF NOT EXISTS project_releases_active_idx
+        ON project_releases (workspace_id, project_id, is_active);
+    `,
+  },
+  {
+    // CNAME custom web addresses keep the user's DNS: Cloudflare for SaaS holds
+    // the custom hostname on the platform SaaS zone, and a Worker route sends
+    // that hostname to the app. Name-server rows keep the existing zone fields.
+    version: 26,
+    sql: '',
+    addColumns: [
+      {
+        table: 'project_domains',
+        column: 'connection_mode',
+        definition: "TEXT NOT NULL DEFAULT 'nameservers'",
+      },
+      { table: 'project_domains', column: 'custom_hostname_id', definition: 'TEXT' },
+      { table: 'project_domains', column: 'saas_zone_id', definition: 'TEXT' },
+      { table: 'project_domains', column: 'saas_route_id', definition: 'TEXT' },
+      { table: 'project_domains', column: 'cname_target', definition: 'TEXT' },
+    ],
+  },
+  {
+    // Live checks for published custom web addresses. Each active address
+    // keeps its last DNS, HTTPS and uptime result; health_alerted lists the
+    // broken checks already mailed so one break sends one alert.
+    version: 27,
+    sql: '',
+    addColumns: [
+      { table: 'project_domains', column: 'health_status', definition: 'TEXT' },
+      { table: 'project_domains', column: 'health_dns', definition: 'TEXT' },
+      { table: 'project_domains', column: 'health_https', definition: 'TEXT' },
+      { table: 'project_domains', column: 'health_uptime', definition: 'TEXT' },
+      { table: 'project_domains', column: 'health_detail', definition: 'TEXT' },
+      { table: 'project_domains', column: 'health_checked_at', definition: 'TEXT' },
+      {
+        table: 'project_domains',
+        column: 'health_alerted',
+        definition: "TEXT NOT NULL DEFAULT '[]'",
+      },
+    ],
+  },
+  {
+    // Per-app settings and secret keys for generated apps. Values are
+    // encrypted with AES-256-GCM before storage; published API routes load
+    // them through the platform route and browser assets never include them.
+    version: 28,
+    sql: `
+      CREATE TABLE IF NOT EXISTS project_app_settings (
+        workspace_id TEXT NOT NULL,
+        project_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        kind TEXT NOT NULL DEFAULT 'setting',
+        value_encrypted TEXT NOT NULL,
+        created_by TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (workspace_id, project_id, name)
+      );
+      CREATE INDEX IF NOT EXISTS project_app_settings_runtime_idx
+        ON project_app_settings (project_id, name);
+    `,
+  },
 ];
 
 const POSTGRES_SCHEMA = `
@@ -946,10 +1043,34 @@ const POSTGRES_SCHEMA = `
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     last_checked_at TEXT,
-    verified_at TEXT
+    verified_at TEXT,
+    connection_mode TEXT NOT NULL DEFAULT 'nameservers',
+    custom_hostname_id TEXT,
+    saas_zone_id TEXT,
+    saas_route_id TEXT,
+    cname_target TEXT,
+    health_status TEXT,
+    health_dns TEXT,
+    health_https TEXT,
+    health_uptime TEXT,
+    health_detail TEXT,
+    health_checked_at TEXT,
+    health_alerted TEXT NOT NULL DEFAULT '[]'
   );
   CREATE INDEX IF NOT EXISTS project_domains_project_idx
     ON project_domains (workspace_id, project_id, created_at ASC);
+  ALTER TABLE project_domains ADD COLUMN IF NOT EXISTS connection_mode TEXT NOT NULL DEFAULT 'nameservers';
+  ALTER TABLE project_domains ADD COLUMN IF NOT EXISTS custom_hostname_id TEXT;
+  ALTER TABLE project_domains ADD COLUMN IF NOT EXISTS saas_zone_id TEXT;
+  ALTER TABLE project_domains ADD COLUMN IF NOT EXISTS saas_route_id TEXT;
+  ALTER TABLE project_domains ADD COLUMN IF NOT EXISTS cname_target TEXT;
+  ALTER TABLE project_domains ADD COLUMN IF NOT EXISTS health_status TEXT;
+  ALTER TABLE project_domains ADD COLUMN IF NOT EXISTS health_dns TEXT;
+  ALTER TABLE project_domains ADD COLUMN IF NOT EXISTS health_https TEXT;
+  ALTER TABLE project_domains ADD COLUMN IF NOT EXISTS health_uptime TEXT;
+  ALTER TABLE project_domains ADD COLUMN IF NOT EXISTS health_detail TEXT;
+  ALTER TABLE project_domains ADD COLUMN IF NOT EXISTS health_checked_at TEXT;
+  ALTER TABLE project_domains ADD COLUMN IF NOT EXISTS health_alerted TEXT NOT NULL DEFAULT '[]';
   CREATE TABLE IF NOT EXISTS domain_zones (
     zone_id TEXT PRIMARY KEY,
     zone_name TEXT NOT NULL UNIQUE,
@@ -962,6 +1083,41 @@ const POSTGRES_SCHEMA = `
   );
   CREATE INDEX IF NOT EXISTS domain_zones_workspace_idx
     ON domain_zones (workspace_id);
+  CREATE TABLE IF NOT EXISTS project_releases (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    project_id TEXT NOT NULL,
+    checkpoint_version INTEGER NOT NULL,
+    build_key TEXT NOT NULL,
+    worker_name TEXT NOT NULL,
+    worker_url TEXT NOT NULL,
+    worker_module TEXT NOT NULL,
+    worker_metadata TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'active',
+    is_active INTEGER NOT NULL DEFAULT 0,
+    created_by TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    activated_at TEXT NOT NULL,
+    superseded_at TEXT,
+    notes TEXT NOT NULL DEFAULT ''
+  );
+  CREATE INDEX IF NOT EXISTS project_releases_project_idx
+    ON project_releases (workspace_id, project_id, created_at DESC, id DESC);
+  CREATE INDEX IF NOT EXISTS project_releases_active_idx
+    ON project_releases (workspace_id, project_id, is_active);
+  CREATE TABLE IF NOT EXISTS project_app_settings (
+    workspace_id TEXT NOT NULL,
+    project_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'setting',
+    value_encrypted TEXT NOT NULL,
+    created_by TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (workspace_id, project_id, name)
+  );
+  CREATE INDEX IF NOT EXISTS project_app_settings_runtime_idx
+    ON project_app_settings (project_id, name);
   CREATE TABLE IF NOT EXISTS github_connections (
     workspace_id TEXT NOT NULL,
     user_id TEXT NOT NULL,
@@ -1168,6 +1324,17 @@ function sqliteRun(db: SqliteDatabase, sql: string, params: unknown[]) {
   db.prepare(sql).run(...(params as never[]));
 }
 
+function sqliteHasColumn(
+  db: SqliteDatabase,
+  table: string,
+  column: string
+): boolean {
+  const columns = db.prepare(`PRAGMA table_info(${table});`).all() as Array<{
+    name?: string;
+  }>;
+  return columns.some((item) => item.name === column);
+}
+
 function migrateSqlite(db: SqliteDatabase) {
   db.exec('PRAGMA journal_mode = WAL;');
   db.exec('PRAGMA foreign_keys = ON;');
@@ -1180,6 +1347,12 @@ function migrateSqlite(db: SqliteDatabase) {
     db.exec('BEGIN;');
     try {
       db.exec(migration.sql);
+      for (const column of migration.addColumns ?? []) {
+        if (sqliteHasColumn(db, column.table, column.column)) continue;
+        db.exec(
+          `ALTER TABLE ${column.table} ADD COLUMN ${column.column} ${column.definition};`
+        );
+      }
       db.exec(`PRAGMA user_version = ${migration.version};`);
       db.exec('COMMIT;');
     } catch (error) {

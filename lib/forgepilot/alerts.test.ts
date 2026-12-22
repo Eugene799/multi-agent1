@@ -9,6 +9,7 @@ import {
   alertConfig,
   alertIsDue,
   buildFailedAlert,
+  domainHealthAlert,
   outsideCheckFailedAlert,
   outsideCheckUnreadableAlert,
   previewOverdueAlert,
@@ -207,6 +208,57 @@ test('the settings read from the environment and stay undefined when unset', () 
     alertConfig({ RESEND_API_KEY: ' re_key ', ALERT_EMAIL_TO: 'a@b.test', ALERT_EMAIL_FROM: '' }),
     { apiKey: 're_key', to: 'a@b.test', from: undefined }
   );
+});
+
+test('a custom domain health mail names each broken check and address', () => {
+  const one = domainHealthAlert(
+    [
+      {
+        hostname: 'app.example.test',
+        projectId: 'proj-1',
+        workspaceId: 'ws-1',
+        checkedAt: '2026-12-21T12:00:00.000Z',
+        issues: [
+          { component: 'dns', detail: 'No CNAME record was found; expected customers.saas.test.' },
+          { component: 'uptime', detail: 'The site answered HTTP 503 over HTTPS.' },
+        ],
+      },
+    ],
+    '2026-12-21T12:15:00.000Z'
+  );
+
+  assert.equal(one.kind, 'domain_unhealthy');
+  assert.match(one.subject, /app\.example\.test/);
+  assert.match(one.subject, /DNS, Uptime/);
+  assert.match(one.text, /DNS: No CNAME record was found/);
+  assert.match(one.text, /Uptime: The site answered HTTP 503/);
+  assert.match(one.text, /proj-1/);
+  assert.match(one.text, /ws-1/);
+
+  const two = domainHealthAlert(
+    [
+      {
+        hostname: 'one.example.test',
+        projectId: 'proj-1',
+        workspaceId: 'ws-1',
+        checkedAt: '2026-12-21T12:00:00.000Z',
+        issues: [{ component: 'https', detail: 'The HTTPS certificate check failed.' }],
+      },
+      {
+        hostname: 'two.example.test',
+        projectId: 'proj-2',
+        workspaceId: 'ws-2',
+        checkedAt: '2026-12-21T12:00:00.000Z',
+        issues: [{ component: 'dns', detail: 'The DNS name does not exist.' }],
+      },
+    ],
+    '2026-12-21T12:15:00.000Z'
+  );
+  assert.match(two.subject, /^2 custom domains have problems/);
+  assert.match(two.text, /one\.example\.test/);
+  assert.match(two.text, /two\.example\.test/);
+  assert.match(two.text, /HTTPS:/);
+  assert.match(two.text, /DNS:/);
 });
 
 test('the cooldown allows one mail per window', () => {

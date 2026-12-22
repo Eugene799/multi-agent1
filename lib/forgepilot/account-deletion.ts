@@ -27,11 +27,16 @@ import {
   resolveComposioApiKey,
 } from './composio';
 import {
+  cleanupCnameResources,
   deleteCloudflareZone,
   detachWorkerDomainRecord,
 } from './custom-domain';
 import { resolveCloudflareCredentials } from './deploy-credentials';
-import { deleteBuildPreview, previewWorkerName } from './deploy-publish';
+import {
+  deleteBuildPreview,
+  deleteProductionWorker,
+  previewWorkerName,
+} from './deploy-publish';
 import { all, isPostgres, transaction } from './db';
 import {
   getGithubEnvironment,
@@ -88,6 +93,12 @@ interface ExternalCleanupPlan {
   composioWorkspaceIds: string[];
   deletedProjectIds: string[];
   deletedDomains: Array<{ projectId: string; domainId: string | null }>;
+  deletedCnameDomains: Array<{
+    hostname: string;
+    saasZoneId: string | null;
+    customHostnameId: string | null;
+    saasRouteId: string | null;
+  }>;
   deletedZones: string[];
 }
 
@@ -249,6 +260,7 @@ async function readExternalCleanupPlan(
   }
   const deletedProjectIds: string[] = [];
   const deletedDomains: Array<{ projectId: string; domainId: string | null }> = [];
+  const deletedCnameDomains: ExternalCleanupPlan['deletedCnameDomains'] = [];
   const deletedZoneIds = new Set<string>();
   for (const item of managed) {
     if (!item.deleteWorkspace) continue;
@@ -261,11 +273,29 @@ async function readExternalCleanupPlan(
       const domainRows = await all<{
         project_id: string;
         cloudflare_domain_id: string | null;
+        connection_mode: string | null;
+        hostname: string;
+        saas_zone_id: string | null;
+        custom_hostname_id: string | null;
+        saas_route_id: string | null;
       }>(
-        'SELECT project_id, cloudflare_domain_id FROM project_domains WHERE workspace_id = ?',
+        `SELECT project_id, cloudflare_domain_id, connection_mode, hostname,
+                saas_zone_id, custom_hostname_id, saas_route_id
+           FROM project_domains WHERE workspace_id = ?`,
         [item.workspaceId]
       );
       for (const row of domainRows) {
+        if (String(row.connection_mode ?? 'nameservers') === 'cname') {
+          deletedCnameDomains.push({
+            hostname: String(row.hostname),
+            saasZoneId: row.saas_zone_id ? String(row.saas_zone_id) : null,
+            customHostnameId: row.custom_hostname_id
+              ? String(row.custom_hostname_id)
+              : null,
+            saasRouteId: row.saas_route_id ? String(row.saas_route_id) : null,
+          });
+          continue;
+        }
         deletedDomains.push({
           projectId: String(row.project_id),
           domainId: row.cloudflare_domain_id
@@ -287,6 +317,7 @@ async function readExternalCleanupPlan(
     composioWorkspaceIds: workspaceRows.map((row) => String(row.workspace_id)),
     deletedProjectIds,
     deletedDomains,
+    deletedCnameDomains,
     deletedZones: [...deletedZoneIds],
   };
 }
@@ -316,7 +347,9 @@ async function cleanupExternalData(
     if (
       credentials.configured &&
       credentials.accountId &&
-      (plan.deletedProjectIds.length > 0 || plan.deletedZones.length > 0)
+      (plan.deletedProjectIds.length > 0 ||
+        plan.deletedZones.length > 0 ||
+        plan.deletedCnameDomains.length > 0)
     ) {
       const cf = { token: credentials.token, accountId: credentials.accountId };
       for (const projectId of plan.deletedProjectIds) {
@@ -334,9 +367,27 @@ async function cleanupExternalData(
           // Best effort. The local workspace and its project data are gone.
         }
         try {
+          await deleteProductionWorker(projectId, cf);
+        } catch {
+          // Best effort. The local workspace and its project data are gone.
+        }
+        try {
           await dropPublishedSchema(projectId);
         } catch {
           // Best effort. The operator can remove a leftover schema later.
+        }
+      }
+      for (const domain of plan.deletedCnameDomains) {
+        try {
+          await cleanupCnameResources({
+            hostname: domain.hostname,
+            saasZoneId: domain.saasZoneId,
+            customHostnameId: domain.customHostnameId,
+            saasRouteId: domain.saasRouteId,
+            credentials: cf,
+          });
+        } catch {
+          // Best effort. The local workspace and its project data are gone.
         }
       }
       for (const zoneId of plan.deletedZones) {

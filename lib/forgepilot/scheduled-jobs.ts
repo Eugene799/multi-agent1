@@ -4,6 +4,10 @@ import {
   notifyOverduePreviews,
 } from './alerts-store';
 import { setRuntimeDatabaseUrl } from './db';
+import {
+  runDomainHealthChecks,
+  type DomainHealthEnv,
+} from './domain-health';
 import { logError } from './logger';
 import {
   sweepOrphanPreviewData,
@@ -13,13 +17,24 @@ import { findProjectsWithPendingRecord } from './store';
 import { runUnverifiedAccountCleanup } from './unverified-account-cleanup';
 import { runScheduledVerifyDispatch, type VerifyCronEnv } from './verify-cron';
 
-export type ScheduledJobEnv = VerifyCronEnv & PreviewDataSweepEnv;
+export type ScheduledJobEnv = VerifyCronEnv & PreviewDataSweepEnv & DomainHealthEnv;
 
 export interface ScheduledJobDeps {
   setDatabaseUrl?: (url: string | undefined) => void;
   runVerify?: (cron: string, env: ScheduledJobEnv) => Promise<unknown>;
   sweepPreviews?: (env: ScheduledJobEnv) => Promise<unknown>;
   cleanupAccounts?: () => Promise<unknown>;
+  checkDomainHealth?: (env: ScheduledJobEnv) => Promise<unknown>;
+}
+
+function defaultCheckDomainHealth(env: ScheduledJobEnv): Promise<unknown> {
+  return runDomainHealthChecks({
+    env: {
+      RESEND_API_KEY: env.RESEND_API_KEY,
+      ALERT_EMAIL_TO: env.ALERT_EMAIL_TO,
+      ALERT_EMAIL_FROM: env.ALERT_EMAIL_FROM,
+    },
+  });
 }
 
 function defaultRunVerify(cron: string, env: ScheduledJobEnv): Promise<unknown> {
@@ -85,5 +100,14 @@ export async function runScheduledJobs(
     logError('account.unverified_cleanup_cron_failed', error, {
       cron: controller.cron,
     });
+  }
+
+  // Published custom web addresses need an outside voice when DNS, HTTPS or
+  // uptime breaks. A mail failure is logged inside the alert and never stops
+  // the heartbeat or the other checks.
+  try {
+    await (deps.checkDomainHealth ?? defaultCheckDomainHealth)(env);
+  } catch (error) {
+    logError('domain_health.cron_failed', error, { cron: controller.cron });
   }
 }

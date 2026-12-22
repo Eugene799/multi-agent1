@@ -1,7 +1,16 @@
 import type { CompiledPublishedApi } from './published-api';
 import { PUBLISHED_DB_ENDPOINT } from './published-db';
+import {
+  PUBLISHED_APP_ENV_ENDPOINT,
+  PUBLISHED_APP_ENV_TOKEN_HEADER,
+} from './app-settings';
 
 export interface PublishedWorkerDatabase {
+  projectId: string;
+  token: string;
+}
+
+export interface PublishedWorkerAppEnv {
   projectId: string;
   token: string;
 }
@@ -21,7 +30,8 @@ export interface PublishedWorkerApiParts {
  */
 export function buildPublishedWorkerApiParts(
   api: CompiledPublishedApi,
-  database: PublishedWorkerDatabase | null
+  database: PublishedWorkerDatabase | null,
+  appEnv: PublishedWorkerAppEnv | null = null
 ): PublishedWorkerApiParts {
   if (api.routes.length === 0) {
     return { imports: '', definitions: '' };
@@ -58,10 +68,18 @@ export function buildPublishedWorkerApiParts(
     .map(
       ([id, code]) =>
         `  ${JSON.stringify(id)}: function (module, exports, require) {\n` +
-        `    var process = { env: Object.assign(${runtimeEnvJson}, (globalThis.process && globalThis.process.env) || {}) };\n` +
+        `    var process = { env: __makeProcessEnv(${runtimeEnvJson}) };\n` +
         `${code}\n  }`
     )
     .join(',\n');
+  const appEnvConfig = appEnv
+    ? {
+        projectId: appEnv.projectId,
+        token: appEnv.token,
+        endpoint: PUBLISHED_APP_ENV_ENDPOINT,
+        tokenHeader: PUBLISHED_APP_ENV_TOKEN_HEADER,
+      }
+    : null;
 
   const definitions = `
 const API_ROUTES = ${JSON.stringify(api.routes)};
@@ -75,12 +93,84 @@ const DB_CONFIG = ${JSON.stringify(
         }
       : null
   )};
+const APP_ENV_CONFIG = ${JSON.stringify(appEnvConfig)};
 const API_MODULES = {
 ${factories}
 };
 let __apiModules = null;
 let __apiBuiltins = null;
 let __apiEnv = null;
+var __apiAppEnv = {};
+var __apiAppEnvJson = '{}';
+
+/**
+ * Generated API modules see a process.env proxy. Saved app settings and secret
+ * keys are filled from the platform route for each request, so an edit applies
+ * on the next request. When the values change, cached API modules reload so
+ * module-level reads also pick up the new values. Browser assets load none of
+ * this code.
+ */
+function __makeProcessEnv(runtimeDefaults) {
+  // Only the placeholder DATABASE_URL and saved app values are visible. Host
+  // or Worker bindings stay out of generated code, so secrets from the
+  // platform environment cannot leak into a published app.
+  var base = Object.assign({}, runtimeDefaults);
+  return new Proxy(base, {
+    get: function (target, prop) {
+      if (typeof prop === 'string' && Object.prototype.hasOwnProperty.call(__apiAppEnv, prop)) {
+        return __apiAppEnv[prop];
+      }
+      return target[prop];
+    },
+    has: function (target, prop) {
+      if (typeof prop === 'string' && Object.prototype.hasOwnProperty.call(__apiAppEnv, prop)) {
+        return true;
+      }
+      return prop in target;
+    },
+    ownKeys: function (target) {
+      var keys = Object.keys(target);
+      Object.keys(__apiAppEnv || {}).forEach(function (key) {
+        if (keys.indexOf(key) === -1) keys.push(key);
+      });
+      return keys;
+    },
+    getOwnPropertyDescriptor: function (target, prop) {
+      if (typeof prop === 'string' && Object.prototype.hasOwnProperty.call(__apiAppEnv, prop)) {
+        return { enumerable: true, configurable: true, writable: false, value: __apiAppEnv[prop] };
+      }
+      return Object.getOwnPropertyDescriptor(target, prop);
+    },
+  });
+}
+
+async function __callAppEnv() {
+  if (!APP_ENV_CONFIG) return {};
+  var platform = __apiEnv && __apiEnv.PLATFORM;
+  if (!platform || typeof platform.fetch !== 'function') return {};
+  try {
+    var headers = { 'content-type': 'application/json' };
+    headers[APP_ENV_CONFIG.tokenHeader] = APP_ENV_CONFIG.token;
+    var response = await platform.fetch(new Request(APP_ENV_CONFIG.endpoint, {
+      method: 'POST',
+      headers: headers,
+      body: JSON.stringify({ projectId: APP_ENV_CONFIG.projectId }),
+    }));
+    if (!response || !response.ok) return {};
+    var data = await response.json().catch(function () { return null; });
+    var env = data && data.env;
+    if (!env || typeof env !== 'object' || Array.isArray(env)) return {};
+    var clean = {};
+    Object.keys(env).forEach(function (key) {
+      if (typeof env[key] === 'string') clean[key] = env[key];
+    });
+    return clean;
+  } catch (error) {
+    // A platform outage or a missing key must not crash every API route of an
+    // app that does not read the settings. The app sees the value as unset.
+    return {};
+  }
+}
 
 function __apiJson(data, status, headers) {
   var out = new Headers(headers || {});
@@ -606,6 +696,14 @@ async function handleApiRequest(request, env, pathname) {
   var method = request.method.toUpperCase();
   var module;
   try {
+    var nextAppEnv = await __callAppEnv();
+    var nextAppEnvJson = JSON.stringify(nextAppEnv);
+    if (nextAppEnvJson !== __apiAppEnvJson) {
+      __apiAppEnvJson = nextAppEnvJson;
+      __apiModules = null;
+      __apiBuiltins = null;
+    }
+    __apiAppEnv = nextAppEnv;
     module = __loadApiModule(match.route.moduleId);
   } catch (error) {
     return __apiJson({ error: error && error.message ? error.message : 'API module failed to load.' }, 500);

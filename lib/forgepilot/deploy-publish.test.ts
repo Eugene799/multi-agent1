@@ -15,6 +15,7 @@ import {
 } from './published-db';
 import { INITIAL_AGENTS } from './config';
 import { createInitialProjects } from './engine';
+import { publishedAppEnvToken } from './app-settings';
 
 test('a stylesheet with no bytes is empty', () => {
   assert.equal(isEmptyStylesheet(''), true);
@@ -555,4 +556,67 @@ test('a retry after migrations skips them and says the schema is reused', async 
   assert.match(result.apiDetail ?? '', /0 migration\(s\) applied, 1 already applied/);
   assert.match(result.apiDetail ?? '', /Retry reuses this schema and will not run applied migrations again/);
   assert.match(result.databaseChanges?.detail ?? '', /retry will not run applied migrations again/);
+});
+
+test('publishing an API app embeds a signed app env token, never the key or setting values', async () => {
+  const [seed] = createInitialProjects(INITIAL_AGENTS);
+  assert.ok(seed);
+  const project = { ...seed, id: 'proj-publish-app-env' };
+  const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) =>
+    publishApiStub(String(input), init)) as typeof fetch;
+  const key = 'publish-app-settings-key-1234567890';
+  const result = await publishBuildPreview(project, CREDENTIALS, fetchImpl, {
+    databaseSecret: async () => 'secret',
+    appSettingsKey: async () => key,
+    migrate: async () => ({
+      schema: 'fp_app_publish_app_env',
+      applied: [],
+      alreadyApplied: [],
+    }),
+    captureArtifact: true,
+  });
+
+  assert.equal(result.published, true);
+  assert.ok(result.artifact, 'the release artifact is captured');
+  const token = publishedAppEnvToken(project.id, key);
+  assert.ok(result.artifact.module.includes(token), 'the module carries the signed project token');
+  assert.ok(result.artifact.module.includes('https://platform.internal/api/deploy/app-env'));
+  assert.equal(result.artifact.module.includes(key), false, 'the encryption key never enters the Worker');
+  assert.equal(result.artifact.metadata.includes(token), false, 'metadata holds no token');
+  assert.doesNotMatch(
+    result.apiDetail ?? '',
+    /FORGEPILOT_APP_SECRETS_KEY is not configured/
+  );
+
+  const withoutKey = await publishBuildPreview(project, CREDENTIALS, fetchImpl, {
+    databaseSecret: async () => 'secret',
+    migrate: async () => ({
+      schema: 'fp_app_publish_app_env',
+      applied: [],
+      alreadyApplied: [],
+    }),
+  });
+  assert.equal(withoutKey.published, true);
+  assert.match(
+    withoutKey.apiDetail ?? '',
+    /Saved app settings and secret keys did not load into this build's API routes: FORGEPILOT_APP_SECRETS_KEY is not set/
+  );
+
+  const savedKey = process.env.FORGEPILOT_APP_SECRETS_KEY;
+  process.env.FORGEPILOT_APP_SECRETS_KEY = 'short';
+  try {
+    const shortKey = await publishBuildPreview(project, CREDENTIALS, fetchImpl, {
+      databaseSecret: async () => 'secret',
+      migrate: async () => ({
+        schema: 'fp_app_publish_app_env',
+        applied: [],
+        alreadyApplied: [],
+      }),
+    });
+    assert.equal(shortKey.published, true);
+    assert.match(shortKey.apiDetail ?? '', /at least 16 characters/);
+  } finally {
+    if (savedKey === undefined) delete process.env.FORGEPILOT_APP_SECRETS_KEY;
+    else process.env.FORGEPILOT_APP_SECRETS_KEY = savedKey;
+  }
 });

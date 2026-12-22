@@ -27,6 +27,10 @@ test('scheduled jobs pass the database binding and run cleanup even when verify 
         cleanupAccounts: async () => {
           calls.push('cleanup');
         },
+        checkDomainHealth: async () => {
+          calls.push('domain-health');
+          throw new Error('domain health failed');
+        },
       }
     );
   } finally {
@@ -39,6 +43,7 @@ test('scheduled jobs pass the database binding and run cleanup even when verify 
     'verify:*/15 * * * *:postgres://example.test/db',
     'sweep',
     'cleanup',
+    'domain-health',
   ]);
 });
 
@@ -58,10 +63,36 @@ test('a cleanup failure is caught and the scheduled handler resolves', async () 
           cleaned = true;
           throw new Error('cleanup failed');
         },
+        checkDomainHealth: async () => {},
       }
     );
   } finally {
     console.error = savedConsoleError;
   }
   assert.equal(cleaned, true);
+});
+
+test('a domain health failure is caught and the scheduled handler resolves', async () => {
+  let checked = false;
+  const savedConsoleError = console.error;
+  console.error = () => undefined;
+  try {
+    await runScheduledJobs(
+      { cron: '*/15 * * * *' },
+      {},
+      {
+        setDatabaseUrl: () => {},
+        runVerify: async () => {},
+        sweepPreviews: async () => {},
+        cleanupAccounts: async () => {},
+        checkDomainHealth: async () => {
+          checked = true;
+          throw new Error('domain health failed');
+        },
+      }
+    );
+  } finally {
+    console.error = savedConsoleError;
+  }
+  assert.equal(checked, true);
 });

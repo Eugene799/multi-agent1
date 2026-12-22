@@ -3,6 +3,8 @@ import { readPlatformState, recordAudit, writePlatformState } from '@/lib/forgep
 import { validatePlatformState } from '@/lib/forgepilot/state-validation';
 import { canWrite, readSessionCookie, resolveSession, type SessionUser } from '@/lib/forgepilot/auth';
 import { logError } from '@/lib/forgepilot/logger';
+import { resolveCloudflareCredentials } from '@/lib/forgepilot/deploy-credentials';
+import { retireDeletedProjectProduction } from '@/lib/forgepilot/production-releases';
 import { pinFilesManifest } from '@/lib/forgepilot/sandbox-manifest';
 import {
   dispatchVerifyRun,
@@ -105,14 +107,44 @@ export async function POST(request: Request) {
       : { ...result.state, projects };
 
     const saved = await writePlatformState(user.workspaceId, state);
+    let cleanupNote = '';
+    const removedIds = result.state.removedProjectIds ?? [];
+    if (removedIds.length > 0) {
+      const credentials = resolveCloudflareCredentials();
+      if (credentials.configured && credentials.accountId) {
+        try {
+          const retired = await retireDeletedProjectProduction({
+            workspaceId: user.workspaceId,
+            projectIds: removedIds,
+            credentials: {
+              token: credentials.token,
+              accountId: credentials.accountId,
+            },
+          });
+          cleanupNote = retired.note;
+        } catch (error) {
+          logError('state.removed_cleanup_failed', error, {
+            workspaceId: user.workspaceId,
+            userId: user.id,
+          });
+          cleanupNote =
+            'Production cleanup for the removed app did not finish; the next preview sweep will retry.';
+        }
+      }
+    }
     await recordAudit(
       user.workspaceId,
       user.id,
       'state.saved',
-      `${result.state.projects.length} builds, ${result.state.agents.length} agents`
+      `${result.state.projects.length} builds, ${result.state.agents.length} agents${cleanupNote ? ` · ${cleanupNote}` : ''}`
     );
 
-    return NextResponse.json({ ok: true, updatedAt: saved.updatedAt, verifyRequested });
+    return NextResponse.json({
+      ok: true,
+      updatedAt: saved.updatedAt,
+      verifyRequested,
+      ...(cleanupNote ? { cleanupNote } : {}),
+    });
   } catch (error) {
     logError('state.write_failed', error, {
       workspaceId: user.workspaceId,

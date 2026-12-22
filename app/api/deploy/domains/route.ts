@@ -4,6 +4,7 @@ import {
   CustomDomainError,
   connectCustomDomain,
   listCustomDomains,
+  resolveCnameSaasConfig,
 } from '@/lib/forgepilot/custom-domain';
 import {
   DOMAIN_RESPONSE_HEADERS,
@@ -42,7 +43,11 @@ export async function GET(request: Request) {
     }
     const domains = await listCustomDomains(auth.user.workspaceId, projectId);
     return NextResponse.json(
-      { domains, limit: CUSTOM_DOMAIN_LIMIT },
+      {
+        domains,
+        limit: CUSTOM_DOMAIN_LIMIT,
+        cnameAvailable: Boolean(resolveCnameSaasConfig()),
+      },
       { headers: DOMAIN_RESPONSE_HEADERS }
     );
   } catch (error) {
@@ -59,21 +64,28 @@ export async function GET(request: Request) {
 }
 
 /**
- * Connects a web address the user owns to a published app. The domain's zone
- * is added to the platform Cloudflare account, the user gets its name servers
- * when the domain is not active yet, and HTTPS is turned on through the
- * Worker's managed certificate.
+ * Connects a web address the user owns to a published app. The default CNAME
+ * method keeps the user's DNS: it creates a Cloudflare for SaaS custom hostname
+ * and Worker routes on the platform SaaS zone, and returns the CNAME target to
+ * add. The name-server method adds the domain's zone to the platform Cloudflare
+ * account and waits for the registrar's name servers.
  */
 export async function POST(request: Request) {
   const auth = await authorizeDomainRequest(request, { write: true });
   if (!auth.ok) return auth.response;
 
-  let payload: { projectId?: unknown; hostname?: unknown; zone?: unknown };
+  let payload: {
+    projectId?: unknown;
+    hostname?: unknown;
+    zone?: unknown;
+    connection?: unknown;
+  };
   try {
     payload = (await request.json()) as {
       projectId?: unknown;
       hostname?: unknown;
       zone?: unknown;
+      connection?: unknown;
     };
   } catch {
     return domainFailure(400, 'Request body must be valid JSON.', 'invalid_json');
@@ -85,6 +97,10 @@ export async function POST(request: Request) {
     typeof payload?.hostname === 'string' ? payload.hostname.trim() : '';
   const zoneName =
     typeof payload?.zone === 'string' ? payload.zone.trim() : undefined;
+  const connection =
+    typeof payload?.connection === 'string'
+      ? payload.connection.trim()
+      : undefined;
 
   if (!projectId) {
     return domainFailure(
@@ -124,6 +140,7 @@ export async function POST(request: Request) {
       project,
       rawHostname,
       zoneName,
+      connection,
       createdBy: auth.user.id,
       credentials: auth.credentials,
     });
@@ -134,7 +151,7 @@ export async function POST(request: Request) {
         auth.user.workspaceId,
         auth.user.id,
         'deploy.domain_connected',
-        `${result.domain.hostname} (${result.domain.status}, HTTPS ${result.domain.httpsStatus}) connected to ${project.name} via ${result.domain.workerName}`
+        `${result.domain.hostname} (${result.domain.connectionMode}, ${result.domain.status}, HTTPS ${result.domain.httpsStatus}) connected to ${project.name} via ${result.domain.workerName}`
       );
     } catch (error) {
       auditRecorded = false;
