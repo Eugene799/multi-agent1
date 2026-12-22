@@ -626,6 +626,7 @@ export function DeploymentSettingsView({
   );
   const [selectedCloudflareAccountId, setSelectedCloudflareAccountId] = useState('');
   const [composioConnectMessage, setComposioConnectMessage] = useState('');
+  const [connectingCloudflare, setConnectingCloudflare] = useState(false);
   const [previewRefreshKey, setPreviewRefreshKey] = useState(0);
   const [releaseRefreshKey, setReleaseRefreshKey] = useState(0);
   const [releaseActive, setReleaseActive] = useState({
@@ -724,6 +725,8 @@ export function DeploymentSettingsView({
     composioAccounts[0];
   const composioReady = Boolean(composio?.connected && selectedCloudflareAccount);
   const handleConnectCloudflare = async () => {
+    if (connectingCloudflare) return;
+    setConnectingCloudflare(true);
     setComposioConnectMessage('');
     try {
       const response = await fetch('/api/composio', {
@@ -739,6 +742,7 @@ export function DeploymentSettingsView({
       }
       window.location.assign(data.redirectUrl);
     } catch (error) {
+      setConnectingCloudflare(false);
       setComposioConnectMessage(
         error instanceof Error
           ? error.message
@@ -1180,10 +1184,15 @@ export function DeploymentSettingsView({
                     <button
                       type="button"
                       onClick={() => void handleConnectCloudflare()}
-                      disabled={!composio.configured || !composio.cloudflareAuthConfigured}
+                      disabled={
+                        connectingCloudflare ||
+                        !composio.configured ||
+                        !composio.cloudflareAuthConfigured
+                      }
+                      aria-busy={connectingCloudflare}
                       className="rounded-lg bg-violet-700 px-3 py-2 text-[11px] font-semibold text-white disabled:opacity-50"
                     >
-                      Connect Cloudflare
+                      {connectingCloudflare ? 'Opening Composio…' : 'Connect Cloudflare'}
                     </button>
                     {(!composio.configured || !composio.cloudflareAuthConfigured) && (
                       <span className="text-[11px] text-amber-800">
@@ -1694,12 +1703,12 @@ export function AccountSettingsView({
             {readinessChecklist.map((row, idx) => (
               <li
                 key={idx}
-                className="py-2.5 flex items-center justify-between gap-4"
+                className="py-2.5 flex flex-wrap items-center justify-between gap-x-4 gap-y-1"
               >
-                <span className="text-text">{row.item}</span>
+                <span className="text-text min-w-0 break-words">{row.item}</span>
                 <span
                   data-testid={`readiness-status-${idx}`}
-                  className={`font-mono font-semibold shrink-0 ${
+                  className={`ml-auto font-mono font-semibold min-w-0 break-words text-right ${
                     row.tone === 'bad'
                       ? 'text-red-700'
                       : row.tone === 'pending'
