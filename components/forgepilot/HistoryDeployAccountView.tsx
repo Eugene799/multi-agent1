@@ -96,6 +96,14 @@ interface ServerDeployStatus {
   fastBuildTargetSeconds: number;
   cloudflareTokenVerified?: boolean | null;
   cloudflareTokenDetail?: string;
+  composio?: {
+    configured: boolean;
+    cloudflareAuthConfigured: boolean;
+    connected: boolean;
+    connectionId: string | null;
+    accounts: Array<{ id: string; name: string }>;
+    detail: string;
+  };
 }
 
 function useServerDeployStatus(): ServerDeployStatus | null {
@@ -318,7 +326,7 @@ export function BuildHistoryView({
   );
 }
 
-type ComposioToolkitId = 'github' | 'vercel' | 'netlify' | 'render' | 'slack' | 'linear' | 'googledrive';
+type ComposioToolkitId = 'github' | 'vercel' | 'netlify' | 'render' | 'slack' | 'linear' | 'googledrive' | 'cloudflare';
 interface ComposioToolkitInfo { id: ComposioToolkitId; label: string; configured: boolean }
 interface ComposioAccountInfo { id: string; toolkit: string; status: string; displayName: string | null }
 interface ComposioSuggestion { toolSlug: string; toolName: string; arguments: Record<string, unknown>; explanation: string; approvalToken: string }
@@ -385,7 +393,7 @@ function ComposioIntegrationPanel({ project }: { project?: BuildProject }) {
   };
   return (
     <section className="surface p-5 space-y-4" aria-labelledby="composio-title">
-      <div className="flex items-start gap-3"><div className="rounded-lg bg-violet-100 p-2 text-violet-700"><Plug className="h-4 w-4" /></div><div className="min-w-0 flex-1"><h2 id="composio-title" className="text-base font-semibold text-text">Composio connections and AI actions</h2><p className="mt-1 text-xs text-muted">Connect GitHub, hosting, collaboration, and storage accounts. AI suggestions require your review and confirmation.</p></div><button type="button" onClick={() => void refresh().catch((error: unknown) => setMessage(error instanceof Error ? error.message : 'Refresh failed.'))} className="text-xs text-blue-700 underline">Refresh</button></div>
+      <div className="flex items-start gap-3"><div className="rounded-lg bg-violet-100 p-2 text-violet-700"><Plug className="h-4 w-4" /></div><div className="min-w-0 flex-1"><h2 id="composio-title" className="text-base font-semibold text-text">Composio connections and AI actions</h2><p className="mt-1 text-xs text-muted">Connect GitHub, Cloudflare, hosting, collaboration, and storage accounts. AI suggestions require your review and confirmation.</p></div><button type="button" onClick={() => void refresh().catch((error: unknown) => setMessage(error instanceof Error ? error.message : 'Refresh failed.'))} className="text-xs text-blue-700 underline">Refresh</button></div>
       {!configured && <p className="rounded-md bg-amber-50 p-3 text-xs text-amber-900">Composio is not configured on the server.</p>}
       {configured && !aiConfigured && <p className="rounded-md bg-amber-50 p-3 text-xs text-amber-900">Account connections are available, but AI suggestions need the server-side OLLAMA_API_KEY.</p>}
       <div className="grid gap-3 sm:grid-cols-[1fr_auto]"><label className="text-xs font-medium text-text">Connected service<select value={selectedToolkit} onChange={(event) => { setSelectedToolkit(event.target.value as ComposioToolkitId); setSuggestion(null); setConfirmed(false); }} className="mt-1 block w-full rounded-lg border border-line-strong bg-surface px-3 py-2 text-sm">{toolkits.map((item) => <option key={item.id} value={item.id}>{item.label}{accounts.some((a) => a.toolkit === item.id && a.status.toUpperCase() === 'ACTIVE') ? ' · connected' : ''}{!item.configured ? ' · setup required' : ''}</option>)}</select></label><button type="button" disabled={busy || !configured || !toolkits.find((item) => item.id === selectedToolkit)?.configured} onClick={() => void connect()} className="self-end rounded-lg bg-violet-700 px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">{activeConnected ? 'Reconnect account' : 'Connect account'}</button></div>
@@ -434,6 +442,8 @@ export function IntegrationsView({
 interface DeploymentSettingsViewProps {
   project: BuildProject;
   role?: 'owner' | 'admin' | 'member' | 'viewer';
+  /** Platform owner accounts may use the platform Cloudflare target. */
+  isAdmin?: boolean;
   /** Reads the workspace again after a server-side repair, so the panel shows it. */
   onReloadProjects?: () => Promise<void>;
   onFixGithubFeedback?: FixGithubFeedbackHandler;
@@ -441,6 +451,8 @@ interface DeploymentSettingsViewProps {
     provider: 'Cloudflare Workers';
     userAuthorized: boolean;
     gitRepoUrl: string;
+    target?: 'platform' | 'composio';
+    cloudflareAccountId?: string;
   }) => Promise<{ deployed: boolean; message: string }> | void;
 }
 
@@ -583,10 +595,16 @@ function PublishedPreviewsPanel({
 export function DeploymentSettingsView({
   project,
   role,
+  isAdmin = false,
   onTriggerProductionDeploy,
   onReloadProjects,
   onFixGithubFeedback,
 }: DeploymentSettingsViewProps) {
+  const [deployTarget, setDeployTarget] = useState<'platform' | 'composio'>(
+    isAdmin ? 'platform' : 'composio'
+  );
+  const [selectedCloudflareAccountId, setSelectedCloudflareAccountId] = useState('');
+  const [composioConnectMessage, setComposioConnectMessage] = useState('');
   const [previewRefreshKey, setPreviewRefreshKey] = useState(0);
   const [releaseRefreshKey, setReleaseRefreshKey] = useState(0);
   const [releaseActive, setReleaseActive] = useState({
@@ -675,6 +693,36 @@ export function DeploymentSettingsView({
   const activeProviderConfigured = Boolean(
     serverDeployStatus?.cloudflareConfigured
   );
+  const composio = serverDeployStatus?.composio;
+  const effectiveTarget: 'platform' | 'composio' = isAdmin ? deployTarget : 'composio';
+  const composioAccounts = composio?.accounts ?? [];
+  const selectedCloudflareAccount =
+    composioAccounts.find((account) => account.id === selectedCloudflareAccountId) ??
+    composioAccounts[0];
+  const composioReady = Boolean(composio?.connected && selectedCloudflareAccount);
+  const handleConnectCloudflare = async () => {
+    setComposioConnectMessage('');
+    try {
+      const response = await fetch('/api/composio', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'connect', toolkit: 'cloudflare' }),
+      });
+      const data = (await response.json().catch(() => null)) as
+        | { redirectUrl?: string; error?: string }
+        | null;
+      if (!response.ok || !data?.redirectUrl) {
+        throw new Error(data?.error || 'Could not start the Cloudflare connection.');
+      }
+      window.location.assign(data.redirectUrl);
+    } catch (error) {
+      setComposioConnectMessage(
+        error instanceof Error
+          ? error.message
+          : 'Could not start the Cloudflare connection.'
+      );
+    }
+  };
 
   // The persisted deployment ledger owns the verification result, so remounting
   // the view cannot contradict it. Only a real token-verify outcome counts,
@@ -768,6 +816,9 @@ export function DeploymentSettingsView({
         provider,
         userAuthorized,
         gitRepoUrl,
+        target: effectiveTarget,
+        cloudflareAccountId:
+          effectiveTarget === 'composio' ? selectedCloudflareAccount?.id : undefined,
       });
       if (outcome && typeof outcome === 'object' && 'message' in outcome) {
         setDeployMessage(outcome.message);
@@ -917,7 +968,9 @@ export function DeploymentSettingsView({
                   2. Cloudflare Workers Production Gate
                 </h2>
                 <p className="text-xs text-muted mt-0.5">
-                  Publishes the OpenNext Worker <code>{serverDeployStatus?.workerName || PLATFORM_CONFIG.deployWorkerName}</code> using the server-side <code>CLOUDFLARE_API_TOKEN</code>. No other hosting provider is wired up.
+                  Publishes the verified build as a Cloudflare Worker. Platform owner accounts use the
+                  server-side Cloudflare credentials; every other member publishes through their own
+                  connected Cloudflare account with Composio.
                 </p>
               </div>
               {(serverDeployStatus || tokenDeployment) && (
@@ -936,68 +989,174 @@ export function DeploymentSettingsView({
               )}
             </div>
 
-            <div className="rounded-lg border border-line-strong px-3 py-2.5 text-xs bg-surface">
+            <div className="rounded-lg border border-line-strong px-3 py-2.5 text-xs bg-surface space-y-2">
               <span className="block text-[11px] font-semibold text-muted uppercase tracking-wide">
                 Target Production Hosting Provider
               </span>
-              <span className="mt-1 flex items-center gap-2 font-medium text-text">
+              <span className="flex items-center gap-2 font-medium text-text">
                 <span className="inline-block w-2 h-2 rounded-full bg-[#f6821f]" />
-                Cloudflare Workers · {serverDeployStatus?.workerName || PLATFORM_CONFIG.deployWorkerName} (OpenNext)
+                Cloudflare Workers · OpenNext-compatible Worker build
               </span>
+              {isAdmin && (
+                <div className="grid grid-cols-2 gap-1.5 rounded-control border border-line bg-surface-2 p-1">
+                  <button
+                    type="button"
+                    onClick={() => setDeployTarget('platform')}
+                    aria-pressed={effectiveTarget === 'platform'}
+                    className={`rounded-[6px] px-2 py-1.5 text-[11px] font-semibold transition-colors ${
+                      effectiveTarget === 'platform'
+                        ? 'bg-surface text-text shadow-sm'
+                        : 'text-muted hover:text-text'
+                    }`}
+                  >
+                    Platform owner account
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDeployTarget('composio')}
+                    aria-pressed={effectiveTarget === 'composio'}
+                    className={`rounded-[6px] px-2 py-1.5 text-[11px] font-semibold transition-colors ${
+                      effectiveTarget === 'composio'
+                        ? 'bg-surface text-text shadow-sm'
+                        : 'text-muted hover:text-text'
+                    }`}
+                  >
+                    My Cloudflare (Composio)
+                  </button>
+                </div>
+              )}
             </div>
 
-            <div className="p-3.5 rounded-lg bg-[#f8fafc] border border-[#e2e8f0] text-xs space-y-1.5">
-              <div className="font-semibold text-[#0f172a]">
-                Server-Side Environment Variable Status
+            {effectiveTarget === 'platform' ? (
+              <div className="p-3.5 rounded-lg bg-[#f8fafc] border border-[#e2e8f0] text-xs space-y-1.5">
+                <div className="font-semibold text-[#0f172a]">
+                  Platform owner deployment credentials
+                </div>
+                <div className="font-mono text-[11px] text-[#334155] space-y-0.5">
+                  <div>
+                    • CLOUDFLARE_API_TOKEN:{' '}
+                    <strong
+                      className={
+                        serverDeployStatus?.cloudflareConfigured
+                          ? 'text-[#065f46]'
+                          : 'text-[#92400e]'
+                      }
+                    >
+                      {serverDeployStatus?.cloudflareConfigured
+                        ? 'Configured on Server (not proof of validity)'
+                        : 'Not Detected'}
+                    </strong>
+                  </div>
+                  <div>
+                    • CLOUDFLARE_ACCOUNT_ID:{' '}
+                    <strong
+                      className={
+                        serverDeployStatus?.cloudflareAccountId
+                          ? 'text-[#065f46]'
+                          : 'text-[#92400e]'
+                      }
+                    >
+                      {serverDeployStatus?.cloudflareAccountId
+                        ? 'Configured on Server'
+                        : 'Not Detected'}
+                    </strong>
+                  </div>
+                  <div>
+                    • OLLAMA_API_KEY:{' '}
+                    <strong
+                      className={
+                        serverDeployStatus?.ollamaConfigured
+                          ? 'text-[#065f46]'
+                          : 'text-[#92400e]'
+                      }
+                    >
+                      {serverDeployStatus?.ollamaConfigured
+                        ? 'Configured on Server'
+                        : 'Not Detected'}
+                    </strong>
+                  </div>
+                </div>
+                <p data-testid="cloudflare-token-detail" className="text-[11px] text-[#475569]">
+                  {tokenBadge.detail}
+                </p>
               </div>
-              <div className="font-mono text-[11px] text-[#334155] space-y-0.5">
-                <div>
-                  • CLOUDFLARE_API_TOKEN:{' '}
-                  <strong
-                    className={
-                      serverDeployStatus?.cloudflareConfigured
-                        ? 'text-[#065f46]'
-                        : 'text-[#92400e]'
-                    }
-                  >
-                    {serverDeployStatus?.cloudflareConfigured
-                      ? 'Configured on Server (not proof of validity)'
-                      : 'Not Detected'}
-                  </strong>
+            ) : (
+              <div className="p-3.5 rounded-lg bg-[#f8fafc] border border-[#e2e8f0] text-xs space-y-2">
+                <div className="font-semibold text-[#0f172a]">
+                  Your Cloudflare account via Composio
                 </div>
-                <div>
-                  • CLOUDFLARE_ACCOUNT_ID:{' '}
-                  <strong
-                    className={
-                      serverDeployStatus?.cloudflareAccountId
-                        ? 'text-[#065f46]'
-                        : 'text-[#92400e]'
-                    }
-                  >
-                    {serverDeployStatus?.cloudflareAccountId
-                      ? 'Configured on Server'
-                      : 'Not Detected'}
-                  </strong>
+                <div className="font-mono text-[11px] text-[#334155] space-y-0.5">
+                  <div>
+                    • COMPOSIO_API_KEY:{' '}
+                    <strong className={composio?.configured ? 'text-[#065f46]' : 'text-[#92400e]'}>
+                      {composio?.configured ? 'Configured on Server' : 'Not Detected'}
+                    </strong>
+                  </div>
+                  <div>
+                    • Cloudflare connection:{' '}
+                    <strong className={composio?.connected ? 'text-[#065f46]' : 'text-[#92400e]'}>
+                      {composio?.connected ? 'Connected' : 'Not Connected'}
+                    </strong>
+                  </div>
+                  <div>
+                    • Cloudflare auth config:{' '}
+                    <strong
+                      className={
+                        composio?.cloudflareAuthConfigured ? 'text-[#065f46]' : 'text-[#92400e]'
+                      }
+                    >
+                      {composio?.cloudflareAuthConfigured ? 'Configured on Server' : 'Not Detected'}
+                    </strong>
+                  </div>
                 </div>
-                <div>
-                  • OLLAMA_API_KEY:{' '}
-                  <strong
-                    className={
-                      serverDeployStatus?.ollamaConfigured
-                        ? 'text-[#065f46]'
-                        : 'text-[#92400e]'
-                    }
-                  >
-                    {serverDeployStatus?.ollamaConfigured
-                      ? 'Configured on Server'
-                      : 'Not Detected'}
-                  </strong>
-                </div>
+                {composio?.connected && composioAccounts.length > 0 && (
+                  <label className="block text-[11px] font-semibold text-[#334155]">
+                    Cloudflare account
+                    <select
+                      value={selectedCloudflareAccount?.id ?? ''}
+                      onChange={(event) => setSelectedCloudflareAccountId(event.target.value)}
+                      className="mt-1 block w-full rounded-lg border border-line-strong bg-surface px-3 py-2 text-xs font-normal text-text"
+                    >
+                      {composioAccounts.map((account) => (
+                        <option key={account.id} value={account.id}>
+                          {account.name} ({account.id})
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+                <p className="text-[11px] text-[#475569]">
+                  {composio?.detail || 'Checking your connected Cloudflare account through Composio…'}
+                </p>
+                {composio && !composio.connected && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void handleConnectCloudflare()}
+                      disabled={!composio.configured || !composio.cloudflareAuthConfigured}
+                      className="rounded-lg bg-violet-700 px-3 py-2 text-[11px] font-semibold text-white disabled:opacity-50"
+                    >
+                      Connect Cloudflare
+                    </button>
+                    {(!composio.configured || !composio.cloudflareAuthConfigured) && (
+                      <span className="text-[11px] text-amber-800">
+                        Server setup required: add COMPOSIO_API_KEY and
+                        COMPOSIO_AUTH_CONFIG_CLOUDFLARE.
+                      </span>
+                    )}
+                  </div>
+                )}
+                {composioConnectMessage && (
+                  <p role="status" className="text-[11px] text-[#92400e]">
+                    {composioConnectMessage}
+                  </p>
+                )}
+                <p className="text-[11px] text-[#475569]">
+                  The Worker deploys to your own Cloudflare account. Production releases and custom
+                  domains stay on the platform Cloudflare account.
+                </p>
               </div>
-              <p data-testid="cloudflare-token-detail" className="text-[11px] text-[#475569]">
-                {tokenBadge.detail}
-              </p>
-            </div>
+            )}
 
             <div
               data-testid="deploy-gate-notice"
@@ -1056,20 +1215,32 @@ export function DeploymentSettingsView({
                 <strong>Explicit Production Approval:</strong> I authorize promoting checkpoint{' '}
                 <code className="font-mono">v{project.checkpointVersion}</code> of{' '}
                 <strong>{project.name}</strong> to{' '}
-                <strong>{provider}</strong> using server-side provider credentials.
+                <strong>{provider}</strong> using{' '}
+                {effectiveTarget === 'composio'
+                  ? 'your connected Cloudflare account through Composio'
+                  : 'the platform owner Cloudflare credentials'}.
               </span>
             </label>
 
             <button
               type="submit"
-              disabled={isDeploying || !previewGate.open || !clientApproved}
+              disabled={
+                isDeploying ||
+                !previewGate.open ||
+                !clientApproved ||
+                (effectiveTarget === 'composio' && !composioReady)
+              }
               className="w-full py-2.5 px-4 rounded-lg bg-ink text-white text-xs font-semibold hover:bg-ink-2 disabled:opacity-50 transition-colors"
             >
               {isDeploying
                 ? `Promoting to ${provider}...`
                 : !clientApproved
                   ? 'Waiting for client approval'
-                  : `Deploy Checkpoint v${project.checkpointVersion} via ${provider}`}
+                  : effectiveTarget === 'composio' && !composioReady
+                    ? composio?.connected
+                      ? 'Select or refresh a Cloudflare account'
+                      : 'Connect Cloudflare to deploy'
+                    : `Deploy Checkpoint v${project.checkpointVersion} via ${provider}`}
             </button>
             <p className="text-[11px] text-muted">
               {clientApproved

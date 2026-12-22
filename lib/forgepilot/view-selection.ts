@@ -1,6 +1,11 @@
 import { NAVIGATION_TAB_IDS, type NavigationTabId } from './types';
 
-export type EmptyWorkspaceContent = 'new-project' | 'analytics' | 'integrations' | 'empty';
+export type EmptyWorkspaceContent =
+  | 'new-project'
+  | 'analytics'
+  | 'integrations'
+  | 'admin'
+  | 'empty';
 
 /** Reads a known tab from a URL query string, such as after an OAuth redirect. */
 export function navigationTabFromSearch(search: string): NavigationTabId | null {
@@ -18,6 +23,7 @@ export function emptyWorkspaceContent(activeTab: string): EmptyWorkspaceContent 
   if (activeTab === 'new-project') return 'new-project';
   if (activeTab === 'analytics') return 'analytics';
   if (activeTab === 'integrations') return 'integrations';
+  if (activeTab === 'admin') return 'admin';
   return 'empty';
 }
 

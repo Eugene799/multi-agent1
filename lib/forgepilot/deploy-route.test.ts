@@ -10,6 +10,7 @@ let dbDir = '';
 let cookie = '';
 let ownerId = '';
 let savedStripeKey: string | undefined;
+let savedAdminEmails: string | undefined;
 // Project settings inject DATABASE_URL into every command. Tests keep their
 // isolated temp SQLite database unless they explicitly opt into Postgres.
 if (!process.env.FORGEPILOT_TEST_DATABASE_URL) {
@@ -45,6 +46,7 @@ const { cleanUpTestRun, dropTestSchema, isLoopbackUrl } = await import(
 );
 const { run } = await import('./db');
 const { previewWorkerName } = await import('./deploy-publish');
+const { COMPOSIO_API_BASE } = await import('./composio');
 const { filesFingerprint } = await import('./sandbox-verify');
 const { resetCloudflareTokenVerifyCacheForTests } = await import(
   './deploy-credentials'
@@ -189,6 +191,10 @@ before(async () => {
   process.env.FORGEPILOT_DB_PATH = path.join(dbDir, 'test.db');
   savedStripeKey = process.env.STRIPE_SECRET_KEY;
   process.env.STRIPE_SECRET_KEY = 'sk_test_deploy_route';
+  // The original platform Cloudflare deployment tests use this account as the
+  // platform owner, because the platform target is owner-only.
+  savedAdminEmails = process.env.FORGEPILOT_ADMIN_EMAILS;
+  process.env.FORGEPILOT_ADMIN_EMAILS = 'deploy-route@example.com';
   await cleanUpTestRun();
   const user = await createAccount({
     email: 'deploy-route@example.com',
@@ -221,6 +227,8 @@ after(async () => {
   await dropTestSchema();
   if (savedStripeKey === undefined) delete process.env.STRIPE_SECRET_KEY;
   else process.env.STRIPE_SECRET_KEY = savedStripeKey;
+  if (savedAdminEmails === undefined) delete process.env.FORGEPILOT_ADMIN_EMAILS;
+  else process.env.FORGEPILOT_ADMIN_EMAILS = savedAdminEmails;
   fs.rmSync(dbDir, { recursive: true, force: true });
 });
 
@@ -1533,6 +1541,8 @@ test('POST /api/deploy refuses a workspace with no active plan before anything i
 test('POST /api/deploy blocks a test-key live site even when a preview override is set', async () => {
   const savedPassing = await savePassingProject('preview-live-test-key');
   process.env.FORGEPILOT_PREVIEW_LIMIT = '5';
+  const previousAdminEmails = process.env.FORGEPILOT_ADMIN_EMAILS;
+  delete process.env.FORGEPILOT_ADMIN_EMAILS;
   let response: Response;
   let calls: CloudflareCall[] = [];
   try {
@@ -1547,6 +1557,8 @@ test('POST /api/deploy blocks a test-key live site even when a preview override 
     ));
   } finally {
     delete process.env.FORGEPILOT_PREVIEW_LIMIT;
+    if (previousAdminEmails === undefined) delete process.env.FORGEPILOT_ADMIN_EMAILS;
+    else process.env.FORGEPILOT_ADMIN_EMAILS = previousAdminEmails;
   }
   assert.equal(response.status, 402, 'a test key on the live site cannot publish previews');
   const body = (await response.json()) as {
@@ -1563,7 +1575,9 @@ test('POST /api/deploy blocks a test-key live site even when a preview override 
 test('POST /api/deploy does not publish a test-card plan when the key is live', async () => {
   const savedPassing = await savePassingProject('preview-live-key-test-row');
   const previousKey = process.env.STRIPE_SECRET_KEY;
+  const previousAdminEmails = process.env.FORGEPILOT_ADMIN_EMAILS;
   process.env.STRIPE_SECRET_KEY = 'sk_live_deploy_route';
+  delete process.env.FORGEPILOT_ADMIN_EMAILS;
   let response: Response;
   let calls: CloudflareCall[] = [];
   try {
@@ -1578,6 +1592,8 @@ test('POST /api/deploy does not publish a test-card plan when the key is live', 
     ));
   } finally {
     process.env.STRIPE_SECRET_KEY = previousKey;
+    if (previousAdminEmails === undefined) delete process.env.FORGEPILOT_ADMIN_EMAILS;
+    else process.env.FORGEPILOT_ADMIN_EMAILS = previousAdminEmails;
   }
   assert.equal(response.status, 402, 'the stored test-card plan is not honored on a live key');
   const body = (await response.json()) as {
@@ -1804,3 +1820,330 @@ test(
     assert.equal(claims.filter((claim) => claim.kind === 'busy').length, 1);
   }
 );
+
+test('POST /api/deploy with target composio publishes through the member Cloudflare connection', async () => {
+  const savedPassing = await savePassingProject('preview-composio-test');
+  const workerName = previewWorkerName(savedPassing.id);
+  const directExecutions: Array<Record<string, unknown>> = [];
+  const proxyEndpoints: string[] = [];
+  const savedComposioKey = process.env.COMPOSIO_API_KEY;
+  const savedComposioAuth = process.env.COMPOSIO_AUTH_CONFIG_CLOUDFLARE;
+  const savedAppUrl = process.env.APP_URL;
+  process.env.COMPOSIO_API_KEY = 'composio-deploy-route-key';
+  process.env.COMPOSIO_AUTH_CONFIG_CLOUDFLARE = 'ac_composio_cloudflare';
+  process.env.APP_URL = 'https://network-x-ai.win';
+
+  const handler = (url: string, init?: RequestInit): Response => {
+    if (url.startsWith(`${COMPOSIO_API_BASE}/connected_accounts`)) {
+      return jsonResponse({
+        items: [
+          {
+            id: 'ca_cf_route',
+            toolkit: { slug: 'cloudflare' },
+            status: 'ACTIVE',
+            state: { val: { displayName: 'Member Cloudflare' } },
+          },
+        ],
+      });
+    }
+    if (url === `${COMPOSIO_API_BASE}/tools/execute/CLOUDFLARE_DEPLOY_WORKER_SCRIPT`) {
+      directExecutions.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+      return jsonResponse({ successful: true, data: { ok: true } });
+    }
+    if (url === `${COMPOSIO_API_BASE}/tools/execute/proxy`) {
+      const payload = JSON.parse(String(init?.body)) as {
+        endpoint: string;
+        method: string;
+      };
+      proxyEndpoints.push(`${payload.method} ${payload.endpoint}`);
+      if (payload.method === 'GET' && payload.endpoint === '/accounts') {
+        return jsonResponse({
+          status: 200,
+          data: {
+            success: true,
+            result: [
+              { id: 'acct_user_1', name: 'Member Cloudflare' },
+              { id: 'acct_user_2', name: 'Second Cloudflare Account' },
+            ],
+          },
+        });
+      }
+      const accountId = payload.endpoint.startsWith('/accounts/')
+        ? (payload.endpoint.split('/')[2] ?? '')
+        : '';
+      if (
+        payload.method === 'GET' &&
+        accountId &&
+        payload.endpoint === `/accounts/${accountId}/workers/scripts`
+      ) {
+        return jsonResponse({ status: 200, data: { success: true, result: [] } });
+      }
+      if (
+        payload.method === 'GET' &&
+        accountId &&
+        payload.endpoint === `/accounts/${accountId}/workers/subdomain`
+      ) {
+        return jsonResponse({
+          status: 200,
+          data: { success: true, result: { subdomain: 'member-team' } },
+        });
+      }
+      if (payload.method === 'POST' && accountId && payload.endpoint.endsWith('/subdomain')) {
+        return jsonResponse({
+          status: 200,
+          data: { success: true, result: { enabled: true } },
+        });
+      }
+      return jsonResponse({ status: 404, data: { success: false } });
+    }
+    return publishStub(url, init);
+  };
+
+  let response: Response;
+  let replayResponse: Response;
+  let accountTwoResponse: Response;
+  let platformResponse: Response;
+  let directCountAfterFirst = 0;
+  let directCountAfterReplay = 0;
+  let directCountAfterAccountTwo = 0;
+  let calls: CloudflareCall[] = [];
+  try {
+    ({ response } = await withCloudflareStub(
+      handler,
+      () =>
+        POST(
+          new Request('http://localhost/api/deploy', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', cookie },
+            body: JSON.stringify({
+              project: savedPassing,
+              userAuthorized: true,
+              target: 'composio',
+              cloudflareAccountId: 'acct_user_1',
+            }),
+          })
+        ),
+      {}
+    ));
+    directCountAfterFirst = directExecutions.length;
+    replayResponse = await withCloudflareStub(
+      handler,
+      () =>
+        POST(
+          new Request('http://localhost/api/deploy', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', cookie },
+            body: JSON.stringify({
+              project: savedPassing,
+              userAuthorized: true,
+              target: 'composio',
+              cloudflareAccountId: 'acct_user_1',
+            }),
+          })
+        ),
+      {}
+    ).then((result) => result.response);
+    directCountAfterReplay = directExecutions.length;
+    accountTwoResponse = await withCloudflareStub(
+      handler,
+      () =>
+        POST(
+          new Request('http://localhost/api/deploy', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', cookie },
+            body: JSON.stringify({
+              project: savedPassing,
+              userAuthorized: true,
+              target: 'composio',
+              cloudflareAccountId: 'acct_user_2',
+            }),
+          })
+        ),
+      {}
+    ).then((result) => result.response);
+    directCountAfterAccountTwo = directExecutions.length;
+    ({ response: platformResponse, calls } = await withCloudflareStub(
+      handler,
+      () =>
+        POST(
+          new Request('http://localhost/api/deploy', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', cookie },
+            body: JSON.stringify({
+              project: savedPassing,
+              userAuthorized: true,
+              target: 'platform',
+            }),
+          })
+        ),
+      {}
+    ));
+  } finally {
+    if (savedComposioKey === undefined) delete process.env.COMPOSIO_API_KEY;
+    else process.env.COMPOSIO_API_KEY = savedComposioKey;
+    if (savedComposioAuth === undefined) delete process.env.COMPOSIO_AUTH_CONFIG_CLOUDFLARE;
+    else process.env.COMPOSIO_AUTH_CONFIG_CLOUDFLARE = savedComposioAuth;
+    if (savedAppUrl === undefined) delete process.env.APP_URL;
+    else process.env.APP_URL = savedAppUrl;
+  }
+
+  assert.equal(response!.status, 200);
+  const body = (await response!.json()) as {
+    deployed?: boolean;
+    liveUrl?: string;
+    record?: { status?: string; notes?: string; url?: string };
+  };
+  assert.equal(body.deployed, true);
+  assert.equal(body.record?.status, 'deployed');
+  assert.equal(body.liveUrl, `https://${workerName}.member-team.workers.dev`);
+  assert.equal(body.record?.url, body.liveUrl);
+  assert.match(body.record?.notes ?? '', /Composio connected Cloudflare account "Member Cloudflare" \(acct_user_1\)/);
+
+  assert.equal(directCountAfterFirst, 1);
+  const direct = directExecutions[0];
+  assert.equal(direct.connected_account_id, 'ca_cf_route');
+  const args = direct.arguments as Record<string, unknown>;
+  assert.equal(args.account_id, 'acct_user_1');
+  assert.equal(args.script_name, workerName);
+  assert.equal(args.compatibility_date, '2026-12-01');
+  assert.deepEqual(args.compatibility_flags, ['nodejs_compat']);
+  const script = String(args.script_content);
+  assert.match(script, /const PLATFORM_ORIGIN = "https:\/\/network-x-ai\.win";/);
+  assert.match(script, /PLATFORM_ORIGIN \+ '\/api\/deploy\/app-env'/);
+  assert.match(script, /PLATFORM_ORIGIN \+ '\/api\/deploy\/db'/);
+  assert.deepEqual(proxyEndpoints.slice(0, 4), [
+    'GET /accounts',
+    'GET /accounts/acct_user_1/workers/scripts',
+    `POST /accounts/acct_user_1/workers/scripts/${workerName}/subdomain`,
+    'GET /accounts/acct_user_1/workers/subdomain',
+  ]);
+  assert.equal(
+    proxyEndpoints.some((entry) => entry.includes('CLOUDFLARE') || entry.includes('/tools')),
+    false
+  );
+
+  const replayBody = (await replayResponse!.json()) as {
+    replayed?: boolean;
+    deployed?: boolean;
+  };
+  assert.equal(replayBody.replayed, true, 'a repeated Composio publish reuses its result');
+  assert.equal(replayBody.deployed, true);
+  assert.equal(directCountAfterReplay, 1, 'the replay does not upload the Worker again');
+
+  const accountTwoBody = (await accountTwoResponse!.json()) as {
+    replayed?: boolean;
+    deployed?: boolean;
+    liveUrl?: string;
+  };
+  assert.equal(accountTwoBody.replayed, undefined, 'another Cloudflare account is not a replay');
+  assert.equal(accountTwoBody.deployed, true);
+  assert.equal(
+    directCountAfterAccountTwo,
+    2,
+    'the same build uploads once to each selected account'
+  );
+  assert.equal(
+    ((directExecutions[1].arguments as Record<string, unknown>).account_id),
+    'acct_user_2'
+  );
+  assert.equal(
+    proxyEndpoints.includes(
+      `POST /accounts/acct_user_2/workers/scripts/${workerName}/subdomain`
+    ),
+    true
+  );
+
+  const platformBody = (await platformResponse!.json()) as {
+    deployed?: boolean;
+    replayed?: boolean;
+    record?: { status?: string };
+  };
+  assert.equal(platformBody.deployed, false, 'the platform claim does not replay the Composio result');
+  assert.equal(platformBody.replayed, undefined);
+  assert.equal(platformBody.record?.status, 'blocked-missing-credentials');
+  assert.equal(
+    calls.some((call) => call.url.includes('api.cloudflare.com') || call.url.includes(`${COMPOSIO_API_BASE}/tools`)),
+    false,
+    'the platform target never calls the member Composio connection'
+  );
+});
+
+test('non-admin callers cannot use the platform Cloudflare target and default to Composio', async () => {
+  const caller = await createAccount({
+    email: 'platform-target-member@example.com',
+    password: 'correct-horse-battery-staple',
+    name: 'Platform Target Member',
+  });
+  assert.equal(caller.isAdmin, false);
+  const [seed] = createInitialProjects(INITIAL_AGENTS);
+  assert.ok(seed, 'seed project should exist');
+  const savedPassing = withFreshVerification(withCheckStatus(seed, 'passed'));
+  await writePlatformState(caller.workspaceId, {
+    agents: INITIAL_AGENTS,
+    projects: [savedPassing],
+    concurrencyLimit: PLATFORM_CONFIG.defaultConcurrency,
+    retentionDays: 90,
+  });
+  await approveProject(savedPassing, caller.workspaceId, caller.id);
+  await run(
+    `INSERT INTO workspace_billing
+       (workspace_id, plan, status, updated_at, stripe_livemode)
+     VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT (workspace_id) DO UPDATE SET
+       plan = excluded.plan,
+       status = excluded.status,
+       stripe_livemode = excluded.stripe_livemode,
+       updated_at = excluded.updated_at`,
+    [caller.workspaceId, 'basic', 'active', new Date().toISOString(), 0]
+  );
+  const memberCookie = `${sessionCookieName()}=${await createSession(caller.id)}`;
+  const call = (target?: 'platform' | 'composio') =>
+    POST(
+      new Request('http://localhost/api/deploy', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', cookie: memberCookie },
+        body: JSON.stringify({
+          project: savedPassing,
+          userAuthorized: true,
+          ...(target ? { target } : {}),
+        }),
+      })
+    );
+
+  const platformAttempt = await withCloudflareStub(publishStub, () =>
+    call('platform')
+  );
+  assert.equal(platformAttempt.response.status, 403);
+  const platformBody = (await platformAttempt.response.json()) as {
+    deployed?: boolean;
+    code?: string;
+    error?: string;
+  };
+  assert.equal(platformBody.deployed, false);
+  assert.equal(platformBody.code, 'platform_target_forbidden');
+  assert.match(platformBody.error ?? '', /platform owner/i);
+  assert.equal(platformAttempt.calls.length, 0, 'the platform account is never contacted');
+
+  const savedComposioKey = process.env.COMPOSIO_API_KEY;
+  delete process.env.COMPOSIO_API_KEY;
+  try {
+    const defaultAttempt = await withCloudflareStub(publishStub, () => call());
+    assert.equal(defaultAttempt.response.status, 503);
+    const defaultBody = (await defaultAttempt.response.json()) as {
+      deployed?: boolean;
+      code?: string;
+      error?: string;
+    };
+    assert.equal(defaultBody.deployed, false);
+    assert.equal(defaultBody.code, 'composio_not_configured');
+    assert.match(defaultBody.error ?? '', /Composio/i);
+    assert.equal(
+      defaultAttempt.calls.length,
+      0,
+      'a non-admin default publish never falls back to the platform account'
+    );
+  } finally {
+    if (savedComposioKey === undefined) delete process.env.COMPOSIO_API_KEY;
+    else process.env.COMPOSIO_API_KEY = savedComposioKey;
+  }
+});

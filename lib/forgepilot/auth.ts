@@ -5,6 +5,7 @@ import {
 } from './account-rate-limit';
 import { INITIAL_AGENTS } from './config';
 import { all, run, transaction, LEGACY_WORKSPACE_ID } from './db';
+import { isPlatformAdminEmail } from './platform-admin';
 import { recordAudit, type WorkspaceRole } from './store';
 
 export interface SessionUser {
@@ -14,6 +15,8 @@ export interface SessionUser {
   workspaceId: string;
   workspaceName: string;
   role: WorkspaceRole;
+  /** True for platform owner/operator accounts that can open the admin dashboard. */
+  isAdmin: boolean;
 }
 
 export class AuthError extends Error {
@@ -93,6 +96,7 @@ export async function findSessionUser(userId: string): Promise<SessionUser | nul
     workspaceId: String(membership.workspace_id),
     workspaceName: String(membership.name),
     role: String(membership.role) as WorkspaceRole,
+    isAdmin: isPlatformAdminEmail(String(row.email)),
   };
 }
 
@@ -194,6 +198,7 @@ export async function createAccount(input: {
     workspaceId,
     workspaceName: String(membership?.name ?? 'Workspace'),
     role: 'owner',
+    isAdmin: isPlatformAdminEmail(email),
   };
 }
 
@@ -216,6 +221,7 @@ export async function authenticate(email: string, password: string): Promise<Ses
     workspaceId: String(membership.workspace_id),
     workspaceName: String(membership.name),
     role: String(membership.role) as WorkspaceRole,
+    isAdmin: isPlatformAdminEmail(String(row.email)),
   };
 }
 
@@ -261,6 +267,7 @@ export async function resolveSession(token: string | undefined): Promise<Session
     workspaceId: String(row.workspace_id),
     workspaceName: String(row.workspace_name),
     role: String(row.role) as WorkspaceRole,
+    isAdmin: isPlatformAdminEmail(String(row.email)),
   };
 }
 

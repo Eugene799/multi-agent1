@@ -19,6 +19,7 @@ import {
 import { consumeBuildCredit } from '@/lib/forgepilot/credits';
 import { isEmailSuppressed } from '@/lib/forgepilot/email-delivery';
 import { logError, logWarn } from '@/lib/forgepilot/logger';
+import { isWorkspacePlatformAdmin } from '@/lib/forgepilot/platform-admin';
 import {
   createBuildProjectWithModel,
   improveBuildProjectWithModel,
@@ -202,57 +203,15 @@ export async function POST(request: Request) {
     }
   }
 
-  // Each model-backed build costs one credit, before any request reaches the
-  // model provider. A workspace needs an active plan for the current Stripe
-  // mode; credit packs add to the balance when the monthly credits run out.
-  let testModeBlocked = false;
+  // Platform owner workspaces have complimentary access: no plan or credit
+  // check and no credit is spent. Every other workspace needs an active plan
+  // and one credit for each model-backed build.
+  let complimentaryWorkspace: boolean;
   try {
-    const { config } = await loadBillingConfig();
-    testModeBlocked = testBillingBlockedForRequest(config, request.url);
-    const plan = await getEffectivePlan(user.workspaceId, { config, testModeBlocked });
-    if (plan === 'free') {
-      logWarn('build.plan_required', {
-        workspaceId: user.workspaceId,
-        userId: user.id,
-        testModeBlocked,
-      });
-      return NextResponse.json(
-        {
-          error: {
-            code: 'plan_required',
-            message: testModeBlocked
-              ? 'Paid plans are off while the live site uses a Stripe test key. Set a live Stripe key before starting builds.'
-              : 'This workspace has no active plan. Choose a plan in Settings to start builds.',
-            details: { credits: 0 },
-          },
-        },
-        { status: 402, headers: { 'Cache-Control': 'no-store' } }
-      );
-    }
-    const credit = await consumeBuildCredit(
-      user.workspaceId,
-      !isTestStripeKey(config.secretKey)
-    );
-    if (!credit.allowed) {
-      logWarn('build.credits_exhausted', {
-        workspaceId: user.workspaceId,
-        userId: user.id,
-        plan,
-      });
-      return NextResponse.json(
-        {
-          error: {
-            code: 'credits_exhausted',
-            message:
-              'This workspace has no build credits left. Buy a credit pack in Settings to keep building.',
-            details: { credits: 0, plan },
-          },
-        },
-        { status: 402, headers: { 'Cache-Control': 'no-store' } }
-      );
-    }
+    const { env } = await loadBillingConfig();
+    complimentaryWorkspace = await isWorkspacePlatformAdmin(user.workspaceId, env);
   } catch (error) {
-    logError('build.credits_failed', error, {
+    logError('build.admin_access_check_failed', error, {
       workspaceId: user.workspaceId,
       userId: user.id,
     });
@@ -260,11 +219,75 @@ export async function POST(request: Request) {
       {
         error: {
           code: 'build_unavailable',
-          message: 'Could not check this workspace build credits. Please retry.',
+          message: 'Could not check this workspace access. Please retry.',
         },
       },
       { status: 503 }
     );
+  }
+
+  if (!complimentaryWorkspace) {
+    let testModeBlocked = false;
+    try {
+      const { config, env } = await loadBillingConfig();
+      testModeBlocked = testBillingBlockedForRequest(config, request.url);
+      const plan = await getEffectivePlan(user.workspaceId, { config, testModeBlocked, env });
+      if (plan === 'free') {
+        logWarn('build.plan_required', {
+          workspaceId: user.workspaceId,
+          userId: user.id,
+          testModeBlocked,
+        });
+        return NextResponse.json(
+          {
+            error: {
+              code: 'plan_required',
+              message: testModeBlocked
+                ? 'Paid plans are off while the live site uses a Stripe test key. Set a live Stripe key before starting builds.'
+                : 'This workspace has no active plan. Choose a plan in Settings to start builds.',
+              details: { credits: 0 },
+            },
+          },
+          { status: 402, headers: { 'Cache-Control': 'no-store' } }
+        );
+      }
+      const credit = await consumeBuildCredit(
+        user.workspaceId,
+        !isTestStripeKey(config.secretKey)
+      );
+      if (!credit.allowed) {
+        logWarn('build.credits_exhausted', {
+          workspaceId: user.workspaceId,
+          userId: user.id,
+          plan,
+        });
+        return NextResponse.json(
+          {
+            error: {
+              code: 'credits_exhausted',
+              message:
+                'This workspace has no build credits left. Buy a credit pack in Settings to keep building.',
+              details: { credits: 0, plan },
+            },
+          },
+          { status: 402, headers: { 'Cache-Control': 'no-store' } }
+        );
+      }
+    } catch (error) {
+      logError('build.credits_failed', error, {
+        workspaceId: user.workspaceId,
+        userId: user.id,
+      });
+      return NextResponse.json(
+        {
+          error: {
+            code: 'build_unavailable',
+            message: 'Could not check this workspace build credits. Please retry.',
+          },
+        },
+        { status: 503 }
+      );
+    }
   }
 
   try {

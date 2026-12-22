@@ -1,7 +1,18 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import { ArrowRight, KeyRound, Loader2, Lock, Mail, ShieldCheck, User } from 'lucide-react';
+import {
+  ArrowRight,
+  CheckCircle2,
+  ExternalLink,
+  KeyRound,
+  Loader2,
+  Lock,
+  Mail,
+  ShieldCheck,
+  Sparkles,
+  User,
+} from 'lucide-react';
 import { TURNSTILE_ACTIONS } from '@/lib/forgepilot/turnstile-actions';
 import { TurnstileWidget } from './TurnstileWidget';
 
@@ -12,6 +23,113 @@ export interface AuthUser {
   workspaceId: string;
   workspaceName: string;
   role: 'owner' | 'admin' | 'member' | 'viewer';
+  /** True for platform owner/operator accounts that can open the admin dashboard. */
+  isAdmin?: boolean;
+}
+
+const ATOM_DOMAIN_URL = 'https://www.atom.com/rm/0AIWo64LAP';
+
+function AtomPromoSection() {
+  const highlights = [
+    'Explore premium and brandable domains',
+    'Discover names for AI and technology startups',
+    'Find unique business and website names',
+    'Explore AI-powered naming tools',
+    'Build a stronger digital brand',
+  ];
+  return (
+    <aside
+      className="surface overflow-hidden border border-[#1c2856] bg-[#07102b] text-white shadow-pop"
+      aria-labelledby="atom-promo-title"
+    >
+      <div className="relative h-44 w-full sm:h-56 lg:h-64">
+        <div
+          className="absolute inset-0 bg-cover bg-center"
+          style={{ backgroundImage: "url('/atom-domains-hero.png')" }}
+          role="img"
+          aria-label="A creator with a laptop overlooking a futuristic city and a glowing holographic globe"
+        />
+        <div className="absolute inset-0 bg-gradient-to-r from-[#050b22] via-[#050b22]/55 to-transparent" />
+        <div className="absolute left-4 top-4 flex items-center gap-2 rounded-full border border-white/20 bg-[#070f2d]/80 px-3 py-1.5 backdrop-blur-sm sm:left-5 sm:top-5">
+          <span className="grid h-5 w-5 place-items-center rounded-full bg-gradient-to-br from-[#8b5cf6] to-[#4f46e5] text-[11px] font-bold text-white">
+            A
+          </span>
+          <span className="text-xs font-semibold tracking-wide">atom.com</span>
+        </div>
+        <div className="absolute bottom-4 left-4 right-4 sm:bottom-5 sm:left-5 sm:right-5">
+          <p className="text-[10px] font-semibold uppercase tracking-[0.2em] text-[#ffd978]">
+            Premium domain names
+          </p>
+          <h2
+            id="atom-promo-title"
+            className="mt-1 max-w-md font-display text-xl font-semibold leading-tight tracking-tight text-white sm:text-2xl"
+          >
+            💎 Big ideas deserve powerful domain names!
+          </h2>
+        </div>
+      </div>
+      <div className="space-y-4 p-5 sm:p-6">
+        <div>
+          <p className="text-sm font-semibold text-white">
+            Your next big idea starts with the perfect domain.
+          </p>
+          <p className="mt-1.5 text-xs leading-relaxed text-white/70">
+            Every successful online business starts somewhere. Yours starts with the
+            right name. Whether you&apos;re launching an AI startup, building an online
+            store, creating a personal brand, or investing in digital assets, your domain
+            name is part of your digital identity.
+          </p>
+        </div>
+        <div className="rounded-control border border-white/10 bg-white/[0.04] p-3.5">
+          <p className="flex items-start gap-2 text-xs leading-relaxed text-white/80">
+            <Sparkles className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#ffd978]" />
+            <span>
+              <span className="font-semibold text-white">Discover Atom</span>, your
+              destination for premium domain names and branding solutions.
+            </span>
+          </p>
+          <ul className="mt-3 grid gap-1.5 sm:grid-cols-2">
+            {highlights.map((item) => (
+              <li
+                key={item}
+                className="flex items-start gap-2 text-[11px] leading-relaxed text-white/75"
+              >
+                <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-300" />
+                <span>{item}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+        <p className="text-xs italic leading-relaxed text-white/75">
+          💡 Don&apos;t just launch a business. Build a brand people remember.
+        </p>
+        <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center">
+          <a
+            href={ATOM_DOMAIN_URL}
+            target="_blank"
+            rel="noreferrer sponsored"
+            className="inline-flex min-h-11 items-center justify-center gap-2 rounded-full bg-gradient-to-r from-[#f3b63f] via-[#ffd978] to-[#e7a92b] px-5 text-sm font-bold text-[#10162e] shadow-[0_0_24px_rgba(255,205,100,0.25)] transition hover:brightness-105"
+          >
+            Discover premium domains today
+            <ArrowRight className="h-4 w-4" />
+          </a>
+          <a
+            href={ATOM_DOMAIN_URL}
+            target="_blank"
+            rel="noreferrer sponsored"
+            className="inline-flex min-h-9 items-center justify-center gap-1.5 rounded-full border border-white/20 px-4 font-mono text-[11px] text-white/80 transition hover:border-white/40 hover:text-white"
+          >
+            atom.com/rm/0AIWo64LAP
+            <ExternalLink className="h-3 w-3" />
+          </a>
+        </div>
+        <p className="text-[10px] leading-relaxed text-white/50">
+          #DomainNames #AIStartup #DigitalBusiness #Entrepreneurship #BrandBuilding
+          #Startup2027 #AtomDomains
+        </p>
+      </div>
+    </aside>
+  );
 }
 
 type Mode = 'signin' | 'signup' | 'forgot' | 'reset' | 'verify' | 'verify-pending' | 'twofactor';
@@ -403,7 +521,8 @@ export function AuthScreen({
 
   return (
     <main className="flex min-h-screen items-center justify-center bg-canvas px-4 py-10">
-      <div className="w-full max-w-md">
+      <div className="grid w-full max-w-6xl items-center gap-8 lg:grid-cols-[minmax(0,26rem)_minmax(0,1fr)]">
+        <div className="w-full max-w-md justify-self-center lg:justify-self-end">
         <div className="mb-6 flex items-center gap-3">
           <span className="grid h-10 w-10 place-items-center rounded-control bg-ink text-white">
             <ShieldCheck className="h-5 w-5" aria-hidden="true" />
@@ -831,6 +950,8 @@ export function AuthScreen({
             </>
           )}
         </div>
+        </div>
+        <AtomPromoSection />
       </div>
     </main>
   );

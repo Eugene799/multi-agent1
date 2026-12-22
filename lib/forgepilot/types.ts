@@ -94,6 +94,7 @@ export const NAVIGATION_TAB_IDS = [
   'operations',
   'dmarc',
   'account',
+  'admin',
 ] as const;
 
 export type NavigationTabId = (typeof NAVIGATION_TAB_IDS)[number];

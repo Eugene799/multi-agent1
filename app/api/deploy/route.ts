@@ -37,6 +37,19 @@ import {
 import { logError } from '@/lib/forgepilot/logger';
 import { hasApprovedClientReview } from '@/lib/forgepilot/client-review';
 import { dispatchVerifyRun } from '@/lib/forgepilot/verify-dispatch';
+import { resolveAppOrigin } from '@/lib/forgepilot/account-email';
+import {
+  getComposioEnvironment,
+  resolveComposioApiKey,
+  resolveComposioAuthConfig,
+} from '@/lib/forgepilot/composio';
+import {
+  listCloudflareWorkersThroughComposio,
+  listComposioCloudflareAccounts,
+  resolveComposioCloudflareConnection,
+  type CloudflareComposioAccount,
+  type ComposioCloudflareConnection,
+} from '@/lib/forgepilot/composio-cloudflare';
 
 /**
  * Persists the record the route itself just produced and audits it. The client
@@ -82,6 +95,73 @@ export interface DeploymentCheckStatus {
   /** Read-only token-verify result; null while credentials are incomplete. */
   cloudflareTokenVerified: boolean | null;
   cloudflareTokenDetail: string;
+  /** Status of the signed-in member's own Cloudflare connection through Composio. */
+  composio: {
+    configured: boolean;
+    cloudflareAuthConfigured: boolean;
+    connected: boolean;
+    connectionId: string | null;
+    accounts: CloudflareComposioAccount[];
+    detail: string;
+  };
+}
+
+async function readComposioDeploymentStatus(user: {
+  workspaceId: string;
+  userId: string;
+} | null): Promise<DeploymentCheckStatus['composio']> {
+  const env = await getComposioEnvironment();
+  const configured = Boolean(resolveComposioApiKey(env));
+  const cloudflareAuthConfigured = Boolean(resolveComposioAuthConfig('cloudflare', env));
+  const empty = {
+    configured,
+    cloudflareAuthConfigured,
+    connected: false,
+    connectionId: null,
+    accounts: [] as CloudflareComposioAccount[],
+  };
+  if (!user) {
+    return {
+      ...empty,
+      detail: 'Sign in to check your Cloudflare connection through Composio.',
+    };
+  }
+  if (!configured) {
+    return {
+      ...empty,
+      detail:
+        'Composio is not configured on the server. Add COMPOSIO_API_KEY to enable Cloudflare deployment through Composio.',
+    };
+  }
+  const resolved = await resolveComposioCloudflareConnection({
+    workspaceId: user.workspaceId,
+    userId: user.userId,
+    env,
+  });
+  if (!resolved.ok) {
+    return { ...empty, detail: resolved.detail };
+  }
+  let accounts: CloudflareComposioAccount[] = [];
+  let detail = 'Connected Cloudflare account is ready.';
+  try {
+    accounts = await listComposioCloudflareAccounts({ connection: resolved.connection });
+    if (accounts.length === 0) {
+      detail =
+        'The connected Cloudflare account did not return any Cloudflare accounts to deploy to.';
+    }
+  } catch (error) {
+    detail =
+      error instanceof Error
+        ? error.message
+        : 'Could not read Cloudflare accounts through Composio.';
+  }
+  return {
+    ...empty,
+    connected: true,
+    connectionId: resolved.connection.connectedAccountId,
+    accounts,
+    detail,
+  };
 }
 
 export async function GET(request: Request) {
@@ -107,8 +187,13 @@ export async function GET(request: Request) {
         )
       : null;
 
+  const composio = await readComposioDeploymentStatus(
+    user ? { workspaceId: user.workspaceId, userId: user.id } : null
+  );
+
   const status: DeploymentCheckStatus = {
     provider: 'Cloudflare Workers',
+    composio,
     cloudflareConfigured: cloudflare.configured,
     cloudflareAccountId: cloudflare.accountId,
     workerName: CLOUDFLARE_WORKER_NAME,
@@ -158,6 +243,8 @@ export async function POST(request: Request) {
       project?: { id?: string };
       userAuthorized?: boolean;
       gitRepoUrl?: string;
+      target?: unknown;
+      cloudflareAccountId?: unknown;
     };
 
     const projectId =
@@ -167,6 +254,45 @@ export async function POST(request: Request) {
       typeof body.gitRepoUrl === 'string' ? body.gitRepoUrl.trim() : '';
     const repoNote = gitRepoUrl ? ` (${gitRepoUrl})` : '';
     const provider = 'Cloudflare Workers' as const;
+    const isPlatformAdmin = user.isAdmin === true;
+    const requestedTarget =
+      body.target === undefined || body.target === null || body.target === ''
+        ? null
+        : body.target;
+    if (
+      requestedTarget !== null &&
+      requestedTarget !== 'platform' &&
+      requestedTarget !== 'composio'
+    ) {
+      return NextResponse.json(
+        {
+          deployed: false,
+          code: 'invalid_target',
+          error: 'Deployment target must be "platform" or "composio".',
+        },
+        { status: 400 }
+      );
+    }
+    // Platform owner Cloudflare credentials are never used for other members.
+    // A non-admin caller deploys to their own connected Cloudflare account
+    // through Composio; an explicit platform request is refused.
+    const target: 'platform' | 'composio' =
+      requestedTarget ?? (isPlatformAdmin ? 'platform' : 'composio');
+    if (target === 'platform' && !isPlatformAdmin) {
+      return NextResponse.json(
+        {
+          deployed: false,
+          code: 'platform_target_forbidden',
+          error:
+            'Platform Cloudflare deployments are available only to the platform owner account. Connect your own Cloudflare account in Integrations to deploy through Composio.',
+        },
+        { status: 403, headers: { 'Cache-Control': 'no-store' } }
+      );
+    }
+    const requestedCloudflareAccountId =
+      typeof body.cloudflareAccountId === 'string'
+        ? body.cloudflareAccountId.trim()
+        : '';
 
     if (!userAuthorized) {
       const blockedRecord: DeploymentRecord = {
@@ -282,82 +408,23 @@ export async function POST(request: Request) {
       );
     }
 
-    const credentials = resolveCloudflareCredentials();
-
-    if (!credentials.configured || !credentials.accountId) {
-      const missingCredsRecord: DeploymentRecord = {
-        id: `dep-${Date.now()}`,
-        environment: 'preview',
-        provider,
-        status: 'blocked-missing-credentials',
-        timestamp: new Date().toISOString(),
-        userAuthorized: true,
-        credentialsConfigured: credentials.configured,
-        notes: credentials.configured
-          ? `User authorized publishing the verified build${repoNote} to Cloudflare Workers, awaiting CLOUDFLARE_ACCOUNT_ID in the project settings.`
-          : `User authorized publishing the verified build${repoNote} to Cloudflare Workers, awaiting CLOUDFLARE_API_TOKEN in the project settings.`,
-      };
-      const saved = await persistOutcome(
-        user.workspaceId,
-        user.id,
-        project.id,
-        missingCredsRecord
-      );
-      return NextResponse.json({
-        deployed: false,
-        record: missingCredsRecord,
-        persisted: saved.persisted,
-        message: saved.warning
-          ? `${missingCredsRecord.notes} ${saved.warning}`
-          : missingCredsRecord.notes,
-      });
-    }
-
-    const verification = await verifyCloudflareToken(
-      credentials.token,
-      credentials.accountId
-    );
-
-    if (!verification.verified) {
-      const failedRecord: DeploymentRecord = {
-        id: `dep-${Date.now()}`,
-        environment: 'preview',
-        provider,
-        status: 'failed',
-        timestamp: new Date().toISOString(),
-        userAuthorized: true,
-        credentialsConfigured: true,
-        notes: `${verification.detail}. Set a valid CLOUDFLARE_API_TOKEN in the project settings and retry; nothing was published.`,
-      };
-      const saved = await persistOutcome(
-        user.workspaceId,
-        user.id,
-        project.id,
-        failedRecord
-      );
-      return NextResponse.json({
-        deployed: false,
-        record: failedRecord,
-        persisted: saved.persisted,
-        message: saved.warning
-          ? `${failedRecord.notes} ${saved.warning}`
-          : failedRecord.notes,
-      });
-    }
-
     // Cloudflare caps the account's Workers, so one workspace must not fill the
     // cap and leave every other workspace unable to publish. The plan sets the
     // ceiling; the count is a plain check of Cloudflare's list, and a refusal
     // names when a sweep could free a slot instead of promising an immediate
-    // retry.
+    // retry. This check runs before any provider credentials are resolved, so
+    // a workspace without a plan never contacts Cloudflare or Composio.
     let previewLimit: number;
     let testModeBlocked = false;
+    let platformOrigin: string | undefined;
     try {
       const { config, env } = await loadBillingConfig();
+      platformOrigin = resolveAppOrigin(request.url, env);
       testModeBlocked = testBillingBlockedForRequest(config, request.url);
       previewLimit = await previewLimitForWorkspace(user.workspaceId, env, {
         config,
         testModeBlocked,
+        env,
       });
     } catch (error) {
       logError('deploy.preview_plan_failed', error, {
@@ -385,6 +452,217 @@ export async function POST(request: Request) {
         { status: 402, headers: { 'Cache-Control': 'no-store' } }
       );
     }
+
+    // Resolve the deployment account: the platform owner's Cloudflare
+    // credentials for the platform target, or the member's own connected
+    // Cloudflare account through Composio.
+    let credentials: { token: string; accountId: string } = { token: '', accountId: '' };
+    let connectionDetail = '';
+    let composioConnection: ComposioCloudflareConnection | null = null;
+
+    if (target === 'composio') {
+      const composioEnv = await getComposioEnvironment();
+      const apiKey = resolveComposioApiKey(composioEnv);
+      if (!apiKey) {
+        const record: DeploymentRecord = {
+          id: `dep-${Date.now()}`,
+          environment: 'preview',
+          provider,
+          status: 'blocked-missing-credentials',
+          timestamp: new Date().toISOString(),
+          userAuthorized: true,
+          credentialsConfigured: false,
+          notes: `User authorized publishing the verified build${repoNote} to their Cloudflare account through Composio, awaiting COMPOSIO_API_KEY in the project settings.`,
+        };
+        const saved = await persistOutcome(user.workspaceId, user.id, project.id, record);
+        return NextResponse.json(
+          {
+            deployed: false,
+            code: 'composio_not_configured',
+            error: record.notes,
+            record,
+            persisted: saved.persisted,
+            message: saved.warning ? `${record.notes} ${saved.warning}` : record.notes,
+          },
+          { status: 503 }
+        );
+      }
+      const resolved = await resolveComposioCloudflareConnection({
+        workspaceId: user.workspaceId,
+        userId: user.id,
+        env: composioEnv,
+      });
+      if (!resolved.ok) {
+        const record: DeploymentRecord = {
+          id: `dep-${Date.now()}`,
+          environment: 'preview',
+          provider,
+          status: resolved.code === 'connection_error' ? 'failed' : 'blocked-missing-credentials',
+          timestamp: new Date().toISOString(),
+          userAuthorized: true,
+          credentialsConfigured: false,
+          notes: `${resolved.detail} Nothing was published.`,
+        };
+        const saved = await persistOutcome(user.workspaceId, user.id, project.id, record);
+        return NextResponse.json(
+          {
+            deployed: false,
+            code: resolved.code === 'connection_error' ? 'composio_unavailable' : resolved.code,
+            error: record.notes,
+            record,
+            persisted: saved.persisted,
+            message: saved.warning ? `${record.notes} ${saved.warning}` : record.notes,
+          },
+          { status: resolved.code === 'connection_error' ? 502 : resolved.code === 'not_connected' ? 409 : 503 }
+        );
+      }
+      let accounts: CloudflareComposioAccount[];
+      try {
+        accounts = await listComposioCloudflareAccounts({ connection: resolved.connection });
+      } catch (error) {
+        const detail =
+          error instanceof Error
+            ? error.message
+            : 'Could not read Cloudflare accounts through Composio.';
+        const record: DeploymentRecord = {
+          id: `dep-${Date.now()}`,
+          environment: 'preview',
+          provider,
+          status: 'failed',
+          timestamp: new Date().toISOString(),
+          userAuthorized: true,
+          credentialsConfigured: true,
+          notes: `${detail} Nothing was published.`,
+        };
+        const saved = await persistOutcome(user.workspaceId, user.id, project.id, record);
+        return NextResponse.json(
+          {
+            deployed: false,
+            code: 'cloudflare_list_failed',
+            error: record.notes,
+            record,
+            persisted: saved.persisted,
+            message: saved.warning ? `${record.notes} ${saved.warning}` : record.notes,
+          },
+          { status: 502 }
+        );
+      }
+      if (accounts.length === 0) {
+        const record: DeploymentRecord = {
+          id: `dep-${Date.now()}`,
+          environment: 'preview',
+          provider,
+          status: 'blocked-missing-credentials',
+          timestamp: new Date().toISOString(),
+          userAuthorized: true,
+          credentialsConfigured: true,
+          notes:
+            'The connected Cloudflare account did not return any Cloudflare accounts to deploy to. Reconnect Cloudflare in Integrations and retry; nothing was published.',
+        };
+        const saved = await persistOutcome(user.workspaceId, user.id, project.id, record);
+        return NextResponse.json(
+          {
+            deployed: false,
+            code: 'cloudflare_account_unavailable',
+            error: record.notes,
+            record,
+            persisted: saved.persisted,
+            message: saved.warning ? `${record.notes} ${saved.warning}` : record.notes,
+          },
+          { status: 409 }
+        );
+      }
+      let account = accounts[0];
+      if (requestedCloudflareAccountId) {
+        const selected = accounts.find(
+          (candidate) => candidate.id === requestedCloudflareAccountId
+        );
+        if (!selected) {
+          return NextResponse.json(
+            {
+              deployed: false,
+              code: 'cloudflare_account_invalid',
+              error:
+                'The selected Cloudflare account is not available to this connection. Refresh the Deployment page and choose an account again.',
+            },
+            { status: 400 }
+          );
+        }
+        account = selected;
+      }
+      composioConnection = resolved.connection;
+      credentials = { token: '', accountId: account.id };
+      connectionDetail = `Composio connected Cloudflare account "${account.name}" (${account.id}) accepted the request.`;
+    } else {
+      const platformCredentials = resolveCloudflareCredentials();
+
+      if (!platformCredentials.configured || !platformCredentials.accountId) {
+        const missingCredsRecord: DeploymentRecord = {
+          id: `dep-${Date.now()}`,
+          environment: 'preview',
+          provider,
+          status: 'blocked-missing-credentials',
+          timestamp: new Date().toISOString(),
+          userAuthorized: true,
+          credentialsConfigured: platformCredentials.configured,
+          notes: platformCredentials.configured
+            ? `User authorized publishing the verified build${repoNote} to Cloudflare Workers, awaiting CLOUDFLARE_ACCOUNT_ID in the project settings.`
+            : `User authorized publishing the verified build${repoNote} to Cloudflare Workers, awaiting CLOUDFLARE_API_TOKEN in the project settings.`,
+        };
+        const saved = await persistOutcome(
+          user.workspaceId,
+          user.id,
+          project.id,
+          missingCredsRecord
+        );
+        return NextResponse.json({
+          deployed: false,
+          record: missingCredsRecord,
+          persisted: saved.persisted,
+          message: saved.warning
+            ? `${missingCredsRecord.notes} ${saved.warning}`
+            : missingCredsRecord.notes,
+        });
+      }
+
+      const verification = await verifyCloudflareToken(
+        platformCredentials.token,
+        platformCredentials.accountId
+      );
+
+      if (!verification.verified) {
+        const failedRecord: DeploymentRecord = {
+          id: `dep-${Date.now()}`,
+          environment: 'preview',
+          provider,
+          status: 'failed',
+          timestamp: new Date().toISOString(),
+          userAuthorized: true,
+          credentialsConfigured: true,
+          notes: `${verification.detail}. Set a valid CLOUDFLARE_API_TOKEN in the project settings and retry; nothing was published.`,
+        };
+        const saved = await persistOutcome(
+          user.workspaceId,
+          user.id,
+          project.id,
+          failedRecord
+        );
+        return NextResponse.json({
+          deployed: false,
+          record: failedRecord,
+          persisted: saved.persisted,
+          message: saved.warning
+            ? `${failedRecord.notes} ${saved.warning}`
+            : failedRecord.notes,
+        });
+      }
+      credentials = {
+        token: platformCredentials.token,
+        accountId: platformCredentials.accountId,
+      };
+      connectionDetail = verification.detail;
+    }
+
     if (previewLimit > 0) {
       let owned: Set<string>;
       try {
@@ -407,7 +685,13 @@ export async function POST(request: Request) {
         );
       }
 
-      const listed = await listBuildPreviewScripts(credentials);
+      const listed =
+        target === 'composio' && composioConnection
+          ? await listCloudflareWorkersThroughComposio({
+              connection: composioConnection,
+              accountId: credentials.accountId,
+            })
+          : await listBuildPreviewScripts(credentials);
       if (!listed.ok) {
         return NextResponse.json(
           {
@@ -451,13 +735,19 @@ export async function POST(request: Request) {
     const owner = crypto.randomUUID();
     // The fingerprint, not just the checkpoint number, identifies the publish:
     // an edited build kept at the same version must still reach Cloudflare.
+    // The target is part of the claim key, so a platform publish never replays
+    // as a publish to a user's own connected Cloudflare account.
     const buildKey = deployFingerprint(project);
+    const claimKey =
+      target === 'composio'
+        ? `composio:${composioConnection?.connectedAccountId ?? ''}:${credentials.accountId}:${buildKey}`
+        : buildKey;
     let claim: DeployClaim;
     try {
       claim = await claimProjectDeploy(
         user.workspaceId,
         project.id,
-        buildKey,
+        claimKey,
         owner
       );
     } catch (error) {
@@ -541,10 +831,22 @@ export async function POST(request: Request) {
 
       // The verification gate above opened, so the built checkpoint is
       // published as its own Worker, never over the platform's Worker.
-      const preview = await publishBuildPreview(project, {
-        token: credentials.token,
-        accountId: credentials.accountId,
-      });
+      const preview = await publishBuildPreview(
+        project,
+        credentials,
+        fetch,
+        target === 'composio' && composioConnection
+          ? {
+              composioCloudflare: {
+                apiKey: composioConnection.apiKey,
+                userId: composioConnection.userId,
+                connectedAccountId: composioConnection.connectedAccountId,
+                accountId: credentials.accountId,
+              },
+              platformOrigin,
+            }
+          : {}
+      );
 
       // A model-generated page can use classes the preview's fixed stylesheet
       // does not define, and can choose a class at runtime, so the record says
@@ -583,12 +885,12 @@ export async function POST(request: Request) {
         ...(preview.postPublishCheck ? { postPublishCheck: preview.postPublishCheck } : {}),
         ...(preview.databaseChanges ? { databaseChanges: preview.databaseChanges } : {}),
         notes: appVerified
-          ? `${verification.detail} Checkpoint v${project.checkpointVersion} (${project.files.length} files) is live on the Worker "${preview.workerName}" behind the verification gate. ${preview.detail}${styleTail}`
+          ? `${connectionDetail} Checkpoint v${project.checkpointVersion} (${project.files.length} files) is live on the Worker "${preview.workerName}" behind the verification gate. ${preview.detail}${styleTail}`
           : appPending
-            ? `${verification.detail} Checkpoint v${project.checkpointVersion} (${project.files.length} files) is on the Worker "${preview.workerName}".${preview.apiDetail ?? ''} ${preview.verification?.detail ?? 'The published URL was not read.'} Only a check from outside this Worker can confirm the page.${styleTail}`
+            ? `${connectionDetail} Checkpoint v${project.checkpointVersion} (${project.files.length} files) is on the Worker "${preview.workerName}".${preview.apiDetail ?? ''} ${preview.verification?.detail ?? 'The published URL was not read.'} Only a check from outside this Worker can confirm the page.${styleTail}`
             : preview.published
-              ? `${verification.detail} The build reached Cloudflare, but it is not a working preview: ${preview.verification?.detail ?? 'the published URL was not verified.'} ${preview.detail}${styleTail}`
-              : `${verification.detail} ${preview.detail}${styleTail}`,
+              ? `${connectionDetail} The build reached Cloudflare, but it is not a working preview: ${preview.verification?.detail ?? 'the published URL was not verified.'} ${preview.detail}${styleTail}`
+              : `${connectionDetail} ${preview.detail}${styleTail}`,
       };
 
       const saved = await persistOutcome(
@@ -613,7 +915,7 @@ export async function POST(request: Request) {
           await rememberProjectDeployResult(
             user.workspaceId,
             project.id,
-            buildKey,
+            claimKey,
             previewRecord
           );
         } catch (error) {

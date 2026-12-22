@@ -1,0 +1,362 @@
+import {
+  composioUserId,
+  executeComposioAction,
+  executeComposioProxy,
+  getComposioEnvironment,
+  listComposioConnectedAccounts,
+  resolveComposioApiKey,
+  type ComposioFetch,
+} from './composio';
+import { describeCloudflareError } from './cloudflare-errors';
+import { isPreviewWorkerName, isProductionWorkerName } from './preview-names';
+
+export const CLOUDFLARE_COMPOSIO_DEPLOY_TOOL = 'CLOUDFLARE_DEPLOY_WORKER_SCRIPT';
+
+export class ComposioCloudflareError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ComposioCloudflareError';
+  }
+}
+
+export interface ComposioCloudflareConnection {
+  apiKey: string;
+  userId: string;
+  connectedAccountId: string;
+  displayName: string | null;
+}
+
+export interface CloudflareComposioAccount {
+  id: string;
+  name: string;
+}
+
+export interface ComposioPreviewScriptInfo {
+  name: string;
+  modifiedAt: string | null;
+}
+
+export interface ComposioPreviewScriptListResult {
+  ok: boolean;
+  scripts: ComposioPreviewScriptInfo[];
+  total: number;
+  detail: string;
+}
+
+type ComposioEnv = Record<string, string | undefined>;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Finds the signed-in member's active Cloudflare connection for this
+ * workspace. The Composio user id is derived from the workspace and member,
+ * so a connection made by another workspace is never visible here.
+ */
+export async function resolveComposioCloudflareConnection(params: {
+  workspaceId: string;
+  userId: string;
+  env?: ComposioEnv;
+  fetchImpl?: ComposioFetch;
+}): Promise<
+  | { ok: true; connection: ComposioCloudflareConnection }
+  | {
+      ok: false;
+      code: 'not_configured' | 'not_connected' | 'connection_error';
+      detail: string;
+    }
+> {
+  const env = params.env ?? (await getComposioEnvironment());
+  const apiKey = resolveComposioApiKey(env);
+  if (!apiKey) {
+    return {
+      ok: false,
+      code: 'not_configured',
+      detail:
+        'Composio is not configured on the server. Add COMPOSIO_API_KEY to enable Cloudflare deployment through Composio.',
+    };
+  }
+  const userId = composioUserId(params.workspaceId, params.userId);
+  let accounts: Awaited<ReturnType<typeof listComposioConnectedAccounts>>;
+  try {
+    accounts = await listComposioConnectedAccounts({
+      apiKey,
+      userId,
+      fetchImpl: params.fetchImpl,
+    });
+  } catch (error) {
+    return {
+      ok: false,
+      code: 'connection_error',
+      detail:
+        error instanceof Error
+          ? error.message
+          : 'Composio could not be reached to check Cloudflare connections.',
+    };
+  }
+  const active = accounts.find(
+    (account) =>
+      account.toolkit === 'cloudflare' && account.status.toUpperCase() === 'ACTIVE'
+  );
+  if (!active) {
+    return {
+      ok: false,
+      code: 'not_connected',
+      detail:
+        'No active Cloudflare connection was found. Connect Cloudflare in Integrations before deploying to your own account.',
+    };
+  }
+  return {
+    ok: true,
+    connection: {
+      apiKey,
+      userId,
+      connectedAccountId: active.id,
+      displayName: active.displayName,
+    },
+  };
+}
+
+async function cloudflareProxy(params: {
+  connection: ComposioCloudflareConnection;
+  method: 'GET' | 'POST' | 'PUT' | 'DELETE' | 'PATCH';
+  endpoint: string;
+  body?: Record<string, unknown>;
+  fetchImpl?: ComposioFetch;
+  timeoutMs?: number;
+}): Promise<{ status: number; data: Record<string, unknown> }> {
+  let reply: { status: number; data: unknown };
+  try {
+    reply = await executeComposioProxy({
+      apiKey: params.connection.apiKey,
+      userId: params.connection.userId,
+      connectedAccountId: params.connection.connectedAccountId,
+      endpoint: params.endpoint,
+      method: params.method,
+      body: params.body,
+      fetchImpl: params.fetchImpl,
+      timeoutMs: params.timeoutMs,
+    });
+  } catch (error) {
+    throw new ComposioCloudflareError(
+      error instanceof Error
+        ? error.message
+        : 'Composio could not reach Cloudflare.'
+    );
+  }
+  const data = isRecord(reply.data) ? reply.data : null;
+  const status = reply.status;
+  if (status < 200 || status >= 300 || !data || data.success === false) {
+    const rawErrors = Array.isArray(data?.errors) ? data.errors : undefined;
+    const errors = rawErrors?.flatMap((entry) => {
+      if (!isRecord(entry)) return [];
+      return [
+        {
+          code: typeof entry.code === 'number' ? entry.code : undefined,
+          message: typeof entry.message === 'string' ? entry.message : undefined,
+        },
+      ];
+    });
+    const reason = describeCloudflareError(errors, status);
+    throw new ComposioCloudflareError(
+      `Cloudflare through Composio rejected the request: ${reason}`
+    );
+  }
+  return { status, data };
+}
+
+/** Lists the Cloudflare accounts the connected account can deploy to. */
+export async function listComposioCloudflareAccounts(params: {
+  connection: ComposioCloudflareConnection;
+  fetchImpl?: ComposioFetch;
+}): Promise<CloudflareComposioAccount[]> {
+  const reply = await cloudflareProxy({
+    connection: params.connection,
+    method: 'GET',
+    endpoint: '/accounts',
+    fetchImpl: params.fetchImpl,
+  });
+  const result = reply.data.result;
+  if (!Array.isArray(result)) return [];
+  return result.flatMap((entry) => {
+    if (!isRecord(entry) || typeof entry.id !== 'string' || !entry.id.trim()) return [];
+    const id = entry.id.trim();
+    return [
+      {
+        id,
+        name:
+          typeof entry.name === 'string' && entry.name.trim()
+            ? entry.name.trim()
+            : id,
+      },
+    ];
+  });
+}
+
+/**
+ * Deploys the Worker module through the Composio Cloudflare tool, enables its
+ * workers.dev subdomain, and reads the account subdomain. Errors are returned
+ * as plain text so the deployment record can show them safely.
+ */
+export async function deployWorkerThroughComposio(params: {
+  connection: ComposioCloudflareConnection;
+  accountId: string;
+  workerName: string;
+  scriptContent: string;
+  compatibilityDate: string;
+  compatibilityFlags?: string[];
+  fetchImpl?: ComposioFetch;
+}): Promise<{ ok: true; subdomain: string; detail: string } | { ok: false; detail: string }> {
+  if (
+    !isPreviewWorkerName(params.workerName) &&
+    !isProductionWorkerName(params.workerName)
+  ) {
+    return { ok: false, detail: `"${params.workerName}" is not a Worker name this platform publishes.` };
+  }
+  const accountSegment = encodeURIComponent(params.accountId);
+  const workerSegment = encodeURIComponent(params.workerName);
+  try {
+    const args: Record<string, unknown> = {
+      account_id: params.accountId,
+      script_name: params.workerName,
+      script_content: params.scriptContent,
+      compatibility_date: params.compatibilityDate,
+    };
+    if (params.compatibilityFlags && params.compatibilityFlags.length > 0) {
+      args.compatibility_flags = params.compatibilityFlags;
+    }
+    await executeComposioAction({
+      apiKey: params.connection.apiKey,
+      userId: params.connection.userId,
+      connectedAccountId: params.connection.connectedAccountId,
+      toolSlug: CLOUDFLARE_COMPOSIO_DEPLOY_TOOL,
+      arguments: args,
+      fetchImpl: params.fetchImpl,
+      timeoutMs: 60_000,
+    });
+    await cloudflareProxy({
+      connection: params.connection,
+      method: 'POST',
+      endpoint: `/accounts/${accountSegment}/workers/scripts/${workerSegment}/subdomain`,
+      body: { enabled: true },
+      fetchImpl: params.fetchImpl,
+    });
+    const subdomainReply = await cloudflareProxy({
+      connection: params.connection,
+      method: 'GET',
+      endpoint: `/accounts/${accountSegment}/workers/subdomain`,
+      fetchImpl: params.fetchImpl,
+    });
+    const result = isRecord(subdomainReply.data.result)
+      ? subdomainReply.data.result
+      : null;
+    const subdomain =
+      result && typeof result.subdomain === 'string' ? result.subdomain.trim() : '';
+    if (!subdomain) {
+      return {
+        ok: false,
+        detail:
+          'Cloudflare did not report a workers.dev subdomain for this account, so the Worker URL could not be built.',
+      };
+    }
+    return {
+      ok: true,
+      subdomain,
+      detail: 'Composio deployed the Worker through the connected Cloudflare account.',
+    };
+  } catch (error) {
+    return {
+      ok: false,
+      detail:
+        error instanceof Error
+          ? error.message
+          : 'Composio could not deploy the Worker to Cloudflare.',
+    };
+  }
+}
+
+/** Lists preview Workers in one connected Cloudflare account. */
+export async function listCloudflareWorkersThroughComposio(params: {
+  connection: ComposioCloudflareConnection;
+  accountId: string;
+  fetchImpl?: ComposioFetch;
+}): Promise<ComposioPreviewScriptListResult> {
+  try {
+    const reply = await cloudflareProxy({
+      connection: params.connection,
+      method: 'GET',
+      endpoint: `/accounts/${encodeURIComponent(params.accountId)}/workers/scripts`,
+      fetchImpl: params.fetchImpl,
+    });
+    const result = Array.isArray(reply.data.result) ? reply.data.result : [];
+    const scripts = result.length;
+    const previews = result
+      .map((entry) => {
+        if (!isRecord(entry)) return { name: '', modifiedAt: null };
+        return {
+          name: String(entry.id ?? ''),
+          modifiedAt:
+            typeof entry.modified_on === 'string' ? entry.modified_on : null,
+        };
+      })
+      .filter((script) => isPreviewWorkerName(script.name));
+    return {
+      ok: true,
+      scripts: previews,
+      total: scripts,
+      detail: `Found ${previews.length} preview Worker(s) among ${scripts} connected-account Worker(s).`,
+    };
+  } catch (error) {
+    return {
+      ok: false,
+      scripts: [],
+      total: 0,
+      detail:
+        error instanceof Error
+          ? error.message
+          : 'Composio could not list Workers in the connected Cloudflare account.',
+    };
+  }
+}
+
+/** Deletes one preview or production Worker from a connected Cloudflare account. */
+export async function deleteCloudflareWorkerThroughComposio(params: {
+  connection: ComposioCloudflareConnection;
+  accountId: string;
+  workerName: string;
+  fetchImpl?: ComposioFetch;
+}): Promise<{ deleted: boolean; workerName: string; detail: string }> {
+  if (
+    !isPreviewWorkerName(params.workerName) &&
+    !isProductionWorkerName(params.workerName)
+  ) {
+    return {
+      deleted: false,
+      workerName: params.workerName,
+      detail: `"${params.workerName}" is not a Worker this platform published, so it was not deleted.`,
+    };
+  }
+  try {
+    await cloudflareProxy({
+      connection: params.connection,
+      method: 'DELETE',
+      endpoint: `/accounts/${encodeURIComponent(params.accountId)}/workers/scripts/${encodeURIComponent(params.workerName)}`,
+      fetchImpl: params.fetchImpl,
+    });
+    return {
+      deleted: true,
+      workerName: params.workerName,
+      detail: `Cloudflare deleted the preview Worker "${params.workerName}" through Composio.`,
+    };
+  } catch (error) {
+    return {
+      deleted: false,
+      workerName: params.workerName,
+      detail:
+        error instanceof Error
+          ? error.message
+          : 'Composio could not delete the Worker from Cloudflare.',
+    };
+  }
+}

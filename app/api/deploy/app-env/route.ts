@@ -2,11 +2,12 @@ import { NextResponse } from 'next/server';
 import {
   AppSettingsError,
   PUBLISHED_APP_ENV_TOKEN_HEADER,
-  isPublishedAppEnvInternalRequest,
+  isPublishedAppEnvAllowedRequest,
   readAppSettingsForRuntime,
   resolveAppSettingsKeyAsync,
   verifyPublishedAppEnvToken,
 } from '@/lib/forgepilot/app-settings';
+import { loadAccountEnvironment } from '@/lib/forgepilot/account-email';
 import { logError } from '@/lib/forgepilot/logger';
 
 export const dynamic = 'force-dynamic';
@@ -18,14 +19,17 @@ const RESPONSE_HEADERS = { 'Cache-Control': 'no-store' };
  * Returns the decrypted settings and secret keys for one published app's
  * server-side API runtime. A published Worker calls this route over its
  * PLATFORM service binding with a token signed from the app settings key and
- * the project id, so no browser or other app can read the values. Only the
- * internal service-binding host is accepted; a public request to the platform
- * origin is refused before the token is checked. The values are fetched for
- * each API request and are never written into the uploaded Worker script or
- * release metadata.
+ * the project id, so no browser or other app can read the values. The
+ * internal service-binding host is accepted, and so is the configured public
+ * APP_URL origin for Workers deployed to a user's own Cloudflare account
+ * through Composio (which have no PLATFORM binding). Other public hosts are
+ * refused before the token is checked. The values are fetched for each API
+ * request and are never written into the uploaded Worker script or release
+ * metadata.
  */
 export async function POST(request: Request) {
-  if (!isPublishedAppEnvInternalRequest(request)) {
+  const env = await loadAccountEnvironment();
+  if (!isPublishedAppEnvAllowedRequest(request, env)) {
     return NextResponse.json(
       { error: 'This route is available only to published apps.' },
       { status: 403, headers: RESPONSE_HEADERS }

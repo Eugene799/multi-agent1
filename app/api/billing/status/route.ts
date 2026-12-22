@@ -11,6 +11,7 @@ import {
   isDatabaseNotConfigured,
 } from '@/lib/forgepilot/db';
 import { logError } from '@/lib/forgepilot/logger';
+import { isWorkspacePlatformAdmin } from '@/lib/forgepilot/platform-admin';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -26,9 +27,11 @@ export async function GET(request: Request) {
     );
   }
   try {
-    const { config } = await loadBillingConfig();
+    const { config, env } = await loadBillingConfig();
+    const complimentary = await isWorkspacePlatformAdmin(user.workspaceId, env);
     const status = await billingStatus(user.workspaceId, config, {
       testModeBlocked: testBillingBlockedForRequest(config, request.url),
+      complimentary,
     });
     return NextResponse.json(status, { headers });
   } catch (error) {

@@ -11,6 +11,7 @@ export const COMPOSIO_TOOLKITS = {
   slack: { label: 'Slack', authConfigEnv: 'COMPOSIO_AUTH_CONFIG_SLACK' },
   linear: { label: 'Linear', authConfigEnv: 'COMPOSIO_AUTH_CONFIG_LINEAR' },
   googledrive: { label: 'Google Drive', authConfigEnv: 'COMPOSIO_AUTH_CONFIG_GOOGLE_DRIVE' },
+  cloudflare: { label: 'Cloudflare', authConfigEnv: 'COMPOSIO_AUTH_CONFIG_CLOUDFLARE' },
 } as const;
 
 export type ComposioToolkit = keyof typeof COMPOSIO_TOOLKITS;
@@ -245,31 +246,46 @@ export async function getComposioTools(params: {
 }): Promise<{ sessionId: string; tools: ComposioTool[] }> {
   const fetchImpl = params.fetchImpl ?? fetch;
   const sessionId = await createSession({ ...params, fetchImpl });
-  const response = await fetchImpl(
-    `${COMPOSIO_API_BASE}/tool_router/session/${encodeURIComponent(sessionId)}/tools?limit=100`,
-    {
+  const bySlug = new Map<string, ComposioTool>();
+  let cursor = '';
+  // A toolkit can expose more than 100 tools (Cloudflare has 173), so follow
+  // every page instead of stopping at the first response.
+  for (let page = 0; page < 10; page += 1) {
+    const url = new URL(`${COMPOSIO_API_BASE}/tool_router/session/${encodeURIComponent(sessionId)}/tools`);
+    url.searchParams.set('limit', '100');
+    if (cursor) url.searchParams.set('cursor', cursor);
+    const response = await fetchImpl(url, {
       headers: { 'x-api-key': params.apiKey },
       cache: 'no-store',
       signal: AbortSignal.timeout(12000),
+    });
+    const result = await response.json().catch(() => null) as {
+      items?: Array<Record<string, unknown>>;
+      next_cursor?: unknown;
+      nextCursor?: unknown;
+    } | null;
+    if (!response.ok) throw new Error(`Composio could not load ${params.toolkit} tools (HTTP ${response.status}).`);
+    for (const tool of result?.items ?? []) {
+      const slug = typeof tool.slug === 'string' ? tool.slug : '';
+      if (!slug || !slug.toLowerCase().startsWith(`${params.toolkit}_`) || bySlug.has(slug)) continue;
+      bySlug.set(slug, {
+        slug,
+        name: typeof tool.name === 'string' ? tool.name : slug,
+        description: typeof tool.description === 'string' ? tool.description.slice(0, 500) : '',
+        inputParameters: typeof tool.input_parameters === 'object' && tool.input_parameters !== null
+          ? tool.input_parameters as Record<string, unknown>
+          : {},
+      });
     }
-  );
-  const result = await response.json().catch(() => null) as {
-    items?: Array<Record<string, unknown>>;
-  } | null;
-  if (!response.ok) throw new Error(`Composio could not load ${params.toolkit} tools (HTTP ${response.status}).`);
-  const tools = (result?.items ?? []).flatMap((tool) => {
-    const slug = typeof tool.slug === 'string' ? tool.slug : '';
-    if (!slug || !slug.toLowerCase().startsWith(`${params.toolkit}_`)) return [];
-    return [{
-      slug,
-      name: typeof tool.name === 'string' ? tool.name : slug,
-      description: typeof tool.description === 'string' ? tool.description.slice(0, 500) : '',
-      inputParameters: typeof tool.input_parameters === 'object' && tool.input_parameters !== null
-        ? tool.input_parameters as Record<string, unknown>
-        : {},
-    }];
-  });
-  return { sessionId, tools };
+    const nextCursor = typeof result?.next_cursor === 'string'
+      ? result.next_cursor
+      : typeof result?.nextCursor === 'string'
+        ? result.nextCursor
+        : '';
+    if (!nextCursor || nextCursor === cursor) break;
+    cursor = nextCursor;
+  }
+  return { sessionId, tools: [...bySlug.values()] };
 }
 
 /**
@@ -296,6 +312,104 @@ export async function deleteComposioConnectedAccount(params: {
   } catch {
     return false;
   }
+}
+
+/**
+ * Executes one tool slug directly against a specific connected account. This
+ * avoids a tool-router session, which would pick the default account when a
+ * user connected more than one account for the same toolkit.
+ */
+export async function executeComposioAction(params: {
+  apiKey: string;
+  userId: string;
+  connectedAccountId: string;
+  toolSlug: string;
+  arguments: Record<string, unknown>;
+  fetchImpl?: ComposioFetch;
+  timeoutMs?: number;
+}): Promise<unknown> {
+  const fetchImpl = params.fetchImpl ?? fetch;
+  const response = await fetchImpl(
+    `${COMPOSIO_API_BASE}/tools/execute/${encodeURIComponent(params.toolSlug)}`,
+    {
+      method: 'POST',
+      headers: apiHeaders(params.apiKey),
+      body: JSON.stringify({
+        user_id: params.userId,
+        connected_account_id: params.connectedAccountId,
+        arguments: params.arguments,
+      }),
+      cache: 'no-store',
+      signal: AbortSignal.timeout(params.timeoutMs ?? 30000),
+    }
+  );
+  const result = await response.json().catch(() => null) as {
+    data?: unknown;
+    error?: unknown;
+    successful?: unknown;
+  } | null;
+  if (!response.ok) {
+    throw new Error(`Composio action failed (HTTP ${response.status}).`);
+  }
+  if (
+    result?.successful === false ||
+    (typeof result?.error === 'string' && result.error.trim().length > 0)
+  ) {
+    const reason = typeof result?.error === 'string' ? `: ${result.error.slice(0, 240)}` : '.';
+    throw new Error(`Composio reported that the action failed${reason}`);
+  }
+  return result?.data ?? null;
+}
+
+/**
+ * Calls the Composio tool proxy to run one authenticated Cloudflare REST
+ * endpoint with the connected account. The proxy returns the upstream HTTP
+ * status alongside the parsed Cloudflare response body.
+ */
+export async function executeComposioProxy(params: {
+  apiKey: string;
+  userId: string;
+  connectedAccountId: string;
+  endpoint: string;
+  method: 'GET' | 'POST' | 'PUT' | 'DELETE' | 'PATCH';
+  body?: Record<string, unknown> | null;
+  fetchImpl?: ComposioFetch;
+  timeoutMs?: number;
+}): Promise<{ status: number; data: unknown }> {
+  if (!params.endpoint.startsWith('/') || params.endpoint.startsWith('//')) {
+    throw new Error('The Composio proxy endpoint must be a relative path.');
+  }
+  const payload: Record<string, unknown> = {
+    user_id: params.userId,
+    connected_account_id: params.connectedAccountId,
+    endpoint: params.endpoint,
+    method: params.method,
+  };
+  if (params.body !== undefined) payload.body = params.body;
+  const response = await (params.fetchImpl ?? fetch)(
+    `${COMPOSIO_API_BASE}/tools/execute/proxy`,
+    {
+      method: 'POST',
+      headers: apiHeaders(params.apiKey),
+      body: JSON.stringify(payload),
+      cache: 'no-store',
+      signal: AbortSignal.timeout(params.timeoutMs ?? 30000),
+    }
+  );
+  const result = await response.json().catch(() => null) as {
+    status?: unknown;
+    data?: unknown;
+  } | null;
+  if (!response.ok) {
+    throw new Error(`Composio proxy request failed (HTTP ${response.status}).`);
+  }
+  return {
+    status:
+      typeof result?.status === 'number' && Number.isFinite(result.status)
+        ? result.status
+        : response.status,
+    data: result?.data ?? null,
+  };
 }
 
 export async function executeComposioTool(params: {

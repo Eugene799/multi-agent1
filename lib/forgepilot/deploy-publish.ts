@@ -31,6 +31,8 @@ import {
   type RenderCredentials,
 } from './preview-render';
 
+import { deployWorkerThroughComposio } from './composio-cloudflare';
+
 import {
   isPreviewWorkerName,
   isProductionWorkerName,
@@ -48,6 +50,23 @@ const WORKER_SCRIPT_FILE = 'worker.mjs';
 const WORKER_COMPATIBILITY_DATE = '2026-12-01';
 const REQUEST_TIMEOUT_MS = 20_000;
 
+function normalizePlatformOrigin(raw: string | undefined): string | null {
+  const value = (raw ?? '').trim();
+  if (!value) return null;
+  try {
+    const url = new URL(value);
+    const allowed =
+      url.protocol === 'https:' ||
+      (url.protocol === 'http:' &&
+        (url.hostname === 'localhost' ||
+          url.hostname === '127.0.0.1' ||
+          url.hostname === '[::1]'));
+    return allowed ? url.origin : null;
+  } catch {
+    return null;
+  }
+}
+
 export interface PreviewWorkerOptions {
   /** API routes compiled from the same checkpoint, served by the Worker. */
   api?: CompiledPublishedApi;
@@ -55,6 +74,8 @@ export interface PreviewWorkerOptions {
   database?: PublishedWorkerDatabase | null;
   /** Project id and signed token for the platform's server-only app env route. */
   appEnv?: PublishedWorkerAppEnv | null;
+  /** Public platform origin used when a Worker has no PLATFORM binding. */
+  platformOrigin?: string | null;
 }
 
 /**
@@ -93,7 +114,8 @@ export function buildPreviewWorker(
     ? buildPublishedWorkerApiParts(
         api,
         options.database ?? null,
-        options.appEnv ?? null
+        options.appEnv ?? null,
+        normalizePlatformOrigin(options.platformOrigin ?? undefined)
       )
     : { imports: '', definitions: '' };
   const hasApi = Boolean(api);
@@ -512,6 +534,18 @@ export interface PublishPreviewOptions {
   databaseSecret?: () => Promise<string | undefined>;
   /** Test seam: resolves the app settings key that signs the runtime env token. */
   appSettingsKey?: () => Promise<string | undefined>;
+  /**
+   * When set, uploads the Worker through the workspace's connected Cloudflare
+   * account with Composio instead of the platform Cloudflare credentials.
+   */
+  composioCloudflare?: {
+    apiKey: string;
+    userId: string;
+    connectedAccountId: string;
+    accountId: string;
+  } | null;
+  /** Public platform origin for API routes in Workers without a binding. */
+  platformOrigin?: string;
 }
 
 export interface PreviewListResult {
@@ -756,17 +790,20 @@ export async function publishBuildPreview(
     };
   };
 
-  const scriptUrl = `${CLOUDFLARE_API_BASE}/accounts/${credentials.accountId}/workers/scripts/${workerName}`;
-  const headers = { Authorization: `Bearer ${credentials.token}` };
-
+  const isComposioDeploy = Boolean(options.composioCloudflare);
+  const compatibilityFlags = apiRoutes.length > 0 ? ['nodejs_compat'] : undefined;
   const metadata: Record<string, unknown> = {
     main_module: WORKER_SCRIPT_FILE,
     compatibility_date: WORKER_COMPATIBILITY_DATE,
   };
-  if (apiRoutes.length > 0) {
-    // The API runtime imports node:crypto/node:path for generated handlers and
-    // calls the platform's database route over a service binding.
-    metadata.compatibility_flags = ['nodejs_compat'];
+  if (compatibilityFlags) {
+    // The API runtime imports node:crypto/node:path for generated handlers.
+    metadata.compatibility_flags = compatibilityFlags;
+  }
+  if (apiRoutes.length > 0 && !isComposioDeploy) {
+    // The platform account path can use the PLATFORM service binding. A user's
+    // connected Cloudflare account has no such binding, so its Worker falls
+    // back to the public platform origin with signed project tokens.
     metadata.bindings = [
       { type: 'service', name: 'PLATFORM', service: CLOUDFLARE_WORKER_NAME },
     ];
@@ -776,49 +813,83 @@ export async function publishBuildPreview(
     api: publishedApi.api,
     database,
     appEnv,
+    platformOrigin: options.platformOrigin ?? null,
   });
-  const form = new FormData();
-  form.append('metadata', JSON.stringify(metadata));
-  form.append(
-    WORKER_SCRIPT_FILE,
-    new Blob([workerModule], { type: 'application/javascript+module' }),
-    WORKER_SCRIPT_FILE
-  );
 
-  const upload = await callCloudflare(fetchImpl, scriptUrl, {
-    method: 'PUT',
-    headers,
-    body: form,
-  });
-  if (!upload.ok) {
-    return failed(upload.detail);
-  }
-
-  const enable = await callCloudflare(fetchImpl, `${scriptUrl}/subdomain`, {
-    method: 'POST',
-    headers: { ...headers, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ enabled: true }),
-  });
-  if (!enable.ok) {
-    return failed(
-      `${upload.detail} Cloudflare did not enable workers.dev: ${enable.detail}`
+  let uploadDetail = '';
+  let zone = '';
+  if (options.composioCloudflare) {
+    const deployed = await deployWorkerThroughComposio({
+      connection: {
+        apiKey: options.composioCloudflare.apiKey,
+        userId: options.composioCloudflare.userId,
+        connectedAccountId: options.composioCloudflare.connectedAccountId,
+        displayName: null,
+      },
+      accountId: options.composioCloudflare.accountId,
+      workerName,
+      scriptContent: workerModule,
+      compatibilityDate: WORKER_COMPATIBILITY_DATE,
+      compatibilityFlags,
+      fetchImpl,
+    });
+    if (!deployed.ok) {
+      return failed(deployed.detail);
+    }
+    uploadDetail = deployed.detail;
+    zone = deployed.subdomain;
+  } else {
+    const scriptUrl = `${CLOUDFLARE_API_BASE}/accounts/${credentials.accountId}/workers/scripts/${workerName}`;
+    const headers = { Authorization: `Bearer ${credentials.token}` };
+    const form = new FormData();
+    form.append('metadata', JSON.stringify(metadata));
+    form.append(
+      WORKER_SCRIPT_FILE,
+      new Blob([workerModule], { type: 'application/javascript+module' }),
+      WORKER_SCRIPT_FILE
     );
-  }
 
-  const subdomain = await callCloudflare(
-    fetchImpl,
-    `${CLOUDFLARE_API_BASE}/accounts/${credentials.accountId}/workers/subdomain`,
-    { method: 'GET', headers }
-  );
-  const zone = (subdomain.data?.result as { subdomain?: string } | undefined)?.subdomain;
-  if (!subdomain.ok || !zone) {
-    return failed(
-      `${upload.detail} Cloudflare reported no workers.dev subdomain: ${subdomain.detail}`
+    const upload = await callCloudflare(fetchImpl, scriptUrl, {
+      method: 'PUT',
+      headers,
+      body: form,
+    });
+    if (!upload.ok) {
+      return failed(upload.detail);
+    }
+    uploadDetail = upload.detail;
+
+    const enable = await callCloudflare(fetchImpl, `${scriptUrl}/subdomain`, {
+      method: 'POST',
+      headers: { ...headers, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled: true }),
+    });
+    if (!enable.ok) {
+      return failed(
+        `${upload.detail} Cloudflare did not enable workers.dev: ${enable.detail}`
+      );
+    }
+
+    const subdomain = await callCloudflare(
+      fetchImpl,
+      `${CLOUDFLARE_API_BASE}/accounts/${credentials.accountId}/workers/subdomain`,
+      { method: 'GET', headers }
     );
+    const reportedZone = (subdomain.data?.result as { subdomain?: string } | undefined)?.subdomain;
+    if (!subdomain.ok || !reportedZone) {
+      return failed(
+        `${upload.detail} Cloudflare reported no workers.dev subdomain: ${subdomain.detail}`
+      );
+    }
+    zone = reportedZone;
   }
 
   const url = `https://${workerName}.${zone}.workers.dev`;
-  let verification = await verifyPublishedPreview(url, fetchImpl, credentials);
+  let verification = await verifyPublishedPreview(
+    url,
+    fetchImpl,
+    isComposioDeploy ? undefined : credentials
+  );
   let postPublishCheck: PostPublishCheck | undefined;
   const apiProbe = chooseApiProbe(project.files);
   if (verification.verified && !verification.pending && apiProbe) {
@@ -855,7 +926,7 @@ export async function publishBuildPreview(
     published: true,
     workerName,
     url,
-    detail: `${upload.detail} The built ${project.name} app is on the Worker "${workerName}".${apiDetail} ${verification.detail}${databaseTail}`,
+    detail: `${uploadDetail} The built ${project.name} app is on the Worker "${workerName}".${apiDetail} ${verification.detail}${databaseTail}`,
     apiDetail,
     verification,
     ...(postPublishCheck ? { postPublishCheck } : {}),

@@ -32,6 +32,7 @@ import {
 } from '@/components/forgepilot/DashboardAndNewProjectView';
 import { BuildWorkspaceView } from '@/components/forgepilot/BuildWorkspaceView';
 import { AnalyticsView } from '@/components/forgepilot/AnalyticsView';
+import { AdminDashboardView } from '@/components/forgepilot/AdminDashboardView';
 import {
   emptyWorkspaceContent,
   navigationTabFromSearch,
@@ -208,6 +209,9 @@ export default function ForgePilotPlatformPage({
         if (!mounted) return;
         setAuthUser(user);
         setAuthChecked(true);
+        setActiveTab((current) =>
+          current === 'admin' && user?.isAdmin !== true ? 'dashboard' : current
+        );
       })
       .catch(() => {
         if (!mounted) return;
@@ -327,6 +331,9 @@ export default function ForgePilotPlatformPage({
     saveSeqRef.current += 1;
     setAuthUser(user);
     setAuthChecked(true);
+    setActiveTab((current) =>
+      current === 'admin' && !user.isAdmin ? 'dashboard' : current
+    );
     setStateLoaded(false);
     setLoadError(null);
     setProjects([]);
@@ -425,6 +432,7 @@ export default function ForgePilotPlatformPage({
   };
 
   const handleNavigate = (tab: NavigationTabId) => {
+    if (tab === 'admin' && !authUser?.isAdmin) return;
     if (switchesBuildForms(activeTab, tab)) {
       setBuildError(null);
     }
@@ -969,6 +977,8 @@ export default function ForgePilotPlatformPage({
     provider: 'Cloudflare Workers';
     userAuthorized: boolean;
     gitRepoUrl: string;
+    target?: 'platform' | 'composio';
+    cloudflareAccountId?: string;
   }): Promise<{ deployed: boolean; message: string }> => {
     if (!activeProject) {
       return { deployed: false, message: 'Select a build before deploying.' };
@@ -983,6 +993,8 @@ export default function ForgePilotPlatformPage({
           provider: params.provider,
           userAuthorized: params.userAuthorized,
           gitRepoUrl: params.gitRepoUrl,
+          target: params.target,
+          cloudflareAccountId: params.cloudflareAccountId,
         }),
       });
       const data = await res.json();
@@ -1023,6 +1035,9 @@ export default function ForgePilotPlatformPage({
           setAccountDeletedNotice(false);
           setAuthUser(user);
           setAuthChecked(true);
+          setActiveTab((current) =>
+            current === 'admin' && !user.isAdmin ? 'dashboard' : current
+          );
           setStateLoaded(false);
         }}
         initialMode={verifyToken ? 'verify' : resetToken ? 'reset' : 'signin'}
@@ -1073,6 +1088,7 @@ export default function ForgePilotPlatformPage({
         saveStatus={saveStatus}
         onRetrySave={handleRetrySave}
         account={account}
+        isAdmin={authUser?.isAdmin === true}
       >
         <DashboardSkeleton />
       </PlatformShell>
@@ -1089,6 +1105,7 @@ export default function ForgePilotPlatformPage({
         saveStatus={saveStatus}
         onRetrySave={handleRetrySave}
         account={account}
+        isAdmin={authUser?.isAdmin === true}
       >
         <LoadErrorState
           message={loadError}
@@ -1099,7 +1116,10 @@ export default function ForgePilotPlatformPage({
     );
   }
 
-  if (!activeProject && (activeTab === 'dmarc' || activeTab === 'account')) {
+  if (
+    !activeProject &&
+    (activeTab === 'dmarc' || activeTab === 'account' || (activeTab === 'admin' && authUser?.isAdmin === true))
+  ) {
     return (
       <PlatformShell
         activeTab={activeTab}
@@ -1109,9 +1129,12 @@ export default function ForgePilotPlatformPage({
         saveStatus={saveStatus}
         onRetrySave={handleRetrySave}
         account={account}
+        isAdmin={authUser?.isAdmin === true}
       >
         {activeTab === 'dmarc' ? (
           <DmarcReportsView />
+        ) : activeTab === 'admin' ? (
+          <AdminDashboardView />
         ) : (
           <AccountSettingsView
             projects={projects}
@@ -1143,6 +1166,7 @@ export default function ForgePilotPlatformPage({
         saveStatus={saveStatus}
         onRetrySave={handleRetrySave}
         account={account}
+        isAdmin={authUser?.isAdmin === true}
       >
         {emptyWorkspaceContent(activeTab) === 'new-project' ? (
           <NewProjectView
@@ -1162,6 +1186,8 @@ export default function ForgePilotPlatformPage({
           />
         ) : emptyWorkspaceContent(activeTab) === 'analytics' ? (
           <AnalyticsView projects={projects} onSelectProject={handleSelectProject} />
+        ) : emptyWorkspaceContent(activeTab) === 'admin' && authUser?.isAdmin === true ? (
+          <AdminDashboardView />
         ) : (
           <EmptyWorkspaceState onCreate={() => handleNavigate('new-project')} />
         )}
@@ -1407,6 +1433,7 @@ export default function ForgePilotPlatformPage({
             <DeploymentSettingsView
               project={activeProject}
               role={authUser?.role}
+              isAdmin={authUser?.isAdmin === true}
               onFixGithubFeedback={handleFixGithubFeedback}
               onTriggerProductionDeploy={handleTriggerProductionDeploy}
               onReloadProjects={async () => {
@@ -1424,6 +1451,8 @@ export default function ForgePilotPlatformPage({
           )}
 
           {activeTab === 'dmarc' && <DmarcReportsView />}
+
+          {activeTab === 'admin' && authUser?.isAdmin === true && <AdminDashboardView />}
 
           {activeTab === 'operations' && (
             <OperationsView
@@ -1486,6 +1515,7 @@ export default function ForgePilotPlatformPage({
       saveStatus={saveStatus}
       onRetrySave={handleRetrySave}
       account={account}
+      isAdmin={authUser?.isAdmin === true}
     >
       {activeContent}
     </PlatformShell>

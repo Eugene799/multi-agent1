@@ -32,7 +32,8 @@ export interface PublishedWorkerApiParts {
 export function buildPublishedWorkerApiParts(
   api: CompiledPublishedApi,
   database: PublishedWorkerDatabase | null,
-  appEnv: PublishedWorkerAppEnv | null = null
+  appEnv: PublishedWorkerAppEnv | null = null,
+  platformOrigin: string | null = null
 ): PublishedWorkerApiParts {
   if (api.routes.length === 0) {
     return { imports: '', definitions: '' };
@@ -96,6 +97,7 @@ const DB_CONFIG = ${JSON.stringify(
       : null
   )};
 const APP_ENV_CONFIG = ${JSON.stringify(appEnvConfig)};
+const PLATFORM_ORIGIN = ${JSON.stringify(platformOrigin)};
 const API_MODULES = {
 ${factories}
 };
@@ -149,18 +151,32 @@ function __makeProcessEnv(runtimeDefaults) {
 async function __callAppEnv() {
   if (!APP_ENV_CONFIG) return {};
   var platform = __apiEnv && __apiEnv.PLATFORM;
-  if (!platform || typeof platform.fetch !== 'function') return {};
+  var headers = { 'content-type': 'application/json' };
+  headers[APP_ENV_CONFIG.tokenHeader] = APP_ENV_CONFIG.token;
   try {
-    // Service bindings can omit the Host header, and Next.js derives the route
-    // URL from it. Set the internal host explicitly so the platform route sees
-    // the request as coming from the service binding.
-    var headers = { 'content-type': 'application/json', host: APP_ENV_CONFIG.host };
-    headers[APP_ENV_CONFIG.tokenHeader] = APP_ENV_CONFIG.token;
-    var response = await platform.fetch(new Request(APP_ENV_CONFIG.endpoint, {
-      method: 'POST',
-      headers: headers,
-      body: JSON.stringify({ projectId: APP_ENV_CONFIG.projectId }),
-    }));
+    var response = null;
+    if (platform && typeof platform.fetch === 'function') {
+      // Service bindings can omit the Host header, and Next.js derives the route
+      // URL from it. Set the internal host explicitly so the platform route sees
+      // the request as coming from the service binding.
+      headers.host = APP_ENV_CONFIG.host;
+      response = await platform.fetch(new Request(APP_ENV_CONFIG.endpoint, {
+        method: 'POST',
+        headers: headers,
+        body: JSON.stringify({ projectId: APP_ENV_CONFIG.projectId }),
+      }));
+    } else if (PLATFORM_ORIGIN) {
+      // A Worker deployed to a user's own Cloudflare account has no PLATFORM
+      // service binding. It calls the platform's public origin with the same
+      // project-scoped signed token over HTTPS.
+      response = await fetch(PLATFORM_ORIGIN + '/api/deploy/app-env', {
+        method: 'POST',
+        headers: headers,
+        body: JSON.stringify({ projectId: APP_ENV_CONFIG.projectId }),
+      });
+    } else {
+      return {};
+    }
     if (!response || !response.ok) return {};
     var data = await response.json().catch(function () { return null; });
     var env = data && data.env;
@@ -186,17 +202,22 @@ function __apiJson(data, status, headers) {
 async function __callDb(sql, params) {
   if (!DB_CONFIG) throw new Error('The published database is not configured for this build.');
   var platform = __apiEnv && __apiEnv.PLATFORM;
-  if (!platform || typeof platform.fetch !== 'function') {
-    throw new Error('The published database binding is not available.');
-  }
-  var response = await platform.fetch(new Request(DB_CONFIG.endpoint, {
+  var requestInit = {
     method: 'POST',
     headers: {
       'content-type': 'application/json',
       'x-forgepilot-db-token': DB_CONFIG.token,
     },
     body: JSON.stringify({ projectId: DB_CONFIG.projectId, sql: sql, params: params || [] }),
-  }));
+  };
+  var response;
+  if (platform && typeof platform.fetch === 'function') {
+    response = await platform.fetch(new Request(DB_CONFIG.endpoint, requestInit));
+  } else if (PLATFORM_ORIGIN) {
+    response = await fetch(PLATFORM_ORIGIN + '/api/deploy/db', requestInit);
+  } else {
+    throw new Error('The published database binding is not available.');
+  }
   var data = await response.json().catch(function () { return null; });
   if (!response.ok || !data || !Array.isArray(data.rows)) {
     throw new Error((data && data.error) || ('Database request failed with HTTP ' + response.status + '.'));

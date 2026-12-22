@@ -45,6 +45,12 @@ function statusLine(
   status: BillingStatusPayload,
   renewDate: string | null
 ): { text: string; tone: 'plain' | 'warn' } {
+  if (status.complimentary) {
+    return {
+      text: 'Platform owner access: every feature, build and live preview is included at no charge.',
+      tone: 'plain',
+    };
+  }
   if (status.testModeBlocked) {
     return {
       text: 'Checkout for paid plans and credit packs is off while the live site uses a Stripe test key. Set a live Stripe key to open Checkout and activate plans. Test-mode checkout still works in local development.',
@@ -298,9 +304,11 @@ export function BillingPanel({ role }: { role?: Role }) {
         <div className="flex flex-wrap items-center gap-2 shrink-0">
           {status && (
             <span className="px-3 py-1.5 rounded bg-surface-2 border border-line font-mono text-xs text-text">
-              {status.plan === 'free'
-                ? 'No active plan'
-                : `Current plan: ${PLANS[status.plan].name}`}
+              {status.complimentary
+                ? 'Complimentary Pro access'
+                : status.plan === 'free'
+                  ? 'No active plan'
+                  : `Current plan: ${PLANS[status.plan].name}`}
             </span>
           )}
           {status && (
@@ -359,6 +367,13 @@ export function BillingPanel({ role }: { role?: Role }) {
 
       {status && (
         <>
+          {status.complimentary && (
+            <div role="status" className={noticeClass('ok')}>
+              <strong>Complimentary Pro access.</strong> This platform owner account has every
+              feature, unlimited builds, live previews and admin dashboard access included. No
+              plan or credit pack purchase is needed.
+            </div>
+          )}
           {line && (
             <div className="rounded-lg bg-surface-2 border border-line p-3.5 text-xs text-text space-y-1">
               {currentPlan && status.plan !== 'free' && (
@@ -368,17 +383,23 @@ export function BillingPanel({ role }: { role?: Role }) {
                 </p>
               )}
               <p>
-                <strong>{status.credits.totalCredits}</strong>{' '}
-                {status.credits.totalCredits === 1 ? 'build credit' : 'build credits'} left
-                {status.credits.packCredits > 0
-                  ? status.credits.planCredits > 0
-                    ? ` (${status.credits.planCredits} monthly + ${status.credits.packCredits} from credit packs)`
-                    : ` (${status.credits.packCredits} from credit packs)`
-                  : ''}
-                . Each app build costs one credit.
-                {status.plan === 'free' && status.credits.packCredits > 0
-                  ? ' Credit packs need an active plan to spend.'
-                  : ''}
+                {status.complimentary ? (
+                  <>Unlimited builds included. Builds do not spend credits on this account.</>
+                ) : (
+                  <>
+                    <strong>{status.credits.totalCredits}</strong>{' '}
+                    {status.credits.totalCredits === 1 ? 'build credit' : 'build credits'} left
+                    {status.credits.packCredits > 0
+                      ? status.credits.planCredits > 0
+                        ? ` (${status.credits.planCredits} monthly + ${status.credits.packCredits} from credit packs)`
+                        : ` (${status.credits.packCredits} from credit packs)`
+                      : ''}
+                    . Each app build costs one credit.
+                    {status.plan === 'free' && status.credits.packCredits > 0
+                      ? ' Credit packs need an active plan to spend.'
+                      : ''}
+                  </>
+                )}
               </p>
               <p className={line.tone === 'warn' ? 'text-amber-800' : 'text-muted'}>
                 {line.text}
@@ -397,7 +418,7 @@ export function BillingPanel({ role }: { role?: Role }) {
             </div>
           )}
 
-          {!status.billingConfigured && (
+          {!status.billingConfigured && !status.complimentary && (
             <div
               role="status"
               className={noticeClass('warn')}
@@ -422,14 +443,16 @@ export function BillingPanel({ role }: { role?: Role }) {
                 canManage &&
                   plan.checkoutReady &&
                   status.plan === 'free' &&
-                  !status.testModeBlocked
+                  !status.testModeBlocked &&
+                  !status.complimentary
               );
               const buttonBusy = busy === plan.id;
               const canChange = Boolean(
                 canManage &&
                   plan.checkoutReady &&
                   status.plan !== 'free' &&
-                  !status.testModeBlocked
+                  !status.testModeBlocked &&
+                  !status.complimentary
               );
               const willChargeNow =
                 status.plan !== 'free' &&
@@ -467,7 +490,11 @@ export function BillingPanel({ role }: { role?: Role }) {
                     <li>Full source code export</li>
                   </ul>
                   <div className="mt-auto pt-1">
-                    {plan.current ? (
+                    {status.complimentary ? (
+                      <span className="inline-flex min-h-9 w-full items-center justify-center rounded-control border border-line px-3 text-xs font-medium text-muted">
+                        {plan.current ? 'Included with owner access' : 'Included'}
+                      </span>
+                    ) : plan.current ? (
                       <span className="inline-flex min-h-9 w-full items-center justify-center rounded-control border border-line px-3 text-xs font-medium text-muted">
                         Current plan
                       </span>
@@ -587,7 +614,8 @@ export function BillingPanel({ role }: { role?: Role }) {
                   canManage &&
                     pack.checkoutReady &&
                     !status.testModeBlocked &&
-                    status.plan !== 'free'
+                    status.plan !== 'free' &&
+                    !status.complimentary
                 );
                 const packBusy = busy === pack.id;
                 return (
@@ -610,15 +638,17 @@ export function BillingPanel({ role }: { role?: Role }) {
                     >
                       {packBusy
                         ? 'Opening checkout…'
-                        : !canManage
-                          ? 'Owner only'
-                          : status.testModeBlocked
-                            ? 'Test mode blocked'
-                            : status.plan === 'free'
-                              ? 'Choose a plan first'
-                              : !pack.checkoutReady
-                                ? 'Not set up yet'
-                                : `Buy ${pack.name} for $${pack.priceUsd}`}
+                        : status.complimentary
+                          ? 'Included'
+                          : !canManage
+                            ? 'Owner only'
+                            : status.testModeBlocked
+                              ? 'Test mode blocked'
+                              : status.plan === 'free'
+                                ? 'Choose a plan first'
+                                : !pack.checkoutReady
+                                  ? 'Not set up yet'
+                                  : `Buy ${pack.name} for $${pack.priceUsd}`}
                     </button>
                   </article>
                 );

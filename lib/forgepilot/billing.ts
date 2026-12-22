@@ -31,6 +31,7 @@ import {
   type CreditPackDisputeState,
   type CreditPackRefundState,
 } from './credits';
+import { COMPLIMENTARY_PLAN, isWorkspacePlatformAdmin } from './platform-admin';
 import { recordAudit } from './store';
 
 export const STRIPE_API_BASE = 'https://api.stripe.com/v1';
@@ -439,12 +440,19 @@ export interface PlanLookupOptions {
   config?: BillingConfig;
   /** True when a test key is used outside local development. */
   testModeBlocked?: boolean;
+  /** Server environment used to resolve optional admin addresses. */
+  env?: Record<string, string | undefined>;
 }
 
 export async function getEffectivePlan(
   workspaceId: string,
   options: PlanLookupOptions = {}
 ): Promise<PlanId> {
+  // Platform owner workspaces always have every feature, even before a paid
+  // subscription exists or on a live site that uses a Stripe test key.
+  if (await isWorkspacePlatformAdmin(workspaceId, options.env)) {
+    return COMPLIMENTARY_PLAN;
+  }
   if (options.testModeBlocked) return 'free';
   const record = await readWorkspaceBilling(workspaceId);
   if (!record) return 'free';
@@ -466,10 +474,10 @@ export async function previewLimitForWorkspace(
   env: Record<string, string | undefined> = process.env as Record<string, string | undefined>,
   options: PlanLookupOptions = {}
 ): Promise<number> {
-  // The test-mode block and the no-plan rule always win over the override, so
-  // an operational override cannot reopen publishing on a test-key live site
-  // or hand previews to a workspace without a paid plan.
-  if (options.testModeBlocked) return 0;
+  // The no-plan rule always wins over the override, so an operational
+  // override cannot hand previews to a workspace without a paid plan. The
+  // test-mode block is handled inside getEffectivePlan, which also lets a
+  // complimentary platform owner workspace through.
   const effective = await getEffectivePlan(workspaceId, options);
   if (effective === 'free') return 0;
   const overrideRaw = (env.FORGEPILOT_PREVIEW_LIMIT ?? '').trim();
@@ -2125,10 +2133,11 @@ export async function changeSubscriptionPlan(
 export async function billingStatus(
   workspaceId: string,
   config: BillingConfig,
-  options: { testModeBlocked?: boolean } = {}
+  options: { testModeBlocked?: boolean; complimentary?: boolean } = {}
 ): Promise<BillingStatusPayload> {
   const stored = await readWorkspaceBilling(workspaceId);
   const testModeBlocked = options.testModeBlocked === true;
+  const complimentary = options.complimentary === true;
   // A row from the other Stripe mode is not usable with the current key: its
   // customer and subscription ids would fail at Stripe, so report no plan and
   // no customer, which lets Checkout start a fresh subscription in this mode.
@@ -2144,7 +2153,7 @@ export async function billingStatus(
         config.secretKey
       )
     : 'free';
-  const effective = testModeBlocked ? 'free' : storedEffective;
+  const effective = complimentary ? COMPLIMENTARY_PLAN : testModeBlocked ? 'free' : storedEffective;
   const plans: BillingPlanView[] = PAID_PLAN_IDS.map((id) => ({
     ...PLANS[id],
     current: id === effective,
@@ -2160,12 +2169,17 @@ export async function billingStatus(
   }));
   const livemodeForKey = Boolean(config.secretKey) && !isTestStripeKey(config.secretKey);
   const storedCredits =
-    config.secretKey && !testModeBlocked
+    config.secretKey && (complimentary || !testModeBlocked)
       ? await readCreditBalance(workspaceId, livemodeForKey)
       : null;
   // Plan credits are only spendable with an active plan. Pack credits carry
-  // over but need an active plan when a build spends them.
-  const planCredits = effective === 'free' ? 0 : (storedCredits?.planCredits ?? 0);
+  // over but need an active plan when a build spends them. Complimentary
+  // owner access shows the full Pro allowance because builds do not spend it.
+  const planCredits = complimentary
+    ? Math.max(storedCredits?.planCredits ?? 0, PLANS.pro.creditsPerMonth)
+    : effective === 'free'
+      ? 0
+      : (storedCredits?.planCredits ?? 0);
   const packCredits = storedCredits?.packCredits ?? 0;
   const credits = {
     planCredits,
@@ -2174,6 +2188,7 @@ export async function billingStatus(
   };
   return {
     plan: effective,
+    complimentary,
     subscribedPlan,
     status,
     currentPeriodEnd: usable?.currentPeriodEnd ?? null,

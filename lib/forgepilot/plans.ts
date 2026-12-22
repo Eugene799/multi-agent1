@@ -143,6 +143,8 @@ export interface CreditPackView extends CreditPackDefinition {
 export interface BillingStatusPayload {
   /** Plan whose limits are enforced now. */
   plan: PlanId;
+  /** True when this workspace has complimentary platform owner access. */
+  complimentary?: boolean;
   /** Plan on the stored Stripe subscription, which may be free after it ends. */
   subscribedPlan: PlanId;
   /** Stripe subscription status, or "inactive" with no subscription. */

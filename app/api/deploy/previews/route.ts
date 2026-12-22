@@ -32,16 +32,33 @@ import {
   selectPreviewSweep,
 } from '@/lib/forgepilot/preview-sweep';
 import { logError } from '@/lib/forgepilot/logger';
+import { getComposioEnvironment } from '@/lib/forgepilot/composio';
+import {
+  deleteCloudflareWorkerThroughComposio,
+  listCloudflareWorkersThroughComposio,
+  listComposioCloudflareAccounts,
+  resolveComposioCloudflareConnection,
+  type ComposioCloudflareConnection,
+} from '@/lib/forgepilot/composio-cloudflare';
+
+interface PreviewTarget {
+  kind: 'platform' | 'composio';
+  label: string;
+  credentials: { token: string; accountId: string };
+  connection?: ComposioCloudflareConnection;
+}
 
 type Authorized =
   | { ok: false; response: NextResponse }
   | {
       ok: true;
       user: SessionUser;
-      credentials: { token: string; accountId: string };
+      targets: PreviewTarget[];
+      platformCredentials: { token: string; accountId: string } | null;
     };
 
-/** Publishing reaches Cloudflare with the server's token, so both verbs need a
+/** Publishing reaches Cloudflare with the server's token (platform target) or
+ * the member's connected account (Composio target), so both verbs need a
  * signed-in member of the workspace that may write. */
 async function authorize(request: Request): Promise<Authorized> {
   const user = await resolveSession(
@@ -69,25 +86,90 @@ async function authorize(request: Request): Promise<Authorized> {
     };
   }
   const credentials = resolveCloudflareCredentials();
-  if (!credentials.configured || !credentials.accountId) {
+  const targets: PreviewTarget[] = [];
+  let platformCredentials: { token: string; accountId: string } | null = null;
+  if (credentials.configured && credentials.accountId) {
+    platformCredentials = { token: credentials.token, accountId: credentials.accountId };
+    targets.push({
+      kind: 'platform',
+      label: 'Platform Cloudflare account',
+      credentials: platformCredentials,
+    });
+  }
+  let composioDetail = '';
+  const env = await getComposioEnvironment();
+  const resolved = await resolveComposioCloudflareConnection({
+    workspaceId: user.workspaceId,
+    userId: user.id,
+    env,
+  });
+  if (resolved.ok) {
+    try {
+      const accounts = await listComposioCloudflareAccounts({
+        connection: resolved.connection,
+      });
+      for (const account of accounts) {
+        targets.push({
+          kind: 'composio',
+          label: `Cloudflare account ${account.name}`,
+          credentials: { token: '', accountId: account.id },
+          connection: resolved.connection,
+        });
+      }
+    } catch (error) {
+      composioDetail =
+        error instanceof Error
+          ? error.message
+          : 'Could not read Cloudflare accounts through Composio.';
+    }
+  } else if (targets.length === 0) {
+    composioDetail = resolved.detail;
+  }
+  if (targets.length === 0) {
     return {
       ok: false,
       response: NextResponse.json(
         {
-          error: credentials.configured
-            ? 'CLOUDFLARE_ACCOUNT_ID is not configured in the project settings.'
-            : 'CLOUDFLARE_API_TOKEN is not configured in the project settings.',
+          error:
+            !credentials.configured
+              ? 'CLOUDFLARE_API_TOKEN is not configured in the project settings.'
+              : !credentials.accountId
+                ? 'CLOUDFLARE_ACCOUNT_ID is not configured in the project settings.'
+                : composioDetail ||
+                  'No Cloudflare deployment account is available. Connect Cloudflare in Integrations or configure platform credentials.',
           code: 'missing_credentials',
         },
         { status: 503 }
       ),
     };
   }
-  return {
-    ok: true,
-    user,
-    credentials: { token: credentials.token, accountId: credentials.accountId },
-  };
+  return { ok: true, user, targets, platformCredentials };
+}
+
+async function listTargetPreviews(target: PreviewTarget) {
+  if (target.kind === 'composio' && target.connection) {
+    const listed = await listCloudflareWorkersThroughComposio({
+      connection: target.connection,
+      accountId: target.credentials.accountId,
+    });
+    return {
+      ok: listed.ok,
+      workers: listed.scripts.map((script) => script.name),
+      detail: listed.detail,
+    };
+  }
+  return listBuildPreviews(target.credentials);
+}
+
+async function deleteTargetPreview(target: PreviewTarget, workerName: string) {
+  if (target.kind === 'composio' && target.connection) {
+    return deleteCloudflareWorkerThroughComposio({
+      connection: target.connection,
+      accountId: target.credentials.accountId,
+      workerName,
+    });
+  }
+  return deleteBuildPreview(workerName, target.credentials);
 }
 
 /** Groups project ids under the preview Worker name each publishes to. */
@@ -172,14 +254,6 @@ export async function GET(request: Request) {
   const auth = await authorize(request);
   if (!auth.ok) return auth.response;
 
-  const listed = await listBuildPreviews(auth.credentials);
-  if (!listed.ok) {
-    return NextResponse.json(
-      { error: listed.detail, code: 'cloudflare_list_failed' },
-      { status: 502 }
-    );
-  }
-
   let owned: Map<string, string[]>;
   try {
     owned = await ownedPreviewProjects(auth.user.workspaceId);
@@ -197,10 +271,31 @@ export async function GET(request: Request) {
     );
   }
 
-  const workers = listed.workers.filter((name) => owned.has(name));
+  const workerNames = new Set<string>();
+  const failures: string[] = [];
+  let listedAny = false;
+  for (const target of auth.targets) {
+    const listed = await listTargetPreviews(target);
+    if (!listed.ok) {
+      failures.push(listed.detail);
+      continue;
+    }
+    listedAny = true;
+    for (const name of listed.workers) {
+      if (owned.has(name)) workerNames.add(name);
+    }
+  }
+  if (!listedAny) {
+    return NextResponse.json(
+      { error: failures[0] || 'Cloudflare previews could not be listed.', code: 'cloudflare_list_failed' },
+      { status: 502 }
+    );
+  }
+  const workers = [...workerNames];
+  const tail = failures.length > 0 ? ` Some accounts could not be read: ${failures.join(' ')}` : '';
   return NextResponse.json({
     workers,
-    detail: `Found ${workers.length} preview Worker(s) owned by this workspace.`,
+    detail: `Found ${workers.length} preview Worker(s) owned by this workspace.${tail}`,
   });
 }
 
@@ -255,41 +350,74 @@ export async function DELETE(request: Request) {
     );
   }
 
-  let domainDetach: { detached: number; failed: number; note: string };
-  try {
-    domainDetach = await detachCustomDomainsForProjects(
-      auth.user.workspaceId,
-      projectIds,
-      auth.credentials
-    );
-  } catch (error) {
-    logError('deploy.domain_detach_failed', error, {
-      workspaceId: auth.user.workspaceId,
-      workerName: name,
-    });
-    return NextResponse.json(
-      {
-        error:
-          "Could not read this app's custom web addresses, so the preview was not deleted.",
-        code: 'domain_detach_failed',
-      },
-      { status: 503 }
-    );
-  }
-  if (domainDetach.failed > 0) {
-    return NextResponse.json(
-      {
-        error: `${domainDetach.note} The preview was not deleted. Check the web addresses and retry.`,
-        code: 'domain_detach_failed',
-      },
-      { status: 502 }
-    );
+  let domainDetach = { detached: 0, failed: 0, note: '' };
+  if (auth.platformCredentials) {
+    try {
+      domainDetach = await detachCustomDomainsForProjects(
+        auth.user.workspaceId,
+        projectIds,
+        auth.platformCredentials
+      );
+    } catch (error) {
+      logError('deploy.domain_detach_failed', error, {
+        workspaceId: auth.user.workspaceId,
+        workerName: name,
+      });
+      return NextResponse.json(
+        {
+          error:
+            "Could not read this app's custom web addresses, so the preview was not deleted.",
+          code: 'domain_detach_failed',
+        },
+        { status: 503 }
+      );
+    }
+    if (domainDetach.failed > 0) {
+      return NextResponse.json(
+        {
+          error: `${domainDetach.note} The preview was not deleted. Check the web addresses and retry.`,
+          code: 'domain_detach_failed',
+        },
+        { status: 502 }
+      );
+    }
   }
 
-  const result = await deleteBuildPreview(name, auth.credentials);
-  if (!result.deleted) {
+  // The same Worker name can exist in the platform account and in a member's
+  // connected Cloudflare account. With more than one available target, list
+  // first and delete from every target that has this preview; a single target
+  // keeps the direct DELETE for the common path.
+  let targetsToDelete = auth.targets;
+  let lastDeleteFailure = '';
+  if (auth.targets.length > 1) {
+    targetsToDelete = [];
+    for (const target of auth.targets) {
+      const listed = await listTargetPreviews(target);
+      if (!listed.ok) {
+        lastDeleteFailure = listed.detail;
+        continue;
+      }
+      if (listed.workers.includes(name)) targetsToDelete.push(target);
+    }
+  }
+  let result: { deleted: boolean; detail: string } | null = null;
+  if (targetsToDelete.length > 0) {
+    const deletedDetails: string[] = [];
+    let failedDetail = '';
+    for (const target of targetsToDelete) {
+      const attempt = await deleteTargetPreview(target, name);
+      if (attempt.deleted) deletedDetails.push(attempt.detail);
+      else failedDetail = attempt.detail;
+    }
+    if (deletedDetails.length === targetsToDelete.length) {
+      result = { deleted: true, detail: deletedDetails.join(' ') };
+    } else {
+      lastDeleteFailure = failedDetail || 'One Cloudflare account could not delete the preview.';
+    }
+  }
+  if (!result || !result.deleted) {
     return NextResponse.json(
-      { error: result.detail, code: 'cloudflare_delete_failed' },
+      { error: lastDeleteFailure || `The preview "${name}" could not be deleted.`, code: 'cloudflare_delete_failed' },
       { status: 502 }
     );
   }
@@ -302,43 +430,47 @@ export async function DELETE(request: Request) {
     source: 'delete',
   });
   let domainReleaseNote = '';
-  try {
-    const released = await releaseRemovedProjectDomains(
-      auth.user.workspaceId,
-      projectIds,
-      auth.credentials
-    );
-    domainReleaseNote = released.note;
-  } catch (error) {
-    logError('deploy.domain_release_failed', error, {
-      workspaceId: auth.user.workspaceId,
-      workerName: name,
-      source: 'delete',
-    });
-    domainReleaseNote =
-      ' Saved custom web addresses could not be cleaned up after the preview was deleted.';
+  if (auth.platformCredentials) {
+    try {
+      const released = await releaseRemovedProjectDomains(
+        auth.user.workspaceId,
+        projectIds,
+        auth.platformCredentials
+      );
+      domainReleaseNote = released.note;
+    } catch (error) {
+      logError('deploy.domain_release_failed', error, {
+        workspaceId: auth.user.workspaceId,
+        workerName: name,
+        source: 'delete',
+      });
+      domainReleaseNote =
+        ' Saved custom web addresses could not be cleaned up after the preview was deleted.';
+    }
   }
   let retirementNote = '';
-  try {
-    const states = await listWorkspaceProjectStates(auth.user.workspaceId);
-    const deletedIds = states
-      .filter((state) => state.deleted && projectIds.includes(state.id))
-      .map((state) => state.id);
-    if (deletedIds.length > 0) {
-      const retired = await retireDeletedProjectProduction({
+  if (auth.platformCredentials) {
+    try {
+      const states = await listWorkspaceProjectStates(auth.user.workspaceId);
+      const deletedIds = states
+        .filter((state) => state.deleted && projectIds.includes(state.id))
+        .map((state) => state.id);
+      if (deletedIds.length > 0) {
+        const retired = await retireDeletedProjectProduction({
+          workspaceId: auth.user.workspaceId,
+          projectIds: deletedIds,
+          credentials: auth.platformCredentials,
+        });
+        retirementNote = retired.note ? ` ${retired.note}` : '';
+      }
+    } catch (error) {
+      logError('deploy.preview_removed_app_cleanup_failed', error, {
         workspaceId: auth.user.workspaceId,
-        projectIds: deletedIds,
-        credentials: auth.credentials,
+        workerName: name,
+        source: 'delete',
       });
-      retirementNote = retired.note ? ` ${retired.note}` : '';
+      retirementNote = ' Production cleanup for the removed app could not run.';
     }
-  } catch (error) {
-    logError('deploy.preview_removed_app_cleanup_failed', error, {
-      workspaceId: auth.user.workspaceId,
-      workerName: name,
-      source: 'delete',
-    });
-    retirementNote = ' Production cleanup for the removed app could not run.';
   }
   const message = `${result.detail}${domainDetach.note}${domainReleaseNote}${schemaNote}${retirementNote}`;
 
@@ -396,119 +528,139 @@ export async function POST(request: Request) {
     );
   }
 
-  const listed = await listBuildPreviewScripts(auth.credentials);
-  if (!listed.ok) {
-    return NextResponse.json(
-      { error: listed.detail, code: 'cloudflare_list_failed' },
-      { status: 502 }
-    );
-  }
-
   const deletedProjectIds = new Set(
     projects.filter((project) => project.deleted).map((project) => project.id)
   );
   const ownedByWorker = previewProjectsByWorker(projects.map((project) => project.id));
-
-  const targets = selectPreviewSweep({
-    owned: new Set(ownedByWorker.keys()),
-    live: new Set(
-      projects
-        .filter((project) => !project.deleted)
-        .map((project) => previewWorkerName(project.id))
-    ),
-    scripts: listed.scripts,
-    maxAgeDays,
-    now: Date.now(),
-  });
+  const liveWorkers = new Set(
+    projects
+      .filter((project) => !project.deleted)
+      .map((project) => previewWorkerName(project.id))
+  );
 
   const deleted: string[] = [];
   const failed: string[] = [];
-  for (const name of targets) {
-    const projectIds = ownedByWorker.get(name) ?? [];
-    let domainDetach: { detached: number; failed: number; note: string };
-    try {
-      domainDetach = await detachCustomDomainsForProjects(
-        auth.user.workspaceId,
-        projectIds,
-        auth.credentials
-      );
-    } catch (error) {
-      logError('deploy.domain_detach_failed', error, {
-        workspaceId: auth.user.workspaceId,
-        workerName: name,
-      });
-      failed.push(name);
+  const listFailures: string[] = [];
+
+  for (const target of auth.targets) {
+    const listed =
+      target.kind === 'composio' && target.connection
+        ? await listCloudflareWorkersThroughComposio({
+            connection: target.connection,
+            accountId: target.credentials.accountId,
+          })
+        : await listBuildPreviewScripts(target.credentials);
+    if (!listed.ok) {
+      listFailures.push(listed.detail);
       continue;
     }
-    if (domainDetach.failed > 0) {
-      failed.push(name);
-      continue;
-    }
-    const result = await deleteBuildPreview(name, auth.credentials);
-    if (!result.deleted) {
-      failed.push(name);
-      continue;
-    }
-    deleted.push(name);
-    const schemaNote = await dropPreviewSchemas(projectIds, {
-      workspaceId: auth.user.workspaceId,
-      workerName: name,
-      source: 'sweep',
+
+    const sweepTargets = selectPreviewSweep({
+      owned: new Set(ownedByWorker.keys()),
+      live: liveWorkers,
+      scripts: listed.scripts,
+      maxAgeDays,
+      now: Date.now(),
     });
-    let domainReleaseNote = '';
-    try {
-      const released = await releaseRemovedProjectDomains(
-        auth.user.workspaceId,
-        projectIds,
-        auth.credentials
-      );
-      domainReleaseNote = released.note;
-    } catch (error) {
-      logError('deploy.domain_release_failed', error, {
+
+    for (const name of sweepTargets) {
+      const projectIds = ownedByWorker.get(name) ?? [];
+      let domainDetach = { detached: 0, failed: 0, note: '' };
+      if (auth.platformCredentials) {
+        try {
+          domainDetach = await detachCustomDomainsForProjects(
+            auth.user.workspaceId,
+            projectIds,
+            auth.platformCredentials
+          );
+        } catch (error) {
+          logError('deploy.domain_detach_failed', error, {
+            workspaceId: auth.user.workspaceId,
+            workerName: name,
+          });
+          failed.push(name);
+          continue;
+        }
+        if (domainDetach.failed > 0) {
+          failed.push(name);
+          continue;
+        }
+      }
+      const result = await deleteTargetPreview(target, name);
+      if (!result.deleted) {
+        failed.push(name);
+        continue;
+      }
+      deleted.push(name);
+      const schemaNote = await dropPreviewSchemas(projectIds, {
         workspaceId: auth.user.workspaceId,
         workerName: name,
         source: 'sweep',
       });
-      domainReleaseNote =
-        ' Saved custom web addresses could not be cleaned up after the preview was swept.';
-    }
-    let retirementNote = '';
-    const retiredIds = projectIds.filter((projectId) =>
-      deletedProjectIds.has(projectId)
-    );
-    if (retiredIds.length > 0) {
+      let domainReleaseNote = '';
+      if (auth.platformCredentials) {
+        try {
+          const released = await releaseRemovedProjectDomains(
+            auth.user.workspaceId,
+            projectIds,
+            auth.platformCredentials
+          );
+          domainReleaseNote = released.note;
+        } catch (error) {
+          logError('deploy.domain_release_failed', error, {
+            workspaceId: auth.user.workspaceId,
+            workerName: name,
+            source: 'sweep',
+          });
+          domainReleaseNote =
+            ' Saved custom web addresses could not be cleaned up after the preview was swept.';
+        }
+      }
+      let retirementNote = '';
+      const retiredIds = projectIds.filter((projectId) =>
+        deletedProjectIds.has(projectId)
+      );
+      if (retiredIds.length > 0 && auth.platformCredentials) {
+        try {
+          const retired = await retireDeletedProjectProduction({
+            workspaceId: auth.user.workspaceId,
+            projectIds: retiredIds,
+            credentials: auth.platformCredentials,
+          });
+          retirementNote = retired.note ? ` ${retired.note}` : '';
+        } catch (error) {
+          logError('deploy.preview_removed_app_cleanup_failed', error, {
+            workspaceId: auth.user.workspaceId,
+            workerName: name,
+            source: 'sweep',
+          });
+          retirementNote = ' Production cleanup for the removed app could not run.';
+        }
+      }
+      const auditDetail = `${result.detail}${domainDetach.note}${domainReleaseNote}${schemaNote}${retirementNote}`;
+      // Each delete already happened at Cloudflare, so a failed audit is logged
+      // and reported instead of stopping the rest of the sweep.
       try {
-        const retired = await retireDeletedProjectProduction({
-          workspaceId: auth.user.workspaceId,
-          projectIds: retiredIds,
-          credentials: auth.credentials,
-        });
-        retirementNote = retired.note ? ` ${retired.note}` : '';
+        await recordAudit(
+          auth.user.workspaceId,
+          auth.user.id,
+          'deploy.preview_swept',
+          auditDetail
+        );
       } catch (error) {
-        logError('deploy.preview_removed_app_cleanup_failed', error, {
+        logError('deploy.preview_sweep_audit_failed', error, {
           workspaceId: auth.user.workspaceId,
           workerName: name,
-          source: 'sweep',
         });
-        retirementNote = ' Production cleanup for the removed app could not run.';
       }
     }
-    const auditDetail = `${result.detail}${domainDetach.note}${domainReleaseNote}${schemaNote}${retirementNote}`;
-    // Each delete already happened at Cloudflare, so a failed audit is logged
-    // and reported instead of stopping the rest of the sweep.
-    try {
-      await recordAudit(
-        auth.user.workspaceId,
-        auth.user.id,
-        'deploy.preview_swept',
-        auditDetail
-      );
-    } catch (error) {
-      logError('deploy.preview_sweep_audit_failed', error, {
-        workspaceId: auth.user.workspaceId,
-        workerName: name,
-      });
-    }
+  }
+
+  if (deleted.length === 0 && failed.length === 0 && listFailures.length > 0) {
+    return NextResponse.json(
+      { error: listFailures[0], code: 'cloudflare_list_failed' },
+      { status: 502 }
+    );
   }
 
   return NextResponse.json({ deleted, failed, maxAgeDays });

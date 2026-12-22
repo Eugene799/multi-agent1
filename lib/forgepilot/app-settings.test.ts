@@ -879,18 +879,26 @@ test('the app-env route releases decrypted values only to the signed project run
   });
 
   // A leaked token is useless from a public host: only the PLATFORM service
-  // binding's internal host reaches the decrypted value.
-  for (const origin of [
-    'https://preview.example.workers.dev',
-    'https://network-x-ai.win',
-    'http://localhost:3000',
-  ]) {
-    const publicCall = await appEnvRoute(callEnv(project.id, token, undefined, origin));
-    assert.equal(publicCall.status, 403);
-    assert.equal(
-      JSON.stringify(await publicCall.json()).includes(SECRET_VALUE),
-      false
-    );
+  // binding's internal host reaches the decrypted value, unless APP_URL names
+  // the origin explicitly.
+  const savedAppUrl = process.env.APP_URL;
+  delete process.env.APP_URL;
+  try {
+    for (const origin of [
+      'https://preview.example.workers.dev',
+      'https://network-x-ai.win',
+      'http://localhost:3000',
+    ]) {
+      const publicCall = await appEnvRoute(callEnv(project.id, token, undefined, origin));
+      assert.equal(publicCall.status, 403);
+      assert.equal(
+        JSON.stringify(await publicCall.json()).includes(SECRET_VALUE),
+        false
+      );
+    }
+  } finally {
+    if (savedAppUrl === undefined) delete process.env.APP_URL;
+    else process.env.APP_URL = savedAppUrl;
   }
 
   assert.equal((await appEnvRoute(callEnv(project.id))).status, 401);
@@ -941,5 +949,48 @@ test('the app-env route releases decrypted values only to the signed project run
     assert.equal(JSON.stringify(unreadableBody).includes(SECRET_VALUE), false);
   } finally {
     setKey(KEY);
+  }
+});
+
+test('the app-env route also allows the configured public APP_URL origin for Composio-hosted Workers', async () => {
+  const project = await saveProject('proj-settings-public-runtime');
+  await saveAppSetting({
+    workspaceId: ownerWorkspaceId,
+    projectId: project.id,
+    name: 'PUBLIC_SETTING',
+    kind: 'setting',
+    value: 'Public Runtime',
+    createdBy: ownerId,
+    encryptionKey: KEY,
+  });
+  const savedAppUrl = process.env.APP_URL;
+  process.env.APP_URL = 'https://network-x-ai.win';
+  try {
+    const token = publishedAppEnvToken(project.id, KEY);
+    const call = (origin: string, tokenValue = token): Request =>
+      new Request(`${origin}/api/deploy/app-env`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          [PUBLISHED_APP_ENV_TOKEN_HEADER]: tokenValue,
+        },
+        body: JSON.stringify({ projectId: project.id }),
+      });
+
+    const ok = await appEnvRoute(call('https://network-x-ai.win'));
+    assert.equal(ok.status, 200);
+    assert.deepEqual(await ok.json(), {
+      ok: true,
+      env: { PUBLIC_SETTING: 'Public Runtime' },
+    });
+
+    assert.equal((await appEnvRoute(call('https://other.example'))).status, 403);
+    assert.equal(
+      (await appEnvRoute(call('https://network-x-ai.win', `${token}0`))).status,
+      401
+    );
+  } finally {
+    if (savedAppUrl === undefined) delete process.env.APP_URL;
+    else process.env.APP_URL = savedAppUrl;
   }
 });

@@ -25,13 +25,41 @@ export const PUBLISHED_APP_ENV_ENDPOINT = `https://${PUBLISHED_APP_ENV_HOST}/api
 export const PUBLISHED_APP_ENV_TOKEN_HEADER = 'x-forgepilot-app-env-token';
 
 /**
- * The env route is reachable only through the PLATFORM service binding. A
- * published Worker calls the internal host, so a public request to the
- * platform origin cannot redeem a token even if a release artifact leaks it.
+ * The internal host is reachable only through the PLATFORM service binding. A
+ * published Worker on the platform calls this host, so an unrelated public
+ * host cannot redeem a token even if a release artifact leaks it.
  */
 export function isPublishedAppEnvInternalRequest(request: Request): boolean {
   try {
     return new URL(request.url).hostname === PUBLISHED_APP_ENV_HOST;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Published Workers deployed to a user's own Cloudflare account through
+ * Composio have no PLATFORM service binding. They may call the env route on
+ * the configured public APP_URL origin with the same project-scoped signed
+ * token over HTTPS. Other public hosts stay refused.
+ */
+export function isPublishedAppEnvAllowedRequest(
+  request: Request,
+  env: Record<string, string | undefined> = process.env as Record<string, string | undefined>
+): boolean {
+  if (isPublishedAppEnvInternalRequest(request)) return true;
+  try {
+    const requestUrl = new URL(request.url);
+    const configured = (env.APP_URL || '').trim();
+    if (!configured) return false;
+    const appUrl = new URL(configured);
+    const allowedAppUrl =
+      appUrl.protocol === 'https:' ||
+      (appUrl.protocol === 'http:' &&
+        (appUrl.hostname === 'localhost' ||
+          appUrl.hostname === '127.0.0.1' ||
+          appUrl.hostname === '[::1]'));
+    return allowedAppUrl && requestUrl.origin === appUrl.origin;
   } catch {
     return false;
   }

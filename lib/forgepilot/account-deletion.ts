@@ -27,6 +27,10 @@ import {
   resolveComposioApiKey,
 } from './composio';
 import {
+  deleteCloudflareWorkerThroughComposio,
+  listComposioCloudflareAccounts,
+} from './composio-cloudflare';
+import {
   cleanupCnameResources,
   deleteCloudflareZone,
   detachWorkerDomainRecord,
@@ -407,11 +411,44 @@ async function cleanupExternalData(
     if (apiKey && plan.composioWorkspaceIds.length > 0) {
       for (const workspaceId of plan.composioWorkspaceIds) {
         try {
+          const memberUserId = composioUserId(workspaceId, userId);
           const accounts = await listComposioConnectedAccounts({
             apiKey,
-            userId: composioUserId(workspaceId, userId),
+            userId: memberUserId,
           });
           for (const account of accounts) {
+            // Delete the preview Workers deployed through Composio before the
+            // connection is revoked, so they do not stay live in the member's
+            // Cloudflare account after local deletion.
+            if (
+              account.toolkit === 'cloudflare' &&
+              account.status.toUpperCase() === 'ACTIVE'
+            ) {
+              const connection = {
+                apiKey,
+                userId: memberUserId,
+                connectedAccountId: account.id,
+                displayName: account.displayName,
+              };
+              try {
+                const cloudflareAccounts = await listComposioCloudflareAccounts({ connection });
+                for (const cloudflareAccount of cloudflareAccounts) {
+                  for (const projectId of plan.deletedProjectIds) {
+                    try {
+                      await deleteCloudflareWorkerThroughComposio({
+                        connection,
+                        accountId: cloudflareAccount.id,
+                        workerName: previewWorkerName(projectId),
+                      });
+                    } catch {
+                      // Best effort. The local workspace and its project data are gone.
+                    }
+                  }
+                }
+              } catch {
+                logWarn('account.deletion_composio_cloudflare_cleanup_failed', {});
+              }
+            }
             await deleteComposioConnectedAccount({ apiKey, connectedAccountId: account.id });
           }
         } catch {
