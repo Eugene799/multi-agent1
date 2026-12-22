@@ -4,7 +4,11 @@ import { chatWithOllamaCloud } from '@/lib/forgepilot/ollama-client';
 import { readPlatformState, recordAudit } from '@/lib/forgepilot/store';
 import {
   COMPOSIO_TOOLKITS,
+  appComposioToolkit,
+  composioToolkitSlug,
   composioUserId,
+  findActiveComposioAccount,
+  isSupportedComposioToolkitSlug,
   createComposioApprovalToken,
   createComposioConnectLink,
   executeComposioTool,
@@ -27,13 +31,6 @@ function errorResponse(message: string, status = 400) {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function connectedForToolkit(
-  accounts: Array<{ toolkit: string; status: string }>,
-  toolkit: string
-) {
-  return accounts.some((account) => account.toolkit === toolkit && account.status.toUpperCase() === 'ACTIVE');
 }
 
 function jsonObjectWithinLimit(value: unknown): value is Record<string, unknown> {
@@ -74,7 +71,9 @@ export async function GET(request: Request) {
       configured: true,
       aiConfigured,
       toolkits: getComposioToolkits(context.env),
-      accounts: accounts.filter((account) => supported.has(account.toolkit)),
+      accounts: accounts
+        .map((account) => ({ ...account, toolkit: appComposioToolkit(account.toolkit) }))
+        .filter((account) => supported.has(account.toolkit)),
     }, { headers: { 'Cache-Control': 'no-store' } });
   } catch {
     return errorResponse('Could not load connected services from Composio.', 502);
@@ -128,13 +127,18 @@ export async function POST(request: Request) {
       return NextResponse.json(link, { headers: { 'Cache-Control': 'no-store' } });
     }
 
+    let actionToolkitSlug: string | undefined;
     if (body.action === 'tools' || body.action === 'suggest' || body.action === 'execute') {
       const accounts = await listComposioConnectedAccounts({ apiKey: context.apiKey, userId });
-      if (!connectedForToolkit(accounts, toolkit)) return errorResponse(`Connect an active ${COMPOSIO_TOOLKITS[toolkit].label} account first.`, 409);
+      const activeAccount = findActiveComposioAccount(accounts, toolkit);
+      if (!activeAccount) return errorResponse(`Connect an active ${COMPOSIO_TOOLKITS[toolkit].label} account first.`, 409);
+      if (isSupportedComposioToolkitSlug(activeAccount.toolkit)) {
+        actionToolkitSlug = activeAccount.toolkit;
+      }
     }
 
     if (body.action === 'tools') {
-      const result = await getComposioTools({ apiKey: context.apiKey, userId, toolkit });
+      const result = await getComposioTools({ apiKey: context.apiKey, userId, toolkit, toolkitSlug: actionToolkitSlug });
       return NextResponse.json({ tools: result.tools.map(({ slug, name, description, inputParameters }) => ({ slug, name, description, inputParameters })) }, { headers: { 'Cache-Control': 'no-store' } });
     }
 
@@ -147,7 +151,7 @@ export async function POST(request: Request) {
       if (!projectId || projectId.length > 120) return errorResponse('Select a saved project first.');
       const project = (await readPlatformState(context.user.workspaceId)).projects.find((item) => item.id === projectId);
       if (!project) return errorResponse('The selected project was not found in this workspace.', 404);
-      const { tools } = await getComposioTools({ apiKey: context.apiKey, userId, toolkit });
+      const { tools } = await getComposioTools({ apiKey: context.apiKey, userId, toolkit, toolkitSlug: actionToolkitSlug });
       if (tools.length === 0) return errorResponse('No actions are available for this service.', 409);
       const modelResult = await chatWithOllamaCloud({
         prompt: JSON.stringify({
@@ -195,12 +199,19 @@ export async function POST(request: Request) {
       const project = (await readPlatformState(context.user.workspaceId)).projects.find((item) => item.id === projectId);
       if (!project) return errorResponse('The selected project was not found in this workspace.', 404);
       const toolSlug = typeof body.toolSlug === 'string' ? body.toolSlug : '';
-      if (!toolSlug || !toolSlug.toLowerCase().startsWith(`${toolkit.toLowerCase()}_`)) return errorResponse('Action does not belong to the selected service.');
+      const toolPrefixes = Array.from(
+        new Set(
+          [toolkit, composioToolkitSlug(toolkit), actionToolkitSlug]
+            .filter((value): value is string => Boolean(value))
+            .map((value) => `${value.toLowerCase()}_`)
+        )
+      );
+      if (!toolSlug || !toolPrefixes.some((prefix) => toolSlug.toLowerCase().startsWith(prefix))) return errorResponse('Action does not belong to the selected service.');
       const approvalToken = typeof body.approvalToken === 'string' ? body.approvalToken : '';
       const approved = verifyComposioApprovalToken({ token: approvalToken, secret: context.apiKey, userId, projectId, toolkit, toolSlug });
       if (!approved) return errorResponse('Action approval is invalid or expired. Request a fresh suggestion and review it again.', 403);
       if (!jsonObjectWithinLimit(approved.arguments)) return errorResponse('Approved action arguments exceed the 20 KB limit.');
-      const result = await executeComposioTool({ apiKey: context.apiKey, userId, toolkit, toolSlug, arguments: approved.arguments });
+      const result = await executeComposioTool({ apiKey: context.apiKey, userId, toolkit, toolkitSlug: actionToolkitSlug, toolSlug, arguments: approved.arguments });
       await recordAudit(context.user.workspaceId, context.user.id, 'composio.action.completed', JSON.stringify({ projectId, toolkit, toolSlug }));
       return NextResponse.json({ result: result ?? null }, { headers: { 'Cache-Control': 'no-store' } });
     }

@@ -31,7 +31,10 @@ import {
   type RenderCredentials,
 } from './preview-render';
 
-import { deployWorkerThroughComposio } from './composio-cloudflare';
+import {
+  deployWorkerThroughComposio,
+  type ComposioCloudflareToolkit,
+} from './composio-cloudflare';
 
 import {
   isPreviewWorkerName,
@@ -543,6 +546,7 @@ export interface PublishPreviewOptions {
     userId: string;
     connectedAccountId: string;
     accountId: string;
+    toolkit: ComposioCloudflareToolkit;
   } | null;
   /** Public platform origin for API routes in Workers without a binding. */
   platformOrigin?: string;
@@ -825,6 +829,7 @@ export async function publishBuildPreview(
         userId: options.composioCloudflare.userId,
         connectedAccountId: options.composioCloudflare.connectedAccountId,
         displayName: null,
+        toolkit: options.composioCloudflare.toolkit,
       },
       accountId: options.composioCloudflare.accountId,
       workerName,

@@ -27,6 +27,9 @@ delete process.env.CLOUDFLARE_ACCOUNT_ID;
 // The route can ask GitHub for an outside verify run when a full-stack check is
 // missing or a publish is pending; keep these tests off that network too.
 delete process.env.GITHUB_ACTIONS_TOKEN;
+// The status route checks the member's Composio connection when a server key is
+// present; keep these tests off that network unless a test sets its own key.
+delete process.env.COMPOSIO_API_KEY;
 
 const postgresUrl = process.env.DATABASE_URL;
 
@@ -1839,14 +1842,14 @@ test('POST /api/deploy with target composio publishes through the member Cloudfl
         items: [
           {
             id: 'ca_cf_route',
-            toolkit: { slug: 'cloudflare' },
+            toolkit: { slug: 'cloudflare_api_key' },
             status: 'ACTIVE',
             state: { val: { displayName: 'Member Cloudflare' } },
           },
         ],
       });
     }
-    if (url === `${COMPOSIO_API_BASE}/tools/execute/CLOUDFLARE_DEPLOY_WORKER_SCRIPT`) {
+    if (url === `${COMPOSIO_API_BASE}/tools/execute/CLOUDFLARE_API_KEY_DEPLOY_WORKER_SCRIPT`) {
       directExecutions.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
       return jsonResponse({ successful: true, data: { ok: true } });
     }

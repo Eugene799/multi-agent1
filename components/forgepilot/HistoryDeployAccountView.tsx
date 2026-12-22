@@ -1208,8 +1208,9 @@ export function DeploymentSettingsView({
                   </p>
                 )}
                 <p className="text-[11px] text-[#475569]">
-                  The Worker deploys to your own Cloudflare account. Production releases and custom
-                  domains stay on the platform Cloudflare account.
+                  The Worker deploys to your own Cloudflare account. Connect with a Cloudflare API
+                  token that can edit Workers Scripts. Production releases and custom domains stay
+                  on the platform Cloudflare account.
                 </p>
               </div>
             )}

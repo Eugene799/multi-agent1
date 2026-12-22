@@ -7,15 +7,39 @@ import {
   resolveComposioApiKey,
   type ComposioFetch,
 } from './composio';
-import { describeCloudflareError } from './cloudflare-errors';
+import {
+  describeCloudflareError,
+  type CloudflareApiError,
+} from './cloudflare-errors';
 import { isPreviewWorkerName, isProductionWorkerName } from './preview-names';
 
 export const CLOUDFLARE_COMPOSIO_DEPLOY_TOOL = 'CLOUDFLARE_DEPLOY_WORKER_SCRIPT';
+export const CLOUDFLARE_API_KEY_COMPOSIO_DEPLOY_TOOL =
+  'CLOUDFLARE_API_KEY_DEPLOY_WORKER_SCRIPT';
+
+export type ComposioCloudflareToolkit = 'cloudflare' | 'cloudflare_api_key';
+
+const CLOUDFLARE_API_TOKEN_TOOLKIT: ComposioCloudflareToolkit = 'cloudflare_api_key';
+
+/** Both API-token (current) and Global API Key (legacy) accounts are accepted. */
+export function isComposioCloudflareAccountToolkit(
+  toolkit: string
+): toolkit is ComposioCloudflareToolkit {
+  return toolkit === 'cloudflare' || toolkit === CLOUDFLARE_API_TOKEN_TOOLKIT;
+}
 
 export class ComposioCloudflareError extends Error {
-  constructor(message: string) {
+  readonly status?: number;
+  readonly code?: number;
+
+  constructor(
+    message: string,
+    details: { status?: number; code?: number } = {}
+  ) {
     super(message);
     this.name = 'ComposioCloudflareError';
+    this.status = details.status;
+    this.code = details.code;
   }
 }
 
@@ -24,6 +48,8 @@ export interface ComposioCloudflareConnection {
   userId: string;
   connectedAccountId: string;
   displayName: string | null;
+  /** Composio toolkit that owns the connection. */
+  toolkit: ComposioCloudflareToolkit;
 }
 
 export interface CloudflareComposioAccount {
@@ -47,6 +73,21 @@ type ComposioEnv = Record<string, string | undefined>;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function parseCloudflareErrors(
+  data: Record<string, unknown> | null
+): CloudflareApiError[] | undefined {
+  const rawErrors = Array.isArray(data?.errors) ? data.errors : undefined;
+  return rawErrors?.flatMap((entry) => {
+    if (!isRecord(entry)) return [];
+    return [
+      {
+        code: typeof entry.code === 'number' ? entry.code : undefined,
+        message: typeof entry.message === 'string' ? entry.message : undefined,
+      },
+    ];
+  });
 }
 
 /**
@@ -95,10 +136,17 @@ export async function resolveComposioCloudflareConnection(params: {
           : 'Composio could not be reached to check Cloudflare connections.',
     };
   }
-  const active = accounts.find(
-    (account) =>
-      account.toolkit === 'cloudflare' && account.status.toUpperCase() === 'ACTIVE'
-  );
+  const active =
+    accounts.find(
+      (account) =>
+        account.toolkit === CLOUDFLARE_API_TOKEN_TOOLKIT &&
+        account.status.toUpperCase() === 'ACTIVE'
+    ) ??
+    accounts.find(
+      (account) =>
+        isComposioCloudflareAccountToolkit(account.toolkit) &&
+        account.status.toUpperCase() === 'ACTIVE'
+    );
   if (!active) {
     return {
       ok: false,
@@ -114,6 +162,10 @@ export async function resolveComposioCloudflareConnection(params: {
       userId,
       connectedAccountId: active.id,
       displayName: active.displayName,
+      toolkit:
+        active.toolkit === CLOUDFLARE_API_TOKEN_TOOLKIT
+          ? CLOUDFLARE_API_TOKEN_TOOLKIT
+          : 'cloudflare',
     },
   };
 }
@@ -148,19 +200,11 @@ async function cloudflareProxy(params: {
   const data = isRecord(reply.data) ? reply.data : null;
   const status = reply.status;
   if (status < 200 || status >= 300 || !data || data.success === false) {
-    const rawErrors = Array.isArray(data?.errors) ? data.errors : undefined;
-    const errors = rawErrors?.flatMap((entry) => {
-      if (!isRecord(entry)) return [];
-      return [
-        {
-          code: typeof entry.code === 'number' ? entry.code : undefined,
-          message: typeof entry.message === 'string' ? entry.message : undefined,
-        },
-      ];
-    });
+    const errors = parseCloudflareErrors(data);
     const reason = describeCloudflareError(errors, status);
     throw new ComposioCloudflareError(
-      `Cloudflare through Composio rejected the request: ${reason}`
+      `Cloudflare through Composio rejected the request: ${reason}`,
+      { status, code: errors?.[0]?.code }
     );
   }
   return { status, data };
@@ -226,15 +270,26 @@ export async function deployWorkerThroughComposio(params: {
     if (params.compatibilityFlags && params.compatibilityFlags.length > 0) {
       args.compatibility_flags = params.compatibilityFlags;
     }
-    await executeComposioAction({
+    const deployTool =
+      params.connection.toolkit === CLOUDFLARE_API_TOKEN_TOOLKIT
+        ? CLOUDFLARE_API_KEY_COMPOSIO_DEPLOY_TOOL
+        : CLOUDFLARE_COMPOSIO_DEPLOY_TOOL;
+    const upload = await executeComposioAction({
       apiKey: params.connection.apiKey,
       userId: params.connection.userId,
       connectedAccountId: params.connection.connectedAccountId,
-      toolSlug: CLOUDFLARE_COMPOSIO_DEPLOY_TOOL,
+      toolSlug: deployTool,
       arguments: args,
       fetchImpl: params.fetchImpl,
       timeoutMs: 60_000,
     });
+    if (isRecord(upload) && upload.success === false) {
+      const reason = describeCloudflareError(parseCloudflareErrors(upload), 502);
+      return {
+        ok: false,
+        detail: `Cloudflare through Composio rejected the Worker upload: ${reason}`,
+      };
+    }
     await cloudflareProxy({
       connection: params.connection,
       method: 'POST',
@@ -350,6 +405,17 @@ export async function deleteCloudflareWorkerThroughComposio(params: {
       detail: `Cloudflare deleted the preview Worker "${params.workerName}" through Composio.`,
     };
   } catch (error) {
+    // Two targets can point at the same Cloudflare account, so a delete can
+    // arrive after the Worker is already gone. Cloudflare's missing-Worker
+    // code (10007) still means the delete goal is reached; other 404s stay
+    // failures so a wrong account or endpoint is never reported as success.
+    if (error instanceof ComposioCloudflareError && error.code === 10007) {
+      return {
+        deleted: true,
+        workerName: params.workerName,
+        detail: `Cloudflare already had no Worker "${params.workerName}" in the connected account.`,
+      };
+    }
     return {
       deleted: false,
       workerName: params.workerName,

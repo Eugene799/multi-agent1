@@ -17,6 +17,61 @@ export const COMPOSIO_TOOLKITS = {
 export type ComposioToolkit = keyof typeof COMPOSIO_TOOLKITS;
 export type ComposioFetch = typeof fetch;
 
+// ForgePilot exposes one "cloudflare" integration, but new connections use
+// Composio's API-token toolkit (Bearer auth). Composio's legacy "cloudflare"
+// toolkit expects a Global API Key and account email, so existing connections
+// with that toolkit are still accepted by the app-facing key.
+export const COMPOSIO_TOOLKIT_SLUGS: Partial<Record<ComposioToolkit, string>> = {
+  cloudflare: 'cloudflare_api_key',
+};
+
+export function composioToolkitSlug(toolkit: ComposioToolkit): string {
+  return COMPOSIO_TOOLKIT_SLUGS[toolkit] ?? toolkit;
+}
+
+/** Maps a Composio toolkit slug to the app-facing toolkit key. */
+export function appComposioToolkit(slug: string): string {
+  const normalized = slug.trim().toLowerCase();
+  const match = Object.entries(COMPOSIO_TOOLKIT_SLUGS).find(
+    ([, mapped]) => mapped === normalized
+  );
+  return match ? match[0] : normalized;
+}
+
+/** True for an app toolkit key or any Composio toolkit slug it maps to. */
+export function isSupportedComposioToolkitSlug(slug: string): boolean {
+  const normalized = slug.trim().toLowerCase();
+  return (
+    isComposioToolkit(normalized) ||
+    Object.values(COMPOSIO_TOOLKIT_SLUGS).includes(normalized)
+  );
+}
+
+/** Finds the active account for one app toolkit, preferring its current slug. */
+export function findActiveComposioAccount<
+  T extends { toolkit: string; status: string },
+>(accounts: T[], toolkit: string): T | null {
+  const active = accounts.filter(
+    (account) =>
+      appComposioToolkit(account.toolkit) === toolkit &&
+      account.status.toUpperCase() === 'ACTIVE'
+  );
+  const canonical = isComposioToolkit(toolkit)
+    ? composioToolkitSlug(toolkit)
+    : toolkit;
+  return active.find((account) => account.toolkit === canonical) ?? active[0] ?? null;
+}
+
+function resolveSessionToolkitSlug(
+  toolkit: ComposioToolkit,
+  override?: string
+): string {
+  const value = override?.trim().toLowerCase() ?? '';
+  return value && isSupportedComposioToolkitSlug(value)
+    ? value
+    : composioToolkitSlug(toolkit);
+}
+
 type ComposioEnv = Record<string, string | undefined>;
 
 export async function getComposioEnvironment(): Promise<ComposioEnv> {
@@ -216,14 +271,16 @@ async function createSession(params: {
   apiKey: string;
   userId: string;
   toolkit: ComposioToolkit;
+  toolkitSlug?: string;
   fetchImpl: ComposioFetch;
 }): Promise<string> {
+  const toolkitSlug = resolveSessionToolkitSlug(params.toolkit, params.toolkitSlug);
   const response = await params.fetchImpl(`${COMPOSIO_API_BASE}/tool_router/session`, {
     method: 'POST',
     headers: apiHeaders(params.apiKey),
     body: JSON.stringify({
       user_id: params.userId,
-      toolkits: { enable: [params.toolkit] },
+      toolkits: { enable: [toolkitSlug] },
     }),
     cache: 'no-store',
     signal: AbortSignal.timeout(12000),
@@ -242,14 +299,17 @@ export async function getComposioTools(params: {
   apiKey: string;
   userId: string;
   toolkit: ComposioToolkit;
+  /** Session toolkit slug of the active connected account, when not default. */
+  toolkitSlug?: string;
   fetchImpl?: ComposioFetch;
 }): Promise<{ sessionId: string; tools: ComposioTool[] }> {
   const fetchImpl = params.fetchImpl ?? fetch;
   const sessionId = await createSession({ ...params, fetchImpl });
   const bySlug = new Map<string, ComposioTool>();
+  const toolkitPrefix = `${resolveSessionToolkitSlug(params.toolkit, params.toolkitSlug)}_`;
   let cursor = '';
-  // A toolkit can expose more than 100 tools (Cloudflare has 173), so follow
-  // every page instead of stopping at the first response.
+  // Cloudflare toolkits expose more than 100 tools, so follow every page
+  // instead of stopping at the first response.
   for (let page = 0; page < 10; page += 1) {
     const url = new URL(`${COMPOSIO_API_BASE}/tool_router/session/${encodeURIComponent(sessionId)}/tools`);
     url.searchParams.set('limit', '100');
@@ -267,7 +327,7 @@ export async function getComposioTools(params: {
     if (!response.ok) throw new Error(`Composio could not load ${params.toolkit} tools (HTTP ${response.status}).`);
     for (const tool of result?.items ?? []) {
       const slug = typeof tool.slug === 'string' ? tool.slug : '';
-      if (!slug || !slug.toLowerCase().startsWith(`${params.toolkit}_`) || bySlug.has(slug)) continue;
+      if (!slug || !slug.toLowerCase().startsWith(toolkitPrefix) || bySlug.has(slug)) continue;
       bySlug.set(slug, {
         slug,
         name: typeof tool.name === 'string' ? tool.name : slug,
@@ -416,6 +476,7 @@ export async function executeComposioTool(params: {
   apiKey: string;
   userId: string;
   toolkit: ComposioToolkit;
+  toolkitSlug?: string;
   toolSlug: string;
   arguments: Record<string, unknown>;
   fetchImpl?: ComposioFetch;

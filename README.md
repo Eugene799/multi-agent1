@@ -160,7 +160,7 @@ Copy `.env.example` to `.env.local` and configure your server-side credentials (
 | `CLOUDFLARE_API_TOKEN` | *(Server-side secret)* | Platform owner Cloudflare API token (Workers Scripts: Edit; for custom web addresses also Zone: Read, Zone: Edit and SSL and Certificates: Read; for CNAME web addresses also DNS: Edit, Workers Routes: Edit and SSL and Certificates: Edit); used by the platform deployment target, releases and custom domains, and verified by `/api/deploy` before any promotion |
 | `CLOUDFLARE_ACCOUNT_ID` | *(Account id)* | Platform owner Cloudflare account for platform-target previews, releases and custom domains |
 | `COMPOSIO_API_KEY` | *(Worker secret)* | Composio API key for user-owned integrations and Cloudflare deployments through Composio |
-| `COMPOSIO_AUTH_CONFIG_CLOUDFLARE` | *(Composio auth config id)* | Cloudflare toolkit auth config created in Composio; members connect their own Cloudflare account with it |
+| `COMPOSIO_AUTH_CONFIG_CLOUDFLARE` | *(Composio auth config id)* | Cloudflare API-token toolkit (`cloudflare_api_key`) auth config created in Composio; members connect their own Cloudflare account with a Cloudflare API token (legacy Global API Key `cloudflare` connections still resolve) |
 | `FORGEPILOT_ADMIN_EMAILS` | `eugenemcmillian26@gmail.com` | Optional comma-separated extra platform operator emails; admins and their workspaces get complimentary Pro access and the Admin dashboard |
 | `CLOUDFLARE_SAAS_ZONE` | Zone of `APP_URL` | Cloudflare zone in the same account that hosts CNAME custom hostnames; Cloudflare for SaaS must be enabled for it |
 | `CLOUDFLARE_CNAME_TARGET` | `customers.<CLOUDFLARE_SAAS_ZONE>` | Optional CNAME target hostname inside the SaaS zone that users point their DNS record to |
@@ -333,12 +333,15 @@ workspace can switch the active workspace from the Team section.
 **User Cloudflare deployments through Composio.** Members connect their own
 Cloudflare account on **Integrations** (or with **Connect Cloudflare** on
 **Deployment → 4**). Set `COMPOSIO_API_KEY` and
-`COMPOSIO_AUTH_CONFIG_CLOUDFLARE` as Worker secrets; create a Cloudflare auth
-config in Composio and set its id in the second value. `POST /api/deploy` with
-`target: "composio"` resolves the signed-in member's active Composio Cloudflare
-connection by a workspace- and member-scoped Composio user id, lists the
-Cloudflare accounts in that connection, and deploys the preview Worker to the
-selected account with the `CLOUDFLARE_DEPLOY_WORKER_SCRIPT` tool. It enables the
+`COMPOSIO_AUTH_CONFIG_CLOUDFLARE` as Worker secrets; create a custom auth
+config for Composio's `cloudflare_api_key` toolkit (API key scheme, field
+`Cloudflare API Token`) and set its id in the second value. `POST /api/deploy`
+with `target: "composio"` resolves the signed-in member's active Composio
+Cloudflare connection by a workspace- and member-scoped Composio user id, lists
+the Cloudflare accounts in that connection, and deploys the preview Worker to
+the selected account with the `CLOUDFLARE_API_KEY_DEPLOY_WORKER_SCRIPT` tool.
+Legacy connections under Composio's `cloudflare` toolkit (Global API Key) still
+resolve and use `CLOUDFLARE_DEPLOY_WORKER_SCRIPT`. It enables the
 Worker's `workers.dev` subdomain and reads the account subdomain through the
 Composio REST proxy. Preview listing, deletion and stale-preview sweeps cover
 both the platform account and every Composio-connected Cloudflare account, and

@@ -28,6 +28,7 @@ import {
 } from './composio';
 import {
   deleteCloudflareWorkerThroughComposio,
+  isComposioCloudflareAccountToolkit,
   listComposioCloudflareAccounts,
 } from './composio-cloudflare';
 import {
@@ -420,8 +421,9 @@ async function cleanupExternalData(
             // Delete the preview Workers deployed through Composio before the
             // connection is revoked, so they do not stay live in the member's
             // Cloudflare account after local deletion.
+            const toolkit = account.toolkit;
             if (
-              account.toolkit === 'cloudflare' &&
+              isComposioCloudflareAccountToolkit(toolkit) &&
               account.status.toUpperCase() === 'ACTIVE'
             ) {
               const connection = {
@@ -429,6 +431,7 @@ async function cleanupExternalData(
                 userId: memberUserId,
                 connectedAccountId: account.id,
                 displayName: account.displayName,
+                toolkit,
               };
               try {
                 const cloudflareAccounts = await listComposioCloudflareAccounts({ connection });

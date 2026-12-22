@@ -842,6 +842,7 @@ export async function POST(request: Request) {
                 userId: composioConnection.userId,
                 connectedAccountId: composioConnection.connectedAccountId,
                 accountId: credentials.accountId,
+                toolkit: composioConnection.toolkit,
               },
               platformOrigin,
             }

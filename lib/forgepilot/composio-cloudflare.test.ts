@@ -8,9 +8,11 @@ import {
   getComposioTools,
 } from './composio';
 import {
+  CLOUDFLARE_API_KEY_COMPOSIO_DEPLOY_TOOL,
   CLOUDFLARE_COMPOSIO_DEPLOY_TOOL,
   deleteCloudflareWorkerThroughComposio,
   deployWorkerThroughComposio,
+  isComposioCloudflareAccountToolkit,
   listCloudflareWorkersThroughComposio,
   listComposioCloudflareAccounts,
   resolveComposioCloudflareConnection,
@@ -31,6 +33,7 @@ const connection: ComposioCloudflareConnection = {
   userId: 'fp_user_1',
   connectedAccountId: 'ca_cf_1',
   displayName: 'Member Cloudflare',
+  toolkit: 'cloudflare',
 };
 
 test('executeComposioAction targets the connected account directly with exact arguments', async () => {
@@ -133,16 +136,18 @@ test('executeComposioProxy requires a relative endpoint and returns the upstream
 
 test('getComposioTools follows next_cursor pages and keeps only toolkit tools', async () => {
   const requested: string[] = [];
-  const fetchImpl = (async (input: string | URL | Request) => {
+  let sessionBody: Record<string, unknown> | null = null;
+  const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = String(input);
     requested.push(url);
     if (url.endsWith('/tool_router/session')) {
+      sessionBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
       return json({ session_id: 'sess_1' });
     }
     if (url.includes('cursor=c1')) {
       return json({
         items: [
-          { slug: 'CLOUDFLARE_LIST_ACCOUNTS', name: 'List accounts', description: 'List' },
+          { slug: 'CLOUDFLARE_API_KEY_LIST_ACCOUNTS', name: 'List accounts', description: 'List' },
           { slug: 'OTHER_TOOL', name: 'Other' },
         ],
         next_cursor: null,
@@ -150,7 +155,7 @@ test('getComposioTools follows next_cursor pages and keeps only toolkit tools', 
     }
     return json({
       items: [
-        { slug: 'CLOUDFLARE_DEPLOY_WORKER_SCRIPT', name: 'Deploy Worker' },
+        { slug: 'CLOUDFLARE_API_KEY_DEPLOY_WORKER_SCRIPT', name: 'Deploy Worker' },
       ],
       next_cursor: 'c1',
     });
@@ -166,8 +171,12 @@ test('getComposioTools follows next_cursor pages and keeps only toolkit tools', 
   assert.equal(result.sessionId, 'sess_1');
   assert.deepEqual(
     result.tools.map((tool) => tool.slug),
-    ['CLOUDFLARE_DEPLOY_WORKER_SCRIPT', 'CLOUDFLARE_LIST_ACCOUNTS']
+    ['CLOUDFLARE_API_KEY_DEPLOY_WORKER_SCRIPT', 'CLOUDFLARE_API_KEY_LIST_ACCOUNTS']
   );
+  assert.deepEqual(sessionBody, {
+    user_id: 'fp_user_1',
+    toolkits: { enable: ['cloudflare_api_key'] },
+  });
   const pages = requested.filter((url) => url.includes('/tools'));
   assert.equal(pages.length, 2);
   assert.match(pages[0], /limit=100/);
@@ -209,6 +218,7 @@ test('resolveComposioCloudflareConnection uses the member scoped user and requir
     assert.equal(resolved.connection.connectedAccountId, 'ca_cf_1');
     assert.equal(resolved.connection.displayName, 'Member Cloudflare');
     assert.equal(resolved.connection.apiKey, 'composio-server-key');
+    assert.equal(resolved.connection.toolkit, 'cloudflare');
     assert.match(resolved.connection.userId, /^fp_[a-f0-9]{40}$/);
   }
   assert.equal(new URL(seenUrls[0]).searchParams.get('user_ids') !== null, true);
@@ -239,6 +249,82 @@ test('resolveComposioCloudflareConnection uses the member scoped user and requir
     assert.equal(notConfigured.code, 'not_configured');
     assert.match(notConfigured.detail, /COMPOSIO_API_KEY/);
   }
+});
+
+test('API-token Cloudflare connections resolve first and deploy with the cloudflare_api_key tool', async () => {
+  assert.equal(isComposioCloudflareAccountToolkit('cloudflare'), true);
+  assert.equal(isComposioCloudflareAccountToolkit('cloudflare_api_key'), true);
+  assert.equal(isComposioCloudflareAccountToolkit('github'), false);
+
+  const resolved = await resolveComposioCloudflareConnection({
+    workspaceId: 'ws_1',
+    userId: 'usr_1',
+    env: {
+      COMPOSIO_API_KEY: 'composio-server-key',
+      COMPOSIO_AUTH_CONFIG_CLOUDFLARE: 'ac_cf',
+    },
+    fetchImpl: (async () =>
+      json({
+        items: [
+          { id: 'ca_cf_legacy', toolkit: { slug: 'cloudflare' }, status: 'ACTIVE' },
+          { id: 'ca_cf_token', toolkit: { slug: 'cloudflare_api_key' }, status: 'ACTIVE' },
+        ],
+      })) as typeof fetch,
+  });
+  assert.equal(resolved.ok, true);
+  if (!resolved.ok) return;
+  assert.equal(resolved.connection.connectedAccountId, 'ca_cf_token');
+  assert.equal(resolved.connection.toolkit, 'cloudflare_api_key');
+
+  const directUrls: string[] = [];
+  const workerName = 'multi-agent1-preview-proj-token';
+  const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input);
+    if (
+      url.startsWith(`${COMPOSIO_API_BASE}/tools/execute/`) &&
+      url !== `${COMPOSIO_API_BASE}/tools/execute/proxy`
+    ) {
+      directUrls.push(url);
+      if (url !== `${COMPOSIO_API_BASE}/tools/execute/${CLOUDFLARE_API_KEY_COMPOSIO_DEPLOY_TOOL}`) {
+        throw new Error(`Unexpected tool ${url}`);
+      }
+      return json({ successful: true, data: { success: true } });
+    }
+    const payload = JSON.parse(String(init?.body)) as { endpoint: string };
+    if (payload.endpoint.endsWith('/workers/subdomain')) {
+      return json({ status: 200, data: { success: true, result: { subdomain: 'member-team' } } });
+    }
+    return json({ status: 200, data: { success: true, result: { enabled: true } } });
+  }) as typeof fetch;
+
+  const deployed = await deployWorkerThroughComposio({
+    connection: resolved.connection,
+    accountId: 'acct_1',
+    workerName,
+    scriptContent: 'export default {}',
+    compatibilityDate: '2026-12-01',
+    fetchImpl,
+  });
+  assert.equal(deployed.ok, true);
+  if (deployed.ok) assert.equal(deployed.subdomain, 'member-team');
+  assert.deepEqual(directUrls, [
+    `${COMPOSIO_API_BASE}/tools/execute/${CLOUDFLARE_API_KEY_COMPOSIO_DEPLOY_TOOL}`,
+  ]);
+
+  const rejected = await deployWorkerThroughComposio({
+    connection: resolved.connection,
+    accountId: 'acct_1',
+    workerName,
+    scriptContent: 'export default {}',
+    compatibilityDate: '2026-12-01',
+    fetchImpl: (async () =>
+      json({
+        successful: true,
+        data: { success: false, errors: [{ code: 10000, message: 'Authentication error' }] },
+      })) as typeof fetch,
+  });
+  assert.equal(rejected.ok, false);
+  if (!rejected.ok) assert.match(rejected.detail, /rejected the Worker upload/);
 });
 
 test('listComposioCloudflareAccounts reads the connected account Cloudflare accounts through the proxy', async () => {
@@ -427,6 +513,38 @@ test('preview list and delete through Composio keep only platform preview Worker
   });
   assert.equal(refused.deleted, false);
   assert.match(refused.detail, /not a Worker this platform published/);
+
+  const missing = await deleteCloudflareWorkerThroughComposio({
+    connection,
+    accountId: 'acct_1',
+    workerName: 'multi-agent1-preview-proj-demo',
+    fetchImpl: (async () =>
+      json({
+        status: 404,
+        data: {
+          success: false,
+          errors: [{ code: 10007, message: 'This Worker does not exist on your account.' }],
+        },
+      })) as typeof fetch,
+  });
+  assert.equal(missing.deleted, true);
+  assert.match(missing.detail, /already had no Worker/);
+
+  const otherNotFound = await deleteCloudflareWorkerThroughComposio({
+    connection,
+    accountId: 'acct_1',
+    workerName: 'multi-agent1-preview-proj-demo',
+    fetchImpl: (async () =>
+      json({
+        status: 404,
+        data: {
+          success: false,
+          errors: [{ code: 10000, message: 'Authentication error' }],
+        },
+      })) as typeof fetch,
+  });
+  assert.equal(otherNotFound.deleted, false);
+  assert.match(otherNotFound.detail, /Authentication error/);
 });
 
 test('published Worker API runtime falls back to the platform origin when it has no PLATFORM binding', () => {

@@ -2,7 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   COMPOSIO_API_BASE,
+  appComposioToolkit,
+  composioToolkitSlug,
   composioUserId,
+  findActiveComposioAccount,
+  isSupportedComposioToolkitSlug,
   createComposioApprovalToken,
   verifyComposioApprovalToken,
   createComposioConnectLink,
@@ -37,6 +41,28 @@ test('only supported toolkits and non-placeholder server credentials resolve', (
     COMPOSIO_API_KEY: 'server-secret',
     COMPOSIO_AUTH_CONFIG_GITHUB: 'ac_github',
   })[0].configured, false);
+});
+
+test('Cloudflare maps to the API-token Composio toolkit under the app toolkit key', () => {
+  assert.equal(composioToolkitSlug('cloudflare'), 'cloudflare_api_key');
+  assert.equal(composioToolkitSlug('github'), 'github');
+  assert.equal(appComposioToolkit('cloudflare_api_key'), 'cloudflare');
+  assert.equal(appComposioToolkit('cloudflare'), 'cloudflare');
+  assert.equal(appComposioToolkit('CLOUDFLARE_API_KEY'), 'cloudflare');
+  assert.equal(appComposioToolkit('slack'), 'slack');
+  assert.equal(isSupportedComposioToolkitSlug('cloudflare_api_key'), true);
+  assert.equal(isSupportedComposioToolkitSlug('cloudflare'), true);
+  assert.equal(isSupportedComposioToolkitSlug('unknown'), false);
+});
+
+test('active account lookup normalizes mapped toolkits and prefers the current one', () => {
+  const legacy = { id: 'ca_legacy', toolkit: 'cloudflare', status: 'ACTIVE' };
+  const token = { id: 'ca_token', toolkit: 'cloudflare_api_key', status: 'ACTIVE' };
+  assert.equal(findActiveComposioAccount([legacy], 'cloudflare')?.id, 'ca_legacy');
+  assert.equal(findActiveComposioAccount([legacy, token], 'cloudflare')?.id, 'ca_token');
+  assert.equal(findActiveComposioAccount([token, legacy], 'cloudflare')?.id, 'ca_token');
+  assert.equal(findActiveComposioAccount([{ ...token, status: 'INITIALIZING' }], 'cloudflare'), null);
+  assert.equal(findActiveComposioAccount([{ id: 'ca_gh', toolkit: 'github', status: 'ACTIVE' }], 'cloudflare'), null);
 });
 
 test('approval tokens bind exact user, toolkit, action, arguments, and expiry', () => {
@@ -117,6 +143,44 @@ test('tool discovery scopes sessions to the selected toolkit and filters other t
   assert.equal(result.sessionId, 'session-2');
   assert.deepEqual(result.tools.map((tool) => tool.slug), ['GITHUB_LIST_REPOSITORIES']);
   assert.deepEqual(requests[0]?.body, { user_id: 'user', toolkits: { enable: ['github'] } });
+});
+
+test('Cloudflare tool discovery enables the API-token toolkit and keeps its tools', async () => {
+  const requests: Array<{ url: string; body?: Record<string, unknown> }> = [];
+  const fetchImpl = (async (input, init) => {
+    const url = String(input);
+    const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : undefined;
+    requests.push({ url, body });
+    if (url.endsWith('/tool_router/session')) return Response.json({ session_id: 'session-cf' });
+    return Response.json({ items: [
+      { slug: 'CLOUDFLARE_API_KEY_DEPLOY_WORKER_SCRIPT', name: 'Deploy Worker' },
+      { slug: 'GITHUB_LIST_REPOSITORIES', name: 'List repositories' },
+    ] });
+  }) as typeof fetch;
+
+  const result = await getComposioTools({ apiKey: 'key', userId: 'user', toolkit: 'cloudflare', fetchImpl });
+  assert.deepEqual(result.tools.map((tool) => tool.slug), ['CLOUDFLARE_API_KEY_DEPLOY_WORKER_SCRIPT']);
+  assert.deepEqual(requests[0]?.body, { user_id: 'user', toolkits: { enable: ['cloudflare_api_key'] } });
+});
+
+test('Cloudflare tool discovery can use a legacy connection session toolkit', async () => {
+  const requests: Array<{ url: string; body?: Record<string, unknown> }> = [];
+  const fetchImpl = (async (input, init) => {
+    const url = String(input);
+    const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : undefined;
+    requests.push({ url, body });
+    if (url.endsWith('/tool_router/session')) return Response.json({ session_id: 'session-cf-legacy' });
+    return Response.json({ items: [
+      { slug: 'CLOUDFLARE_DEPLOY_WORKER_SCRIPT', name: 'Deploy Worker' },
+      { slug: 'GITHUB_LIST_REPOSITORIES', name: 'List repositories' },
+    ] });
+  }) as typeof fetch;
+
+  const result = await getComposioTools({
+    apiKey: 'key', userId: 'user', toolkit: 'cloudflare', toolkitSlug: 'cloudflare', fetchImpl,
+  });
+  assert.deepEqual(result.tools.map((tool) => tool.slug), ['CLOUDFLARE_DEPLOY_WORKER_SCRIPT']);
+  assert.deepEqual(requests[0]?.body, { user_id: 'user', toolkits: { enable: ['cloudflare'] } });
 });
 
 test('execution runs an available selected-tool action and returns provider data', async () => {
