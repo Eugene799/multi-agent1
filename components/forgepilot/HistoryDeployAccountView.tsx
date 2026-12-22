@@ -106,16 +106,21 @@ interface ServerDeployStatus {
   };
 }
 
-function useServerDeployStatus(): ServerDeployStatus | null {
-  const [status, setStatus] = useState<ServerDeployStatus | null>(null);
+type ServerDeployStatusState = ServerDeployStatus | null | undefined;
+
+/** undefined while the request is in flight, null when it failed. */
+function useServerDeployStatus(): ServerDeployStatusState {
+  const [status, setStatus] = useState<ServerDeployStatusState>(undefined);
   useEffect(() => {
     let active = true;
     fetch('/api/deploy', { cache: 'no-store' })
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
-        if (active && data) setStatus(data);
+        if (active) setStatus(data ?? null);
       })
-      .catch(() => {});
+      .catch(() => {
+        if (active) setStatus(null);
+      });
     return () => {
       active = false;
     };
@@ -689,6 +694,7 @@ export function DeploymentSettingsView({
   );
   const [showEmbeddedPreview, setShowEmbeddedPreview] = useState(true);
   const serverDeployStatus = useServerDeployStatus();
+  const deployStatusLoading = serverDeployStatus === undefined;
 
   const activeProviderConfigured = Boolean(
     serverDeployStatus?.cloudflareConfigured
@@ -1037,47 +1043,61 @@ export function DeploymentSettingsView({
                     • CLOUDFLARE_API_TOKEN:{' '}
                     <strong
                       className={
-                        serverDeployStatus?.cloudflareConfigured
-                          ? 'text-[#065f46]'
-                          : 'text-[#92400e]'
+                        deployStatusLoading
+                          ? 'text-[#475569]'
+                          : serverDeployStatus?.cloudflareConfigured
+                            ? 'text-[#065f46]'
+                            : 'text-[#92400e]'
                       }
                     >
-                      {serverDeployStatus?.cloudflareConfigured
-                        ? 'Configured on Server (not proof of validity)'
-                        : 'Not Detected'}
+                      {deployStatusLoading
+                        ? 'Checking…'
+                        : serverDeployStatus?.cloudflareConfigured
+                          ? 'Configured on Server (not proof of validity)'
+                          : 'Not Detected'}
                     </strong>
                   </div>
                   <div>
                     • CLOUDFLARE_ACCOUNT_ID:{' '}
                     <strong
                       className={
-                        serverDeployStatus?.cloudflareAccountId
-                          ? 'text-[#065f46]'
-                          : 'text-[#92400e]'
+                        deployStatusLoading
+                          ? 'text-[#475569]'
+                          : serverDeployStatus?.cloudflareAccountId
+                            ? 'text-[#065f46]'
+                            : 'text-[#92400e]'
                       }
                     >
-                      {serverDeployStatus?.cloudflareAccountId
-                        ? 'Configured on Server'
-                        : 'Not Detected'}
+                      {deployStatusLoading
+                        ? 'Checking…'
+                        : serverDeployStatus?.cloudflareAccountId
+                          ? 'Configured on Server'
+                          : 'Not Detected'}
                     </strong>
                   </div>
                   <div>
                     • OLLAMA_API_KEY:{' '}
                     <strong
                       className={
-                        serverDeployStatus?.ollamaConfigured
-                          ? 'text-[#065f46]'
-                          : 'text-[#92400e]'
+                        deployStatusLoading
+                          ? 'text-[#475569]'
+                          : serverDeployStatus?.ollamaConfigured
+                            ? 'text-[#065f46]'
+                            : 'text-[#92400e]'
                       }
                     >
-                      {serverDeployStatus?.ollamaConfigured
-                        ? 'Configured on Server'
-                        : 'Not Detected'}
+                      {deployStatusLoading
+                        ? 'Checking…'
+                        : serverDeployStatus?.ollamaConfigured
+                          ? 'Configured on Server'
+                          : 'Not Detected'}
                     </strong>
                   </div>
                 </div>
                 <p data-testid="cloudflare-token-detail" className="text-[11px] text-[#475569]">
-                  {tokenBadge.detail}
+                  {deployStatusLoading
+                    ? 'Checking the server deployment settings and Cloudflare token…'
+                    : tokenBadge.detail}
                 </p>
               </div>
             ) : (
@@ -1088,24 +1108,56 @@ export function DeploymentSettingsView({
                 <div className="font-mono text-[11px] text-[#334155] space-y-0.5">
                   <div>
                     • COMPOSIO_API_KEY:{' '}
-                    <strong className={composio?.configured ? 'text-[#065f46]' : 'text-[#92400e]'}>
-                      {composio?.configured ? 'Configured on Server' : 'Not Detected'}
+                    <strong
+                      className={
+                        deployStatusLoading
+                          ? 'text-[#475569]'
+                          : composio?.configured
+                            ? 'text-[#065f46]'
+                            : 'text-[#92400e]'
+                      }
+                    >
+                      {deployStatusLoading
+                        ? 'Checking…'
+                        : composio?.configured
+                          ? 'Configured on Server'
+                          : 'Not Detected'}
                     </strong>
                   </div>
                   <div>
                     • Cloudflare connection:{' '}
-                    <strong className={composio?.connected ? 'text-[#065f46]' : 'text-[#92400e]'}>
-                      {composio?.connected ? 'Connected' : 'Not Connected'}
+                    <strong
+                      className={
+                        deployStatusLoading
+                          ? 'text-[#475569]'
+                          : composio?.connected
+                            ? 'text-[#065f46]'
+                            : 'text-[#92400e]'
+                      }
+                    >
+                      {deployStatusLoading
+                        ? 'Checking…'
+                        : composio?.connected
+                          ? 'Connected'
+                          : 'Not Connected'}
                     </strong>
                   </div>
                   <div>
                     • Cloudflare auth config:{' '}
                     <strong
                       className={
-                        composio?.cloudflareAuthConfigured ? 'text-[#065f46]' : 'text-[#92400e]'
+                        deployStatusLoading
+                          ? 'text-[#475569]'
+                          : composio?.cloudflareAuthConfigured
+                            ? 'text-[#065f46]'
+                            : 'text-[#92400e]'
                       }
                     >
-                      {composio?.cloudflareAuthConfigured ? 'Configured on Server' : 'Not Detected'}
+                      {deployStatusLoading
+                        ? 'Checking…'
+                        : composio?.cloudflareAuthConfigured
+                          ? 'Configured on Server'
+                          : 'Not Detected'}
                     </strong>
                   </div>
                 </div>
@@ -1236,11 +1288,13 @@ export function DeploymentSettingsView({
                 ? `Promoting to ${provider}...`
                 : !clientApproved
                   ? 'Waiting for client approval'
-                  : effectiveTarget === 'composio' && !composioReady
-                    ? composio?.connected
-                      ? 'Select or refresh a Cloudflare account'
-                      : 'Connect Cloudflare to deploy'
-                    : `Deploy Checkpoint v${project.checkpointVersion} via ${provider}`}
+                  : effectiveTarget === 'composio' && deployStatusLoading
+                    ? 'Checking Cloudflare connection…'
+                    : effectiveTarget === 'composio' && !composioReady
+                      ? composio?.connected
+                        ? 'Select or refresh a Cloudflare account'
+                        : 'Connect Cloudflare to deploy'
+                      : `Deploy Checkpoint v${project.checkpointVersion} via ${provider}`}
             </button>
             <p className="text-[11px] text-muted">
               {clientApproved

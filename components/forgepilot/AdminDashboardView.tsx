@@ -278,10 +278,10 @@ export function AdminDashboardView() {
         />
       </section>
 
-      <div className="grid gap-5 lg:grid-cols-2">
-        <section className="surface p-5" aria-labelledby="admin-revenue-title">
-          <div className="flex items-start justify-between gap-3 border-b border-line pb-3">
-            <div>
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+        <section className="surface min-w-0 p-5" aria-labelledby="admin-revenue-title">
+          <div className="flex flex-wrap items-start justify-between gap-3 border-b border-line pb-3">
+            <div className="min-w-0">
               <h2 id="admin-revenue-title" className="text-base font-semibold text-text">
                 Subscription revenue
               </h2>
@@ -350,7 +350,7 @@ export function AdminDashboardView() {
           </div>
         </section>
 
-        <section className="surface p-5" aria-labelledby="admin-credits-title">
+        <section className="surface min-w-0 p-5" aria-labelledby="admin-credits-title">
           <div className="border-b border-line pb-3">
             <h2 id="admin-credits-title" className="text-base font-semibold text-text">
               Credit pack sales
@@ -451,8 +451,8 @@ export function AdminDashboardView() {
         </section>
       </div>
 
-      <div className="grid gap-5 lg:grid-cols-2">
-        <section className="surface p-5" aria-labelledby="admin-accounts-title">
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+        <section className="surface min-w-0 p-5" aria-labelledby="admin-accounts-title">
           <div className="border-b border-line pb-3">
             <h2 id="admin-accounts-title" className="text-base font-semibold text-text">
               Recent accounts
@@ -492,7 +492,7 @@ export function AdminDashboardView() {
           )}
         </section>
 
-        <section className="surface p-5" aria-labelledby="admin-config-title">
+        <section className="surface min-w-0 p-5" aria-labelledby="admin-config-title">
           <div className="border-b border-line pb-3">
             <h2 id="admin-config-title" className="text-base font-semibold text-text">
               Platform services
@@ -564,10 +564,10 @@ export function AdminDashboardView() {
         </section>
       </div>
 
-      <div className="grid gap-5 lg:grid-cols-2">
-        <section className="surface p-5" aria-labelledby="admin-projects-title">
-          <div className="flex items-start justify-between gap-3 border-b border-line pb-3">
-            <div>
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+        <section className="surface min-w-0 p-5" aria-labelledby="admin-projects-title">
+          <div className="flex flex-wrap items-start justify-between gap-3 border-b border-line pb-3">
+            <div className="min-w-0">
               <h2 id="admin-projects-title" className="text-base font-semibold text-text">
                 Recent projects
               </h2>
@@ -616,9 +616,9 @@ export function AdminDashboardView() {
           )}
         </section>
 
-        <section className="surface p-5" aria-labelledby="admin-deployments-title">
-          <div className="flex items-start justify-between gap-3 border-b border-line pb-3">
-            <div>
+        <section className="surface min-w-0 p-5" aria-labelledby="admin-deployments-title">
+          <div className="flex flex-wrap items-start justify-between gap-3 border-b border-line pb-3">
+            <div className="min-w-0">
               <h2 id="admin-deployments-title" className="text-base font-semibold text-text">
                 Deployments
               </h2>
@@ -681,8 +681,8 @@ export function AdminDashboardView() {
         </section>
       </div>
 
-      <div className="grid gap-5 lg:grid-cols-2">
-        <section className="surface p-5" aria-labelledby="admin-releases-title">
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+        <section className="surface min-w-0 p-5" aria-labelledby="admin-releases-title">
           <h2 id="admin-releases-title" className="text-base font-semibold text-text">
             Production releases &amp; custom domains
           </h2>
@@ -718,7 +718,7 @@ export function AdminDashboardView() {
           </div>
         </section>
 
-        <section className="surface p-5" aria-labelledby="admin-audit-title">
+        <section className="surface min-w-0 p-5" aria-labelledby="admin-audit-title">
           <h2 id="admin-audit-title" className="text-base font-semibold text-text">
             Recent audit activity
           </h2>
@@ -730,7 +730,7 @@ export function AdminDashboardView() {
               {data.audit.map((entry) => (
                 <li key={entry.id} className="rounded-control border border-line px-3 py-2 text-xs">
                   <div className="flex items-start justify-between gap-2">
-                    <span className="font-mono text-[11px] font-medium text-text">{entry.action}</span>
+                    <span className="min-w-0 break-words font-mono text-[11px] font-medium text-text">{entry.action}</span>
                     <span className="shrink-0 whitespace-nowrap text-[10px] text-muted">
                       {when(entry.createdAt)}
                     </span>
