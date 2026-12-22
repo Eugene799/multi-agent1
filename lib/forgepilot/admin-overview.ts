@@ -385,6 +385,7 @@ interface AdminUserRow {
   name: string | null;
   created_at: string;
   email_verified_at: string | null;
+  active_workspace_id: string | null;
 }
 
 interface AdminWorkspaceRow {
@@ -488,7 +489,7 @@ export async function buildAdminOverview(adminEmail: string): Promise<AdminOverv
   const [users, workspaces, memberships, projects, billingRows, purchases, disputes, releases, domains, auditRows, sessionRows] =
     await Promise.all([
       all<AdminUserRow>(
-        'SELECT id, email, name, created_at, email_verified_at FROM users ORDER BY created_at DESC'
+        'SELECT id, email, name, created_at, email_verified_at, active_workspace_id FROM users ORDER BY created_at DESC'
       ),
       all<AdminWorkspaceRow>('SELECT id, name, created_at FROM workspaces ORDER BY created_at DESC'),
       all<AdminMembershipRow>('SELECT workspace_id, user_id, role FROM memberships'),
@@ -526,6 +527,7 @@ export async function buildAdminOverview(adminEmail: string): Promise<AdminOverv
   const workspaceNames = new Map(workspaces.map((workspace) => [workspace.id, workspace.name]));
   const userMap = new Map(users.map((user) => [user.id, user]));
   const firstWorkspaceByUser = new Map<string, string>();
+  const memberWorkspaceIds = new Map<string, Set<string>>();
   for (const membership of memberships) {
     if (!firstWorkspaceByUser.has(membership.user_id)) {
       firstWorkspaceByUser.set(
@@ -533,6 +535,21 @@ export async function buildAdminOverview(adminEmail: string): Promise<AdminOverv
         workspaceNames.get(membership.workspace_id) ?? 'Workspace'
       );
     }
+    const ids = memberWorkspaceIds.get(membership.user_id) ?? new Set<string>();
+    ids.add(membership.workspace_id);
+    memberWorkspaceIds.set(membership.user_id, ids);
+  }
+  const displayWorkspaceByUser = new Map<string, string>();
+  for (const user of users) {
+    const activeId = user.active_workspace_id;
+    const activeName =
+      activeId && memberWorkspaceIds.get(user.id)?.has(activeId)
+        ? workspaceNames.get(activeId)
+        : undefined;
+    displayWorkspaceByUser.set(
+      user.id,
+      activeName ?? firstWorkspaceByUser.get(user.id) ?? 'Workspace'
+    );
   }
 
   const revenue = summarizeRevenue({
@@ -564,7 +581,7 @@ export async function buildAdminOverview(adminEmail: string): Promise<AdminOverv
         name: user.name,
         createdAt: user.created_at,
         verified: Boolean(user.email_verified_at),
-        workspaceName: firstWorkspaceByUser.get(user.id) ?? 'Workspace',
+        workspaceName: displayWorkspaceByUser.get(user.id) ?? 'Workspace',
       })),
       12
     ),

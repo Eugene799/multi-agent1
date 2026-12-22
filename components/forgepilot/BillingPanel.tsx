@@ -376,7 +376,7 @@ export function BillingPanel({ role }: { role?: Role }) {
           )}
           {line && (
             <div className="rounded-lg bg-surface-2 border border-line p-3.5 text-xs text-text space-y-1">
-              {currentPlan && status.plan !== 'free' && (
+              {currentPlan && status.plan !== 'free' && !status.complimentary && (
                 <p>
                   <strong>{currentPlan.name}</strong> plan: {currentPlan.creditsPerMonth}{' '}
                   build credits each month and {currentPlan.livePreviews} live previews.

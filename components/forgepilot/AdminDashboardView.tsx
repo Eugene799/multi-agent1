@@ -525,11 +525,15 @@ export function AdminDashboardView() {
             />
             <ConfigRow
               label="Composio Cloudflare deployments for users"
-              ok={data.config.composioConfigured}
+              ok={data.config.composioConfigured && data.config.composioCloudflareAuthConfigured}
               detail={
-                data.config.composioCloudflareAuthConfigured
+                data.config.composioConfigured && data.config.composioCloudflareAuthConfigured
                   ? 'API key and Cloudflare auth config are set'
-                  : 'Cloudflare auth config COMPOSIO_AUTH_CONFIG_CLOUDFLARE is missing'
+                  : data.config.composioConfigured
+                    ? 'Cloudflare auth config COMPOSIO_AUTH_CONFIG_CLOUDFLARE is missing'
+                    : data.config.composioCloudflareAuthConfigured
+                      ? 'COMPOSIO_API_KEY is missing'
+                      : 'COMPOSIO_API_KEY and COMPOSIO_AUTH_CONFIG_CLOUDFLARE are missing'
               }
             />
             <ConfigRow
