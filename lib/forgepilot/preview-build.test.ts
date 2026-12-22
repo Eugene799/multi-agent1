@@ -843,7 +843,12 @@ test('published API routes receive saved app settings only on the server side', 
   const worker = new Function(source.replace('export default', 'return'))() as {
     fetch: (request: Request, env?: unknown) => Promise<Response>;
   };
-  const calls: Array<{ url: string; token: string | null; body: unknown }> = [];
+  const calls: Array<{
+    url: string;
+    token: string | null;
+    host: string | null;
+    body: unknown;
+  }> = [];
   let envPayload: Record<string, string> = {
     APP_NAME: 'Settle Portal',
     STRIPE_SECRET_KEY: 'sk_live_runtime_secret',
@@ -856,6 +861,7 @@ test('published API routes receive saved app settings only on the server side', 
         calls.push({
           url: request.url,
           token: request.headers.get('x-forgepilot-app-env-token'),
+          host: request.headers.get('host'),
           body: await request.json(),
         });
         if (unavailable) {
@@ -898,6 +904,11 @@ test('published API routes receive saved app settings only on the server side', 
   assert.equal(calls.length, 1);
   assert.equal(calls[0]?.url, 'https://platform.internal/api/deploy/app-env');
   assert.equal(calls[0]?.token, 'env-token');
+  assert.equal(
+    calls[0]?.host,
+    'platform.internal',
+    'the internal host header lets Next.js keep the service-binding host'
+  );
   assert.deepEqual(calls[0]?.body, { projectId: 'proj-settings-runtime' });
 
   envPayload = {

@@ -2,6 +2,7 @@ import type { CompiledPublishedApi } from './published-api';
 import { PUBLISHED_DB_ENDPOINT } from './published-db';
 import {
   PUBLISHED_APP_ENV_ENDPOINT,
+  PUBLISHED_APP_ENV_HOST,
   PUBLISHED_APP_ENV_TOKEN_HEADER,
 } from './app-settings';
 
@@ -77,6 +78,7 @@ export function buildPublishedWorkerApiParts(
         projectId: appEnv.projectId,
         token: appEnv.token,
         endpoint: PUBLISHED_APP_ENV_ENDPOINT,
+        host: PUBLISHED_APP_ENV_HOST,
         tokenHeader: PUBLISHED_APP_ENV_TOKEN_HEADER,
       }
     : null;
@@ -149,7 +151,10 @@ async function __callAppEnv() {
   var platform = __apiEnv && __apiEnv.PLATFORM;
   if (!platform || typeof platform.fetch !== 'function') return {};
   try {
-    var headers = { 'content-type': 'application/json' };
+    // Service bindings can omit the Host header, and Next.js derives the route
+    // URL from it. Set the internal host explicitly so the platform route sees
+    // the request as coming from the service binding.
+    var headers = { 'content-type': 'application/json', host: APP_ENV_CONFIG.host };
     headers[APP_ENV_CONFIG.tokenHeader] = APP_ENV_CONFIG.token;
     var response = await platform.fetch(new Request(APP_ENV_CONFIG.endpoint, {
       method: 'POST',
