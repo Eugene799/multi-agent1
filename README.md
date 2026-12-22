@@ -235,6 +235,10 @@ project's preview and production Workers. `/api/health` reports the last cleanup
 `unverifiedAccountCleanup` and adds a warning when it has never recorded a run, failed or
 last ran more than 30 minutes ago.
 Keep `GITHUB_ACTIONS_TOKEN` set as a Worker secret: the cron and the save path both use it.
+Keep `FORGEPILOT_VERIFY_TOKEN` the same in two places: as a Worker secret on the `multi-agent1`
+Worker and as a GitHub Actions repository secret. When you change it on the Worker, set the
+same value in the GitHub repository secret. A mismatch makes the preview check fail with
+HTTP 401, so pending publishes stay pending.
 
 Per-app settings and secret keys under **Deployment → 6. App settings & secret keys** are
 encrypted with AES-256-GCM keyed by `FORGEPILOT_APP_SECRETS_KEY` before they enter
