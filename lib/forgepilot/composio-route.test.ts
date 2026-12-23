@@ -17,13 +17,18 @@ const {
   COMPOSIO_API_BASE,
   COMPOSIO_CONNECT_STATE_COOKIE,
   composioUserId,
+  createComposioApprovalToken,
   createComposioConnectState,
   verifyComposioConnectState,
 } = await import('./composio');
 const { resetCloudflareTokenCheckCacheForTests } = await import('./composio-cloudflare');
+const { createInitialProjects } = await import('./engine');
+const { INITIAL_AGENTS, PLATFORM_CONFIG } = await import('./config');
+const { writePlatformState } = await import('./store');
 
 let dbDir = '';
 let cookie = '';
+let projectId = '';
 let testUser: Awaited<ReturnType<typeof createAccount>>;
 
 function jsonResponse(data: unknown, status = 200): Response {
@@ -46,6 +51,15 @@ before(async () => {
     name: 'Composio Route',
   });
   cookie = `${sessionCookieName()}=${await createSession(testUser.id)}`;
+  const [seed] = createInitialProjects(INITIAL_AGENTS);
+  assert.ok(seed, 'a seed project should exist');
+  projectId = 'proj-route-execute';
+  await writePlatformState(testUser.workspaceId, {
+    agents: INITIAL_AGENTS,
+    projects: [{ ...seed, id: projectId, name: 'Route execute project' }],
+    concurrencyLimit: PLATFORM_CONFIG.defaultConcurrency,
+    retentionDays: 90,
+  });
 });
 
 after(async () => {
@@ -667,6 +681,73 @@ test('GET /api/composio leaves the Cloudflare token check unset without a Cloudf
     assert.equal(response.status, 200);
     const body = (await response.json()) as { cloudflareTokenCheck?: unknown };
     assert.equal(body.cloudflareTokenCheck, null);
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (savedKey === undefined) delete process.env.COMPOSIO_API_KEY;
+    else process.env.COMPOSIO_API_KEY = savedKey;
+  }
+});
+
+test('POST /api/composio execute runs the approved tool directly with the active connected account', async () => {
+  const savedKey = process.env.COMPOSIO_API_KEY;
+  process.env.COMPOSIO_API_KEY = 'composio-route-key';
+  const originalFetch = globalThis.fetch;
+  const calls: Array<{ url: string; method: string; body?: Record<string, unknown> }> = [];
+  const userId = composioUserId(testUser.workspaceId, testUser.id);
+  const toolSlug = 'VERCEL_GET_PROJECTS';
+  const args = { limit: '5' };
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input);
+    const method = init?.method ?? 'GET';
+    const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : undefined;
+    calls.push({ url, method, body });
+    if (url.startsWith(`${COMPOSIO_API_BASE}/connected_accounts`)) {
+      return jsonResponse({
+        items: [{ id: 'ca_vercel_route', toolkit: { slug: 'vercel' }, status: 'ACTIVE' }],
+      });
+    }
+    if (url === `${COMPOSIO_API_BASE}/tools/execute/${toolSlug}` && method === 'POST') {
+      return jsonResponse({ successful: true, data: { projects: [{ name: 'agent1' }] }, error: null });
+    }
+    throw new Error(`Unexpected request ${method} ${url}`);
+  }) as typeof fetch;
+  try {
+    const approvalToken = createComposioApprovalToken({
+      secret: 'composio-route-key',
+      userId,
+      projectId,
+      toolkit: 'vercel',
+      toolSlug,
+      arguments: args,
+    });
+    const response = await POST(
+      new Request('http://localhost/api/composio', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', cookie, origin: 'http://localhost' },
+        body: JSON.stringify({
+          action: 'execute',
+          toolkit: 'vercel',
+          toolSlug,
+          projectId,
+          arguments: args,
+          confirmed: true,
+          approvalToken,
+        }),
+      })
+    );
+    assert.equal(response.status, 200);
+    const body = (await response.json()) as { result?: unknown };
+    assert.deepEqual(body.result, { projects: [{ name: 'agent1' }] });
+    assert.equal(calls.some((call) => call.url.includes('/tool_router/')), false);
+    const execution = calls.find((call) => call.url.endsWith(`/tools/execute/${toolSlug}`));
+    assert.ok(execution, 'the direct execute endpoint was called');
+    assert.equal(execution.method, 'POST');
+    assert.deepEqual(execution.body, {
+      user_id: userId,
+      connected_account_id: 'ca_vercel_route',
+      arguments: args,
+    });
+    assert.equal(calls.length, 2, 'one account lookup and one direct execution');
   } finally {
     globalThis.fetch = originalFetch;
     if (savedKey === undefined) delete process.env.COMPOSIO_API_KEY;

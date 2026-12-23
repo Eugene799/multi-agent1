@@ -14,7 +14,6 @@ import {
   equalComposioConnectState,
   verifyComposioConnectState,
   createComposioConnectLink,
-  executeComposioTool,
   getComposioTools,
   getComposioToolkits,
   isComposioToolkit,
@@ -197,84 +196,60 @@ test('connect link accepts only Composio HTTPS hosted URLs', async () => {
   }), /unexpected connection URL/);
 });
 
-test('execution rejects a tool slug not supplied by the selected toolkit before calling it', async () => {
-  const urls: string[] = [];
+test('tool discovery reads the selected toolkit catalog and filters other tools', async () => {
+  const requested: string[] = [];
   const fetchImpl = (async (input) => {
-    const url = String(input);
-    urls.push(url);
-    if (url.endsWith('/tool_router/session')) return Response.json({ session_id: 'session-1' });
-    if (url.includes('/tools?')) return Response.json({ items: [{ slug: 'GITHUB_CREATE_A_REPO', name: 'Create repository' }] });
-    throw new Error('execute endpoint must not be called for an unlisted tool');
-  }) as typeof fetch;
-
-  await assert.rejects(() => executeComposioTool({
-    apiKey: 'key', userId: 'user', toolkit: 'github', toolSlug: 'GITHUB_DELETE_REPO', arguments: {}, fetchImpl,
-  }), /not available/);
-  assert.equal(urls.some((url) => url.endsWith('/execute')), false);
-});
-
-test('tool discovery scopes sessions to the selected toolkit and filters other toolkits', async () => {
-  const requests: Array<{ url: string; body?: Record<string, unknown> }> = [];
-  const fetchImpl = (async (input, init) => {
-    const url = String(input);
-    const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : undefined;
-    requests.push({ url, body });
-    if (url.endsWith('/tool_router/session')) return Response.json({ session_id: 'session-2' });
+    requested.push(String(input));
     return Response.json({ items: [
       { slug: 'GITHUB_LIST_REPOSITORIES', name: 'List repositories', input_parameters: { type: 'object' } },
+      { slug: 'GITHUB_OLD_TOOL', name: 'Old tool', is_deprecated: true },
       { slug: 'SLACK_SEND_MESSAGE', name: 'Send message' },
     ] });
   }) as typeof fetch;
 
-  const result = await getComposioTools({ apiKey: 'key', userId: 'user', toolkit: 'github', fetchImpl });
-  assert.equal(result.sessionId, 'session-2');
+  const result = await getComposioTools({ apiKey: 'key', toolkit: 'github', fetchImpl });
   assert.deepEqual(result.tools.map((tool) => tool.slug), ['GITHUB_LIST_REPOSITORIES']);
-  assert.deepEqual(requests[0]?.body, { user_id: 'user', toolkits: { enable: ['github'] } });
+  const url = new URL(requested[0] ?? '');
+  assert.equal(url.origin + url.pathname, `${COMPOSIO_API_BASE}/tools`);
+  assert.equal(url.searchParams.get('toolkit_slug'), 'github');
+  assert.equal(url.searchParams.get('limit'), '100');
+  assert.equal(requested.length, 1);
 });
 
-test('Cloudflare tool discovery enables the API-token toolkit and keeps its tools', async () => {
-  const requests: Array<{ url: string; body?: Record<string, unknown> }> = [];
-  const fetchImpl = (async (input, init) => {
-    const url = String(input);
-    const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : undefined;
-    requests.push({ url, body });
-    if (url.endsWith('/tool_router/session')) return Response.json({ session_id: 'session-cf' });
+test('Cloudflare tool discovery asks for the API-token toolkit and keeps its tools', async () => {
+  const requested: string[] = [];
+  const fetchImpl = (async (input) => {
+    requested.push(String(input));
     return Response.json({ items: [
       { slug: 'CLOUDFLARE_API_KEY_DEPLOY_WORKER_SCRIPT', name: 'Deploy Worker' },
       { slug: 'GITHUB_LIST_REPOSITORIES', name: 'List repositories' },
     ] });
   }) as typeof fetch;
 
-  const result = await getComposioTools({ apiKey: 'key', userId: 'user', toolkit: 'cloudflare', fetchImpl });
+  const result = await getComposioTools({ apiKey: 'key', toolkit: 'cloudflare', fetchImpl });
   assert.deepEqual(result.tools.map((tool) => tool.slug), ['CLOUDFLARE_API_KEY_DEPLOY_WORKER_SCRIPT']);
-  assert.deepEqual(requests[0]?.body, { user_id: 'user', toolkits: { enable: ['cloudflare_api_key'] } });
+  assert.equal(new URL(requested[0] ?? '').searchParams.get('toolkit_slug'), 'cloudflare_api_key');
 });
 
-test('Netlify tool discovery enables the Netlify MCP toolkit and keeps its tools', async () => {
-  const requests: Array<{ url: string; body?: Record<string, unknown> }> = [];
-  const fetchImpl = (async (input, init) => {
-    const url = String(input);
-    const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : undefined;
-    requests.push({ url, body });
-    if (url.endsWith('/tool_router/session')) return Response.json({ session_id: 'session-netlify' });
+test('Netlify tool discovery asks for the Netlify MCP toolkit and keeps its tools', async () => {
+  const requested: string[] = [];
+  const fetchImpl = (async (input) => {
+    requested.push(String(input));
     return Response.json({ items: [
       { slug: 'NETLIFY_MCP_GET_NETLIFY_CODING_CONTEXT', name: 'Get Netlify coding context' },
       { slug: 'GITHUB_LIST_REPOSITORIES', name: 'List repositories' },
     ] });
   }) as typeof fetch;
 
-  const result = await getComposioTools({ apiKey: 'key', userId: 'user', toolkit: 'netlify', fetchImpl });
+  const result = await getComposioTools({ apiKey: 'key', toolkit: 'netlify', fetchImpl });
   assert.deepEqual(result.tools.map((tool) => tool.slug), ['NETLIFY_MCP_GET_NETLIFY_CODING_CONTEXT']);
-  assert.deepEqual(requests[0]?.body, { user_id: 'user', toolkits: { enable: ['netlify_mcp'] } });
+  assert.equal(new URL(requested[0] ?? '').searchParams.get('toolkit_slug'), 'netlify_mcp');
 });
 
-test('Cloudflare tool discovery can use a legacy connection session toolkit', async () => {
-  const requests: Array<{ url: string; body?: Record<string, unknown> }> = [];
-  const fetchImpl = (async (input, init) => {
-    const url = String(input);
-    const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : undefined;
-    requests.push({ url, body });
-    if (url.endsWith('/tool_router/session')) return Response.json({ session_id: 'session-cf-legacy' });
+test('Cloudflare tool discovery can use a legacy connection toolkit', async () => {
+  const requested: string[] = [];
+  const fetchImpl = (async (input) => {
+    requested.push(String(input));
     return Response.json({ items: [
       { slug: 'CLOUDFLARE_DEPLOY_WORKER_SCRIPT', name: 'Deploy Worker' },
       { slug: 'GITHUB_LIST_REPOSITORIES', name: 'List repositories' },
@@ -282,28 +257,8 @@ test('Cloudflare tool discovery can use a legacy connection session toolkit', as
   }) as typeof fetch;
 
   const result = await getComposioTools({
-    apiKey: 'key', userId: 'user', toolkit: 'cloudflare', toolkitSlug: 'cloudflare', fetchImpl,
+    apiKey: 'key', toolkit: 'cloudflare', toolkitSlug: 'cloudflare', fetchImpl,
   });
   assert.deepEqual(result.tools.map((tool) => tool.slug), ['CLOUDFLARE_DEPLOY_WORKER_SCRIPT']);
-  assert.deepEqual(requests[0]?.body, { user_id: 'user', toolkits: { enable: ['cloudflare'] } });
-});
-
-test('execution runs an available selected-tool action and returns provider data', async () => {
-  const requests: Array<{ url: string; body?: Record<string, unknown> }> = [];
-  const fetchImpl = (async (input, init) => {
-    const url = String(input);
-    const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : undefined;
-    requests.push({ url, body });
-    if (url.endsWith('/tool_router/session')) return Response.json({ session_id: 'session-3' });
-    if (url.includes('/tools?')) return Response.json({ items: [{ slug: 'GITHUB_LIST_REPOSITORIES', name: 'List repositories' }] });
-    return Response.json({ result_type: 'success', data: { repositories: ['demo'] } });
-  }) as typeof fetch;
-
-  const result = await executeComposioTool({
-    apiKey: 'key', userId: 'user', toolkit: 'github', toolSlug: 'GITHUB_LIST_REPOSITORIES',
-    arguments: { owner: 'demo-org' }, fetchImpl,
-  });
-  assert.deepEqual(result, { repositories: ['demo'] });
-  const execution = requests.find(({ url }) => url.endsWith('/execute'));
-  assert.deepEqual(execution?.body, { tool_slug: 'GITHUB_LIST_REPOSITORIES', arguments: { owner: 'demo-org' } });
+  assert.equal(new URL(requested[0] ?? '').searchParams.get('toolkit_slug'), 'cloudflare');
 });

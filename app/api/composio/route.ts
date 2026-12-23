@@ -19,7 +19,7 @@ import {
   isSupportedComposioToolkitSlug,
   createComposioApprovalToken,
   createComposioConnectLink,
-  executeComposioTool,
+  executeComposioAction,
   getComposioEnvironment,
   verifyComposioApprovalToken,
   getComposioTools,
@@ -184,17 +184,19 @@ export async function POST(request: Request) {
     }
 
     let actionToolkitSlug: string | undefined;
+    let activeConnectedAccountId = '';
     if (body.action === 'tools' || body.action === 'suggest' || body.action === 'execute') {
       const accounts = await listComposioConnectedAccounts({ apiKey: context.apiKey, userId });
       const activeAccount = findActiveComposioAccount(accounts, toolkit);
       if (!activeAccount) return errorResponse(`Connect an active ${COMPOSIO_TOOLKITS[toolkit].label} account first.`, 409);
+      activeConnectedAccountId = activeAccount.id;
       if (isSupportedComposioToolkitSlug(activeAccount.toolkit)) {
         actionToolkitSlug = activeAccount.toolkit;
       }
     }
 
     if (body.action === 'tools') {
-      const result = await getComposioTools({ apiKey: context.apiKey, userId, toolkit, toolkitSlug: actionToolkitSlug });
+      const result = await getComposioTools({ apiKey: context.apiKey, toolkit, toolkitSlug: actionToolkitSlug });
       return NextResponse.json({ tools: result.tools.map(({ slug, name, description, inputParameters }) => ({ slug, name, description, inputParameters })) }, { headers: { 'Cache-Control': 'no-store' } });
     }
 
@@ -207,7 +209,7 @@ export async function POST(request: Request) {
       if (!projectId || projectId.length > 120) return errorResponse('Select a saved project first.');
       const project = (await readPlatformState(context.user.workspaceId)).projects.find((item) => item.id === projectId);
       if (!project) return errorResponse('The selected project was not found in this workspace.', 404);
-      const { tools } = await getComposioTools({ apiKey: context.apiKey, userId, toolkit, toolkitSlug: actionToolkitSlug });
+      const { tools } = await getComposioTools({ apiKey: context.apiKey, toolkit, toolkitSlug: actionToolkitSlug });
       if (tools.length === 0) return errorResponse('No actions are available for this service.', 409);
       const modelResult = await chatWithOllamaCloud({
         prompt: JSON.stringify({
@@ -267,7 +269,7 @@ export async function POST(request: Request) {
       const approved = verifyComposioApprovalToken({ token: approvalToken, secret: context.apiKey, userId, projectId, toolkit, toolSlug });
       if (!approved) return errorResponse('Action approval is invalid or expired. Request a fresh suggestion and review it again.', 403);
       if (!jsonObjectWithinLimit(approved.arguments)) return errorResponse('Approved action arguments exceed the 20 KB limit.');
-      const result = await executeComposioTool({ apiKey: context.apiKey, userId, toolkit, toolkitSlug: actionToolkitSlug, toolSlug, arguments: approved.arguments });
+      const result = await executeComposioAction({ apiKey: context.apiKey, userId, connectedAccountId: activeConnectedAccountId, toolSlug, arguments: approved.arguments });
       await recordAudit(context.user.workspaceId, context.user.id, 'composio.action.completed', JSON.stringify({ projectId, toolkit, toolSlug }));
       return NextResponse.json({ result: result ?? null }, { headers: { 'Cache-Control': 'no-store' } });
     }

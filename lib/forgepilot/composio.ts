@@ -65,7 +65,7 @@ export function findActiveComposioAccount<
   return active.find((account) => account.toolkit === canonical) ?? active[0] ?? null;
 }
 
-function resolveSessionToolkitSlug(
+function resolveToolkitSlug(
   toolkit: ComposioToolkit,
   override?: string
 ): string {
@@ -370,11 +370,6 @@ export async function listComposioConnectedAccounts(params: {
   });
 }
 
-interface ComposioSession {
-  session_id?: unknown;
-  sessionId?: unknown;
-}
-
 export interface ComposioTool {
   slug: string;
   name: string;
@@ -382,51 +377,23 @@ export interface ComposioTool {
   inputParameters: Record<string, unknown>;
 }
 
-async function createSession(params: {
-  apiKey: string;
-  userId: string;
-  toolkit: ComposioToolkit;
-  toolkitSlug?: string;
-  fetchImpl: ComposioFetch;
-}): Promise<string> {
-  const toolkitSlug = resolveSessionToolkitSlug(params.toolkit, params.toolkitSlug);
-  const response = await params.fetchImpl(`${COMPOSIO_API_BASE}/tool_router/session`, {
-    method: 'POST',
-    headers: apiHeaders(params.apiKey),
-    body: JSON.stringify({
-      user_id: params.userId,
-      toolkits: { enable: [toolkitSlug] },
-    }),
-    cache: 'no-store',
-    signal: AbortSignal.timeout(12000),
-  });
-  const result = await response.json().catch(() => null) as ComposioSession | null;
-  const sessionId = typeof result?.session_id === 'string'
-    ? result.session_id
-    : typeof result?.sessionId === 'string' ? result.sessionId : '';
-  if (!response.ok || !sessionId) {
-    throw new Error(`Composio could not create a ${params.toolkit} session (HTTP ${response.status}).`);
-  }
-  return sessionId;
-}
-
 export async function getComposioTools(params: {
   apiKey: string;
-  userId: string;
   toolkit: ComposioToolkit;
-  /** Session toolkit slug of the active connected account, when not default. */
+  /** Composio toolkit slug of the active connected account, when not default. */
   toolkitSlug?: string;
   fetchImpl?: ComposioFetch;
-}): Promise<{ sessionId: string; tools: ComposioTool[] }> {
+}): Promise<{ tools: ComposioTool[] }> {
   const fetchImpl = params.fetchImpl ?? fetch;
-  const sessionId = await createSession({ ...params, fetchImpl });
+  const toolkitSlug = resolveToolkitSlug(params.toolkit, params.toolkitSlug);
   const bySlug = new Map<string, ComposioTool>();
-  const toolkitPrefix = `${resolveSessionToolkitSlug(params.toolkit, params.toolkitSlug)}_`;
+  const toolkitPrefix = `${toolkitSlug}_`;
   let cursor = '';
-  // Cloudflare toolkits expose more than 100 tools, so follow every page
-  // instead of stopping at the first response.
-  for (let page = 0; page < 10; page += 1) {
-    const url = new URL(`${COMPOSIO_API_BASE}/tool_router/session/${encodeURIComponent(sessionId)}/tools`);
+  // Read the toolkit catalog directly: v3.1 Tool Router sessions expose only
+  // meta tools unless preloaded, and preloading is capped at 1,000 app tools.
+  for (let page = 0; page < 30; page += 1) {
+    const url = new URL(`${COMPOSIO_API_BASE}/tools`);
+    url.searchParams.set('toolkit_slug', toolkitSlug);
     url.searchParams.set('limit', '100');
     if (cursor) url.searchParams.set('cursor', cursor);
     const response = await fetchImpl(url, {
@@ -442,7 +409,12 @@ export async function getComposioTools(params: {
     if (!response.ok) throw new Error(`Composio could not load ${params.toolkit} tools (HTTP ${response.status}).`);
     for (const tool of result?.items ?? []) {
       const slug = typeof tool.slug === 'string' ? tool.slug : '';
-      if (!slug || !slug.toLowerCase().startsWith(toolkitPrefix) || bySlug.has(slug)) continue;
+      if (
+        !slug ||
+        !slug.toLowerCase().startsWith(toolkitPrefix) ||
+        bySlug.has(slug) ||
+        tool.is_deprecated === true
+      ) continue;
       bySlug.set(slug, {
         slug,
         name: typeof tool.name === 'string' ? tool.name : slug,
@@ -460,7 +432,7 @@ export async function getComposioTools(params: {
     if (!nextCursor || nextCursor === cursor) break;
     cursor = nextCursor;
   }
-  return { sessionId, tools: [...bySlug.values()] };
+  return { tools: [...bySlug.values()] };
 }
 
 /**
@@ -585,36 +557,4 @@ export async function executeComposioProxy(params: {
         : response.status,
     data: result?.data ?? null,
   };
-}
-
-export async function executeComposioTool(params: {
-  apiKey: string;
-  userId: string;
-  toolkit: ComposioToolkit;
-  toolkitSlug?: string;
-  toolSlug: string;
-  arguments: Record<string, unknown>;
-  fetchImpl?: ComposioFetch;
-}): Promise<unknown> {
-  const fetchImpl = params.fetchImpl ?? fetch;
-  const { sessionId, tools } = await getComposioTools({ ...params, fetchImpl });
-  if (!tools.some((tool) => tool.slug === params.toolSlug)) {
-    throw new Error('The requested action is not available for this connected toolkit.');
-  }
-  const response = await fetchImpl(
-    `${COMPOSIO_API_BASE}/tool_router/session/${encodeURIComponent(sessionId)}/execute`,
-    {
-      method: 'POST',
-      headers: apiHeaders(params.apiKey),
-      body: JSON.stringify({ tool_slug: params.toolSlug, arguments: params.arguments }),
-      cache: 'no-store',
-      signal: AbortSignal.timeout(30000),
-    }
-  );
-  const result = await response.json().catch(() => null) as Record<string, unknown> | null;
-  if (!response.ok) throw new Error(`Composio action failed (HTTP ${response.status}).`);
-  if (result?.result_type === 'failed' || result?.resultType === 'failed') {
-    throw new Error('Composio reported that the action failed.');
-  }
-  return result?.data ?? result;
 }

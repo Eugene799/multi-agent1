@@ -141,14 +141,9 @@ test('executeComposioProxy requires a relative endpoint and returns the upstream
 
 test('getComposioTools follows next_cursor pages and keeps only toolkit tools', async () => {
   const requested: string[] = [];
-  let sessionBody: Record<string, unknown> | null = null;
-  const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
+  const fetchImpl = (async (input: string | URL | Request) => {
     const url = String(input);
     requested.push(url);
-    if (url.endsWith('/tool_router/session')) {
-      sessionBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
-      return json({ session_id: 'sess_1' });
-    }
     if (url.includes('cursor=c1')) {
       return json({
         items: [
@@ -168,24 +163,19 @@ test('getComposioTools follows next_cursor pages and keeps only toolkit tools', 
 
   const result = await getComposioTools({
     apiKey: 'composio-server-key',
-    userId: 'fp_user_1',
     toolkit: 'cloudflare',
     fetchImpl,
   });
 
-  assert.equal(result.sessionId, 'sess_1');
   assert.deepEqual(
     result.tools.map((tool) => tool.slug),
     ['CLOUDFLARE_API_KEY_DEPLOY_WORKER_SCRIPT', 'CLOUDFLARE_API_KEY_LIST_ACCOUNTS']
   );
-  assert.deepEqual(sessionBody, {
-    user_id: 'fp_user_1',
-    toolkits: { enable: ['cloudflare_api_key'] },
-  });
-  const pages = requested.filter((url) => url.includes('/tools'));
-  assert.equal(pages.length, 2);
-  assert.match(pages[0], /limit=100/);
-  assert.match(pages[1], /cursor=c1/);
+  assert.equal(requested.length, 2);
+  assert.match(requested[0], /\/tools\?/);
+  assert.match(requested[0], /toolkit_slug=cloudflare_api_key/);
+  assert.match(requested[0], /limit=100/);
+  assert.match(requested[1], /cursor=c1/);
 });
 
 test('resolveComposioCloudflareConnection uses the member scoped user and requires an active connection', async () => {
