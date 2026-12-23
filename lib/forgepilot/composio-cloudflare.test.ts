@@ -324,7 +324,11 @@ test('API-token Cloudflare connections resolve first and deploy with the cloudfl
       })) as typeof fetch,
   });
   assert.equal(rejected.ok, false);
-  if (!rejected.ok) assert.match(rejected.detail, /rejected the Worker upload/);
+  if (!rejected.ok) {
+    assert.match(rejected.detail, /connected API token/);
+    assert.match(rejected.detail, /revoked or expired/);
+    assert.match(rejected.detail, /Click Reconnect Cloudflare/);
+  }
 });
 
 test('listComposioCloudflareAccounts reads the connected account Cloudflare accounts through the proxy', async () => {
@@ -352,6 +356,74 @@ test('listComposioCloudflareAccounts reads the connected account Cloudflare acco
   const sent = payload as Record<string, unknown> | null;
   assert.equal(sent?.endpoint, '/accounts');
   assert.equal(sent?.connected_account_id, 'ca_cf_1');
+});
+
+test('a revoked connected token during account lookup names the reconnect step', async () => {
+  const fetchImpl = (async () =>
+    json({
+      status: 403,
+      data: { success: false, errors: [{ code: 9109, message: 'Invalid access token' }] },
+    })) as typeof fetch;
+
+  await assert.rejects(
+    () =>
+      listComposioCloudflareAccounts({
+        connection: { ...connection, toolkit: 'cloudflare_api_key' },
+        fetchImpl,
+      }),
+    (error: unknown) => {
+      assert.ok(error instanceof Error);
+      assert.match(error.message, /connected API token/);
+      assert.match(error.message, /revoked or expired/);
+      assert.match(error.message, /Click Reconnect Cloudflare/);
+      assert.match(error.message, /Workers Scripts: Edit/);
+      assert.match(error.message, /Account Settings: Read/);
+      assert.doesNotMatch(error.message, /CLOUDFLARE_API_TOKEN|Custom web addresses/);
+      return true;
+    }
+  );
+});
+
+test('a read-only token upload failure is explained without raw provider JSON', async () => {
+  const cloudflareBody = JSON.stringify(
+    {
+      result: null,
+      success: false,
+      errors: [{ message: 'No access to the specified resource.' }],
+      messages: [],
+      // Forces the 240-character Composio error slice to cut the JSON object
+      // after the message, so the text fallback is exercised.
+      debug: 'x'.repeat(200),
+    },
+    null,
+    2
+  );
+  const rawFailure = `Failed to deploy Cloudflare Worker script. HTTP status: 403. Response: ${cloudflareBody}`;
+  const fetchImpl = (async (input: string | URL | Request) => {
+    assert.match(String(input), /\/tools\/execute\//);
+    return json({ successful: false, error: rawFailure });
+  }) as typeof fetch;
+
+  const denied = await deployWorkerThroughComposio({
+    connection: { ...connection, toolkit: 'cloudflare_api_key' },
+    accountId: 'acct_1',
+    workerName: 'multi-agent1-preview-proj-demo',
+    scriptContent: 'export default {}',
+    compatibilityDate: '2026-12-01',
+    fetchImpl,
+  });
+  assert.equal(denied.ok, false);
+  if (!denied.ok) {
+    assert.match(denied.detail, /Cloudflare rejected the Worker upload/);
+    assert.match(denied.detail, /lacks a needed permission/);
+    assert.match(denied.detail, /Workers Scripts: Edit/);
+    assert.match(denied.detail, /Click Reconnect Cloudflare/);
+    assert.match(denied.detail, /No access to the specified resource/);
+    assert.doesNotMatch(
+      denied.detail,
+      /"result": null|Failed to deploy Cloudflare Worker script/
+    );
+  }
 });
 
 test('deployWorkerThroughComposio uploads through the tool, enables workers.dev and returns the subdomain', async () => {
@@ -439,7 +511,9 @@ test('deployWorkerThroughComposio returns plain failure detail and refuses forei
   });
   assert.equal(rejected.ok, false);
   if (!rejected.ok) {
-    assert.match(rejected.detail, /Cloudflare through Composio rejected the request/);
+    assert.match(rejected.detail, /connected API token/);
+    assert.match(rejected.detail, /revoked or expired/);
+    assert.match(rejected.detail, /Click Reconnect Cloudflare/);
   }
 
   let called = false;

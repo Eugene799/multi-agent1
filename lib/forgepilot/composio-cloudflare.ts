@@ -8,7 +8,7 @@ import {
   type ComposioFetch,
 } from './composio';
 import {
-  describeCloudflareError,
+  describeComposioCloudflareError,
   type CloudflareApiError,
 } from './cloudflare-errors';
 import { isPreviewWorkerName, isProductionWorkerName } from './preview-names';
@@ -88,6 +88,58 @@ function parseCloudflareErrors(
       },
     ];
   });
+}
+
+function decodeQuotedText(raw: string): string {
+  try {
+    const value: unknown = JSON.parse(`"${raw}"`);
+    return typeof value === 'string' ? value : raw;
+  } catch {
+    return raw;
+  }
+}
+
+/**
+ * Composio puts the Cloudflare response inside its own error text when a tool
+ * fails. Recover that response so the member sees the permission or token fix
+ * instead of raw JSON. The text can be cut off by the Composio error limit, so
+ * the fallback reads the first message and code directly from the text.
+ */
+function describeComposioActionFailure(
+  error: unknown,
+  requestLabel: string
+): string | null {
+  const text = error instanceof Error ? error.message : '';
+  if (!text) return null;
+  const statusMatch = text.match(/HTTP status:\s*(\d{3})/i);
+  const status = statusMatch ? Number(statusMatch[1]) : 502;
+  const jsonStart = text.indexOf('{');
+  if (jsonStart >= 0) {
+    try {
+      const parsed: unknown = JSON.parse(text.slice(jsonStart));
+      if (isRecord(parsed)) {
+        const errors = parseCloudflareErrors(parsed);
+        if (errors && errors.length > 0) {
+          return describeComposioCloudflareError(errors, status, requestLabel);
+        }
+      }
+    } catch {
+      // Fall through to the text search below.
+    }
+  }
+  const messageMatch = text.match(/"message"\s*:\s*"((?:[^"\\]|\\.)*)"/);
+  if (!messageMatch) return null;
+  const codeMatch = text.match(/"code"\s*:\s*(\d+)/);
+  return describeComposioCloudflareError(
+    [
+      {
+        code: codeMatch ? Number(codeMatch[1]) : undefined,
+        message: decodeQuotedText(messageMatch[1]),
+      },
+    ],
+    status,
+    requestLabel
+  );
 }
 
 /**
@@ -177,6 +229,8 @@ async function cloudflareProxy(params: {
   body?: Record<string, unknown>;
   fetchImpl?: ComposioFetch;
   timeoutMs?: number;
+  /** Names the action in a rejected-token message, e.g. "Worker upload". */
+  requestLabel: string;
 }): Promise<{ status: number; data: Record<string, unknown> }> {
   let reply: { status: number; data: unknown };
   try {
@@ -201,11 +255,15 @@ async function cloudflareProxy(params: {
   const status = reply.status;
   if (status < 200 || status >= 300 || !data || data.success === false) {
     const errors = parseCloudflareErrors(data);
-    const reason = describeCloudflareError(errors, status);
-    throw new ComposioCloudflareError(
-      `Cloudflare through Composio rejected the request: ${reason}`,
-      { status, code: errors?.[0]?.code }
+    const reason = describeComposioCloudflareError(
+      errors,
+      status,
+      params.requestLabel
     );
+    throw new ComposioCloudflareError(reason, {
+      status,
+      code: errors?.[0]?.code,
+    });
   }
   return { status, data };
 }
@@ -220,6 +278,7 @@ export async function listComposioCloudflareAccounts(params: {
     method: 'GET',
     endpoint: '/accounts',
     fetchImpl: params.fetchImpl,
+    requestLabel: 'account lookup',
   });
   const result = reply.data.result;
   if (!Array.isArray(result)) return [];
@@ -284,10 +343,13 @@ export async function deployWorkerThroughComposio(params: {
       timeoutMs: 60_000,
     });
     if (isRecord(upload) && upload.success === false) {
-      const reason = describeCloudflareError(parseCloudflareErrors(upload), 502);
       return {
         ok: false,
-        detail: `Cloudflare through Composio rejected the Worker upload: ${reason}`,
+        detail: describeComposioCloudflareError(
+          parseCloudflareErrors(upload),
+          502,
+          'Worker upload'
+        ),
       };
     }
     await cloudflareProxy({
@@ -296,12 +358,14 @@ export async function deployWorkerThroughComposio(params: {
       endpoint: `/accounts/${accountSegment}/workers/scripts/${workerSegment}/subdomain`,
       body: { enabled: true },
       fetchImpl: params.fetchImpl,
+      requestLabel: 'Worker address update',
     });
     const subdomainReply = await cloudflareProxy({
       connection: params.connection,
       method: 'GET',
       endpoint: `/accounts/${accountSegment}/workers/subdomain`,
       fetchImpl: params.fetchImpl,
+      requestLabel: 'workers.dev address lookup',
     });
     const result = isRecord(subdomainReply.data.result)
       ? subdomainReply.data.result
@@ -321,12 +385,22 @@ export async function deployWorkerThroughComposio(params: {
       detail: 'Composio deployed the Worker through the connected Cloudflare account.',
     };
   } catch (error) {
+    if (error instanceof ComposioCloudflareError) {
+      return { ok: false, detail: error.message };
+    }
+    const described = describeComposioActionFailure(error, 'Worker upload');
+    if (described) return { ok: false, detail: described };
+    const raw =
+      error instanceof Error
+        ? error.message
+        : 'Composio could not deploy the Worker to Cloudflare.';
+    // Never show a raw provider response body on the Deployment page.
+    const clean = raw.replace(/\s*Response:\s*\{[\s\S]*$/i, '').trim();
     return {
       ok: false,
-      detail:
-        error instanceof Error
-          ? error.message
-          : 'Composio could not deploy the Worker to Cloudflare.',
+      detail: clean
+        ? `Composio could not upload the Worker to Cloudflare: ${clean}`
+        : 'Composio could not upload the Worker to Cloudflare.',
     };
   }
 }
@@ -343,6 +417,7 @@ export async function listCloudflareWorkersThroughComposio(params: {
       method: 'GET',
       endpoint: `/accounts/${encodeURIComponent(params.accountId)}/workers/scripts`,
       fetchImpl: params.fetchImpl,
+      requestLabel: 'Worker list request',
     });
     const result = Array.isArray(reply.data.result) ? reply.data.result : [];
     const scripts = result.length;
@@ -398,6 +473,7 @@ export async function deleteCloudflareWorkerThroughComposio(params: {
       method: 'DELETE',
       endpoint: `/accounts/${encodeURIComponent(params.accountId)}/workers/scripts/${encodeURIComponent(params.workerName)}`,
       fetchImpl: params.fetchImpl,
+      requestLabel: 'Worker delete request',
     });
     return {
       deleted: true,

@@ -27,6 +27,7 @@ import {
   resolveGateStatus,
   resolveTokenBadge,
 } from '@/lib/forgepilot/deploy-badge';
+import { resolveCloudflareConnectControl } from '@/lib/forgepilot/cloudflare-connection';
 import { InteractiveProjectPreview } from './InteractiveProjectPreview';
 import { CustomDomainPanel } from './CustomDomainPanel';
 import { AppSettingsPanel } from './AppSettingsPanel';
@@ -695,6 +696,7 @@ export function DeploymentSettingsView({
   }, [project.id]);
   const [userAuthorized, setUserAuthorized] = useState(false);
   const [deployMessage, setDeployMessage] = useState('');
+  const [deployTone, setDeployTone] = useState<'info' | 'error'>('info');
   const [isDeploying, setIsDeploying] = useState(false);
   const [clientApproval, setClientApproval] = useState<{
     buildKey: string;
@@ -723,6 +725,16 @@ export function DeploymentSettingsView({
   const selectedCloudflareAccount =
     composioAccounts.find((account) => account.id === selectedCloudflareAccountId) ??
     composioAccounts[0];
+  const cloudflareConnect = resolveCloudflareConnectControl(composio);
+  const composioNeedsAction = cloudflareConnect.actionNeeded;
+  const composioConnectionLabel = composioNeedsAction
+    ? 'Connected, action needed'
+    : serverStatusLabel(
+        serverDeployStatus,
+        composio?.connected,
+        'Connected',
+        'Not Connected'
+      );
   const composioReady = Boolean(composio?.connected && selectedCloudflareAccount);
   const handleConnectCloudflare = async () => {
     if (connectingCloudflare) return;
@@ -820,6 +832,7 @@ export function DeploymentSettingsView({
     a.download = `${project.id}-source-bundle.json`;
     a.click();
     URL.revokeObjectURL(url);
+    setDeployTone('info');
     setDeployMessage(
       `Exported complete ${project.files.length}-file source bundle for ${project.name}.`
     );
@@ -828,10 +841,12 @@ export function DeploymentSettingsView({
   const handleProductionDeployRequest = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!previewGate.open) {
+      setDeployTone('error');
       setDeployMessage(previewGate.reason);
       return;
     }
     if (!clientApproved) {
+      setDeployTone('error');
       setDeployMessage(
         'Publishing waits for client approval. Create a review link in section 3 and wait for the client to approve this exact build.'
       );
@@ -849,11 +864,14 @@ export function DeploymentSettingsView({
       });
       if (outcome && typeof outcome === 'object' && 'message' in outcome) {
         setDeployMessage(outcome.message);
+        setDeployTone(outcome.deployed ? 'info' : 'error');
       } else if (!userAuthorized) {
+        setDeployTone('error');
         setDeployMessage(
           'Production deployment blocked: You must check the explicit user authorization confirmation gate first.'
         );
       } else {
+        setDeployTone('info');
         setDeployMessage(
           `Production deployment evaluated for ${provider}.`
         );
@@ -900,7 +918,12 @@ export function DeploymentSettingsView({
       {deployMessage && (
         <div
           data-testid="deploy-status-banner"
-          className="p-4 rounded-lg bg-blue-50 border border-blue-200 text-xs font-medium text-blue-900"
+          role={deployTone === 'error' ? 'alert' : 'status'}
+          className={`p-4 rounded-lg border text-xs font-medium ${
+            deployTone === 'error'
+              ? 'bg-[#fef2f2] border-[#fecaca] text-[#991b1b]'
+              : 'bg-blue-50 border-blue-200 text-blue-900'
+          }`}
         >
           {deployMessage}
         </div>
@@ -1132,13 +1155,13 @@ export function DeploymentSettingsView({
                   </div>
                   <div>
                     • Cloudflare connection:{' '}
-                    <strong className={serverStatusTone(serverDeployStatus, composio?.connected)}>
-                      {serverStatusLabel(
+                    <strong
+                      className={serverStatusTone(
                         serverDeployStatus,
-                        composio?.connected,
-                        'Connected',
-                        'Not Connected'
+                        Boolean(composio?.connected && !composioNeedsAction)
                       )}
+                    >
+                      {composioConnectionLabel}
                     </strong>
                   </div>
                   <div>
@@ -1179,22 +1202,20 @@ export function DeploymentSettingsView({
                       ? 'Could not read the server deployment settings. Reload the page to try again.'
                       : 'Checking your connected Cloudflare account through Composio…')}
                 </p>
-                {composio && !composio.connected && (
+                {cloudflareConnect.visible && (
                   <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
                       onClick={() => void handleConnectCloudflare()}
-                      disabled={
-                        connectingCloudflare ||
-                        !composio.configured ||
-                        !composio.cloudflareAuthConfigured
-                      }
+                      disabled={connectingCloudflare || cloudflareConnect.disabled}
                       aria-busy={connectingCloudflare}
                       className="rounded-lg bg-violet-700 px-3 py-2 text-[11px] font-semibold text-white disabled:opacity-50"
                     >
-                      {connectingCloudflare ? 'Opening Composio…' : 'Connect Cloudflare'}
+                      {connectingCloudflare
+                        ? 'Opening Composio…'
+                        : cloudflareConnect.label}
                     </button>
-                    {(!composio.configured || !composio.cloudflareAuthConfigured) && (
+                    {(!composio?.configured || !composio?.cloudflareAuthConfigured) && (
                       <span className="text-[11px] text-amber-800">
                         Server setup required: add COMPOSIO_API_KEY and
                         COMPOSIO_AUTH_CONFIG_CLOUDFLARE.
@@ -1298,8 +1319,8 @@ export function DeploymentSettingsView({
                     : effectiveTarget === 'composio' && deployStatusFailed
                       ? 'Cloudflare status unavailable'
                       : effectiveTarget === 'composio' && !composioReady
-                        ? composio?.connected
-                          ? 'Select or refresh a Cloudflare account'
+                        ? cloudflareConnect.reconnect
+                          ? 'Reconnect Cloudflare to deploy'
                           : 'Connect Cloudflare to deploy'
                         : `Deploy Checkpoint v${project.checkpointVersion} via ${provider}`}
             </button>

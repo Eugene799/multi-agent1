@@ -49,3 +49,55 @@ export function describeCloudflareError(
   const guidance = cloudflareErrorGuidance(first?.code);
   return guidance ? `${message} ${guidance}` : message;
 }
+
+export type CloudflareAuthIssue = 'invalid_token' | 'missing_permission' | null;
+
+/**
+ * Tells a rejected token apart from a valid token that lacks a permission.
+ * Cloudflare uses code 9109 for both, so the message decides between them.
+ */
+export function classifyCloudflareAuthIssue(
+  errors: CloudflareApiError[] | undefined,
+  status: number
+): CloudflareAuthIssue {
+  const first = errors?.[0];
+  const message = (first?.message ?? '').toLowerCase();
+  if (/invalid (api )?token|invalid access token|authentication error|unauthenticated/.test(message)) {
+    return 'invalid_token';
+  }
+  if (/unauthori[sz]ed|no access|permission|forbidden/.test(message)) {
+    return 'missing_permission';
+  }
+  if (first?.code === 1000 || first?.code === 10000 || status === 401) return 'invalid_token';
+  if (first?.code === 9109 || status === 403) return 'missing_permission';
+  return null;
+}
+
+const COMPOSIO_RECONNECT_GUIDANCE =
+  'Click Reconnect Cloudflare and enter a new token that includes Workers Scripts: Edit and Account Settings: Read, then retry.';
+
+/**
+ * Explains an account-connected Cloudflare token failure in member terms.
+ * The member fixes this by reconnecting, so the guidance names that step and
+ * never tells them to change server environment variables.
+ */
+export function describeComposioCloudflareError(
+  errors: CloudflareApiError[] | undefined,
+  status: number,
+  requestLabel: string
+): string {
+  const first = errors?.[0];
+  const message = first?.message?.trim() || '';
+  const detail = message || `HTTP ${status}`;
+  const issue = classifyCloudflareAuthIssue(errors, status);
+  if (issue === 'invalid_token') {
+    return `Cloudflare rejected the connected API token during ${requestLabel}: ${detail}. The token may be revoked or expired. ${COMPOSIO_RECONNECT_GUIDANCE}`;
+  }
+  if (issue === 'missing_permission') {
+    const said = message
+      ? ` Cloudflare said: ${message} (HTTP ${status}).`
+      : ` (HTTP ${status}).`;
+    return `Cloudflare rejected the ${requestLabel} because the connected API token lacks a needed permission. ${COMPOSIO_RECONNECT_GUIDANCE}${said}`;
+  }
+  return describeCloudflareError(errors, status);
+}
