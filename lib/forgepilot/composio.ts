@@ -1,4 +1,4 @@
-import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { getCloudflareContext } from '@opennextjs/cloudflare';
 
 export const COMPOSIO_API_BASE = 'https://backend.composio.dev/api/v3.1';
@@ -17,11 +17,14 @@ export const COMPOSIO_TOOLKITS = {
 export type ComposioToolkit = keyof typeof COMPOSIO_TOOLKITS;
 export type ComposioFetch = typeof fetch;
 
-// ForgePilot exposes one "cloudflare" integration, but new connections use
-// Composio's API-token toolkit (Bearer auth). Composio's legacy "cloudflare"
-// toolkit expects a Global API Key and account email, so existing connections
-// with that toolkit are still accepted by the app-facing key.
+// ForgePilot exposes app-facing toolkit keys, but two of them map to a
+// different Composio toolkit slug. Cloudflare uses Composio's API-token
+// toolkit (Bearer auth); the legacy "cloudflare" toolkit expects a Global API
+// Key and account email, so existing connections with it are still accepted by
+// the app-facing key. Netlify has no standalone Composio toolkit, so it uses
+// the Netlify MCP toolkit.
 export const COMPOSIO_TOOLKIT_SLUGS: Partial<Record<ComposioToolkit, string>> = {
+  netlify: 'netlify_mcp',
   cloudflare: 'cloudflare_api_key',
 };
 
@@ -118,6 +121,104 @@ export function composioUserId(workspaceId: string, userId: string): string {
   return `fp_${digest}`;
 }
 
+function signComposioPayload(payload: unknown, secret: string): string {
+  const encoded = Buffer.from(JSON.stringify(payload)).toString('base64url');
+  const signature = createHmac('sha256', secret).update(encoded).digest('base64url');
+  return `${encoded}.${signature}`;
+}
+
+function verifyComposioSignedPayload<T>(token: string, secret: string): T | null {
+  const [encoded, signature, extra] = token.split('.');
+  if (!encoded || !signature || extra) return null;
+  const expected = createHmac('sha256', secret).update(encoded).digest();
+  let received: Buffer;
+  try {
+    received = Buffer.from(signature, 'base64url');
+  } catch {
+    return null;
+  }
+  if (received.length !== expected.length || !timingSafeEqual(received, expected)) return null;
+  try {
+    return JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as T;
+  } catch {
+    return null;
+  }
+}
+
+export const COMPOSIO_CONNECT_STATE_COOKIE = 'fp_composio_connect';
+export const COMPOSIO_CONNECT_STATE_TTL_MS = 15 * 60 * 1000;
+
+export interface ComposioConnectState {
+  nonce: string;
+  userId: string;
+  workspaceId: string;
+  toolkit: ComposioToolkit;
+  expiresAt: number;
+}
+
+/** Signs a short-lived state for a Composio connect link's callback. */
+export function createComposioConnectState(params: {
+  userId: string;
+  workspaceId: string;
+  toolkit: ComposioToolkit;
+  secret: string;
+  now?: number;
+}): string {
+  const payload: ComposioConnectState = {
+    nonce: randomBytes(18).toString('base64url'),
+    userId: params.userId,
+    workspaceId: params.workspaceId,
+    toolkit: params.toolkit,
+    expiresAt: (params.now ?? Date.now()) + COMPOSIO_CONNECT_STATE_TTL_MS,
+  };
+  return signComposioPayload(payload, params.secret);
+}
+
+/** Compares two signed connect states without leaking their contents by timing. */
+export function equalComposioConnectState(
+  a: string | null | undefined,
+  b: string | null | undefined
+): boolean {
+  if (!a || !b) return false;
+  const hashA = createHash('sha256').update(a).digest();
+  const hashB = createHash('sha256').update(b).digest();
+  return timingSafeEqual(hashA, hashB);
+}
+
+/**
+ * Verifies a connect callback state against the signed-in member, workspace,
+ * toolkit, and expiry. An invalid or foreign state returns null.
+ */
+export function verifyComposioConnectState(params: {
+  state: string;
+  secret: string;
+  userId: string;
+  workspaceId: string;
+  toolkit?: ComposioToolkit;
+  now?: number;
+}): ComposioConnectState | null {
+  const parsed = verifyComposioSignedPayload<Partial<ComposioConnectState>>(
+    params.state,
+    params.secret
+  );
+  if (!parsed || typeof parsed !== 'object') return null;
+  if (
+    typeof parsed.nonce !== 'string' ||
+    typeof parsed.userId !== 'string' ||
+    typeof parsed.workspaceId !== 'string' ||
+    typeof parsed.toolkit !== 'string' ||
+    !isComposioToolkit(parsed.toolkit) ||
+    (params.toolkit !== undefined && parsed.toolkit !== params.toolkit) ||
+    typeof parsed.expiresAt !== 'number' ||
+    parsed.expiresAt <= (params.now ?? Date.now()) ||
+    parsed.userId !== params.userId ||
+    parsed.workspaceId !== params.workspaceId
+  ) {
+    return null;
+  }
+  return parsed as ComposioConnectState;
+}
+
 export interface ComposioApproval {
   userId: string;
   projectId: string;
@@ -139,9 +240,7 @@ export function createComposioApprovalToken(params: Omit<ComposioApproval, 'expi
     arguments: params.arguments,
     expiresAt: (params.now ?? Date.now()) + 5 * 60 * 1000,
   };
-  const encoded = Buffer.from(JSON.stringify(payload)).toString('base64url');
-  const signature = createHmac('sha256', params.secret).update(encoded).digest('base64url');
-  return `${encoded}.${signature}`;
+  return signComposioPayload(payload, params.secret);
 }
 
 export function verifyComposioApprovalToken(params: {
@@ -153,19 +252,21 @@ export function verifyComposioApprovalToken(params: {
   toolSlug: string;
   now?: number;
 }): ComposioApproval | null {
-  const [encoded, signature, extra] = params.token.split('.');
-  if (!encoded || !signature || extra) return null;
-  const expected = createHmac('sha256', params.secret).update(encoded).digest();
-  let received: Buffer;
-  try { received = Buffer.from(signature, 'base64url'); } catch { return null; }
-  if (received.length !== expected.length || !timingSafeEqual(received, expected)) return null;
-  try {
-    const payload = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as ComposioApproval;
-    if (payload.expiresAt <= (params.now ?? Date.now()) || payload.userId !== params.userId || payload.projectId !== params.projectId || payload.toolkit !== params.toolkit || payload.toolSlug !== params.toolSlug || !isComposioToolkit(payload.toolkit) || !isRecord(payload.arguments)) return null;
-    return payload;
-  } catch {
+  const payload = verifyComposioSignedPayload<ComposioApproval>(params.token, params.secret);
+  if (!payload || typeof payload !== 'object') return null;
+  if (
+    typeof payload.expiresAt !== 'number' ||
+    payload.expiresAt <= (params.now ?? Date.now()) ||
+    payload.userId !== params.userId ||
+    payload.projectId !== params.projectId ||
+    payload.toolkit !== params.toolkit ||
+    payload.toolSlug !== params.toolSlug ||
+    !isComposioToolkit(payload.toolkit) ||
+    !isRecord(payload.arguments)
+  ) {
     return null;
   }
+  return payload;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -219,11 +320,19 @@ export async function createComposioConnectLink(params: {
   return { redirectUrl: redirect.toString() };
 }
 
+export interface ComposioConnectedAccount {
+  id: string;
+  toolkit: string;
+  status: string;
+  displayName: string | null;
+  createdAt: string | null;
+}
+
 export async function listComposioConnectedAccounts(params: {
   apiKey: string;
   userId: string;
   fetchImpl?: ComposioFetch;
-}): Promise<Array<{ id: string; toolkit: string; status: string; displayName: string | null }>> {
+}): Promise<ComposioConnectedAccount[]> {
   const url = new URL(`${COMPOSIO_API_BASE}/connected_accounts`);
   url.searchParams.set('user_ids', params.userId);
   const response = await (params.fetchImpl ?? fetch)(url, {
@@ -246,11 +355,17 @@ export async function listComposioConnectedAccounts(params: {
     const id = typeof account.id === 'string' ? account.id : '';
     if (!id || !toolkit) return [];
     const state = account.state as { val?: { displayName?: unknown } } | undefined;
+    const createdAtRaw = account.created_at ?? account.createdAt;
+    const createdAt =
+      typeof createdAtRaw === 'string' && createdAtRaw.trim()
+        ? createdAtRaw.trim()
+        : null;
     return [{
       id,
       toolkit: toolkit.toLowerCase(),
       status: typeof account.status === 'string' ? account.status : 'UNKNOWN',
       displayName: typeof state?.val?.displayName === 'string' ? state.val.displayName : null,
+      createdAt,
     }];
   });
 }

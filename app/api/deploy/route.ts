@@ -287,7 +287,7 @@ export async function POST(request: Request) {
           deployed: false,
           code: 'platform_target_forbidden',
           error:
-            'Platform Cloudflare deployments are available only to the platform owner account. Connect your own Cloudflare account in Integrations to deploy through Composio.',
+            'Platform Cloudflare deployments are available only to the platform owner account. Use Connect Cloudflare or Reconnect Cloudflare on the Deployment page to deploy through Composio.',
         },
         { status: 403, headers: { 'Cache-Control': 'no-store' } }
       );
@@ -560,7 +560,7 @@ export async function POST(request: Request) {
           userAuthorized: true,
           credentialsConfigured: true,
           notes:
-            'The connected Cloudflare account did not return any Cloudflare accounts to deploy to. Reconnect Cloudflare in Integrations and retry; nothing was published.',
+            'The connected Cloudflare account did not return any Cloudflare accounts to deploy to. Click Reconnect Cloudflare on the Deployment page and retry; nothing was published.',
         };
         const saved = await persistOutcome(user.workspaceId, user.id, project.id, record);
         return NextResponse.json(

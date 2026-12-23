@@ -28,8 +28,13 @@ import {
   resolveTokenBadge,
 } from '@/lib/forgepilot/deploy-badge';
 import {
+  CLOUDFLARE_CLEANUP_RESULT_PARAM,
+  CLOUDFLARE_CONNECT_RESULT_PARAM,
+  cloudflareConnectNoticeFromSearch,
+  describeCloudflareConnectNotice,
   describeCloudflareTokenCheckWarning,
   resolveCloudflareConnectControl,
+  type CloudflareConnectNotice,
   type CloudflareTokenCheck,
 } from '@/lib/forgepilot/cloudflare-connection';
 import { InteractiveProjectPreview } from './InteractiveProjectPreview';
@@ -39,6 +44,7 @@ import { ClientReviewPanel } from './ClientReviewPanel';
 import { ProductionReleasePanel } from './ProductionReleasePanel';
 import { GitHubPanel } from './GitHubPanel';
 import { BillingPanel } from './BillingPanel';
+import { CloudflareTokenGuide } from './CloudflareTokenGuide';
 import { AccountDeletionPanel, AccountSecurityPanel, TeamPanel } from './AccountTeamView';
 import type { AuthUser } from './AuthScreen';
 import {
@@ -369,6 +375,7 @@ function ComposioIntegrationPanel({ project }: { project?: BuildProject }) {
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
   const [cloudflareTokenCheck, setCloudflareTokenCheck] = useState<CloudflareTokenCheck | null>(null);
+  const [cloudflareCleanupFailed, setCloudflareCleanupFailed] = useState(false);
   const refresh = async () => {
     const response = await fetch('/api/composio', { cache: 'no-store' });
     const data = await response.json() as { configured?: boolean; aiConfigured?: boolean; toolkits?: ComposioToolkitInfo[]; accounts?: ComposioAccountInfo[]; cloudflareTokenCheck?: CloudflareTokenCheck | null; error?: string };
@@ -380,6 +387,16 @@ function ComposioIntegrationPanel({ project }: { project?: BuildProject }) {
     // to put the Reconnect account button in reach right after a connect.
     if (check && check.ok === false) setSelectedToolkit('cloudflare');
   };
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      if (new URLSearchParams(window.location.search).get('cloudflare_cleanup') !== 'failed') return;
+      setCloudflareCleanupFailed(true);
+      // A failed cleanup leaves the old connection listed, so put the Reconnect
+      // account button in reach with Cloudflare selected.
+      setSelectedToolkit('cloudflare');
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, []);
   useEffect(() => {
     let active = true;
     void fetch('/api/composio', { cache: 'no-store' })
@@ -433,12 +450,55 @@ function ComposioIntegrationPanel({ project }: { project?: BuildProject }) {
       {configured && !aiConfigured && <p className="rounded-md bg-amber-50 p-3 text-xs text-amber-900">Account connections are available, but AI suggestions need the server-side OLLAMA_API_KEY.</p>}
       <div className="grid gap-3 sm:grid-cols-[1fr_auto]"><label className="text-xs font-medium text-text">Connected service<select value={selectedToolkit} onChange={(event) => { setSelectedToolkit(event.target.value as ComposioToolkitId); setSuggestion(null); setConfirmed(false); }} className="mt-1 block w-full rounded-lg border border-line-strong bg-surface px-3 py-2 text-sm">{toolkits.map((item) => <option key={item.id} value={item.id}>{item.label}{accounts.some((a) => a.toolkit === item.id && a.status.toUpperCase() === 'ACTIVE') ? ' · connected' : ''}{!item.configured ? ' · setup required' : ''}</option>)}</select></label><button type="button" disabled={busy || !configured || !toolkits.find((item) => item.id === selectedToolkit)?.configured} onClick={() => void connect()} className="self-end rounded-lg bg-violet-700 px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">{activeConnected ? 'Reconnect account' : 'Connect account'}</button></div>
       {accounts.filter((a) => a.status.toUpperCase() === 'ACTIVE').map((account) => <span key={account.id} className="mr-2 inline-flex rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[11px] text-emerald-800">{toolkits.find((item) => item.id === account.toolkit)?.label ?? account.toolkit}{account.displayName ? ` · ${account.displayName}` : ''}</span>)}
+      {cloudflareCleanupFailed && <p role="alert" data-testid="composio-cloudflare-cleanup-warning" className="rounded-md border border-[#fecaca] bg-[#fef2f2] p-3 text-xs text-[#991b1b]">The old Cloudflare connection could not be removed. Click Reconnect account and enter the Cloudflare token again to replace it.</p>}
       {cloudflareTokenCheck && !cloudflareTokenCheck.ok && <p role="alert" data-testid="composio-cloudflare-token-check" className="rounded-md border border-[#fde68a] bg-[#fffbeb] p-3 text-xs text-[#92400e]">{describeCloudflareTokenCheckWarning(cloudflareTokenCheck, 'Reconnect account')}</p>}
       {activeConnected && !project && <p className="border-t border-line pt-4 text-xs text-muted">Select a project to use AI-suggested actions.</p>}
       {activeConnected && project && <form onSubmit={(event) => void suggest(event)} className="space-y-2 border-t border-line pt-4"><label htmlFor="composio-task" className="text-xs font-semibold text-text">What should the AI do with this connected service?</label><div className="flex flex-col gap-2 sm:flex-row"><input id="composio-task" maxLength={2000} value={task} onChange={(event) => setTask(event.target.value)} className="min-w-0 flex-1 rounded-lg border border-line-strong px-3 py-2 text-xs" placeholder="Describe a task" /><button disabled={busy || !task.trim() || !aiConfigured} className="rounded-lg bg-ink px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">{busy ? 'Working…' : 'Suggest action'}</button></div></form>}
       {suggestion && <div className="space-y-3 rounded-lg border border-violet-200 bg-violet-50 p-4"><div><p className="text-xs font-semibold text-violet-950">Suggested: {suggestion.toolName}</p><p className="mt-1 text-xs text-violet-900">{suggestion.explanation}</p></div><pre className="max-h-48 overflow-auto rounded bg-white p-3 text-[11px]">{JSON.stringify(suggestion.arguments, null, 2)}</pre><label className="flex items-start gap-2 text-xs"><input type="checkbox" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} /><span>I reviewed these arguments and authorize this service action.</span></label><button type="button" disabled={!confirmed || busy} onClick={() => void execute()} className="rounded-lg bg-violet-700 px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">Confirm and run action</button></div>}
       {message && <p role="status" className="rounded-md bg-surface-2 p-3 text-xs">{message}</p>}
     </section>
+  );
+}
+
+/**
+ * Shows the result of the Composio Cloudflare connect flow once, then removes
+ * the result flags from the URL. It renders on the Deployment tab with or
+ * without an active project.
+ */
+export function CloudflareConnectNoticeBanner() {
+  const [notice, setNotice] = useState<CloudflareConnectNotice | null>(null);
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      const result = cloudflareConnectNoticeFromSearch(window.location.search);
+      if (!result) return;
+      setNotice(result);
+      const params = new URLSearchParams(window.location.search);
+      params.delete(CLOUDFLARE_CONNECT_RESULT_PARAM);
+      params.delete(CLOUDFLARE_CLEANUP_RESULT_PARAM);
+      const query = params.toString();
+      window.history.replaceState(
+        null,
+        '',
+        `${window.location.pathname}${query ? `?${query}` : ''}${window.location.hash}`
+      );
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, []);
+  if (!notice) return null;
+  const copy = describeCloudflareConnectNotice(notice);
+  return (
+    <div
+      data-testid="cloudflare-connect-notice"
+      role={notice.outcome === 'failed' ? 'alert' : 'status'}
+      className={`p-4 rounded-lg border text-xs ${
+        notice.outcome === 'failed'
+          ? 'bg-[#fef2f2] border-[#fecaca] text-[#991b1b]'
+          : 'bg-[#ecfdf5] border-[#a7f3d0] text-[#065f46]'
+      }`}
+    >
+      <p className="font-semibold">{copy.title}</p>
+      <p className="mt-0.5">{copy.detail}</p>
+    </div>
   );
 }
 
@@ -937,6 +997,8 @@ export function DeploymentSettingsView({
         </button>
       </div>
 
+      <CloudflareConnectNoticeBanner />
+
       {deployMessage && (
         <div
           data-testid="deploy-status-banner"
@@ -1239,20 +1301,23 @@ export function DeploymentSettingsView({
                   </p>
                 )}
                 {cloudflareConnect.visible && (
-                  <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => void handleConnectCloudflare()}
-                      disabled={connectingCloudflare || cloudflareConnect.disabled}
-                      aria-busy={connectingCloudflare}
-                      className="rounded-lg bg-violet-700 px-3 py-2 text-[11px] font-semibold text-white disabled:opacity-50"
-                    >
-                      {connectingCloudflare
-                        ? 'Opening Composio…'
-                        : cloudflareConnect.label}
-                    </button>
+                  <div className="space-y-2">
+                    <div className="flex flex-col gap-2.5 sm:flex-row sm:items-start">
+                      <button
+                        type="button"
+                        onClick={() => void handleConnectCloudflare()}
+                        disabled={connectingCloudflare || cloudflareConnect.disabled}
+                        aria-busy={connectingCloudflare}
+                        className="shrink-0 self-start rounded-lg bg-violet-700 px-3 py-2 text-[11px] font-semibold text-white disabled:opacity-50"
+                      >
+                        {connectingCloudflare
+                          ? 'Opening Composio…'
+                          : cloudflareConnect.label}
+                      </button>
+                      <CloudflareTokenGuide />
+                    </div>
                     {(!composio?.configured || !composio?.cloudflareAuthConfigured) && (
-                      <span className="text-[11px] text-amber-800">
+                      <span className="block text-[11px] text-amber-800">
                         Server setup required: add COMPOSIO_API_KEY and
                         COMPOSIO_AUTH_CONFIG_CLOUDFLARE.
                       </span>
@@ -1265,9 +1330,8 @@ export function DeploymentSettingsView({
                   </p>
                 )}
                 <p className="text-[11px] text-[#475569]">
-                  The Worker deploys to your own Cloudflare account. Connect with a Cloudflare API
-                  token that includes Workers Scripts: Edit and Account Settings: Read. Production
-                  releases and custom domains stay on the platform Cloudflare account.
+                  The Worker deploys to your own Cloudflare account. Production releases and
+                  custom domains stay on the platform Cloudflare account.
                 </p>
               </div>
             )}

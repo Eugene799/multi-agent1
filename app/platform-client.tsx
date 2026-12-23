@@ -49,6 +49,7 @@ import {
 import {
   AccountSettingsView,
   BuildHistoryView,
+  CloudflareConnectNoticeBanner,
   DeploymentSettingsView,
   IntegrationsView,
 } from '@/components/forgepilot/HistoryDeployAccountView';
@@ -1188,6 +1189,11 @@ export default function ForgePilotPlatformPage({
           <AnalyticsView projects={projects} onSelectProject={handleSelectProject} />
         ) : emptyWorkspaceContent(activeTab) === 'admin' && authUser?.isAdmin === true ? (
           <AdminDashboardView />
+        ) : activeTab === 'deployment' ? (
+          <div className="space-y-6">
+            <CloudflareConnectNoticeBanner />
+            <EmptyWorkspaceState onCreate={() => handleNavigate('new-project')} />
+          </div>
         ) : (
           <EmptyWorkspaceState onCreate={() => handleNavigate('new-project')} />
         )}

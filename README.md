@@ -160,6 +160,13 @@ Copy `.env.example` to `.env.local` and configure your server-side credentials (
 | `CLOUDFLARE_API_TOKEN` | *(Server-side secret)* | Platform owner Cloudflare API token (Workers Scripts: Edit; for custom web addresses also Zone: Read, Zone: Edit and SSL and Certificates: Read; for CNAME web addresses also DNS: Edit, Workers Routes: Edit and SSL and Certificates: Edit); used by the platform deployment target, releases and custom domains, and verified by `/api/deploy` before any promotion |
 | `CLOUDFLARE_ACCOUNT_ID` | *(Account id)* | Platform owner Cloudflare account for platform-target previews, releases and custom domains |
 | `COMPOSIO_API_KEY` | *(Worker secret)* | Composio API key for user-owned integrations and Cloudflare deployments through Composio |
+| `COMPOSIO_AUTH_CONFIG_GITHUB` | *(Composio auth config id)* | GitHub auth config for the Integrations page (Composio-managed OAuth2) |
+| `COMPOSIO_AUTH_CONFIG_VERCEL` | *(Composio auth config id)* | Vercel API-key auth config; members enter their Vercel token when connecting |
+| `COMPOSIO_AUTH_CONFIG_NETLIFY` | *(Composio auth config id)* | Netlify MCP toolkit (`netlify_mcp`) auth config; members sign in through Netlify when connecting |
+| `COMPOSIO_AUTH_CONFIG_RENDER` | *(Composio auth config id)* | Render API-key auth config; members enter their Render API key when connecting |
+| `COMPOSIO_AUTH_CONFIG_SLACK` | *(Composio auth config id)* | Slack auth config for the Integrations page (Composio-managed OAuth2) |
+| `COMPOSIO_AUTH_CONFIG_LINEAR` | *(Composio auth config id)* | Linear auth config for the Integrations page (Composio-managed OAuth2) |
+| `COMPOSIO_AUTH_CONFIG_GOOGLE_DRIVE` | *(Composio auth config id)* | Google Drive auth config for the Integrations page (Composio-managed OAuth2) |
 | `COMPOSIO_AUTH_CONFIG_CLOUDFLARE` | *(Composio auth config id)* | Cloudflare API-token toolkit (`cloudflare_api_key`) auth config created in Composio; members connect their own Cloudflare account with a Cloudflare API token (legacy Global API Key `cloudflare` connections still resolve) |
 | `FORGEPILOT_ADMIN_EMAILS` | `eugenemcmillian26@gmail.com` | Optional comma-separated extra platform operator emails; admins and their workspaces get complimentary Pro access and the Admin dashboard |
 | `CLOUDFLARE_SAAS_ZONE` | Zone of `APP_URL` | Cloudflare zone in the same account that hosts CNAME custom hostnames; Cloudflare for SaaS must be enabled for it |
@@ -195,6 +202,7 @@ npm run build
 npm run build:worker
 
 # 6. Start the development server on http://localhost:3000
+# Clears a stale COMPOSIO_AUTH_CONFIG_CLOUDFLARE shell value so .env.local wins.
 npm run dev
 ```
 
@@ -331,8 +339,14 @@ workspace can switch the active workspace from the Team section.
 ## 7. Composio Cloudflare Deployments, Owner Access & Admin Dashboard
 
 **User Cloudflare deployments through Composio.** Members connect their own
-Cloudflare account on **Integrations** (or with **Connect Cloudflare** on
-**Deployment → 4**). Set `COMPOSIO_API_KEY` and
+Cloudflare account with **Connect Cloudflare** in **Deployment → 2. Cloudflare
+Workers Production Gate**, then use **Reconnect Cloudflare** on that page to
+enter a new token. On success, Reconnect adds the new connection and removes the
+old one. The app returns to the Deployment page with a note that Cloudflare was
+reconnected or that the reconnect failed. The token needs Workers Scripts:
+Edit and Account Settings: Read; the
+Deployment page shows these permissions and short token steps beside the
+button. Set `COMPOSIO_API_KEY` and
 `COMPOSIO_AUTH_CONFIG_CLOUDFLARE` as Worker secrets; create a custom auth
 config for Composio's `cloudflare_api_key` toolkit (API key scheme, field
 `Cloudflare API Token`) and set its id in the second value. `POST /api/deploy`

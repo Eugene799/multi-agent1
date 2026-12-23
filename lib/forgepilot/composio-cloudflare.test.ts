@@ -20,6 +20,7 @@ import {
   listComposioCloudflareAccounts,
   resetCloudflareTokenCheckCacheForTests,
   resolveComposioCloudflareConnection,
+  retireReplacedCloudflareConnections,
   type ComposioCloudflareConnection,
 } from './composio-cloudflare';
 import { buildPublishedWorkerApiParts } from './published-worker';
@@ -240,6 +241,11 @@ test('resolveComposioCloudflareConnection uses the member scoped user and requir
   if (!notConnected.ok) {
     assert.equal(notConnected.code, 'not_connected');
     assert.match(notConnected.detail, /No active Cloudflare connection/);
+    assert.match(
+      notConnected.detail,
+      /Connect Cloudflare or Reconnect Cloudflare on the Deployment page/
+    );
+    assert.doesNotMatch(notConnected.detail, /Integrations/);
   }
 
   const notConfigured = await resolveComposioCloudflareConnection({
@@ -253,6 +259,160 @@ test('resolveComposioCloudflareConnection uses the member scoped user and requir
     assert.equal(notConfigured.code, 'not_configured');
     assert.match(notConfigured.detail, /COMPOSIO_API_KEY/);
   }
+});
+
+test('reconnecting Cloudflare retires older Cloudflare connections but keeps the new one and other services', async () => {
+  const deletes: string[] = [];
+  const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = new URL(String(input));
+    if (url.pathname.endsWith('/connected_accounts') && (!init?.method || init.method === 'GET')) {
+      return json({
+        items: [
+          { id: 'ca_new', toolkit: { slug: 'cloudflare_api_key' }, status: 'ACTIVE' },
+          { id: 'ca_old', toolkit: { slug: 'cloudflare_api_key' }, status: 'ACTIVE' },
+          { id: 'ca_legacy', toolkit: { slug: 'cloudflare' }, status: 'ACTIVE' },
+          { id: 'ca_gh', toolkit: { slug: 'github' }, status: 'ACTIVE' },
+        ],
+      });
+    }
+    if (url.pathname.includes('/connected_accounts/') && init?.method === 'DELETE') {
+      assert.equal(url.searchParams.get('revoke_on_delete'), 'true');
+      deletes.push(url.pathname.split('/').pop() ?? '');
+      return json({ success: true });
+    }
+    throw new Error(`Unexpected request ${url.toString()}`);
+  }) as typeof fetch;
+
+  const result = await retireReplacedCloudflareConnections({
+    workspaceId: 'ws_1',
+    userId: 'usr_1',
+    replacementId: 'ca_new',
+    env: { COMPOSIO_API_KEY: 'composio-server-key' },
+    fetchImpl,
+  });
+
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.removedIds, ['ca_old', 'ca_legacy']);
+  assert.deepEqual(result.failedIds, []);
+  assert.deepEqual(deletes, ['ca_old', 'ca_legacy']);
+  assert.match(result.detail, /Removed 2 older Cloudflare connection/);
+});
+
+test('only an active Cloudflare replacement triggers removal of older connections', async () => {
+  const accounts = [
+    { id: 'ca_old', toolkit: 'cloudflare_api_key', status: 'ACTIVE', displayName: null, createdAt: null },
+    { id: 'ca_new', toolkit: 'cloudflare_api_key', status: 'ACTIVE', displayName: null, createdAt: null },
+    { id: 'ca_inactive', toolkit: 'cloudflare_api_key', status: 'INITIALIZING', displayName: null, createdAt: null },
+    { id: 'ca_gh', toolkit: 'github', status: 'ACTIVE', displayName: null, createdAt: null },
+  ];
+  const deletes: string[] = [];
+  const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
+    if (init?.method === 'DELETE') {
+      deletes.push(String(input));
+      return json({ success: true });
+    }
+    throw new Error(`Unexpected request ${String(input)}`);
+  }) as typeof fetch;
+  const base = {
+    workspaceId: 'ws_1',
+    userId: 'usr_1',
+    env: { COMPOSIO_API_KEY: 'composio-server-key' },
+    accounts,
+    fetchImpl,
+  };
+
+  for (const replacementId of ['', 'ca_missing', 'ca_inactive', 'ca_gh']) {
+    const result = await retireReplacedCloudflareConnections({ ...base, replacementId });
+    assert.equal(result.ok, false);
+    assert.deepEqual(result.removedIds, []);
+    assert.deepEqual(result.failedIds, []);
+  }
+  assert.deepEqual(deletes, []);
+
+  const notConfigured = await retireReplacedCloudflareConnections({
+    ...base,
+    replacementId: 'ca_new',
+    env: {},
+  });
+  assert.equal(notConfigured.ok, false);
+  assert.match(notConfigured.detail, /COMPOSIO_API_KEY/);
+});
+
+test('a failed old-connection delete is reported instead of hidden', async () => {
+  const accounts = [
+    { id: 'ca_new', toolkit: 'cloudflare_api_key', status: 'ACTIVE', displayName: null, createdAt: null },
+    { id: 'ca_old', toolkit: 'cloudflare_api_key', status: 'ACTIVE', displayName: null, createdAt: null },
+    { id: 'ca_old_2', toolkit: 'cloudflare_api_key', status: 'ACTIVE', displayName: null, createdAt: null },
+  ];
+  const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
+    if (init?.method === 'DELETE') {
+      if (String(input).includes('ca_old?')) return json({ error: 'nope' }, 500);
+      return json({ success: true });
+    }
+    throw new Error(`Unexpected request ${String(input)}`);
+  }) as typeof fetch;
+
+  const result = await retireReplacedCloudflareConnections({
+    workspaceId: 'ws_1',
+    userId: 'usr_1',
+    replacementId: 'ca_new',
+    env: { COMPOSIO_API_KEY: 'composio-server-key' },
+    accounts,
+    fetchImpl,
+  });
+
+  assert.equal(result.ok, false);
+  assert.deepEqual(result.removedIds, ['ca_old_2']);
+  assert.deepEqual(result.failedIds, ['ca_old']);
+  assert.match(result.detail, /could not remove 1 older Cloudflare connection/);
+});
+
+test('cleanup can keep the newest active Cloudflare connection when no id was returned', async () => {
+  const deletes: string[] = [];
+  const accounts = [
+    { id: 'ca_old', toolkit: 'cloudflare_api_key', status: 'ACTIVE', displayName: null, createdAt: '2026-01-01T00:00:00.000Z' },
+    { id: 'ca_new', toolkit: 'cloudflare_api_key', status: 'ACTIVE', displayName: null, createdAt: '2026-01-02T00:00:00.000Z' },
+    { id: 'ca_legacy', toolkit: 'cloudflare', status: 'ACTIVE', displayName: null, createdAt: '2026-01-03T00:00:00.000Z' },
+  ];
+  const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
+    if (init?.method === 'DELETE') {
+      deletes.push(String(input).match(/connected_accounts\/([^?]+)/)?.[1] ?? '');
+      return json({ success: true });
+    }
+    throw new Error(`Unexpected request ${String(input)}`);
+  }) as typeof fetch;
+
+  const result = await retireReplacedCloudflareConnections({
+    workspaceId: 'ws_1',
+    userId: 'usr_1',
+    replacementId: '',
+    keepNewestActive: true,
+    env: { COMPOSIO_API_KEY: 'composio-server-key' },
+    accounts,
+    fetchImpl,
+  });
+
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.removedIds, ['ca_old', 'ca_legacy']);
+  assert.deepEqual(deletes, ['ca_old', 'ca_legacy']);
+});
+
+test('resolveComposioCloudflareConnection prefers the newest active token connection', async () => {
+  const resolved = await resolveComposioCloudflareConnection({
+    workspaceId: 'ws_1',
+    userId: 'usr_1',
+    env: { COMPOSIO_API_KEY: 'composio-server-key' },
+    fetchImpl: (async () =>
+      json({
+        items: [
+          { id: 'ca_old', toolkit: { slug: 'cloudflare_api_key' }, status: 'ACTIVE', created_at: '2026-12-23T01:00:00.000Z' },
+          { id: 'ca_new', toolkit: { slug: 'cloudflare_api_key' }, status: 'ACTIVE', created_at: '2026-12-23T02:00:00.000Z' },
+          { id: 'ca_legacy', toolkit: { slug: 'cloudflare' }, status: 'ACTIVE', created_at: '2026-12-23T03:00:00.000Z' },
+        ],
+      })) as typeof fetch,
+  });
+  assert.equal(resolved.ok, true);
+  if (resolved.ok) assert.equal(resolved.connection.connectedAccountId, 'ca_new');
 });
 
 test('API-token Cloudflare connections resolve first and deploy with the cloudflare_api_key tool', async () => {

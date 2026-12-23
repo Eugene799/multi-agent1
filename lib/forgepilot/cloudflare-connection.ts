@@ -13,13 +13,22 @@ export interface CloudflareTokenCheck {
 }
 
 /**
+ * Permissions the connected Cloudflare token must include. The reconnect
+ * guidance and the token guide both use these same labels.
+ */
+export const CLOUDFLARE_REQUIRED_PERMISSIONS = [
+  'Workers Scripts: Edit',
+  'Account Settings: Read',
+] as const;
+
+/**
  * Next step for a Cloudflare token that lacks a permission or was rejected.
  * `actionLabel` names the button in the panel that shows the guidance.
  */
 export function cloudflareReconnectGuidance(
   actionLabel = 'Reconnect Cloudflare'
 ): string {
-  return `Click ${actionLabel} and enter a new token that includes Workers Scripts: Edit and Account Settings: Read, then retry.`;
+  return `Click ${actionLabel} and enter a new token that includes ${CLOUDFLARE_REQUIRED_PERMISSIONS.join(' and ')}, then retry.`;
 }
 
 /**
@@ -37,6 +46,46 @@ export function describeCloudflareTokenCheckWarning(
     return `The connected Cloudflare token is missing ${missing.join(' and ')}. ${cloudflareReconnectGuidance(actionLabel)}`;
   }
   return `Cloudflare rejected the connected API token. ${cloudflareReconnectGuidance(actionLabel)}`;
+}
+
+export const CLOUDFLARE_CONNECT_RESULT_PARAM = 'cloudflare';
+export const CLOUDFLARE_CLEANUP_RESULT_PARAM = 'cloudflare_cleanup';
+
+export interface CloudflareConnectNotice {
+  outcome: 'reconnected' | 'failed';
+  cleanupFailed: boolean;
+}
+
+/** Reads the result flags the Composio callback adds to the Deployment URL. */
+export function cloudflareConnectNoticeFromSearch(
+  search: string
+): CloudflareConnectNotice | null {
+  const params = new URLSearchParams(search);
+  const result = params.get(CLOUDFLARE_CONNECT_RESULT_PARAM);
+  const cleanupFailed = params.get(CLOUDFLARE_CLEANUP_RESULT_PARAM) === 'failed';
+  if (cleanupFailed) return { outcome: 'failed', cleanupFailed: true };
+  if (result === 'reconnected') return { outcome: 'reconnected', cleanupFailed: false };
+  if (result === 'failed') return { outcome: 'failed', cleanupFailed: false };
+  return null;
+}
+
+/** Title and next step for the note shown after a Cloudflare connect flow. */
+export function describeCloudflareConnectNotice(notice: CloudflareConnectNotice): {
+  title: string;
+  detail: string;
+} {
+  if (notice.outcome === 'reconnected') {
+    return {
+      title: 'Cloudflare was reconnected.',
+      detail: 'The Deployment page now uses the new Cloudflare connection.',
+    };
+  }
+  return {
+    title: 'Cloudflare reconnect failed.',
+    detail: notice.cleanupFailed
+      ? 'The old Cloudflare connection could not be removed. Click Reconnect Cloudflare and enter the token again.'
+      : 'Use Connect Cloudflare or Reconnect Cloudflare to try again.',
+  };
 }
 
 export interface CloudflareConnectionAccount {

@@ -10,13 +10,21 @@ if (!process.env.FORGEPILOT_TEST_DATABASE_URL) {
 delete process.env.COMPOSIO_API_KEY;
 
 const { cleanUpTestRun, dropTestSchema } = await import('./test-run');
-const { GET } = await import('@/app/api/composio/route');
+const { GET, POST } = await import('@/app/api/composio/route');
+const { GET: composioCallbackGET } = await import('@/app/api/composio/callback/route');
 const { createAccount, createSession, sessionCookieName } = await import('./auth');
-const { COMPOSIO_API_BASE } = await import('./composio');
+const {
+  COMPOSIO_API_BASE,
+  COMPOSIO_CONNECT_STATE_COOKIE,
+  composioUserId,
+  createComposioConnectState,
+  verifyComposioConnectState,
+} = await import('./composio');
 const { resetCloudflareTokenCheckCacheForTests } = await import('./composio-cloudflare');
 
 let dbDir = '';
 let cookie = '';
+let testUser: Awaited<ReturnType<typeof createAccount>>;
 
 function jsonResponse(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), {
@@ -32,12 +40,12 @@ before(async () => {
   process.env.FORGEPILOT_DB_PATH = path.join(dbDir, 'test.db');
   resetCloudflareTokenCheckCacheForTests();
   await cleanUpTestRun();
-  const user = await createAccount({
+  testUser = await createAccount({
     email: 'composio-route@example.com',
     password: 'correct-horse-battery-staple',
     name: 'Composio Route',
   });
-  cookie = `${sessionCookieName()}=${await createSession(user.id)}`;
+  cookie = `${sessionCookieName()}=${await createSession(testUser.id)}`;
 });
 
 after(async () => {
@@ -119,6 +127,523 @@ test('GET /api/composio reports a connected read-only Cloudflare token right aft
     else process.env.COMPOSIO_AUTH_CONFIG_CLOUDFLARE = savedAuth;
     if (savedAppUrl === undefined) delete process.env.APP_URL;
     else process.env.APP_URL = savedAppUrl;
+  }
+});
+
+test('POST /api/composio sends Cloudflare callbacks to the cleanup route and sets signed state', async () => {
+  const savedKey = process.env.COMPOSIO_API_KEY;
+  const savedAuth = process.env.COMPOSIO_AUTH_CONFIG_CLOUDFLARE;
+  const savedAppUrl = process.env.APP_URL;
+  process.env.COMPOSIO_API_KEY = 'composio-route-key';
+  process.env.COMPOSIO_AUTH_CONFIG_CLOUDFLARE = 'ac_route_cloudflare';
+  process.env.APP_URL = 'https://network-x-ai.win';
+  const originalFetch = globalThis.fetch;
+  let linkBody: Record<string, unknown> | null = null;
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input);
+    if (url === `${COMPOSIO_API_BASE}/connected_accounts/link`) {
+      linkBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      return jsonResponse({ redirect_url: 'https://connect.composio.dev/link/route-test' });
+    }
+    throw new Error(`Unexpected request ${url}`);
+  }) as typeof fetch;
+  try {
+    const response = await POST(
+      new Request('http://localhost/api/composio', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', cookie, origin: 'http://localhost' },
+        body: JSON.stringify({ action: 'connect', toolkit: 'cloudflare' }),
+      })
+    );
+    assert.equal(response.status, 200);
+    const body = (await response.json()) as { redirectUrl?: string };
+    assert.equal(body.redirectUrl, 'https://connect.composio.dev/link/route-test');
+    const sent = linkBody as Record<string, unknown> | null;
+    const callbackUrl = new URL(String(sent?.callback_url));
+    assert.equal(callbackUrl.origin, 'https://network-x-ai.win');
+    assert.equal(callbackUrl.pathname, '/api/composio/callback');
+    assert.equal(callbackUrl.searchParams.get('toolkit'), 'cloudflare');
+    const callbackState = callbackUrl.searchParams.get('state') ?? '';
+    assert.ok(callbackState, 'the callback URL carries the signed state');
+    assert.equal(sent?.user_id, composioUserId(testUser.workspaceId, testUser.id));
+    const setCookie = response.headers.get('set-cookie') ?? '';
+    const stateMatch = setCookie.match(new RegExp(`${COMPOSIO_CONNECT_STATE_COOKIE}=([^;]+)`));
+    assert.ok(stateMatch, 'the response sets the connect state cookie');
+    assert.match(setCookie, /HttpOnly/i);
+    assert.match(setCookie, /Path=\/api\/composio/);
+    assert.match(setCookie, /SameSite=lax/i);
+    assert.equal(decodeURIComponent(stateMatch[1]), callbackState);
+    const verified = verifyComposioConnectState({
+      state: callbackState,
+      secret: 'composio-route-key',
+      userId: testUser.id,
+      workspaceId: testUser.workspaceId,
+      toolkit: 'cloudflare',
+    });
+    assert.equal(verified?.toolkit, 'cloudflare');
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (savedKey === undefined) delete process.env.COMPOSIO_API_KEY;
+    else process.env.COMPOSIO_API_KEY = savedKey;
+    if (savedAuth === undefined) delete process.env.COMPOSIO_AUTH_CONFIG_CLOUDFLARE;
+    else process.env.COMPOSIO_AUTH_CONFIG_CLOUDFLARE = savedAuth;
+    if (savedAppUrl === undefined) delete process.env.APP_URL;
+    else process.env.APP_URL = savedAppUrl;
+  }
+});
+
+test('POST /api/composio connects other toolkits without Cloudflare cleanup state', async () => {
+  const savedKey = process.env.COMPOSIO_API_KEY;
+  const savedNetlify = process.env.COMPOSIO_AUTH_CONFIG_NETLIFY;
+  const savedAppUrl = process.env.APP_URL;
+  process.env.COMPOSIO_API_KEY = 'composio-route-key';
+  process.env.COMPOSIO_AUTH_CONFIG_NETLIFY = 'ac_route_netlify';
+  process.env.APP_URL = 'https://network-x-ai.win';
+  const originalFetch = globalThis.fetch;
+  let linkBody: Record<string, unknown> | null = null;
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input);
+    if (url === `${COMPOSIO_API_BASE}/connected_accounts/link`) {
+      linkBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      return jsonResponse({ redirect_url: 'https://connect.composio.dev/link/route-netlify' });
+    }
+    throw new Error(`Unexpected request ${url}`);
+  }) as typeof fetch;
+  try {
+    const response = await POST(
+      new Request('http://localhost/api/composio', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', cookie, origin: 'http://localhost' },
+        body: JSON.stringify({ action: 'connect', toolkit: 'netlify' }),
+      })
+    );
+    assert.equal(response.status, 200);
+    const body = (await response.json()) as { redirectUrl?: string };
+    assert.equal(body.redirectUrl, 'https://connect.composio.dev/link/route-netlify');
+    const sent = linkBody as Record<string, unknown> | null;
+    assert.equal(sent?.auth_config_id, 'ac_route_netlify');
+    const callbackUrl = new URL(String(sent?.callback_url));
+    assert.equal(callbackUrl.origin, 'https://network-x-ai.win');
+    assert.equal(callbackUrl.pathname, '/api/composio/callback');
+    assert.equal(callbackUrl.search, '', 'other toolkits need no Cloudflare cleanup state');
+    assert.equal(response.headers.get('set-cookie'), null, 'other toolkits set no connect state cookie');
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (savedKey === undefined) delete process.env.COMPOSIO_API_KEY;
+    else process.env.COMPOSIO_API_KEY = savedKey;
+    if (savedNetlify === undefined) delete process.env.COMPOSIO_AUTH_CONFIG_NETLIFY;
+    else process.env.COMPOSIO_AUTH_CONFIG_NETLIFY = savedNetlify;
+    if (savedAppUrl === undefined) delete process.env.APP_URL;
+    else process.env.APP_URL = savedAppUrl;
+  }
+});
+
+test('the Composio callback removes the old Cloudflare connection after a signed reconnect', async () => {
+  const savedKey = process.env.COMPOSIO_API_KEY;
+  process.env.COMPOSIO_API_KEY = 'composio-route-key';
+  const originalFetch = globalThis.fetch;
+  const deletes: string[] = [];
+  const listedUserIds: string[] = [];
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = new URL(String(input));
+    const apiPath = new URL(COMPOSIO_API_BASE).pathname;
+    if (url.pathname === `${apiPath}/connected_accounts` && (!init?.method || init.method === 'GET')) {
+      listedUserIds.push(url.searchParams.get('user_ids') ?? '');
+      return jsonResponse({
+        items: [
+          { id: 'ca_cf_new', toolkit: { slug: 'cloudflare_api_key' }, status: 'ACTIVE' },
+          { id: 'ca_cf_old', toolkit: { slug: 'cloudflare_api_key' }, status: 'ACTIVE' },
+          { id: 'ca_cf_legacy', toolkit: { slug: 'cloudflare' }, status: 'ACTIVE' },
+          { id: 'ca_gh_route', toolkit: { slug: 'github' }, status: 'ACTIVE' },
+        ],
+      });
+    }
+    if (
+      url.pathname.startsWith(`${apiPath}/connected_accounts/`) &&
+      init?.method === 'DELETE'
+    ) {
+      assert.equal(url.searchParams.get('revoke_on_delete'), 'true');
+      deletes.push(url.pathname.split('/').pop() ?? '');
+      return jsonResponse({ success: true });
+    }
+    throw new Error(`Unexpected request ${url.toString()}`);
+  }) as typeof fetch;
+  const state = createComposioConnectState({
+    userId: testUser.id,
+    workspaceId: testUser.workspaceId,
+    toolkit: 'cloudflare',
+    secret: 'composio-route-key',
+  });
+  try {
+    const response = await composioCallbackGET(
+      new Request(
+        `http://localhost/api/composio/callback?status=success&connected_account_id=ca_cf_new&state=${encodeURIComponent(state)}`,
+        { headers: { cookie: `${cookie}; ${COMPOSIO_CONNECT_STATE_COOKIE}=${encodeURIComponent(state)}` } }
+      )
+    );
+    assert.equal(response.status, 302);
+    const location = new URL(response.headers.get('location') ?? '');
+    assert.equal(location.origin, 'http://localhost');
+    assert.equal(location.pathname, '/');
+    assert.equal(location.searchParams.get('tab'), 'deployment');
+    assert.equal(location.searchParams.get('cloudflare'), 'reconnected');
+    assert.equal(location.searchParams.get('composio'), null);
+    assert.equal(location.searchParams.get('status'), 'success');
+    assert.equal(location.searchParams.get('connected_account_id'), 'ca_cf_new');
+    assert.equal(location.searchParams.get('state'), null);
+    assert.equal(location.searchParams.get('cloudflare_cleanup'), null);
+    assert.deepEqual(deletes, ['ca_cf_old', 'ca_cf_legacy']);
+    assert.deepEqual(listedUserIds, [composioUserId(testUser.workspaceId, testUser.id)]);
+    const cleared = response.headers.get('set-cookie') ?? '';
+    assert.match(cleared, new RegExp(`${COMPOSIO_CONNECT_STATE_COOKIE}=;`));
+    assert.match(cleared, /Max-Age=0/i);
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (savedKey === undefined) delete process.env.COMPOSIO_API_KEY;
+    else process.env.COMPOSIO_API_KEY = savedKey;
+  }
+});
+
+test('the Composio callback marks a failed old-connection cleanup so Deployment can explain it', async () => {
+  const savedKey = process.env.COMPOSIO_API_KEY;
+  process.env.COMPOSIO_API_KEY = 'composio-route-key';
+  const originalFetch = globalThis.fetch;
+  const deletes: string[] = [];
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = new URL(String(input));
+    const apiPath = new URL(COMPOSIO_API_BASE).pathname;
+    if (url.pathname === `${apiPath}/connected_accounts` && (!init?.method || init.method === 'GET')) {
+      return jsonResponse({
+        items: [
+          { id: 'ca_cf_new', toolkit: { slug: 'cloudflare_api_key' }, status: 'ACTIVE' },
+          { id: 'ca_cf_old', toolkit: { slug: 'cloudflare_api_key' }, status: 'ACTIVE' },
+        ],
+      });
+    }
+    if (url.pathname.startsWith(`${apiPath}/connected_accounts/`) && init?.method === 'DELETE') {
+      deletes.push(url.pathname.split('/').pop() ?? '');
+      return jsonResponse({ error: 'delete failed' }, 500);
+    }
+    throw new Error(`Unexpected request ${url.toString()}`);
+  }) as typeof fetch;
+  const state = createComposioConnectState({
+    userId: testUser.id,
+    workspaceId: testUser.workspaceId,
+    toolkit: 'cloudflare',
+    secret: 'composio-route-key',
+  });
+  try {
+    const response = await composioCallbackGET(
+      new Request(
+        `http://localhost/api/composio/callback?status=success&connected_account_id=ca_cf_new&state=${encodeURIComponent(state)}`,
+        { headers: { cookie: `${cookie}; ${COMPOSIO_CONNECT_STATE_COOKIE}=${encodeURIComponent(state)}` } }
+      )
+    );
+    assert.equal(response.status, 302);
+    const location = new URL(response.headers.get('location') ?? '');
+    assert.equal(location.searchParams.get('tab'), 'deployment');
+    assert.equal(location.searchParams.get('cloudflare'), 'failed');
+    assert.equal(location.searchParams.get('cloudflare_cleanup'), 'failed');
+    assert.equal(location.searchParams.get('composio'), null);
+    assert.equal(location.searchParams.get('state'), null);
+    assert.equal(location.searchParams.get('connected_account_id'), 'ca_cf_new');
+    assert.deepEqual(deletes, ['ca_cf_old']);
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (savedKey === undefined) delete process.env.COMPOSIO_API_KEY;
+    else process.env.COMPOSIO_API_KEY = savedKey;
+  }
+});
+
+test('the Composio callback keeps the generic failure note when the new connection was not found', async () => {
+  const savedKey = process.env.COMPOSIO_API_KEY;
+  process.env.COMPOSIO_API_KEY = 'composio-route-key';
+  const originalFetch = globalThis.fetch;
+  const deletes: string[] = [];
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = new URL(String(input));
+    const apiPath = new URL(COMPOSIO_API_BASE).pathname;
+    if (url.pathname === `${apiPath}/connected_accounts` && (!init?.method || init.method === 'GET')) {
+      return jsonResponse({
+        items: [{ id: 'ca_cf_old', toolkit: { slug: 'cloudflare_api_key' }, status: 'ACTIVE' }],
+      });
+    }
+    if (url.pathname.startsWith(`${apiPath}/connected_accounts/`) && init?.method === 'DELETE') {
+      deletes.push(url.pathname.split('/').pop() ?? '');
+      return jsonResponse({ success: true });
+    }
+    throw new Error(`Unexpected request ${url.toString()}`);
+  }) as typeof fetch;
+  const state = createComposioConnectState({
+    userId: testUser.id,
+    workspaceId: testUser.workspaceId,
+    toolkit: 'cloudflare',
+    secret: 'composio-route-key',
+  });
+  try {
+    const response = await composioCallbackGET(
+      new Request(
+        `http://localhost/api/composio/callback?status=success&connected_account_id=ca_cf_missing&toolkit=cloudflare&state=${encodeURIComponent(state)}`,
+        { headers: { cookie: `${cookie}; ${COMPOSIO_CONNECT_STATE_COOKIE}=${encodeURIComponent(state)}` } }
+      )
+    );
+    assert.equal(response.status, 302);
+    const location = new URL(response.headers.get('location') ?? '');
+    assert.equal(location.searchParams.get('tab'), 'deployment');
+    assert.equal(location.searchParams.get('cloudflare'), 'failed');
+    assert.equal(location.searchParams.get('cloudflare_cleanup'), null);
+    assert.equal(location.searchParams.get('composio'), null);
+    assert.deepEqual(deletes, [], 'no connection is removed when the replacement is not found');
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (savedKey === undefined) delete process.env.COMPOSIO_API_KEY;
+    else process.env.COMPOSIO_API_KEY = savedKey;
+  }
+});
+
+test('the Composio callback keeps the newest active Cloudflare connection when the id is omitted', async () => {
+  const savedKey = process.env.COMPOSIO_API_KEY;
+  process.env.COMPOSIO_API_KEY = 'composio-route-key';
+  const originalFetch = globalThis.fetch;
+  const deletes: string[] = [];
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = new URL(String(input));
+    const apiPath = new URL(COMPOSIO_API_BASE).pathname;
+    if (url.pathname === `${apiPath}/connected_accounts` && (!init?.method || init.method === 'GET')) {
+      return jsonResponse({
+        items: [
+          { id: 'ca_cf_old', toolkit: { slug: 'cloudflare_api_key' }, status: 'ACTIVE', created_at: '2026-12-23T01:00:00.000Z' },
+          { id: 'ca_cf_new', toolkit: { slug: 'cloudflare_api_key' }, status: 'ACTIVE', created_at: '2026-12-23T02:00:00.000Z' },
+        ],
+      });
+    }
+    if (url.pathname.startsWith(`${apiPath}/connected_accounts/`) && init?.method === 'DELETE') {
+      deletes.push(url.pathname.split('/').pop() ?? '');
+      return jsonResponse({ success: true });
+    }
+    throw new Error(`Unexpected request ${url.toString()}`);
+  }) as typeof fetch;
+  const state = createComposioConnectState({
+    userId: testUser.id,
+    workspaceId: testUser.workspaceId,
+    toolkit: 'cloudflare',
+    secret: 'composio-route-key',
+  });
+  try {
+    const response = await composioCallbackGET(
+      new Request(
+        `http://localhost/api/composio/callback?status=success&state=${encodeURIComponent(state)}`,
+        { headers: { cookie: `${cookie}; ${COMPOSIO_CONNECT_STATE_COOKIE}=${encodeURIComponent(state)}` } }
+      )
+    );
+    assert.equal(response.status, 302);
+    const location = new URL(response.headers.get('location') ?? '');
+    assert.equal(location.searchParams.get('tab'), 'deployment');
+    assert.equal(location.searchParams.get('cloudflare'), 'reconnected');
+    assert.equal(location.searchParams.get('cloudflare_cleanup'), null);
+    assert.equal(location.searchParams.get('composio'), null);
+    assert.deepEqual(deletes, ['ca_cf_old']);
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (savedKey === undefined) delete process.env.COMPOSIO_API_KEY;
+    else process.env.COMPOSIO_API_KEY = savedKey;
+  }
+});
+
+test('the Composio callback does not remove connections without a matching signed connect state', async () => {
+  const savedKey = process.env.COMPOSIO_API_KEY;
+  process.env.COMPOSIO_API_KEY = 'composio-route-key';
+  const originalFetch = globalThis.fetch;
+  let fetchCalls = 0;
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    fetchCalls += 1;
+    throw new Error(`Unexpected request ${String(input)}`);
+  }) as typeof fetch;
+  const validState = createComposioConnectState({
+    userId: testUser.id,
+    workspaceId: testUser.workspaceId,
+    toolkit: 'cloudflare',
+    secret: 'composio-route-key',
+  });
+  const foreignState = createComposioConnectState({
+    userId: 'usr_someone_else',
+    workspaceId: testUser.workspaceId,
+    toolkit: 'cloudflare',
+    secret: 'composio-route-key',
+  });
+  try {
+    const noState = await composioCallbackGET(
+      new Request(
+        'http://localhost/api/composio/callback?status=success&connected_account_id=ca_cf_new&toolkit=cloudflare',
+        { headers: { cookie } }
+      )
+    );
+    assert.equal(noState.status, 302);
+    const noStateLocation = new URL(noState.headers.get('location') ?? '');
+    assert.equal(noStateLocation.searchParams.get('tab'), 'deployment');
+    assert.equal(noStateLocation.searchParams.get('cloudflare'), 'failed');
+    assert.equal(noStateLocation.searchParams.get('composio'), null);
+    assert.equal(noStateLocation.searchParams.get('toolkit'), null);
+    assert.equal(noStateLocation.searchParams.get('connected_account_id'), 'ca_cf_new');
+
+    const foreign = await composioCallbackGET(
+      new Request(
+        `http://localhost/api/composio/callback?status=success&connected_account_id=ca_cf_new&toolkit=cloudflare&state=${encodeURIComponent(validState)}`,
+        {
+          headers: {
+            cookie: `${cookie}; ${COMPOSIO_CONNECT_STATE_COOKIE}=${encodeURIComponent(foreignState)}`,
+          },
+        }
+      )
+    );
+    assert.equal(foreign.status, 302);
+    const foreignLocation = new URL(foreign.headers.get('location') ?? '');
+    assert.equal(foreignLocation.searchParams.get('tab'), 'deployment');
+    assert.equal(foreignLocation.searchParams.get('cloudflare'), 'failed');
+
+    const missingQueryState = await composioCallbackGET(
+      new Request(
+        'http://localhost/api/composio/callback?status=success&connected_account_id=ca_cf_new&toolkit=cloudflare',
+        { headers: { cookie: `${cookie}; ${COMPOSIO_CONNECT_STATE_COOKIE}=${encodeURIComponent(validState)}` } }
+      )
+    );
+    assert.equal(missingQueryState.status, 302);
+    const missingStateLocation = new URL(missingQueryState.headers.get('location') ?? '');
+    assert.equal(missingStateLocation.searchParams.get('tab'), 'deployment');
+    assert.equal(missingStateLocation.searchParams.get('cloudflare'), 'failed');
+
+    const mismatched = await composioCallbackGET(
+      new Request(
+        `http://localhost/api/composio/callback?status=success&connected_account_id=ca_cf_new&toolkit=cloudflare&state=${encodeURIComponent(foreignState)}`,
+        { headers: { cookie: `${cookie}; ${COMPOSIO_CONNECT_STATE_COOKIE}=${encodeURIComponent(validState)}` } }
+      )
+    );
+    assert.equal(mismatched.status, 302);
+    const mismatchedLocation = new URL(mismatched.headers.get('location') ?? '');
+    assert.equal(mismatchedLocation.searchParams.get('tab'), 'deployment');
+    assert.equal(mismatchedLocation.searchParams.get('cloudflare'), 'failed');
+    assert.equal(mismatchedLocation.searchParams.get('state'), null);
+    assert.equal(fetchCalls, 0, 'no Composio request runs without a matching valid state');
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (savedKey === undefined) delete process.env.COMPOSIO_API_KEY;
+    else process.env.COMPOSIO_API_KEY = savedKey;
+  }
+});
+
+test('the Composio callback sends a failed Cloudflare callback to Deployment with the failed note', async () => {
+  const savedKey = process.env.COMPOSIO_API_KEY;
+  process.env.COMPOSIO_API_KEY = 'composio-route-key';
+  const originalFetch = globalThis.fetch;
+  let fetchCalls = 0;
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    fetchCalls += 1;
+    throw new Error(`Unexpected request ${String(input)}`);
+  }) as typeof fetch;
+  const validState = createComposioConnectState({
+    userId: testUser.id,
+    workspaceId: testUser.workspaceId,
+    toolkit: 'cloudflare',
+    secret: 'composio-route-key',
+  });
+  try {
+    const response = await composioCallbackGET(
+      new Request(
+        `http://localhost/api/composio/callback?status=failed&error=access_denied&connected_account_id=ca_cf_new&toolkit=cloudflare&state=${encodeURIComponent(validState)}`,
+        { headers: { cookie: `${cookie}; ${COMPOSIO_CONNECT_STATE_COOKIE}=${encodeURIComponent(validState)}` } }
+      )
+    );
+    assert.equal(response.status, 302);
+    const location = new URL(response.headers.get('location') ?? '');
+    assert.equal(location.searchParams.get('tab'), 'deployment');
+    assert.equal(location.searchParams.get('cloudflare'), 'failed');
+    assert.equal(location.searchParams.get('cloudflare_cleanup'), null);
+    assert.equal(location.searchParams.get('composio'), null);
+    assert.equal(location.searchParams.get('state'), null);
+    assert.equal(location.searchParams.get('error'), 'access_denied');
+    assert.equal(fetchCalls, 0, 'a denied connect does not remove connections');
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (savedKey === undefined) delete process.env.COMPOSIO_API_KEY;
+    else process.env.COMPOSIO_API_KEY = savedKey;
+  }
+});
+
+test('the Composio callback keeps other toolkits on the Integrations tab', async () => {
+  const savedKey = process.env.COMPOSIO_API_KEY;
+  process.env.COMPOSIO_API_KEY = 'composio-route-key';
+  const originalFetch = globalThis.fetch;
+  let fetchCalls = 0;
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    fetchCalls += 1;
+    throw new Error(`Unexpected request ${String(input)}`);
+  }) as typeof fetch;
+  try {
+    const response = await composioCallbackGET(
+      new Request(
+        'http://localhost/api/composio/callback?status=success&connected_account_id=ca_gh_new&toolkit=github',
+        { headers: { cookie } }
+      )
+    );
+    assert.equal(response.status, 302);
+    const location = new URL(response.headers.get('location') ?? '');
+    assert.equal(location.searchParams.get('tab'), 'integrations');
+    assert.equal(location.searchParams.get('composio'), 'connected');
+    assert.equal(location.searchParams.get('cloudflare'), null);
+    assert.equal(location.searchParams.get('toolkit'), null);
+    assert.equal(location.searchParams.get('connected_account_id'), 'ca_gh_new');
+    assert.equal(fetchCalls, 0);
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (savedKey === undefined) delete process.env.COMPOSIO_API_KEY;
+    else process.env.COMPOSIO_API_KEY = savedKey;
+  }
+});
+
+test('a pending Cloudflare state cookie does not reroute another toolkit callback', async () => {
+  const savedKey = process.env.COMPOSIO_API_KEY;
+  process.env.COMPOSIO_API_KEY = 'composio-route-key';
+  const originalFetch = globalThis.fetch;
+  let fetchCalls = 0;
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    fetchCalls += 1;
+    throw new Error(`Unexpected request ${String(input)}`);
+  }) as typeof fetch;
+  const staleState = createComposioConnectState({
+    userId: testUser.id,
+    workspaceId: testUser.workspaceId,
+    toolkit: 'cloudflare',
+    secret: 'composio-route-key',
+  });
+  try {
+    for (const callbackQuery of [
+      'status=success&connected_account_id=ca_gh_new&toolkit=github',
+      'status=success&connected_account_id=ca_gh_new',
+    ]) {
+      const response = await composioCallbackGET(
+        new Request(`http://localhost/api/composio/callback?${callbackQuery}`, {
+          headers: {
+            cookie: `${cookie}; ${COMPOSIO_CONNECT_STATE_COOKIE}=${encodeURIComponent(staleState)}`,
+          },
+        })
+      );
+      assert.equal(response.status, 302);
+      const location = new URL(response.headers.get('location') ?? '');
+      assert.equal(location.searchParams.get('tab'), 'integrations');
+      assert.equal(location.searchParams.get('composio'), 'connected');
+      assert.equal(location.searchParams.get('cloudflare'), null);
+      assert.equal(location.searchParams.get('toolkit'), null);
+      assert.match(
+        response.headers.get('set-cookie') ?? '',
+        new RegExp(`${COMPOSIO_CONNECT_STATE_COOKIE}=;`),
+        'the stale Cloudflare state cookie is cleared'
+      );
+    }
+    assert.equal(fetchCalls, 0);
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (savedKey === undefined) delete process.env.COMPOSIO_API_KEY;
+    else process.env.COMPOSIO_API_KEY = savedKey;
   }
 });
 

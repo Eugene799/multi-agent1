@@ -136,7 +136,7 @@ async function authorize(request: Request): Promise<Authorized> {
               : !credentials.accountId
                 ? 'CLOUDFLARE_ACCOUNT_ID is not configured in the project settings.'
                 : composioDetail ||
-                  'No Cloudflare deployment account is available. Connect Cloudflare in Integrations or configure platform credentials.',
+                  'No Cloudflare deployment account is available. Use Connect Cloudflare or Reconnect Cloudflare on the Deployment page, or configure platform credentials.',
           code: 'missing_credentials',
         },
         { status: 503 }

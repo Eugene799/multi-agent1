@@ -1,12 +1,20 @@
 import { NextResponse } from 'next/server';
-import { canWrite, readSessionCookie, resolveSession } from '@/lib/forgepilot/auth';
+import {
+  canWrite,
+  readSessionCookie,
+  resolveSession,
+  sessionCookieOptions,
+} from '@/lib/forgepilot/auth';
 import { chatWithOllamaCloud } from '@/lib/forgepilot/ollama-client';
 import { readPlatformState, recordAudit } from '@/lib/forgepilot/store';
 import {
+  COMPOSIO_CONNECT_STATE_COOKIE,
+  COMPOSIO_CONNECT_STATE_TTL_MS,
   COMPOSIO_TOOLKITS,
   appComposioToolkit,
   composioToolkitSlug,
   composioUserId,
+  createComposioConnectState,
   findActiveComposioAccount,
   isSupportedComposioToolkitSlug,
   createComposioApprovalToken,
@@ -142,14 +150,37 @@ export async function POST(request: Request) {
         return errorResponse('APP_URL must be a valid public URL.', 503);
       }
       if (baseUrl.protocol !== 'https:' && baseUrl.hostname !== 'localhost') return errorResponse('APP_URL must use HTTPS.', 503);
-      const callbackUrl = new URL('/?tab=integrations&composio=connected', baseUrl.origin).toString();
+      // The callback uses this signed state to prove the reconnect started
+      // from this member before it removes the older Cloudflare connection.
+      const state =
+        toolkit === 'cloudflare'
+          ? createComposioConnectState({
+              userId: context.user.id,
+              workspaceId: context.user.workspaceId,
+              toolkit,
+              secret: context.apiKey,
+            })
+          : '';
+      const callback = new URL('/api/composio/callback', baseUrl.origin);
+      if (state) callback.searchParams.set('state', state);
+      if (toolkit === 'cloudflare') callback.searchParams.set('toolkit', 'cloudflare');
       const link = await createComposioConnectLink({
         apiKey: context.apiKey,
         userId,
         authConfigId,
-        callbackUrl,
+        callbackUrl: callback.toString(),
       });
-      return NextResponse.json(link, { headers: { 'Cache-Control': 'no-store' } });
+      const response = NextResponse.json(link, { headers: { 'Cache-Control': 'no-store' } });
+      if (state) {
+        response.cookies.set(COMPOSIO_CONNECT_STATE_COOKIE, state, {
+          httpOnly: true,
+          sameSite: 'lax',
+          secure: sessionCookieOptions(request).secure,
+          path: '/api/composio',
+          maxAge: Math.floor(COMPOSIO_CONNECT_STATE_TTL_MS / 1000),
+        });
+      }
+      return response;
     }
 
     let actionToolkitSlug: string | undefined;

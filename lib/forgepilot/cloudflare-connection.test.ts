@@ -1,6 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  CLOUDFLARE_CLEANUP_RESULT_PARAM,
+  CLOUDFLARE_CONNECT_RESULT_PARAM,
+  cloudflareConnectNoticeFromSearch,
+  describeCloudflareConnectNotice,
   describeCloudflareTokenCheckWarning,
   resolveCloudflareConnectControl,
 } from './cloudflare-connection';
@@ -149,4 +153,46 @@ test('missing server status hides the control and missing setup disables it', ()
   assert.equal(unconfigured.visible, true);
   assert.equal(unconfigured.label, 'Reconnect Cloudflare');
   assert.equal(unconfigured.disabled, true);
+});
+
+test('the Deployment notice reads the reconnect result from the callback URL', () => {
+  const reconnected = cloudflareConnectNoticeFromSearch(
+    `?status=success&tab=deployment&${CLOUDFLARE_CONNECT_RESULT_PARAM}=reconnected`
+  );
+  assert.ok(reconnected);
+  assert.equal(reconnected.outcome, 'reconnected');
+  assert.equal(reconnected.cleanupFailed, false);
+  const successCopy = describeCloudflareConnectNotice(reconnected);
+  assert.equal(successCopy.title, 'Cloudflare was reconnected.');
+  assert.match(successCopy.detail, /Deployment page now uses the new Cloudflare connection/);
+
+  const failed = cloudflareConnectNoticeFromSearch(
+    `?tab=deployment&${CLOUDFLARE_CONNECT_RESULT_PARAM}=failed`
+  );
+  assert.ok(failed);
+  assert.equal(failed.outcome, 'failed');
+  assert.equal(failed.cleanupFailed, false);
+  const failedCopy = describeCloudflareConnectNotice(failed);
+  assert.equal(failedCopy.title, 'Cloudflare reconnect failed.');
+  assert.match(failedCopy.detail, /Connect Cloudflare or Reconnect Cloudflare/);
+
+  const cleanupFailed = cloudflareConnectNoticeFromSearch(
+    `?tab=deployment&${CLOUDFLARE_CONNECT_RESULT_PARAM}=failed&${CLOUDFLARE_CLEANUP_RESULT_PARAM}=failed`
+  );
+  assert.ok(cleanupFailed);
+  assert.equal(cleanupFailed.outcome, 'failed');
+  assert.equal(cleanupFailed.cleanupFailed, true);
+  const cleanupCopy = describeCloudflareConnectNotice(cleanupFailed);
+  assert.equal(cleanupCopy.title, 'Cloudflare reconnect failed.');
+  assert.match(cleanupCopy.detail, /old Cloudflare connection could not be removed/);
+  assert.match(cleanupCopy.detail, /Click Reconnect Cloudflare and enter the token again/);
+
+  assert.equal(cloudflareConnectNoticeFromSearch('?tab=deployment'), null);
+  assert.equal(cloudflareConnectNoticeFromSearch(''), null);
+  const contradictory = cloudflareConnectNoticeFromSearch(
+    `?${CLOUDFLARE_CONNECT_RESULT_PARAM}=reconnected&${CLOUDFLARE_CLEANUP_RESULT_PARAM}=failed`
+  );
+  assert.ok(contradictory);
+  assert.equal(contradictory.outcome, 'failed');
+  assert.equal(contradictory.cleanupFailed, true);
 });

@@ -1,5 +1,6 @@
 import {
   composioUserId,
+  deleteComposioConnectedAccount,
   executeComposioAction,
   executeComposioProxy,
   getComposioEnvironment,
@@ -152,6 +153,42 @@ function describeComposioActionFailure(
   );
 }
 
+function newestAccountByCreatedAt<T extends { createdAt?: string | null }>(
+  accounts: T[]
+): T | null {
+  let newest: T | null = null;
+  let newestTime = Number.NEGATIVE_INFINITY;
+  for (const account of accounts) {
+    const time = account.createdAt ? Date.parse(account.createdAt) : Number.NaN;
+    if (
+      newest === null ||
+      (Number.isFinite(time) && (!Number.isFinite(newestTime) || time > newestTime))
+    ) {
+      newest = account;
+      newestTime = Number.isFinite(time) ? time : newestTime;
+    }
+  }
+  return newest;
+}
+
+/**
+ * Picks the newest active Cloudflare account, preferring the API-token
+ * toolkit when both the current and legacy toolkits have a connection.
+ */
+function newestActiveCloudflareAccount<
+  T extends { toolkit: string; status: string; createdAt?: string | null },
+>(accounts: T[]): T | null {
+  const active = accounts.filter(
+    (account) =>
+      isComposioCloudflareAccountToolkit(account.toolkit) &&
+      account.status.toUpperCase() === 'ACTIVE'
+  );
+  return (
+    newestAccountByCreatedAt(active.filter((account) => account.toolkit === CLOUDFLARE_API_TOKEN_TOOLKIT)) ??
+    newestAccountByCreatedAt(active)
+  );
+}
+
 /**
  * Finds the signed-in member's active Cloudflare connection for this
  * workspace. The Composio user id is derived from the workspace and member,
@@ -203,23 +240,15 @@ export async function resolveComposioCloudflareConnection(params: {
     }
   }
   const listed = accounts ?? [];
-  const active =
-    listed.find(
-      (account) =>
-        account.toolkit === CLOUDFLARE_API_TOKEN_TOOLKIT &&
-        account.status.toUpperCase() === 'ACTIVE'
-    ) ??
-    listed.find(
-      (account) =>
-        isComposioCloudflareAccountToolkit(account.toolkit) &&
-        account.status.toUpperCase() === 'ACTIVE'
-    );
+  // If an older connection could not be removed, prefer the newest active
+  // token connection so the Deployment page still uses the token just added.
+  const active = newestActiveCloudflareAccount(listed);
   if (!active) {
     return {
       ok: false,
       code: 'not_connected',
       detail:
-        'No active Cloudflare connection was found. Connect Cloudflare in Integrations before deploying to your own account.',
+        'No active Cloudflare connection was found. Use Connect Cloudflare or Reconnect Cloudflare on the Deployment page before deploying to your own account.',
     };
   }
   return {
@@ -234,6 +263,118 @@ export async function resolveComposioCloudflareConnection(params: {
           ? CLOUDFLARE_API_TOKEN_TOOLKIT
           : 'cloudflare',
     },
+  };
+}
+
+export interface CloudflareConnectionCleanupResult {
+  ok: boolean;
+  removedIds: string[];
+  failedIds: string[];
+  detail: string;
+}
+
+/**
+ * Removes the member's older Cloudflare connected accounts after a reconnect,
+ * so only the replacement connection remains. The replacement must be an
+ * active Cloudflare account for this member, and other toolkits are untouched.
+ */
+export async function retireReplacedCloudflareConnections(params: {
+  workspaceId: string;
+  userId: string;
+  /** The connected account id from the callback, when Composio sent one. */
+  replacementId: string;
+  /** If the callback named no id, keep the newest active Cloudflare account. */
+  keepNewestActive?: boolean;
+  env?: ComposioEnv;
+  /** Connected accounts the caller already listed, so no second call is made. */
+  accounts?: Awaited<ReturnType<typeof listComposioConnectedAccounts>>;
+  fetchImpl?: ComposioFetch;
+}): Promise<CloudflareConnectionCleanupResult> {
+  let replacementId = params.replacementId.trim();
+  const empty = (detail: string): CloudflareConnectionCleanupResult => ({
+    ok: false,
+    removedIds: [],
+    failedIds: [],
+    detail,
+  });
+  if (!replacementId && !params.keepNewestActive) {
+    return empty('No replacement Cloudflare connection was named.');
+  }
+  const env = params.env ?? (await getComposioEnvironment());
+  const apiKey = resolveComposioApiKey(env);
+  if (!apiKey) {
+    return empty(
+      'Composio is not configured on the server. Add COMPOSIO_API_KEY to enable Cloudflare deployment through Composio.'
+    );
+  }
+  const userId = composioUserId(params.workspaceId, params.userId);
+  let accounts = params.accounts;
+  if (!accounts) {
+    try {
+      accounts = await listComposioConnectedAccounts({
+        apiKey,
+        userId,
+        fetchImpl: params.fetchImpl,
+      });
+    } catch (error) {
+      return empty(
+        error instanceof Error
+          ? error.message
+          : 'Composio could not be reached to check Cloudflare connections.'
+      );
+    }
+  }
+  let replacement = replacementId
+    ? accounts.find((account) => account.id === replacementId)
+    : undefined;
+  if (!replacement && !replacementId && params.keepNewestActive) {
+    replacement = newestActiveCloudflareAccount(accounts) ?? undefined;
+    if (replacement) replacementId = replacement.id;
+  }
+  if (!replacement) {
+    return empty(
+      replacementId
+        ? 'The new Cloudflare connection was not found for this member.'
+        : 'No active Cloudflare connection was found to keep after the reconnect.'
+    );
+  }
+  if (!isComposioCloudflareAccountToolkit(replacement.toolkit)) {
+    return empty('The new connection is not a Cloudflare connection.');
+  }
+  if (replacement.status.toUpperCase() !== 'ACTIVE') {
+    return empty('The new Cloudflare connection is not active yet.');
+  }
+  const older = accounts.filter(
+    (account) =>
+      account.id !== replacementId && isComposioCloudflareAccountToolkit(account.toolkit)
+  );
+  const removedIds: string[] = [];
+  const failedIds: string[] = [];
+  for (const account of older) {
+    const deleted = await deleteComposioConnectedAccount({
+      apiKey,
+      connectedAccountId: account.id,
+      fetchImpl: params.fetchImpl,
+    });
+    if (deleted) removedIds.push(account.id);
+    else failedIds.push(account.id);
+  }
+  if (failedIds.length > 0) {
+    return {
+      ok: false,
+      removedIds,
+      failedIds,
+      detail: `Composio could not remove ${failedIds.length} older Cloudflare connection(s).`,
+    };
+  }
+  return {
+    ok: true,
+    removedIds,
+    failedIds,
+    detail:
+      removedIds.length > 0
+        ? `Removed ${removedIds.length} older Cloudflare connection(s).`
+        : 'No older Cloudflare connections remained.',
   };
 }
 

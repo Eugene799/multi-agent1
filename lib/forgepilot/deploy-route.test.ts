@@ -2214,6 +2214,74 @@ test('POST /api/deploy with target composio publishes through the member Cloudfl
   );
 });
 
+test('POST /api/deploy asks for Reconnect Cloudflare on the Deployment page when no account is listed', async () => {
+  const savedPassing = await savePassingProject('preview-composio-no-accounts');
+  const savedComposioKey = process.env.COMPOSIO_API_KEY;
+  const savedComposioAuth = process.env.COMPOSIO_AUTH_CONFIG_CLOUDFLARE;
+  process.env.COMPOSIO_API_KEY = 'composio-deploy-route-key';
+  process.env.COMPOSIO_AUTH_CONFIG_CLOUDFLARE = 'ac_composio_cloudflare';
+  const handler = (url: string, init?: RequestInit): Response => {
+    if (url.startsWith(`${COMPOSIO_API_BASE}/connected_accounts`)) {
+      return jsonResponse({
+        items: [
+          { id: 'ca_cf_empty', toolkit: { slug: 'cloudflare_api_key' }, status: 'ACTIVE' },
+        ],
+      });
+    }
+    if (url === `${COMPOSIO_API_BASE}/tools/execute/proxy`) {
+      const payload = JSON.parse(String(init?.body)) as { endpoint: string; method: string };
+      if (payload.method === 'GET' && payload.endpoint === '/accounts') {
+        return jsonResponse({ status: 200, data: { success: true, result: [] } });
+      }
+    }
+    throw new Error(`Unexpected request ${url}`);
+  };
+  try {
+    const { response, calls } = await withCloudflareStub(
+      handler,
+      () =>
+        POST(
+          new Request('http://localhost/api/deploy', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', cookie },
+            body: JSON.stringify({
+              project: savedPassing,
+              userAuthorized: true,
+              target: 'composio',
+            }),
+          })
+        ),
+      {}
+    );
+    assert.equal(response.status, 409);
+    const body = (await response.json()) as {
+      deployed?: boolean;
+      code?: string;
+      error?: string;
+      record?: { status?: string; notes?: string };
+    };
+    assert.equal(body.deployed, false);
+    assert.equal(body.code, 'cloudflare_account_unavailable');
+    assert.equal(body.record?.status, 'blocked-missing-credentials');
+    assert.match(
+      body.error ?? '',
+      /Click Reconnect Cloudflare on the Deployment page and retry/
+    );
+    assert.doesNotMatch(body.error ?? '', /Integrations/);
+    assert.equal(body.record?.notes, body.error);
+    assert.equal(
+      calls.some((call) => call.url.includes('CLOUDFLARE_API_KEY_DEPLOY_WORKER_SCRIPT')),
+      false,
+      'no Worker upload runs when the connection lists no Cloudflare account'
+    );
+  } finally {
+    if (savedComposioKey === undefined) delete process.env.COMPOSIO_API_KEY;
+    else process.env.COMPOSIO_API_KEY = savedComposioKey;
+    if (savedComposioAuth === undefined) delete process.env.COMPOSIO_AUTH_CONFIG_CLOUDFLARE;
+    else process.env.COMPOSIO_AUTH_CONFIG_CLOUDFLARE = savedComposioAuth;
+  }
+});
+
 test('non-admin callers cannot use the platform Cloudflare target and default to Composio', async () => {
   const caller = await createAccount({
     email: 'platform-target-member@example.com',
@@ -2268,6 +2336,11 @@ test('non-admin callers cannot use the platform Cloudflare target and default to
   assert.equal(platformBody.deployed, false);
   assert.equal(platformBody.code, 'platform_target_forbidden');
   assert.match(platformBody.error ?? '', /platform owner/i);
+  assert.match(
+    platformBody.error ?? '',
+    /Connect Cloudflare or Reconnect Cloudflare on the Deployment page/
+  );
+  assert.doesNotMatch(platformBody.error ?? '', /Integrations/);
   assert.equal(platformAttempt.calls.length, 0, 'the platform account is never contacted');
 
   const savedComposioKey = process.env.COMPOSIO_API_KEY;
