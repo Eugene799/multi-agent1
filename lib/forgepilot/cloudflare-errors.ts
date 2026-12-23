@@ -1,3 +1,5 @@
+import { cloudflareReconnectGuidance } from './cloudflare-connection';
+
 export interface CloudflareApiError {
   code?: number;
   message?: string;
@@ -73,8 +75,7 @@ export function classifyCloudflareAuthIssue(
   return null;
 }
 
-const COMPOSIO_RECONNECT_GUIDANCE =
-  'Click Reconnect Cloudflare and enter a new token that includes Workers Scripts: Edit and Account Settings: Read, then retry.';
+export const COMPOSIO_RECONNECT_GUIDANCE = cloudflareReconnectGuidance();
 
 /**
  * Explains an account-connected Cloudflare token failure in member terms.

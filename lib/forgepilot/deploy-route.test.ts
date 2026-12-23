@@ -50,6 +50,9 @@ const { cleanUpTestRun, dropTestSchema, isLoopbackUrl } = await import(
 const { run } = await import('./db');
 const { previewWorkerName } = await import('./deploy-publish');
 const { COMPOSIO_API_BASE } = await import('./composio');
+const { resetCloudflareTokenCheckCacheForTests } = await import(
+  './composio-cloudflare'
+);
 const { filesFingerprint } = await import('./sandbox-verify');
 const { resetCloudflareTokenVerifyCacheForTests } = await import(
   './deploy-credentials'
@@ -95,6 +98,7 @@ async function withCloudflareStub(
   const original = globalThis.fetch;
   const calls: CloudflareCall[] = [];
   resetCloudflareTokenVerifyCacheForTests();
+  resetCloudflareTokenCheckCacheForTests();
   globalThis.fetch = (async (
     input: string | URL | Request,
     init?: RequestInit
@@ -891,6 +895,145 @@ test('GET /api/deploy reuses one cached token verification', async () => {
   };
   assert.equal(body.first.cloudflareTokenVerified, true);
   assert.equal(body.second.cloudflareTokenVerified, true);
+});
+
+test('GET /api/deploy reports a read-only Composio token with the missing permission', async () => {
+  const savedKey = process.env.COMPOSIO_API_KEY;
+  const savedAuth = process.env.COMPOSIO_AUTH_CONFIG_CLOUDFLARE;
+  process.env.COMPOSIO_API_KEY = 'composio-status-key';
+  process.env.COMPOSIO_AUTH_CONFIG_CLOUDFLARE = 'ac_status_cloudflare';
+  const proxies: Array<{ method: string; endpoint: string }> = [];
+  const handler = (url: string, init?: RequestInit): Response => {
+    if (url.startsWith(`${COMPOSIO_API_BASE}/connected_accounts`)) {
+      return jsonResponse({
+        items: [
+          { id: 'ca_cf_status', toolkit: { slug: 'cloudflare_api_key' }, status: 'ACTIVE' },
+        ],
+      });
+    }
+    if (url === `${COMPOSIO_API_BASE}/tools/execute/proxy`) {
+      const payload = JSON.parse(String(init?.body)) as { method: string; endpoint: string };
+      proxies.push({ method: payload.method, endpoint: payload.endpoint });
+      if (payload.method === 'GET' && payload.endpoint === '/accounts') {
+        return jsonResponse({
+          status: 200,
+          data: {
+            success: true,
+            result: [{ id: 'acct_status', name: 'Read Only Account' }],
+          },
+        });
+      }
+      if (
+        payload.method === 'POST' &&
+        payload.endpoint.startsWith(
+          '/accounts/acct_status/workers/scripts/multi-agent1-permission-probe-'
+        ) &&
+        payload.endpoint.endsWith('/subdomain')
+      ) {
+        return jsonResponse({
+          status: 403,
+          data: {
+            success: false,
+            errors: [{ message: 'No access to the specified resource.' }],
+          },
+        });
+      }
+    }
+    throw new Error(`Unexpected request ${url}`);
+  };
+  try {
+    const { response } = await withCloudflareStub(handler, () => GET(statusRequest()), {});
+    assert.equal(response.status, 200);
+    const body = (await response.json()) as {
+      composio?: {
+        connected?: boolean;
+        detail?: string;
+        accounts?: Array<{
+          id?: string;
+          tokenCheck?: { ok?: boolean; missingPermissions?: string[]; detail?: string };
+        }>;
+      };
+    };
+    assert.equal(body.composio?.connected, true);
+    const account = body.composio?.accounts?.[0];
+    assert.equal(account?.id, 'acct_status');
+    assert.equal(account?.tokenCheck?.ok, false);
+    assert.deepEqual(account?.tokenCheck?.missingPermissions, ['Workers Scripts: Edit']);
+    assert.match(account?.tokenCheck?.detail ?? '', /missing Workers Scripts: Edit/);
+    assert.match(account?.tokenCheck?.detail ?? '', /Click Reconnect Cloudflare/);
+    assert.match(body.composio?.detail ?? '', /missing Workers Scripts: Edit/);
+    assert.equal(proxies.length, 2, 'only the account lookup and the permission probe ran');
+    assert.deepEqual(proxies[0], { method: 'GET', endpoint: '/accounts' });
+    assert.equal(proxies[1].method, 'POST');
+    assert.match(
+      proxies[1].endpoint,
+      /^\/accounts\/acct_status\/workers\/scripts\/multi-agent1-permission-probe-[a-f0-9]+\/subdomain$/
+    );
+  } finally {
+    if (savedKey === undefined) delete process.env.COMPOSIO_API_KEY;
+    else process.env.COMPOSIO_API_KEY = savedKey;
+    if (savedAuth === undefined) delete process.env.COMPOSIO_AUTH_CONFIG_CLOUDFLARE;
+    else process.env.COMPOSIO_AUTH_CONFIG_CLOUDFLARE = savedAuth;
+  }
+});
+
+test('GET /api/deploy accepts a Composio token that can edit Workers', async () => {
+  const savedKey = process.env.COMPOSIO_API_KEY;
+  const savedAuth = process.env.COMPOSIO_AUTH_CONFIG_CLOUDFLARE;
+  process.env.COMPOSIO_API_KEY = 'composio-status-key';
+  process.env.COMPOSIO_AUTH_CONFIG_CLOUDFLARE = 'ac_status_cloudflare';
+  const handler = (url: string, init?: RequestInit): Response => {
+    if (url.startsWith(`${COMPOSIO_API_BASE}/connected_accounts`)) {
+      return jsonResponse({
+        items: [
+          { id: 'ca_cf_status', toolkit: { slug: 'cloudflare_api_key' }, status: 'ACTIVE' },
+        ],
+      });
+    }
+    if (url === `${COMPOSIO_API_BASE}/tools/execute/proxy`) {
+      const payload = JSON.parse(String(init?.body)) as { method: string; endpoint: string };
+      if (payload.method === 'GET' && payload.endpoint === '/accounts') {
+        return jsonResponse({
+          status: 200,
+          data: { success: true, result: [{ id: 'acct_status', name: 'Edit Account' }] },
+        });
+      }
+      if (payload.method === 'POST' && payload.endpoint.endsWith('/subdomain')) {
+        return jsonResponse({
+          status: 404,
+          data: {
+            success: false,
+            errors: [{ code: 10007, message: 'This Worker does not exist on your account.' }],
+          },
+        });
+      }
+    }
+    throw new Error(`Unexpected request ${url}`);
+  };
+  try {
+    const { response } = await withCloudflareStub(handler, () => GET(statusRequest()), {});
+    assert.equal(response.status, 200);
+    const body = (await response.json()) as {
+      composio?: {
+        connected?: boolean;
+        detail?: string;
+        accounts?: Array<{
+          id?: string;
+          tokenCheck?: { ok?: boolean; missingPermissions?: string[] };
+        }>;
+      };
+    };
+    assert.equal(body.composio?.connected, true);
+    const account = body.composio?.accounts?.[0];
+    assert.equal(account?.tokenCheck?.ok, true);
+    assert.deepEqual(account?.tokenCheck?.missingPermissions, []);
+    assert.equal(body.composio?.detail, 'Connected Cloudflare account is ready.');
+  } finally {
+    if (savedKey === undefined) delete process.env.COMPOSIO_API_KEY;
+    else process.env.COMPOSIO_API_KEY = savedKey;
+    if (savedAuth === undefined) delete process.env.COMPOSIO_AUTH_CONFIG_CLOUDFLARE;
+    else process.env.COMPOSIO_AUTH_CONFIG_CLOUDFLARE = savedAuth;
+  }
 });
 
 test('POST /api/deploy writes the deployment record and an audit entry itself', async () => {

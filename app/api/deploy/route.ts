@@ -44,6 +44,7 @@ import {
   resolveComposioAuthConfig,
 } from '@/lib/forgepilot/composio';
 import {
+  inspectComposioCloudflareConnection,
   listCloudflareWorkersThroughComposio,
   listComposioCloudflareAccounts,
   resolveComposioCloudflareConnection,
@@ -144,11 +145,13 @@ async function readComposioDeploymentStatus(user: {
   let accounts: CloudflareComposioAccount[] = [];
   let detail = 'Connected Cloudflare account is ready.';
   try {
-    accounts = await listComposioCloudflareAccounts({ connection: resolved.connection });
-    if (accounts.length === 0) {
-      detail =
-        'The connected Cloudflare account did not return any Cloudflare accounts to deploy to.';
-    }
+    // The status path checks the token permissions on every Deployment page
+    // load, so a read-only token shows its missing permission before a publish.
+    const inspected = await inspectComposioCloudflareConnection({
+      connection: resolved.connection,
+    });
+    accounts = inspected.accounts;
+    detail = inspected.detail;
   } catch (error) {
     detail =
       error instanceof Error

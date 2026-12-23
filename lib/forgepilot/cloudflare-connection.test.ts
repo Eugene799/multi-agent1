@@ -1,6 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { resolveCloudflareConnectControl } from './cloudflare-connection';
+import {
+  describeCloudflareTokenCheckWarning,
+  resolveCloudflareConnectControl,
+} from './cloudflare-connection';
 import { describeComposioCloudflareError } from './cloudflare-errors';
 
 const composioConfigured = {
@@ -66,6 +69,71 @@ test('no Cloudflare connection shows Connect Cloudflare', () => {
   assert.equal(control.actionNeeded, false);
   assert.equal(control.label, 'Connect Cloudflare');
   assert.equal(control.disabled, false);
+});
+
+test('a selected account whose token lacks a permission flags action needed before deploy', () => {
+  const account = {
+    id: 'acct_1',
+    name: 'Personal',
+    tokenCheck: {
+      ok: false,
+      missingPermissions: ['Workers Scripts: Edit'],
+      tokenRejected: false,
+      detail: 'The connected Cloudflare token is missing Workers Scripts: Edit. Click Reconnect Cloudflare and enter a new token that includes Workers Scripts: Edit and Account Settings: Read, then retry.',
+    },
+  };
+  const control = resolveCloudflareConnectControl(
+    { ...composioConfigured, connected: true, accounts: [account] },
+    account
+  );
+
+  assert.equal(control.visible, true);
+  assert.equal(control.reconnect, true);
+  assert.equal(control.actionNeeded, true);
+  assert.equal(control.label, 'Reconnect Cloudflare');
+  assert.equal(control.disabled, false);
+});
+
+test('a selected account whose token passed the check stays ready', () => {
+  const account = {
+    id: 'acct_1',
+    name: 'Personal',
+    tokenCheck: { ok: true, missingPermissions: [], tokenRejected: false, detail: 'ok' },
+  };
+  const control = resolveCloudflareConnectControl(
+    { ...composioConfigured, connected: true, accounts: [account] },
+    account
+  );
+
+  assert.equal(control.actionNeeded, false);
+  assert.equal(control.label, 'Reconnect Cloudflare');
+});
+
+test('the token check warning names the missing permission and the panel button', () => {
+  const check = {
+    ok: false,
+    missingPermissions: ['Workers Scripts: Edit'],
+    tokenRejected: false,
+    detail: 'The connected Cloudflare token is missing Workers Scripts: Edit. Click Reconnect Cloudflare and enter a new token that includes Workers Scripts: Edit and Account Settings: Read, then retry.',
+  };
+  const control = resolveCloudflareConnectControl(
+    { ...composioConfigured, connected: true, accounts: [{ id: 'acct_1', tokenCheck: check }] },
+    { tokenCheck: check }
+  );
+
+  const warning = describeCloudflareTokenCheckWarning(check);
+  assert.match(warning, /missing Workers Scripts: Edit/);
+  assert.match(warning, new RegExp(`Click ${control.label} `));
+  assert.match(warning, /Account Settings: Read/);
+  assert.match(
+    describeCloudflareTokenCheckWarning(check, 'Reconnect account'),
+    /Click Reconnect account /
+  );
+  assert.equal(describeCloudflareTokenCheckWarning({ ...check, ok: true, missingPermissions: [] }), '');
+  assert.match(
+    describeCloudflareTokenCheckWarning({ ...check, missingPermissions: [], tokenRejected: true }),
+    /rejected the connected API token/,
+  );
 });
 
 test('missing server status hides the control and missing setup disables it', () => {

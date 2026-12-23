@@ -10,11 +10,15 @@ import {
 import {
   CLOUDFLARE_API_KEY_COMPOSIO_DEPLOY_TOOL,
   CLOUDFLARE_COMPOSIO_DEPLOY_TOOL,
+  checkComposioCloudflareToken,
+  checkComposioCloudflareTokenCached,
   deleteCloudflareWorkerThroughComposio,
   deployWorkerThroughComposio,
+  inspectComposioCloudflareConnection,
   isComposioCloudflareAccountToolkit,
   listCloudflareWorkersThroughComposio,
   listComposioCloudflareAccounts,
+  resetCloudflareTokenCheckCacheForTests,
   resolveComposioCloudflareConnection,
   type ComposioCloudflareConnection,
 } from './composio-cloudflare';
@@ -329,6 +333,191 @@ test('API-token Cloudflare connections resolve first and deploy with the cloudfl
     assert.match(rejected.detail, /revoked or expired/);
     assert.match(rejected.detail, /Click Reconnect Cloudflare/);
   }
+});
+
+test('a read-only Cloudflare token is flagged with the missing Workers Scripts Edit permission', async () => {
+  let probe: Record<string, unknown> | null = null;
+  const fetchImpl = (async (_input: string | URL | Request, init?: RequestInit) => {
+    probe = JSON.parse(String(init?.body)) as Record<string, unknown>;
+    return json({
+      status: 403,
+      data: { success: false, errors: [{ message: 'No access to the specified resource.' }] },
+    });
+  }) as typeof fetch;
+
+  const check = await checkComposioCloudflareToken({
+    connection: { ...connection, toolkit: 'cloudflare_api_key' },
+    accountId: 'acct_1',
+    fetchImpl,
+  });
+
+  assert.equal(check.ok, false);
+  assert.deepEqual(check.missingPermissions, ['Workers Scripts: Edit']);
+  assert.equal(check.tokenRejected, false);
+  assert.match(check.detail, /missing Workers Scripts: Edit/);
+  assert.match(check.detail, /Click Reconnect Cloudflare/);
+  assert.match(check.detail, /Account Settings: Read/);
+  const sent = probe as Record<string, unknown> | null;
+  assert.equal(sent?.method, 'POST');
+  assert.equal(sent?.connected_account_id, 'ca_cf_1');
+  assert.deepEqual(sent?.body, { enabled: true });
+  assert.match(
+    String(sent?.endpoint),
+    /^\/accounts\/acct_1\/workers\/scripts\/multi-agent1-permission-probe-[a-f0-9]+\/subdomain$/
+  );
+});
+
+test('the token check passes only when Cloudflare reports the probe Worker as missing', async () => {
+  const fetchImpl = (async () =>
+    json({
+      status: 404,
+      data: {
+        success: false,
+        errors: [{ code: 10007, message: 'This Worker does not exist on your account.' }],
+      },
+    })) as typeof fetch;
+
+  const check = await checkComposioCloudflareToken({
+    connection,
+    accountId: 'acct_1',
+    fetchImpl,
+  });
+  assert.equal(check.ok, true);
+  assert.deepEqual(check.missingPermissions, []);
+  assert.equal(check.tokenRejected, false);
+
+  // Only code 10007 proves the probe passed; another 404 stays unchecked.
+  const otherNotFound = await checkComposioCloudflareToken({
+    connection,
+    accountId: 'acct_1',
+    fetchImpl: (async () =>
+      json({
+        status: 404,
+        data: { success: false, errors: [{ code: 1001, message: 'Not found' }] },
+      })) as typeof fetch,
+  });
+  assert.equal(otherNotFound.ok, true);
+  assert.deepEqual(otherNotFound.missingPermissions, []);
+
+  // A provider failure must not be mistaken for a missing permission.
+  const unavailable = await checkComposioCloudflareToken({
+    connection,
+    accountId: 'acct_1',
+    fetchImpl: (async () => json({ status: 500, data: { success: false } })) as typeof fetch,
+  });
+  assert.equal(unavailable.ok, true);
+});
+
+test('the token check cache reuses a result per connection and rechecks after a minute', async () => {
+  resetCloudflareTokenCheckCacheForTests();
+  let calls = 0;
+  const fetchImpl = (async () => {
+    calls += 1;
+    return json({
+      status: 403,
+      data: { success: false, errors: [{ message: 'No access to the specified resource.' }] },
+    });
+  }) as typeof fetch;
+
+  const first = await checkComposioCloudflareTokenCached({
+    connection,
+    accountId: 'acct_cache',
+    fetchImpl,
+    now: 1_000,
+  });
+  const second = await checkComposioCloudflareTokenCached({
+    connection,
+    accountId: 'acct_cache',
+    fetchImpl,
+    now: 2_000,
+  });
+  assert.equal(calls, 1, 'a second page load inside the window reuses the check');
+  assert.deepEqual(second, first);
+
+  await checkComposioCloudflareTokenCached({
+    connection,
+    accountId: 'acct_cache',
+    fetchImpl,
+    now: 61_001,
+  });
+  assert.equal(calls, 2, 'the check runs again once the window expires');
+  resetCloudflareTokenCheckCacheForTests();
+});
+
+test('the token check reports a revoked token separately from a missing permission', async () => {
+  const check = await checkComposioCloudflareToken({
+    connection,
+    accountId: 'acct_1',
+    fetchImpl: (async () =>
+      json({
+        status: 401,
+        data: { success: false, errors: [{ code: 1000, message: 'Invalid API Token' }] },
+      })) as typeof fetch,
+  });
+
+  assert.equal(check.ok, false);
+  assert.equal(check.tokenRejected, true);
+  assert.deepEqual(check.missingPermissions, []);
+  assert.match(check.detail, /revoked or expired/);
+  assert.match(check.detail, /Click Reconnect Cloudflare/);
+});
+
+test('inspectComposioCloudflareConnection checks every listed account', async () => {
+  resetCloudflareTokenCheckCacheForTests();
+  const probes: string[] = [];
+  const fetchImpl = (async (_input: string | URL | Request, init?: RequestInit) => {
+    const payload = JSON.parse(String(init?.body)) as { method: string; endpoint: string };
+    if (payload.method === 'GET' && payload.endpoint === '/accounts') {
+      return json({
+        status: 200,
+        data: {
+          success: true,
+          result: [
+            { id: 'acct_1', name: 'Personal' },
+            { id: 'acct_2', name: 'Team' },
+          ],
+        },
+      });
+    }
+    if (payload.method === 'POST') {
+      probes.push(payload.endpoint);
+      if (payload.endpoint.includes('/accounts/acct_1/')) {
+        return json({
+          status: 404,
+          data: {
+            success: false,
+            errors: [{ code: 10007, message: 'This Worker does not exist on your account.' }],
+          },
+        });
+      }
+      return json({
+        status: 403,
+        data: { success: false, errors: [{ message: 'No access to the specified resource.' }] },
+      });
+    }
+    throw new Error(`Unexpected proxy call ${payload.method} ${payload.endpoint}`);
+  }) as typeof fetch;
+
+  const inspection = await inspectComposioCloudflareConnection({ connection, fetchImpl });
+
+  assert.equal(inspection.accounts.length, 2);
+  assert.equal(inspection.accounts[0].tokenCheck?.ok, true);
+  assert.equal(inspection.accounts[1].tokenCheck?.ok, false);
+  assert.deepEqual(inspection.accounts[1].tokenCheck?.missingPermissions, [
+    'Workers Scripts: Edit',
+  ]);
+  assert.equal(inspection.tokenCheck?.ok, false);
+  assert.deepEqual(inspection.tokenCheck?.missingPermissions, ['Workers Scripts: Edit']);
+  assert.match(inspection.detail, /missing Workers Scripts: Edit/);
+  assert.equal(probes.length, 2);
+  assert.match(
+    probes[0],
+    /^\/accounts\/acct_1\/workers\/scripts\/multi-agent1-permission-probe-[a-f0-9]+\/subdomain$/
+  );
+  assert.match(
+    probes[1],
+    /^\/accounts\/acct_2\/workers\/scripts\/multi-agent1-permission-probe-[a-f0-9]+\/subdomain$/
+  );
 });
 
 test('listComposioCloudflareAccounts reads the connected account Cloudflare accounts through the proxy', async () => {

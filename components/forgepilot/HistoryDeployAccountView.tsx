@@ -27,7 +27,11 @@ import {
   resolveGateStatus,
   resolveTokenBadge,
 } from '@/lib/forgepilot/deploy-badge';
-import { resolveCloudflareConnectControl } from '@/lib/forgepilot/cloudflare-connection';
+import {
+  describeCloudflareTokenCheckWarning,
+  resolveCloudflareConnectControl,
+  type CloudflareTokenCheck,
+} from '@/lib/forgepilot/cloudflare-connection';
 import { InteractiveProjectPreview } from './InteractiveProjectPreview';
 import { CustomDomainPanel } from './CustomDomainPanel';
 import { AppSettingsPanel } from './AppSettingsPanel';
@@ -102,7 +106,7 @@ interface ServerDeployStatus {
     cloudflareAuthConfigured: boolean;
     connected: boolean;
     connectionId: string | null;
-    accounts: Array<{ id: string; name: string }>;
+    accounts: Array<{ id: string; name: string; tokenCheck?: CloudflareTokenCheck }>;
     detail: string;
   };
 }
@@ -364,23 +368,32 @@ function ComposioIntegrationPanel({ project }: { project?: BuildProject }) {
   const [confirmed, setConfirmed] = useState(false);
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
+  const [cloudflareTokenCheck, setCloudflareTokenCheck] = useState<CloudflareTokenCheck | null>(null);
   const refresh = async () => {
     const response = await fetch('/api/composio', { cache: 'no-store' });
-    const data = await response.json() as { configured?: boolean; aiConfigured?: boolean; toolkits?: ComposioToolkitInfo[]; accounts?: ComposioAccountInfo[]; error?: string };
+    const data = await response.json() as { configured?: boolean; aiConfigured?: boolean; toolkits?: ComposioToolkitInfo[]; accounts?: ComposioAccountInfo[]; cloudflareTokenCheck?: CloudflareTokenCheck | null; error?: string };
     if (!response.ok) throw new Error(data.error ?? 'Could not load Composio services.');
     setConfigured(Boolean(data.configured)); setAiConfigured(Boolean(data.aiConfigured)); setToolkits(data.toolkits ?? []); setAccounts(data.accounts ?? []);
+    const check = data.cloudflareTokenCheck ?? null;
+    setCloudflareTokenCheck(check);
+    // A failed Cloudflare token check is the next step, so select Cloudflare
+    // to put the Reconnect account button in reach right after a connect.
+    if (check && check.ok === false) setSelectedToolkit('cloudflare');
   };
   useEffect(() => {
     let active = true;
     void fetch('/api/composio', { cache: 'no-store' })
       .then(async (response) => {
-        const data = await response.json() as { configured?: boolean; aiConfigured?: boolean; toolkits?: ComposioToolkitInfo[]; accounts?: ComposioAccountInfo[]; error?: string };
+        const data = await response.json() as { configured?: boolean; aiConfigured?: boolean; toolkits?: ComposioToolkitInfo[]; accounts?: ComposioAccountInfo[]; cloudflareTokenCheck?: CloudflareTokenCheck | null; error?: string };
         if (!response.ok) throw new Error(data.error ?? 'Could not load Composio services.');
         if (!active) return;
         setConfigured(Boolean(data.configured));
         setAiConfigured(Boolean(data.aiConfigured));
         setToolkits(data.toolkits ?? []);
         setAccounts(data.accounts ?? []);
+        const check = data.cloudflareTokenCheck ?? null;
+        setCloudflareTokenCheck(check);
+        if (check && check.ok === false) setSelectedToolkit('cloudflare');
       })
       .catch((error: unknown) => {
         if (active) setMessage(error instanceof Error ? error.message : 'Could not load Composio services.');
@@ -420,6 +433,7 @@ function ComposioIntegrationPanel({ project }: { project?: BuildProject }) {
       {configured && !aiConfigured && <p className="rounded-md bg-amber-50 p-3 text-xs text-amber-900">Account connections are available, but AI suggestions need the server-side OLLAMA_API_KEY.</p>}
       <div className="grid gap-3 sm:grid-cols-[1fr_auto]"><label className="text-xs font-medium text-text">Connected service<select value={selectedToolkit} onChange={(event) => { setSelectedToolkit(event.target.value as ComposioToolkitId); setSuggestion(null); setConfirmed(false); }} className="mt-1 block w-full rounded-lg border border-line-strong bg-surface px-3 py-2 text-sm">{toolkits.map((item) => <option key={item.id} value={item.id}>{item.label}{accounts.some((a) => a.toolkit === item.id && a.status.toUpperCase() === 'ACTIVE') ? ' · connected' : ''}{!item.configured ? ' · setup required' : ''}</option>)}</select></label><button type="button" disabled={busy || !configured || !toolkits.find((item) => item.id === selectedToolkit)?.configured} onClick={() => void connect()} className="self-end rounded-lg bg-violet-700 px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">{activeConnected ? 'Reconnect account' : 'Connect account'}</button></div>
       {accounts.filter((a) => a.status.toUpperCase() === 'ACTIVE').map((account) => <span key={account.id} className="mr-2 inline-flex rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[11px] text-emerald-800">{toolkits.find((item) => item.id === account.toolkit)?.label ?? account.toolkit}{account.displayName ? ` · ${account.displayName}` : ''}</span>)}
+      {cloudflareTokenCheck && !cloudflareTokenCheck.ok && <p role="alert" data-testid="composio-cloudflare-token-check" className="rounded-md border border-[#fde68a] bg-[#fffbeb] p-3 text-xs text-[#92400e]">{describeCloudflareTokenCheckWarning(cloudflareTokenCheck, 'Reconnect account')}</p>}
       {activeConnected && !project && <p className="border-t border-line pt-4 text-xs text-muted">Select a project to use AI-suggested actions.</p>}
       {activeConnected && project && <form onSubmit={(event) => void suggest(event)} className="space-y-2 border-t border-line pt-4"><label htmlFor="composio-task" className="text-xs font-semibold text-text">What should the AI do with this connected service?</label><div className="flex flex-col gap-2 sm:flex-row"><input id="composio-task" maxLength={2000} value={task} onChange={(event) => setTask(event.target.value)} className="min-w-0 flex-1 rounded-lg border border-line-strong px-3 py-2 text-xs" placeholder="Describe a task" /><button disabled={busy || !task.trim() || !aiConfigured} className="rounded-lg bg-ink px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">{busy ? 'Working…' : 'Suggest action'}</button></div></form>}
       {suggestion && <div className="space-y-3 rounded-lg border border-violet-200 bg-violet-50 p-4"><div><p className="text-xs font-semibold text-violet-950">Suggested: {suggestion.toolName}</p><p className="mt-1 text-xs text-violet-900">{suggestion.explanation}</p></div><pre className="max-h-48 overflow-auto rounded bg-white p-3 text-[11px]">{JSON.stringify(suggestion.arguments, null, 2)}</pre><label className="flex items-start gap-2 text-xs"><input type="checkbox" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} /><span>I reviewed these arguments and authorize this service action.</span></label><button type="button" disabled={!confirmed || busy} onClick={() => void execute()} className="rounded-lg bg-violet-700 px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">Confirm and run action</button></div>}
@@ -725,7 +739,11 @@ export function DeploymentSettingsView({
   const selectedCloudflareAccount =
     composioAccounts.find((account) => account.id === selectedCloudflareAccountId) ??
     composioAccounts[0];
-  const cloudflareConnect = resolveCloudflareConnectControl(composio);
+  const selectedTokenCheck = selectedCloudflareAccount?.tokenCheck;
+  const cloudflareConnect = resolveCloudflareConnectControl(
+    composio,
+    selectedCloudflareAccount
+  );
   const composioNeedsAction = cloudflareConnect.actionNeeded;
   const composioConnectionLabel = composioNeedsAction
     ? 'Connected, action needed'
@@ -735,7 +753,11 @@ export function DeploymentSettingsView({
         'Connected',
         'Not Connected'
       );
-  const composioReady = Boolean(composio?.connected && selectedCloudflareAccount);
+  const composioReady = Boolean(
+    composio?.connected &&
+      selectedCloudflareAccount &&
+      selectedTokenCheck?.ok !== false
+  );
   const handleConnectCloudflare = async () => {
     if (connectingCloudflare) return;
     setConnectingCloudflare(true);
@@ -1196,12 +1218,26 @@ export function DeploymentSettingsView({
                     </select>
                   </label>
                 )}
-                <p className="text-[11px] text-[#475569]">
-                  {composio?.detail ||
-                    (deployStatusFailed
-                      ? 'Could not read the server deployment settings. Reload the page to try again.'
-                      : 'Checking your connected Cloudflare account through Composio…')}
-                </p>
+                {selectedTokenCheck?.ok === false ? (
+                  <p
+                    role="alert"
+                    data-testid="cloudflare-token-check"
+                    className="rounded-md border border-[#fde68a] bg-[#fffbeb] p-3 text-[11px] font-medium text-[#92400e]"
+                  >
+                    {selectedTokenCheck.tokenRejected
+                      ? selectedTokenCheck.detail
+                      : describeCloudflareTokenCheckWarning(selectedTokenCheck)}
+                  </p>
+                ) : (
+                  <p className="text-[11px] text-[#475569]">
+                    {selectedTokenCheck?.ok === true
+                      ? 'Connected Cloudflare account is ready.'
+                      : composio?.detail ||
+                        (deployStatusFailed
+                          ? 'Could not read the server deployment settings. Reload the page to try again.'
+                          : 'Checking your connected Cloudflare account through Composio…')}
+                  </p>
+                )}
                 {cloudflareConnect.visible && (
                   <div className="flex flex-wrap items-center gap-2">
                     <button
@@ -1230,8 +1266,8 @@ export function DeploymentSettingsView({
                 )}
                 <p className="text-[11px] text-[#475569]">
                   The Worker deploys to your own Cloudflare account. Connect with a Cloudflare API
-                  token that can edit Workers Scripts. Production releases and custom domains stay
-                  on the platform Cloudflare account.
+                  token that includes Workers Scripts: Edit and Account Settings: Read. Production
+                  releases and custom domains stay on the platform Cloudflare account.
                 </p>
               </div>
             )}

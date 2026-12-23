@@ -21,6 +21,11 @@ import {
   resolveComposioApiKey,
   resolveComposioAuthConfig,
 } from '@/lib/forgepilot/composio';
+import {
+  inspectComposioCloudflareConnection,
+  resolveComposioCloudflareConnection,
+} from '@/lib/forgepilot/composio-cloudflare';
+import type { CloudflareTokenCheck } from '@/lib/forgepilot/cloudflare-connection';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -67,6 +72,25 @@ export async function GET(request: Request) {
   try {
     const accounts = await listComposioConnectedAccounts({ apiKey: context.apiKey, userId: context.composioUserId! });
     const supported = new Set(Object.keys(COMPOSIO_TOOLKITS));
+    // The Composio callback lands here right after a connect, so check the
+    // connected Cloudflare token now instead of waiting for a failed publish.
+    let cloudflareTokenCheck: CloudflareTokenCheck | null = null;
+    const cloudflare = await resolveComposioCloudflareConnection({
+      workspaceId: context.user.workspaceId,
+      userId: context.user.id,
+      env: context.env,
+      accounts,
+    });
+    if (cloudflare.ok) {
+      try {
+        const inspected = await inspectComposioCloudflareConnection({
+          connection: cloudflare.connection,
+        });
+        cloudflareTokenCheck = inspected.tokenCheck;
+      } catch {
+        cloudflareTokenCheck = null;
+      }
+    }
     return NextResponse.json({
       configured: true,
       aiConfigured,
@@ -74,6 +98,7 @@ export async function GET(request: Request) {
       accounts: accounts
         .map((account) => ({ ...account, toolkit: appComposioToolkit(account.toolkit) }))
         .filter((account) => supported.has(account.toolkit)),
+      cloudflareTokenCheck,
     }, { headers: { 'Cache-Control': 'no-store' } });
   } catch {
     return errorResponse('Could not load connected services from Composio.', 502);

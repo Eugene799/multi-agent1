@@ -8,9 +8,12 @@ import {
   type ComposioFetch,
 } from './composio';
 import {
+  classifyCloudflareAuthIssue,
+  COMPOSIO_RECONNECT_GUIDANCE,
   describeComposioCloudflareError,
   type CloudflareApiError,
 } from './cloudflare-errors';
+import type { CloudflareTokenCheck } from './cloudflare-connection';
 import { isPreviewWorkerName, isProductionWorkerName } from './preview-names';
 
 export const CLOUDFLARE_COMPOSIO_DEPLOY_TOOL = 'CLOUDFLARE_DEPLOY_WORKER_SCRIPT';
@@ -31,15 +34,17 @@ export function isComposioCloudflareAccountToolkit(
 export class ComposioCloudflareError extends Error {
   readonly status?: number;
   readonly code?: number;
+  readonly errors?: CloudflareApiError[];
 
   constructor(
     message: string,
-    details: { status?: number; code?: number } = {}
+    details: { status?: number; code?: number; errors?: CloudflareApiError[] } = {}
   ) {
     super(message);
     this.name = 'ComposioCloudflareError';
     this.status = details.status;
     this.code = details.code;
+    this.errors = details.errors;
   }
 }
 
@@ -55,6 +60,11 @@ export interface ComposioCloudflareConnection {
 export interface CloudflareComposioAccount {
   id: string;
   name: string;
+}
+
+/** An account list entry paired with its deploy-permission check. */
+export interface CheckedCloudflareComposioAccount extends CloudflareComposioAccount {
+  tokenCheck: CloudflareTokenCheck;
 }
 
 export interface ComposioPreviewScriptInfo {
@@ -152,6 +162,8 @@ export async function resolveComposioCloudflareConnection(params: {
   userId: string;
   env?: ComposioEnv;
   fetchImpl?: ComposioFetch;
+  /** Connected accounts the caller already listed, so no second call is made. */
+  accounts?: Awaited<ReturnType<typeof listComposioConnectedAccounts>>;
 }): Promise<
   | { ok: true; connection: ComposioCloudflareConnection }
   | {
@@ -171,30 +183,33 @@ export async function resolveComposioCloudflareConnection(params: {
     };
   }
   const userId = composioUserId(params.workspaceId, params.userId);
-  let accounts: Awaited<ReturnType<typeof listComposioConnectedAccounts>>;
-  try {
-    accounts = await listComposioConnectedAccounts({
-      apiKey,
-      userId,
-      fetchImpl: params.fetchImpl,
-    });
-  } catch (error) {
-    return {
-      ok: false,
-      code: 'connection_error',
-      detail:
-        error instanceof Error
-          ? error.message
-          : 'Composio could not be reached to check Cloudflare connections.',
-    };
+  let accounts = params.accounts;
+  if (!accounts) {
+    try {
+      accounts = await listComposioConnectedAccounts({
+        apiKey,
+        userId,
+        fetchImpl: params.fetchImpl,
+      });
+    } catch (error) {
+      return {
+        ok: false,
+        code: 'connection_error',
+        detail:
+          error instanceof Error
+            ? error.message
+            : 'Composio could not be reached to check Cloudflare connections.',
+      };
+    }
   }
+  const listed = accounts ?? [];
   const active =
-    accounts.find(
+    listed.find(
       (account) =>
         account.toolkit === CLOUDFLARE_API_TOKEN_TOOLKIT &&
         account.status.toUpperCase() === 'ACTIVE'
     ) ??
-    accounts.find(
+    listed.find(
       (account) =>
         isComposioCloudflareAccountToolkit(account.toolkit) &&
         account.status.toUpperCase() === 'ACTIVE'
@@ -263,6 +278,7 @@ async function cloudflareProxy(params: {
     throw new ComposioCloudflareError(reason, {
       status,
       code: errors?.[0]?.code,
+      errors,
     });
   }
   return { status, data };
@@ -295,6 +311,172 @@ export async function listComposioCloudflareAccounts(params: {
       },
     ];
   });
+}
+
+const TOKEN_CHECK_OK_DETAIL =
+  'The connected Cloudflare token has the permissions needed to deploy Workers.';
+
+const MISSING_WORKERS_EDIT_DETAIL = `The connected Cloudflare token is missing Workers Scripts: Edit. ${COMPOSIO_RECONNECT_GUIDANCE}`;
+
+const TOKEN_CHECK_TTL_MS = 60_000;
+const TOKEN_CHECK_TIMEOUT_MS = 12_000;
+
+function passedTokenCheck(): CloudflareTokenCheck {
+  return {
+    ok: true,
+    missingPermissions: [],
+    tokenRejected: false,
+    detail: TOKEN_CHECK_OK_DETAIL,
+  };
+}
+
+/**
+ * Checks that the connected token can edit Workers before a publish fails.
+ * Cloudflare has no read-only endpoint for a token's own permissions, and a
+ * read-only token still lists accounts and Workers. The subdomain update for
+ * a random Worker name that does not exist is therefore used as a probe:
+ * Cloudflare answers 404 with code 10007 when Workers Scripts: Edit is present
+ * and 403 / permission denied when it is missing. Nothing is created. Any
+ * other answer is treated as an unchecked token, so it never blocks a publish.
+ */
+export async function checkComposioCloudflareToken(params: {
+  connection: ComposioCloudflareConnection;
+  accountId: string;
+  fetchImpl?: ComposioFetch;
+}): Promise<CloudflareTokenCheck> {
+  const probeName = `multi-agent1-permission-probe-${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`;
+  try {
+    await cloudflareProxy({
+      connection: params.connection,
+      method: 'POST',
+      endpoint: `/accounts/${encodeURIComponent(params.accountId)}/workers/scripts/${probeName}/subdomain`,
+      body: { enabled: true },
+      fetchImpl: params.fetchImpl,
+      timeoutMs: TOKEN_CHECK_TIMEOUT_MS,
+      requestLabel: 'token permission check',
+    });
+    return passedTokenCheck();
+  } catch (error) {
+    if (!(error instanceof ComposioCloudflareError)) return passedTokenCheck();
+    if (error.code === 10007) {
+      // The probe Worker is missing, so the token had permission for the update.
+      return passedTokenCheck();
+    }
+    const issue = classifyCloudflareAuthIssue(error.errors, error.status ?? 0);
+    if (issue === 'missing_permission') {
+      return {
+        ok: false,
+        missingPermissions: ['Workers Scripts: Edit'],
+        tokenRejected: false,
+        detail: MISSING_WORKERS_EDIT_DETAIL,
+      };
+    }
+    if (issue === 'invalid_token') {
+      return {
+        ok: false,
+        missingPermissions: [],
+        tokenRejected: true,
+        detail: describeComposioCloudflareError(
+          error.errors,
+          error.status ?? 502,
+          'token permission check'
+        ),
+      };
+    }
+    // A provider or network failure does not prove a permission is missing, so
+    // it must not block a publish that could succeed.
+    return passedTokenCheck();
+  }
+}
+
+const tokenCheckCache = new Map<
+  string,
+  { expiresAt: number; check: CloudflareTokenCheck }
+>();
+
+/**
+ * Reuses a token permission result for a short window, keyed by the connected
+ * account and Cloudflare account. A reconnect creates a new connected account
+ * id, so its check runs fresh right after the connect callback.
+ */
+export async function checkComposioCloudflareTokenCached(params: {
+  connection: ComposioCloudflareConnection;
+  accountId: string;
+  fetchImpl?: ComposioFetch;
+  now?: number;
+}): Promise<CloudflareTokenCheck> {
+  const key = `${params.connection.connectedAccountId}:${params.accountId}`;
+  const now = params.now ?? Date.now();
+  const cached = tokenCheckCache.get(key);
+  if (cached && cached.expiresAt > now) return cached.check;
+  const check = await checkComposioCloudflareToken({
+    connection: params.connection,
+    accountId: params.accountId,
+    fetchImpl: params.fetchImpl,
+  });
+  tokenCheckCache.set(key, { expiresAt: now + TOKEN_CHECK_TTL_MS, check });
+  return check;
+}
+
+export function resetCloudflareTokenCheckCacheForTests(): void {
+  tokenCheckCache.clear();
+}
+
+export interface ComposioCloudflareInspection {
+  accounts: CheckedCloudflareComposioAccount[];
+  /** Combined check across all listed accounts; null when none were listed. */
+  tokenCheck: CloudflareTokenCheck | null;
+  detail: string;
+}
+
+/** Lists the connected accounts and checks each one's Workers edit permission. */
+export async function inspectComposioCloudflareConnection(params: {
+  connection: ComposioCloudflareConnection;
+  fetchImpl?: ComposioFetch;
+}): Promise<ComposioCloudflareInspection> {
+  const listed = await listComposioCloudflareAccounts({
+    connection: params.connection,
+    fetchImpl: params.fetchImpl,
+  });
+  if (listed.length === 0) {
+    return {
+      accounts: [],
+      tokenCheck: null,
+      detail:
+        'The connected Cloudflare account did not return any Cloudflare accounts to deploy to.',
+    };
+  }
+  const accounts: CheckedCloudflareComposioAccount[] = await Promise.all(
+    listed.map(async (account) => ({
+      ...account,
+      tokenCheck: await checkComposioCloudflareTokenCached({
+        connection: params.connection,
+        accountId: account.id,
+        fetchImpl: params.fetchImpl,
+      }),
+    }))
+  );
+  const failed = accounts.flatMap((account) =>
+    account.tokenCheck.ok ? [] : [account.tokenCheck]
+  );
+  const tokenCheck: CloudflareTokenCheck =
+    failed.length === 0
+      ? passedTokenCheck()
+      : {
+          ok: false,
+          missingPermissions: [
+            ...new Set(failed.flatMap((check) => check.missingPermissions)),
+          ],
+          tokenRejected: failed.some((check) => check.tokenRejected),
+          detail: failed[0].detail,
+        };
+  return {
+    accounts,
+    tokenCheck,
+    detail: tokenCheck.ok
+      ? 'Connected Cloudflare account is ready.'
+      : tokenCheck.detail,
+  };
 }
 
 /**
