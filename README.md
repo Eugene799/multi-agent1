@@ -178,6 +178,29 @@ Copy `.env.example` to `.env.local` and configure your server-side credentials (
 | `TURNSTILE_SECRET_KEY` | *(Worker secret)* | Cloudflare Turnstile secret used to validate tokens; required in production |
 | `ACCOUNT_MAIL_HOURLY_CAP` | `60` | Maximum account emails sent per hour before sends pause |
 
+### Local Composio auth configs
+
+`npm run dev` runs `scripts/dev.mjs`. The launcher removes inherited
+`COMPOSIO_AUTH_CONFIG_*` values before it starts Next.js, so Next.js reads the
+eight Composio auth config IDs from `.env.local` (and from
+`.env.development.local`, `.env.development` or `.env` when present). Other
+environment variables keep Next.js's normal precedence.
+
+In Freebuff, `.env.local` is generated from project settings (Settings →
+Project settings → Secrets), and hand edits are replaced. To remove a stale
+value:
+
+1. Open Settings → Project settings → Secrets.
+2. Replace the stale `COMPOSIO_AUTH_CONFIG_CLOUDFLARE` entry with the current
+   Cloudflare auth config ID.
+3. Add the other seven `COMPOSIO_AUTH_CONFIG_*` values (`GITHUB`, `VERCEL`,
+   `NETLIFY`, `RENDER`, `SLACK`, `LINEAR`, `GOOGLE_DRIVE`).
+4. Let `.env.local` regenerate, then restart `npm run dev`.
+
+Outside Freebuff, replace the stale line in `.env.local` and add the other
+seven IDs there. The live Worker does not read `.env.local`; set the same eight
+values as Worker secrets on the `multi-agent1` Worker.
+
 ---
 
 ## 5. Local Development & Verification Commands
@@ -202,7 +225,7 @@ npm run build
 npm run build:worker
 
 # 6. Start the development server on http://localhost:3000
-# Clears a stale COMPOSIO_AUTH_CONFIG_CLOUDFLARE shell value so .env.local wins.
+# Reads COMPOSIO_AUTH_CONFIG_* from .env.local instead of inherited shell values.
 npm run dev
 ```
 
@@ -347,7 +370,9 @@ reconnected or that the reconnect failed. The token needs Workers Scripts:
 Edit and Account Settings: Read; the
 Deployment page shows these permissions and short token steps beside the
 button. Set `COMPOSIO_API_KEY` and
-`COMPOSIO_AUTH_CONFIG_CLOUDFLARE` as Worker secrets; create a custom auth
+`COMPOSIO_AUTH_CONFIG_CLOUDFLARE` as Worker secrets. For local development,
+`npm run dev` reads the auth config IDs from `.env.local` (see section 4).
+Create a custom auth
 config for Composio's `cloudflare_api_key` toolkit (API key scheme, field
 `Cloudflare API Token`) and set its id in the second value. `POST /api/deploy`
 with `target: "composio"` resolves the signed-in member's active Composio
