@@ -8,10 +8,10 @@ import { Client, Pool } from 'pg';
 import { FOUNDING_APPS } from './founding-hundred';
 import { buildFoundingProjectFiles } from './founding-app-files';
 
-const testDatabaseUrl = process.env.FORGEPILOT_TEST_DATABASE_URL?.trim() ?? '';
+const testDatabaseUrl = process.env.FOUNDING_RECORDS_TEST_DATABASE_URL?.trim() ?? '';
 const postgresTestSkip = testDatabaseUrl
   ? false
-  : 'needs FORGEPILOT_TEST_DATABASE_URL set to a PostgreSQL test database';
+  : 'needs FOUNDING_RECORDS_TEST_DATABASE_URL set to a disposable PostgreSQL database';
 
 interface LoadedRecordsRoute {
   get: () => Promise<Response>;
@@ -20,6 +20,18 @@ interface LoadedRecordsRoute {
   del: (request: Request) => Promise<Response>;
   put: () => Promise<Response>;
   cleanup: () => void;
+}
+
+function adminDatabaseUrl(url: string): string {
+  const parsed = new URL(url);
+  parsed.searchParams.delete('options');
+  return parsed.toString();
+}
+
+function scopedDatabaseUrl(url: string, schema: string): string {
+  const parsed = new URL(url);
+  parsed.searchParams.set('options', `-c search_path=${schema}`);
+  return parsed.toString();
 }
 
 async function loadRealRecordsRoute(app: (typeof FOUNDING_APPS)[number]): Promise<LoadedRecordsRoute> {
@@ -65,11 +77,16 @@ test(
     const hiddenNotesTable = `${notesTable}_hidden`;
     const seedIds = [1, 2, 3].map((index) => `${app.id}-sample-${index}`);
     const summary = app.summary;
+    const schema = `founding_records_test_${Date.now().toString(36)}_${process.pid}_${Math.random()
+      .toString(36)
+      .slice(2, 8)}`;
+    const scopedUrl = scopedDatabaseUrl(testDatabaseUrl, schema);
     const route = await loadRealRecordsRoute(app);
-    const client = new Client({ connectionString: testDatabaseUrl });
-    const pool = new Pool({ connectionString: testDatabaseUrl });
+    const admin = new Client({ connectionString: adminDatabaseUrl(testDatabaseUrl) });
+    const client = new Client({ connectionString: scopedUrl });
+    const pool = new Pool({ connectionString: scopedUrl });
     const previousDatabaseUrl = process.env.DATABASE_URL;
-    process.env.DATABASE_URL = testDatabaseUrl;
+    process.env.DATABASE_URL = scopedUrl;
 
     const jsonRequest = (method: string, body: unknown): Request =>
       new Request('http://localhost/api/records', {
@@ -90,11 +107,12 @@ test(
       return { records: records.rows, notes: notes.rows[0]?.notes };
     };
 
-    await client.connect();
+    let schemaCreated = false;
     try {
-      await client.query(`DROP TABLE IF EXISTS "${hiddenNotesTable}" CASCADE`);
-      await client.query(`DROP TABLE IF EXISTS "${notesTable}" CASCADE`);
-      await client.query(`DROP TABLE IF EXISTS "${recordsTable}" CASCADE`);
+      await admin.connect();
+      await admin.query(`CREATE SCHEMA "${schema}"`);
+      schemaCreated = true;
+      await client.connect();
       await client.query(migration);
 
       let response = await route.get();
@@ -188,15 +206,29 @@ test(
       assert.deepEqual(state.records.map((record) => record.external_id).sort(), [...seedIds].sort());
       assert.equal(state.notes, summary);
     } finally {
-      await client.query(`ALTER TABLE IF EXISTS "${hiddenNotesTable}" RENAME TO "${notesTable}"`).catch(() => undefined);
-      await client.query(`DROP TABLE IF EXISTS "${hiddenNotesTable}" CASCADE`).catch(() => undefined);
-      await client.query(`DROP TABLE IF EXISTS "${notesTable}" CASCADE`).catch(() => undefined);
-      await client.query(`DROP TABLE IF EXISTS "${recordsTable}" CASCADE`).catch(() => undefined);
-      if (previousDatabaseUrl === undefined) delete process.env.DATABASE_URL;
-      else process.env.DATABASE_URL = previousDatabaseUrl;
-      route.cleanup();
-      await pool.end().catch(() => undefined);
-      await client.end().catch(() => undefined);
+      try {
+        await pool.end().catch(() => undefined);
+      } finally {
+        try {
+          await client.end().catch(() => undefined);
+        } finally {
+          try {
+            if (schemaCreated) {
+              await admin.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+              const remaining = await admin.query<{ present: string | null }>(
+                'SELECT to_regnamespace($1) AS present',
+                [schema]
+              );
+              assert.equal(remaining.rows[0]?.present ?? null, null, 'the isolated test schema is removed');
+            }
+          } finally {
+            await admin.end().catch(() => undefined);
+            if (previousDatabaseUrl === undefined) delete process.env.DATABASE_URL;
+            else process.env.DATABASE_URL = previousDatabaseUrl;
+            route.cleanup();
+          }
+        }
+      }
     }
   }
 );
