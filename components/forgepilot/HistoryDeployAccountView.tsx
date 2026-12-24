@@ -1790,6 +1790,28 @@ interface AuditRow {
   createdAt: string;
 }
 
+function describeAuditDetail(row: AuditRow): string {
+  if (row.action !== 'composio.action.refused' && row.action !== 'composio.action.failed') {
+    return row.detail;
+  }
+  try {
+    const detail = JSON.parse(row.detail) as {
+      projectId?: unknown;
+      toolkit?: unknown;
+      toolSlug?: unknown;
+      reason?: unknown;
+    };
+    const toolkit = typeof detail.toolkit === 'string' && detail.toolkit.trim() ? detail.toolkit.trim() : 'service';
+    const toolSlug = typeof detail.toolSlug === 'string' && detail.toolSlug.trim() ? detail.toolSlug.trim() : '';
+    const projectId = typeof detail.projectId === 'string' && detail.projectId.trim() ? detail.projectId.trim() : '';
+    const reason = typeof detail.reason === 'string' && detail.reason.trim() ? detail.reason.trim() : '';
+    const outcome = row.action === 'composio.action.refused' ? 'refused' : 'failed';
+    return `Composio ${toolkit} action${toolSlug ? ` ${toolSlug}` : ''} ${outcome}${projectId ? ` for project ${projectId}` : ''}${reason ? `: ${reason}` : '.'}`;
+  } catch {
+    return row.detail;
+  }
+}
+
 export function AccountSettingsView({
   projects,
   agents,
@@ -2133,7 +2155,7 @@ export function AccountSettingsView({
                 key={row.id}
                 className="py-2.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1"
               >
-                <span className="text-text">{row.detail}</span>
+                <span className="text-text">{describeAuditDetail(row)}</span>
                 <span className="font-mono text-muted shrink-0">
                   {row.action} · {new Date(row.createdAt).toLocaleString()}
                 </span>

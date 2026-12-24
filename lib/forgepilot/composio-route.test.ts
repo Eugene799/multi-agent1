@@ -24,8 +24,10 @@ const {
 const { resetCloudflareTokenCheckCacheForTests } = await import('./composio-cloudflare');
 const { createInitialProjects } = await import('./engine');
 const { INITIAL_AGENTS, PLATFORM_CONFIG } = await import('./config');
-const { listAudit, writePlatformState } = await import('./store');
+const { listAudit, recordAudit, writePlatformState } = await import('./store');
+const { GET: auditGET } = await import('@/app/api/audit/route');
 const { run } = await import('./db');
+const { errorSummary } = await import('./logger');
 
 let dbDir = '';
 let cookie = '';
@@ -1442,6 +1444,241 @@ test('POST /api/composio execute audits a failed account lookup', async () => {
     if (savedKey === undefined) delete process.env.COMPOSIO_API_KEY;
     else process.env.COMPOSIO_API_KEY = savedKey;
   }
+});
+
+test('POST /api/composio execute keeps the original response when the audit write fails', async () => {
+  const savedKey = process.env.COMPOSIO_API_KEY;
+  process.env.COMPOSIO_API_KEY = 'composio-route-key';
+  const originalFetch = globalThis.fetch;
+  const toolSlug = 'VERCEL_GET_PROJECTS';
+  const executionCalls: string[] = [];
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input);
+    const method = init?.method ?? 'GET';
+    if (url.startsWith(`${COMPOSIO_API_BASE}/connected_accounts`)) {
+      return jsonResponse({
+        items: [{ id: 'ca_vercel_route', toolkit: { slug: 'vercel' }, status: 'ACTIVE' }],
+      });
+    }
+    if (method === 'POST' && url === `${COMPOSIO_API_BASE}/tools/execute/${toolSlug}`) {
+      executionCalls.push(url);
+      return jsonResponse({ successful: false, error: 'expired connection: audit-write-failure' });
+    }
+    throw new Error(`Unexpected request ${method} ${url}`);
+  }) as typeof fetch;
+  const approvalToken = createComposioApprovalToken({
+    secret: 'composio-route-key',
+    userId: composioUserId(testUser.workspaceId, testUser.id),
+    projectId,
+    toolkit: 'vercel',
+    toolSlug,
+    arguments: { note: 'audit-write-failure' },
+  });
+  const auditBefore = await listAudit(testUser.workspaceId, 1000);
+  const totalBefore = auditBefore.length;
+  const refusedBefore = auditBefore.filter((row) => row.action === 'composio.action.refused').length;
+  const failedBefore = auditBefore.filter((row) => row.action === 'composio.action.failed').length;
+  const auditFailedBefore = errorSummary().byEvent['composio.action.audit_failed'] ?? 0;
+  let renamed = false;
+  try {
+    await run('ALTER TABLE audit_log RENAME TO audit_log_write_failure_test');
+    renamed = true;
+
+    const refusal = await POST(
+      new Request('http://localhost/api/composio', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', cookie },
+        body: JSON.stringify({
+          action: 'execute',
+          toolkit: 'vercel',
+          toolSlug,
+          projectId,
+          arguments: { note: 'audit-write-failure' },
+          confirmed: true,
+          approvalToken,
+        }),
+      })
+    );
+    assert.equal(refusal.status, 403);
+    const refusalBody = (await refusal.json()) as { error?: string };
+    assert.match(refusalBody.error ?? '', /origin header is required/i);
+    assert.equal(executionCalls.length, 0, 'a refusal does not reach Composio');
+
+    const failure = await POST(
+      new Request('http://localhost/api/composio', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', cookie, origin: 'http://localhost' },
+        body: JSON.stringify({
+          action: 'execute',
+          toolkit: 'vercel',
+          toolSlug,
+          projectId,
+          arguments: { note: 'audit-write-failure' },
+          confirmed: true,
+          approvalToken,
+        }),
+      })
+    );
+    assert.equal(failure.status, 502);
+    const failureBody = (await failure.json()) as { error?: string };
+    assert.match(failureBody.error ?? '', /expired connection/);
+    assert.equal(executionCalls.length, 1, 'the failed action still reaches Composio');
+  } finally {
+    if (renamed) await run('ALTER TABLE audit_log_write_failure_test RENAME TO audit_log');
+    globalThis.fetch = originalFetch;
+    if (savedKey === undefined) delete process.env.COMPOSIO_API_KEY;
+    else process.env.COMPOSIO_API_KEY = savedKey;
+  }
+
+  const errorsAfter = errorSummary();
+  assert.equal(
+    (errorsAfter.byEvent['composio.action.audit_failed'] ?? 0) - auditFailedBefore,
+    2,
+    'both audit write failures are logged'
+  );
+  const auditFailureLogs = errorsAfter.recent.filter((entry) => entry.event === 'composio.action.audit_failed');
+  assert.deepEqual(
+    auditFailureLogs.slice(-2).map((entry) => entry.fields.outcome),
+    ['refused', 'failed'],
+    'the refused and failed audit write paths both ran'
+  );
+
+  const auditAfter = await listAudit(testUser.workspaceId, 1000);
+  assert.equal(auditAfter.length, totalBefore, 'the failed audit writes leave the audit log unchanged');
+  assert.equal(
+    auditAfter.filter((row) => row.action === 'composio.action.refused').length,
+    refusedBefore,
+    'the failed audit write leaves no refusal entry'
+  );
+  assert.equal(
+    auditAfter.filter((row) => row.action === 'composio.action.failed').length,
+    failedBefore,
+    'the failed audit write leaves no failure entry'
+  );
+});
+
+test('POST /api/composio execute audits cross-origin and invalid-origin refusals', async () => {
+  const savedKey = process.env.COMPOSIO_API_KEY;
+  process.env.COMPOSIO_API_KEY = 'composio-route-key';
+  const originalFetch = globalThis.fetch;
+  let fetchCalls = 0;
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    fetchCalls += 1;
+    throw new Error(`Unexpected request ${String(input)}`);
+  }) as typeof fetch;
+  const toolSlug = 'VERCEL_GET_PROJECTS';
+  const approvalToken = createComposioApprovalToken({
+    secret: 'composio-route-key',
+    userId: composioUserId(testUser.workspaceId, testUser.id),
+    projectId,
+    toolkit: 'vercel',
+    toolSlug,
+    arguments: {},
+  });
+  const executeFromOrigin = (origin: string) =>
+    POST(
+      new Request('http://localhost/api/composio', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', cookie, origin },
+        body: JSON.stringify({
+          action: 'execute',
+          toolkit: 'vercel',
+          toolSlug,
+          projectId,
+          arguments: {},
+          confirmed: true,
+          approvalToken,
+        }),
+      })
+    );
+  try {
+    const crossOrigin = await executeFromOrigin('http://evil.example');
+    assert.equal(crossOrigin.status, 403);
+    const crossOriginBody = (await crossOrigin.json()) as { error?: string };
+    assert.match(crossOriginBody.error ?? '', /cross-origin requests are not allowed/i);
+    const [crossOriginEntry] = await listAudit(testUser.workspaceId, 1);
+    assert.ok(crossOriginEntry, 'a cross-origin execute request is audited');
+    assert.equal(crossOriginEntry.action, 'composio.action.refused');
+    const crossOriginDetail = parseAuditDetail(crossOriginEntry.detail);
+    assert.equal(crossOriginDetail.projectId, projectId);
+    assert.equal(crossOriginDetail.toolkit, 'vercel');
+    assert.equal(crossOriginDetail.toolSlug, toolSlug);
+    assert.match(String(crossOriginDetail.reason ?? ''), /cross-origin requests are not allowed/i);
+
+    const invalidOrigin = await executeFromOrigin('not-a-valid-origin');
+    assert.equal(invalidOrigin.status, 403);
+    const invalidOriginBody = (await invalidOrigin.json()) as { error?: string };
+    assert.match(invalidOriginBody.error ?? '', /invalid request origin/i);
+    const [invalidOriginEntry] = await listAudit(testUser.workspaceId, 1);
+    assert.ok(invalidOriginEntry, 'an execute request with an invalid origin is audited');
+    assert.equal(invalidOriginEntry.action, 'composio.action.refused');
+    const invalidOriginDetail = parseAuditDetail(invalidOriginEntry.detail);
+    assert.equal(invalidOriginDetail.projectId, projectId);
+    assert.equal(invalidOriginDetail.toolkit, 'vercel');
+    assert.equal(invalidOriginDetail.toolSlug, toolSlug);
+    assert.match(String(invalidOriginDetail.reason ?? ''), /invalid request origin/i);
+    assert.equal(fetchCalls, 0, 'origin refusals never reach Composio');
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (savedKey === undefined) delete process.env.COMPOSIO_API_KEY;
+    else process.env.COMPOSIO_API_KEY = savedKey;
+  }
+});
+
+test('GET /api/audit returns refused and failed Composio action entries for the workspace', async () => {
+  const refusedDetail = JSON.stringify({
+    projectId,
+    toolkit: 'vercel',
+    toolSlug: 'VERCEL_GET_DEPLOY',
+    reason: 'Origin header is required.',
+  });
+  const failedDetail = JSON.stringify({
+    projectId,
+    toolkit: 'vercel',
+    toolSlug: 'VERCEL_GET_PROJECTS',
+    reason: 'Composio reported that the action failed.',
+  });
+  const other = await createAccount({
+    email: 'composio-route-audit-reader@example.com',
+    password: 'correct-horse-battery-staple',
+    name: 'Composio Route Audit Reader',
+  });
+  await recordAudit(testUser.workspaceId, testUser.id, 'composio.action.refused', refusedDetail);
+  await recordAudit(testUser.workspaceId, testUser.id, 'composio.action.failed', failedDetail);
+  await recordAudit(
+    other.workspaceId,
+    other.id,
+    'composio.action.refused',
+    JSON.stringify({ projectId: 'proj-other', toolkit: 'vercel', toolSlug: 'VERCEL_GET_PROJECTS', reason: 'Other workspace entry' })
+  );
+
+  const unauthorized = await auditGET(new Request('http://localhost/api/audit'));
+  assert.equal(unauthorized.status, 401);
+
+  const response = await auditGET(
+    new Request('http://localhost/api/audit', { headers: { cookie } })
+  );
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('cache-control'), 'no-store');
+  const body = (await response.json()) as {
+    workspaceId?: string;
+    entries?: Array<{ action?: string; detail?: string }>;
+  };
+  assert.equal(body.workspaceId, testUser.workspaceId);
+  const entries = body.entries ?? [];
+  assert.ok(
+    entries.some((entry) => entry.action === 'composio.action.refused' && entry.detail === refusedDetail),
+    'the refused Composio action is returned'
+  );
+  assert.ok(
+    entries.some((entry) => entry.action === 'composio.action.failed' && entry.detail === failedDetail),
+    'the failed Composio action is returned'
+  );
+  assert.equal(
+    entries.some((entry) => entry.detail?.includes('Other workspace entry')),
+    false,
+    'audit entries stay scoped to the workspace'
+  );
 });
 
 test('POST /api/composio suggest sends only task-matched tools to the model', async () => {
