@@ -25,6 +25,7 @@ const { resetCloudflareTokenCheckCacheForTests } = await import('./composio-clou
 const { createInitialProjects } = await import('./engine');
 const { INITIAL_AGENTS, PLATFORM_CONFIG } = await import('./config');
 const { writePlatformState } = await import('./store');
+const { run } = await import('./db');
 
 let dbDir = '';
 let cookie = '';
@@ -249,6 +250,195 @@ test('POST /api/composio connects other toolkits without Cloudflare cleanup stat
     else process.env.COMPOSIO_AUTH_CONFIG_NETLIFY = savedNetlify;
     if (savedAppUrl === undefined) delete process.env.APP_URL;
     else process.env.APP_URL = savedAppUrl;
+  }
+});
+
+test('POST /api/composio disconnect removes every account for the service and revokes tokens', async () => {
+  const savedKey = process.env.COMPOSIO_API_KEY;
+  process.env.COMPOSIO_API_KEY = 'composio-route-key';
+  const originalFetch = globalThis.fetch;
+  const deletions: string[] = [];
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input);
+    const method = init?.method ?? 'GET';
+    if (url.startsWith(`${COMPOSIO_API_BASE}/connected_accounts?`) && method === 'GET') {
+      return jsonResponse({
+        items: [
+          { id: 'ca_vercel_active', toolkit: { slug: 'vercel' }, status: 'ACTIVE' },
+          { id: 'ca_vercel_waiting', toolkit: { slug: 'vercel' }, status: 'INITIALIZING' },
+          { id: 'ca_github_keep', toolkit: { slug: 'github' }, status: 'ACTIVE' },
+          { id: 'ca_cf_keep', toolkit: { slug: 'cloudflare_api_key' }, status: 'ACTIVE' },
+        ],
+      });
+    }
+    if (url.startsWith(`${COMPOSIO_API_BASE}/connected_accounts/`) && method === 'DELETE') {
+      deletions.push(url);
+      return jsonResponse({ success: true });
+    }
+    throw new Error(`Unexpected request ${method} ${url}`);
+  }) as typeof fetch;
+  try {
+    const response = await POST(
+      new Request('http://localhost/api/composio', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', cookie, origin: 'http://localhost' },
+        body: JSON.stringify({ action: 'disconnect', toolkit: 'vercel' }),
+      })
+    );
+    assert.equal(response.status, 200);
+    const body = (await response.json()) as { disconnected?: boolean; removed?: number };
+    assert.equal(body.disconnected, true);
+    assert.equal(body.removed, 2);
+    assert.equal(deletions.length, 2, 'both Vercel accounts were removed');
+    const expected = [
+      new URL(`${COMPOSIO_API_BASE}/connected_accounts/ca_vercel_active`).pathname,
+      new URL(`${COMPOSIO_API_BASE}/connected_accounts/ca_vercel_waiting`).pathname,
+    ].sort();
+    const deleted = deletions.map((url) => {
+      const parsed = new URL(url);
+      assert.equal(parsed.searchParams.get('revoke_on_delete'), 'true', 'each delete revokes the token');
+      return parsed.pathname;
+    }).sort();
+    assert.deepEqual(deleted, expected);
+    assert.equal(
+      deletions.some((url) => url.includes('ca_github_keep') || url.includes('ca_cf_keep')),
+      false,
+      'other services stay connected'
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (savedKey === undefined) delete process.env.COMPOSIO_API_KEY;
+    else process.env.COMPOSIO_API_KEY = savedKey;
+  }
+});
+
+test('POST /api/composio disconnect reports partial failure and keeps the successful removals', async () => {
+  const savedKey = process.env.COMPOSIO_API_KEY;
+  process.env.COMPOSIO_API_KEY = 'composio-route-key';
+  const originalFetch = globalThis.fetch;
+  const deletions: string[] = [];
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input);
+    const method = init?.method ?? 'GET';
+    if (url.startsWith(`${COMPOSIO_API_BASE}/connected_accounts?`) && method === 'GET') {
+      return jsonResponse({
+        items: [
+          { id: 'ca_vercel_ok', toolkit: { slug: 'vercel' }, status: 'ACTIVE' },
+          { id: 'ca_vercel_stuck', toolkit: { slug: 'vercel' }, status: 'ACTIVE' },
+        ],
+      });
+    }
+    if (url.startsWith(`${COMPOSIO_API_BASE}/connected_accounts/`) && method === 'DELETE') {
+      deletions.push(url);
+      if (url.includes('ca_vercel_stuck')) return jsonResponse({ error: 'Composio is unavailable' }, 500);
+      return jsonResponse({ success: true });
+    }
+    throw new Error(`Unexpected request ${method} ${url}`);
+  }) as typeof fetch;
+  try {
+    const response = await POST(
+      new Request('http://localhost/api/composio', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', cookie, origin: 'http://localhost' },
+        body: JSON.stringify({ action: 'disconnect', toolkit: 'vercel' }),
+      })
+    );
+    assert.equal(response.status, 502);
+    const body = (await response.json()) as { error?: string };
+    assert.match(body.error ?? '', /could not remove 1 of 2 Vercel connections/i);
+    assert.equal(deletions.length, 2, 'both accounts are tried before reporting the failure');
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (savedKey === undefined) delete process.env.COMPOSIO_API_KEY;
+    else process.env.COMPOSIO_API_KEY = savedKey;
+  }
+});
+
+test('POST /api/composio disconnect uses mapped toolkit slugs for Cloudflare and Netlify', async () => {
+  const savedKey = process.env.COMPOSIO_API_KEY;
+  process.env.COMPOSIO_API_KEY = 'composio-route-key';
+  const originalFetch = globalThis.fetch;
+  const deletedIds = new Set<string>();
+  const deletions: string[] = [];
+  const accounts = [
+    { id: 'ca_cf_token', toolkit: { slug: 'cloudflare_api_key' }, status: 'ACTIVE' },
+    { id: 'ca_cf_legacy', toolkit: { slug: 'cloudflare' }, status: 'ACTIVE' },
+    { id: 'ca_netlify', toolkit: { slug: 'netlify_mcp' }, status: 'ACTIVE' },
+    { id: 'ca_github_keep', toolkit: { slug: 'github' }, status: 'ACTIVE' },
+  ];
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input);
+    const method = init?.method ?? 'GET';
+    if (url.startsWith(`${COMPOSIO_API_BASE}/connected_accounts?`) && method === 'GET') {
+      return jsonResponse({ items: accounts.filter((account) => !deletedIds.has(account.id)) });
+    }
+    if (url.startsWith(`${COMPOSIO_API_BASE}/connected_accounts/`) && method === 'DELETE') {
+      deletions.push(url);
+      const parsed = new URL(url);
+      const id = parsed.pathname.split('/').pop() ?? '';
+      deletedIds.add(id);
+      return jsonResponse({ success: true });
+    }
+    throw new Error(`Unexpected request ${method} ${url}`);
+  }) as typeof fetch;
+  const disconnect = (toolkit: string) =>
+    POST(
+      new Request('http://localhost/api/composio', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', cookie, origin: 'http://localhost' },
+        body: JSON.stringify({ action: 'disconnect', toolkit }),
+      })
+    );
+  try {
+    const cloudflare = await disconnect('cloudflare');
+    assert.equal(cloudflare.status, 200);
+    assert.equal(((await cloudflare.json()) as { removed?: number }).removed, 2);
+    assert.deepEqual([...deletedIds].sort(), ['ca_cf_legacy', 'ca_cf_token']);
+
+    const netlify = await disconnect('netlify');
+    assert.equal(netlify.status, 200);
+    assert.equal(((await netlify.json()) as { removed?: number }).removed, 1);
+    assert.deepEqual([...deletedIds].sort(), ['ca_cf_legacy', 'ca_cf_token', 'ca_netlify']);
+    assert.equal(deletions.every((url) => new URL(url).searchParams.get('revoke_on_delete') === 'true'), true);
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (savedKey === undefined) delete process.env.COMPOSIO_API_KEY;
+    else process.env.COMPOSIO_API_KEY = savedKey;
+  }
+});
+
+test('POST /api/composio disconnect refuses a read-only viewer before calling Composio', async () => {
+  const savedKey = process.env.COMPOSIO_API_KEY;
+  process.env.COMPOSIO_API_KEY = 'composio-route-key';
+  const originalFetch = globalThis.fetch;
+  let fetchCalls = 0;
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    fetchCalls += 1;
+    throw new Error(`Unexpected request ${String(input)}`);
+  }) as typeof fetch;
+  try {
+    const viewer = await createAccount({
+      email: 'composio-route-viewer@example.com',
+      password: 'correct-horse-battery-staple',
+      name: 'Composio Route Viewer',
+    });
+    await run('UPDATE memberships SET role = ? WHERE user_id = ?', ['viewer', viewer.id]);
+    const viewerCookie = `${sessionCookieName()}=${await createSession(viewer.id)}`;
+    const response = await POST(
+      new Request('http://localhost/api/composio', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', cookie: viewerCookie, origin: 'http://localhost' },
+        body: JSON.stringify({ action: 'disconnect', toolkit: 'vercel' }),
+      })
+    );
+    assert.equal(response.status, 403);
+    const body = (await response.json()) as { error?: string };
+    assert.match(body.error ?? '', /read-only members cannot disconnect/i);
+    assert.equal(fetchCalls, 0, 'a viewer never reaches Composio');
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (savedKey === undefined) delete process.env.COMPOSIO_API_KEY;
+    else process.env.COMPOSIO_API_KEY = savedKey;
   }
 });
 
@@ -748,6 +938,131 @@ test('POST /api/composio execute runs the approved tool directly with the active
       arguments: args,
     });
     assert.equal(calls.length, 2, 'one account lookup and one direct execution');
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (savedKey === undefined) delete process.env.COMPOSIO_API_KEY;
+    else process.env.COMPOSIO_API_KEY = savedKey;
+  }
+});
+
+test('POST /api/composio execute refuses to reuse an approval token', async () => {
+  const savedKey = process.env.COMPOSIO_API_KEY;
+  process.env.COMPOSIO_API_KEY = 'composio-route-key';
+  const originalFetch = globalThis.fetch;
+  const userId = composioUserId(testUser.workspaceId, testUser.id);
+  const toolSlug = 'VERCEL_GET_PROJECTS';
+  const executions: Array<Record<string, unknown> | undefined> = [];
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input);
+    const method = init?.method ?? 'GET';
+    if (url.startsWith(`${COMPOSIO_API_BASE}/connected_accounts`)) {
+      return jsonResponse({
+        items: [{ id: 'ca_vercel_route', toolkit: { slug: 'vercel' }, status: 'ACTIVE' }],
+      });
+    }
+    if (url === `${COMPOSIO_API_BASE}/tools/execute/${toolSlug}` && method === 'POST') {
+      executions.push(init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : undefined);
+      return jsonResponse({ successful: true, data: { projects: [{ name: 'agent1' }] }, error: null });
+    }
+    throw new Error(`Unexpected request ${method} ${url}`);
+  }) as typeof fetch;
+  try {
+    const approvalToken = createComposioApprovalToken({
+      secret: 'composio-route-key',
+      userId,
+      projectId,
+      toolkit: 'vercel',
+      toolSlug,
+      arguments: {},
+    });
+    const execute = () =>
+      POST(
+        new Request('http://localhost/api/composio', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', cookie, origin: 'http://localhost' },
+          body: JSON.stringify({
+            action: 'execute',
+            toolkit: 'vercel',
+            toolSlug,
+            projectId,
+            arguments: {},
+            confirmed: true,
+            approvalToken,
+          }),
+        })
+      );
+
+    const first = await execute();
+    assert.equal(first.status, 200);
+    const firstBody = (await first.json()) as { result?: unknown };
+    assert.deepEqual(firstBody.result, { projects: [{ name: 'agent1' }] });
+
+    const replay = await execute();
+    assert.equal(replay.status, 409);
+    const replayBody = (await replay.json()) as { error?: string };
+    assert.match(replayBody.error ?? '', /already used/i);
+    assert.equal(executions.length, 1, 'the replayed approval does not run the action again');
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (savedKey === undefined) delete process.env.COMPOSIO_API_KEY;
+    else process.env.COMPOSIO_API_KEY = savedKey;
+  }
+});
+
+test('POST /api/composio execute lets only one parallel request spend an approval', async () => {
+  const savedKey = process.env.COMPOSIO_API_KEY;
+  process.env.COMPOSIO_API_KEY = 'composio-route-key';
+  const originalFetch = globalThis.fetch;
+  const userId = composioUserId(testUser.workspaceId, testUser.id);
+  const toolSlug = 'VERCEL_GET_PROJECTS';
+  const executions: Array<Record<string, unknown> | undefined> = [];
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input);
+    const method = init?.method ?? 'GET';
+    if (url.startsWith(`${COMPOSIO_API_BASE}/connected_accounts`)) {
+      return jsonResponse({
+        items: [{ id: 'ca_vercel_route', toolkit: { slug: 'vercel' }, status: 'ACTIVE' }],
+      });
+    }
+    if (url === `${COMPOSIO_API_BASE}/tools/execute/${toolSlug}` && method === 'POST') {
+      executions.push(init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : undefined);
+      // Keep the action open so both requests overlap before either finishes.
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      return jsonResponse({ successful: true, data: { projects: [{ name: 'agent1' }] }, error: null });
+    }
+    throw new Error(`Unexpected request ${method} ${url}`);
+  }) as typeof fetch;
+  try {
+    const approvalToken = createComposioApprovalToken({
+      secret: 'composio-route-key',
+      userId,
+      projectId,
+      toolkit: 'vercel',
+      toolSlug,
+      arguments: {},
+    });
+    const execute = () =>
+      POST(
+        new Request('http://localhost/api/composio', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', cookie, origin: 'http://localhost' },
+          body: JSON.stringify({
+            action: 'execute',
+            toolkit: 'vercel',
+            toolSlug,
+            projectId,
+            arguments: {},
+            confirmed: true,
+            approvalToken,
+          }),
+        })
+      );
+
+    const responses = await Promise.all([execute(), execute()]);
+    const statuses = responses.map((response) => response.status).sort((a, b) => a - b);
+    assert.deepEqual(statuses, [200, 409]);
+    for (const response of responses) await response.json();
+    assert.equal(executions.length, 1, 'only one parallel request runs the action');
   } finally {
     globalThis.fetch = originalFetch;
     if (savedKey === undefined) delete process.env.COMPOSIO_API_KEY;

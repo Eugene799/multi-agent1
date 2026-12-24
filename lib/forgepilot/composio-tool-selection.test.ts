@@ -97,6 +97,220 @@ test('task ranking picks the matching write action for deploy and delete tasks',
   );
 });
 
+test('task ranking ignores filler words and keeps focused actions first', () => {
+  const tools = [
+    tool(
+      'GITHUB_CREATE_A_PULL_REQUEST_REVIEW',
+      'Create a review for a pull request',
+      'Create a review on a pull request in a repository'
+    ),
+    tool(
+      'GITHUB_LIST_REPOSITORY_STACKS',
+      'List repository stacks',
+      'List repository stacks for the current project'
+    ),
+    tool(
+      'GITHUB_CREATE_A_PULL_REQUEST',
+      'Create a pull request',
+      'Create a new pull request in a repository'
+    ),
+    tool(
+      'GITHUB_LIST_LABELS_FOR_ISSUES_IN_MILESTONE',
+      'List labels for issues in a milestone',
+      'List labels for issues in a milestone of a repository'
+    ),
+    tool('GITHUB_LIST_REPOSITORY_ISSUES', 'List repository issues', 'List open issues in a repository'),
+    tool(
+      'GITHUB_ADD_ASSIGNEES_TO_ISSUE',
+      'Add assignees to an issue',
+      'Adds assignees to an issue in a repository'
+    ),
+    tool('GITHUB_ADD_LABELS_TO_ISSUE', 'Add labels to an issue', 'Adds labels to an issue'),
+    tool(
+      'GITHUB_CREATE_AN_ISSUE_COMMENT',
+      'Create an issue comment',
+      'Add a comment to an issue in a repository'
+    ),
+    tool(
+      'GITHUB_FIND_REPOSITORIES',
+      'Find repositories',
+      'Search GitHub repositories by keywords and topics'
+    ),
+    tool(
+      'GITHUB_LIST_GITHUB_ACTIONS_CACHES_FOR_A_REPOSITORY',
+      'List GitHub Actions caches for a repository',
+      'List GitHub Actions caches for a repository'
+    ),
+    tool(
+      'GITHUB_LIST_REPOSITORIES',
+      'List repositories',
+      'List repositories for the authenticated user'
+    ),
+  ];
+
+  const first = (task: string) => selectComposioToolsForTask(tools, task, { limit: 1 })[0]?.slug;
+  assert.equal(first('Create a pull request for the current project'), 'GITHUB_CREATE_A_PULL_REQUEST');
+  assert.equal(first('List open issues in a repository'), 'GITHUB_LIST_REPOSITORY_ISSUES');
+  assert.equal(first('Add a comment to an issue'), 'GITHUB_CREATE_AN_ISSUE_COMMENT');
+  assert.equal(first('List my GitHub repositories'), 'GITHUB_LIST_REPOSITORIES');
+});
+
+test('task ranking handles version suffixes and update synonyms', () => {
+  const tools = [
+    tool(
+      'VERCEL_CREATE_ACCESS_GROUP_PROJECT',
+      'Create an access group project',
+      'Create an access group project'
+    ),
+    tool(
+      'VERCEL_CREATE_PROJECT2',
+      'Create Vercel Project (v2)',
+      'Create a new Vercel project with settings such as environment variables and framework selection'
+    ),
+    tool(
+      'VERCEL_DELETE_ACCESS_GROUP_PROJECT',
+      'Delete an access group project',
+      'Delete an access group project'
+    ),
+    tool(
+      'VERCEL_DELETE_PROJECT',
+      'Delete Vercel Project (v2)',
+      'Tool to delete a Vercel project by ID or name'
+    ),
+    tool(
+      'VERCEL_UPDATE_FLAG_SETTINGS',
+      'Update project flag settings',
+      'Update project flag settings. Update feature flag settings for a project'
+    ),
+    tool(
+      'VERCEL_UPDATE_PROJECT2',
+      'Update Vercel Project (v2)',
+      'Tool to update an existing Vercel project configuration. Use when you need to modify project settings such as framework and build commands'
+    ),
+    tool(
+      'VERCEL_UPDATE_PROJECT_DOMAIN',
+      'Update Project Domain',
+      'Tool to update a project domain in Vercel. Use when you need to modify domain settings'
+    ),
+  ];
+
+  const first = (task: string) => selectComposioToolsForTask(tools, task, { limit: 1 })[0]?.slug;
+  assert.equal(first('Create a project'), 'VERCEL_CREATE_PROJECT2');
+  assert.equal(first('Update project settings'), 'VERCEL_UPDATE_PROJECT2');
+  assert.equal(first('Delete a project'), 'VERCEL_DELETE_PROJECT');
+});
+
+test('task ranking maps verbs to matching deployment and project actions', () => {
+  const tools = [
+    tool(
+      'VERCEL_CREATE_NEW_DEPLOYMENT',
+      'Create new deployment',
+      'Tool to create a new deployment. Use when you need to deploy files or a Git commit to a Vercel project'
+    ),
+    tool(
+      'VERCEL_CREATE_PROJECT2',
+      'Create Vercel Project (v2)',
+      'Create a new Vercel project with settings such as environment variables and framework selection'
+    ),
+    tool(
+      'VERCEL_UPDATE_PROJECT2',
+      'Update Vercel Project (v2)',
+      'Tool to update an existing Vercel project configuration, including deployment protection settings'
+    ),
+    tool(
+      'VERCEL_CANCEL_DEPLOYMENT',
+      'Cancel a deployment',
+      'Cancel a deployment that is currently in progress'
+    ),
+    tool(
+      'VERCEL_DELETE_DEPLOYMENT',
+      'Delete Deployment (V2)',
+      'Delete a Vercel deployment by ID or select it by deployment URL'
+    ),
+    tool(
+      'VERCEL_REQUEST_PROMOTE',
+      'Promote Deployment to Production',
+      'Tool to promote a deployment to production by pointing production domains to the deployment'
+    ),
+    tool(
+      'VERCEL_REQUEST_ROLLBACK',
+      'Point production traffic to a previous production deployment by ID',
+      'Point production traffic to a previous production deployment by ID. Allows users to rollback to a deployment'
+    ),
+    tool(
+      'VERCEL_RESTART_PROJECT_DAEMON_INSTANCE',
+      'Force restart a project daemon instance',
+      'Force restart a project daemon instance. Restart a running production daemon instance'
+    ),
+    tool(
+      'VERCEL_UPDATE_DEPLOYMENT_CHECK_RUN',
+      'Update a check run',
+      'Update a check run for a deployment'
+    ),
+    tool(
+      'VERCEL_GET_DEPLOYMENT_EVENTS2',
+      'Get Deployment Events',
+      'Retrieve events and build logs for a Vercel deployment to monitor deployment progress, filtered by HTTP status'
+    ),
+    tool(
+      'VERCEL_GET_DEPLOYMENT',
+      'Get Deployment by ID or URL',
+      'Tool to get a deployment by ID or URL. Use when you need detailed information about a deployment'
+    ),
+    tool(
+      'VERCEL_LIST_DEPLOYMENT_CHECKS',
+      'List Deployment Checks',
+      'List deployment checks for a deployment'
+    ),
+    tool(
+      'VERCEL_GET_DEPLOYMENTS',
+      'Get Deployments',
+      'List deployments for the authenticated user'
+    ),
+  ];
+
+  const first = (task: string) => selectComposioToolsForTask(tools, task, { limit: 1 })[0]?.slug;
+  assert.equal(first('Deploy the project'), 'VERCEL_CREATE_NEW_DEPLOYMENT');
+  assert.equal(first('Promote a deployment'), 'VERCEL_REQUEST_PROMOTE');
+  assert.equal(first('Rollback a deployment'), 'VERCEL_REQUEST_ROLLBACK');
+  assert.equal(first('Restart a project'), 'VERCEL_RESTART_PROJECT_DAEMON_INSTANCE');
+  assert.equal(first('Restart a deployment'), 'VERCEL_RESTART_PROJECT_DAEMON_INSTANCE');
+  assert.equal(first('List deployments'), 'VERCEL_GET_DEPLOYMENTS');
+  assert.equal(first('Check deployment status'), 'VERCEL_GET_DEPLOYMENT_EVENTS2');
+});
+
+test('task ranking prefers the matching singular or plural tool form', () => {
+  const tools = [
+    tool(
+      'GITHUB_GET_PULL_REQUESTS',
+      'Get Pull Requests',
+      'Get details for pull requests in a repository'
+    ),
+    tool('GITHUB_GET_A_PULL_REQUEST', 'Get a pull request', 'Get a pull request by number'),
+    tool(
+      'GITHUB_LIST_COMMIT_COMMENTS_FOR_A_REPOSITORY',
+      'List commit comments for a repository',
+      'List commit comments for a repository'
+    ),
+    tool('GITHUB_LIST_COMMITS', 'List commits', 'List commits in a repository'),
+    tool(
+      'GITHUB_CREATE_REPOSITORY',
+      'Create repository',
+      'Creates a new repository for the authenticated user'
+    ),
+    tool(
+      'GITHUB_CREATE_OR_UPDATE_FILE_CONTENTS',
+      'Create or update file contents',
+      'Creates or updates a file in a GitHub repository with a commit message and supplied content'
+    ),
+  ];
+
+  const first = (task: string) => selectComposioToolsForTask(tools, task, { limit: 1 })[0]?.slug;
+  assert.equal(first('Get details for a pull request'), 'GITHUB_GET_A_PULL_REQUEST');
+  assert.equal(first('List commits in a repository'), 'GITHUB_LIST_COMMITS');
+  assert.equal(first('Upload a file to a repository'), 'GITHUB_CREATE_OR_UPDATE_FILE_CONTENTS');
+});
+
 test('task ranking caps large catalogs and falls back to a bounded list', () => {
   const tools = Array.from({ length: 45 }, (_, index) =>
     tool(`GITHUB_LIST_ITEM_${index}`, `List item ${index}`, 'List items')

@@ -62,6 +62,7 @@ const WORKSPACE_DELETE_TABLES = [
   'agents',
   'settings',
   'audit_log',
+  'composio_approval_uses',
   'memberships',
 ] as const;
 
@@ -146,6 +147,7 @@ export async function purgeAccountIdentity(
     input.userId,
   ]);
   await tx.run('DELETE FROM github_connections WHERE user_id = ?', [input.userId]);
+  await tx.run('DELETE FROM composio_approval_uses WHERE user_id = ?', [input.userId]);
   await tx.run('UPDATE github_repo_links SET linked_by = ? WHERE linked_by = ?', [
     ANONYMIZED_USER_ID,
     input.userId,
