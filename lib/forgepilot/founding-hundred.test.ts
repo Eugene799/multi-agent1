@@ -157,62 +157,66 @@ async function loadGeneratedRecordsRoute(app: (typeof FOUNDING_APPS)[number]): P
   fs.writeFileSync(
     path.join(pgDir, 'index.js'),
     `const state = globalThis.__foundingRecordStore || (globalThis.__foundingRecordStore = { rows: [], nextId: 1, fail: false, notes: null });
- export class Pool {
-  constructor(config) { this.config = config; }
-  async query(textOrConfig, values = []) {
-    if (state.fail) throw new Error('database down');
-    const sql = typeof textOrConfig === 'string' ? textOrConfig : String(textOrConfig.text || '');
-    const params = Array.isArray(values) ? values : [];
-    const upper = sql.trim().toUpperCase();
-    if (upper.startsWith('SELECT')) {
-      if (upper.startsWith('SELECT NOTES FROM')) {
-        const notesRows = state.notes === null ? [] : [{ notes: state.notes }];
-        return { rows: notesRows, rowCount: notesRows.length };
-      }
-      const rows = state.rows.slice().sort((a, b) => {
-        const diff = new Date(b.created_at).getTime() - new Date(a.created_at).getTime();
-        return diff !== 0 ? diff : String(a.external_id).localeCompare(String(b.external_id));
-      });
-      return { rows, rowCount: rows.length };
+async function runQuery(textOrConfig, values = []) {
+  if (state.fail) throw new Error('database down');
+  const sql = typeof textOrConfig === 'string' ? textOrConfig : String(textOrConfig.text || '');
+  const params = Array.isArray(values) ? values : [];
+  const upper = sql.trim().toUpperCase();
+  if (upper === 'BEGIN' || upper === 'COMMIT' || upper === 'ROLLBACK' || upper.startsWith('LOCK')) {
+    return { rows: [], rowCount: 0 };
+  }
+  if (upper.startsWith('SELECT')) {
+    if (upper.startsWith('SELECT NOTES FROM')) {
+      const notesRows = state.notes === null ? [] : [{ notes: state.notes }];
+      return { rows: notesRows, rowCount: notesRows.length };
     }
-    if (upper.startsWith('WITH')) {
-      if (sql.includes('DELETE FROM')) state.rows = [];
-      const inserted = [];
-      for (let i = 0; i + 5 < params.length; i += 6) {
-        const row = { id: state.nextId++, external_id: params[i], title: params[i + 1], detail: params[i + 2], value: params[i + 3], status: params[i + 4], created_at: new Date(params[i + 5]) };
-        state.rows.push(row);
-        inserted.push(row);
-      }
-      return { rows: inserted, rowCount: inserted.length };
+    const rows = state.rows.slice().sort((a, b) => {
+      const diff = new Date(b.created_at).getTime() - new Date(a.created_at).getTime();
+      return diff !== 0 ? diff : String(a.external_id).localeCompare(String(b.external_id));
+    });
+    return { rows, rowCount: rows.length };
+  }
+  if (upper.startsWith('INSERT')) {
+    if (upper.includes('ON CONFLICT (ID)')) {
+      state.notes = params[0];
+      return { rows: [{ notes: params[0] }], rowCount: 1 };
     }
-    if (upper.startsWith('INSERT')) {
-      if (upper.includes('ON CONFLICT (ID)')) {
-        state.notes = params[0];
-        return { rows: [{ notes: params[0] }], rowCount: 1 };
-      }
-      if (state.rows.some((row) => row.external_id === params[0])) throw new Error('duplicate key');
-      const row = { id: state.nextId++, external_id: params[0], title: params[1], detail: params[2], value: params[3], status: params[4], created_at: new Date(params[5]) };
+    const inserted = [];
+    for (let i = 0; i + 5 < params.length; i += 6) {
+      if (state.rows.some((row) => row.external_id === params[i])) throw new Error('duplicate key');
+      const row = { id: state.nextId++, external_id: params[i], title: params[i + 1], detail: params[i + 2], value: params[i + 3], status: params[i + 4], created_at: new Date(params[i + 5]) };
       state.rows.push(row);
-      return { rows: [row], rowCount: 1 };
+      inserted.push(row);
     }
-    if (upper.startsWith('UPDATE')) {
-      const row = state.rows.find((item) => item.external_id === params[0]);
-      if (!row) return { rows: [], rowCount: 0 };
-      row.status = params[1];
-      return { rows: [row], rowCount: 1 };
+    return { rows: inserted, rowCount: inserted.length };
+  }
+  if (upper.startsWith('UPDATE')) {
+    const row = state.rows.find((item) => item.external_id === params[0]);
+    if (!row) return { rows: [], rowCount: 0 };
+    row.status = params[1];
+    return { rows: [row], rowCount: 1 };
+  }
+  if (upper.startsWith('DELETE')) {
+    if (params.length === 0) {
+      const count = state.rows.length;
+      state.rows = [];
+      return { rows: [], rowCount: count };
     }
-    if (upper.startsWith('DELETE')) {
-      if (params.length === 0) {
-        const count = state.rows.length;
-        state.rows = [];
-        return { rows: [], rowCount: count };
-      }
-      const index = state.rows.findIndex((item) => item.external_id === params[0]);
-      if (index < 0) return { rows: [], rowCount: 0 };
-      const removed = state.rows.splice(index, 1)[0];
-      return { rows: [{ id: removed.id }], rowCount: 1 };
-    }
-    throw new Error('unexpected SQL: ' + sql);
+    const index = state.rows.findIndex((item) => item.external_id === params[0]);
+    if (index < 0) return { rows: [], rowCount: 0 };
+    const removed = state.rows.splice(index, 1)[0];
+    return { rows: [{ id: removed.id }], rowCount: 1 };
+  }
+  throw new Error('unexpected SQL: ' + sql);
+}
+export class Pool {
+  constructor(config) { this.config = config; }
+  async query(textOrConfig, values = []) { return runQuery(textOrConfig, values); }
+  async connect() {
+    return {
+      query: (textOrConfig, values = []) => runQuery(textOrConfig, values),
+      release() {},
+    };
   }
   async end() {}
 }
@@ -348,7 +352,8 @@ test('each of the 100 Founding apps builds its own working app and reads its BYO
       `INSERT INTO "${recordsTable}" (external_id, title, detail, value, status, created_at) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id, external_id, title, detail, value, status, created_at`,
       `SELECT notes FROM "${notesTable}" WHERE id = 1`,
       `INSERT INTO "${notesTable}" (id, notes, updated_at) VALUES (1, $1, now()) ON CONFLICT (id) DO UPDATE SET notes = $1, updated_at = now() RETURNING notes`,
-      `WITH cleared AS (DELETE FROM "${recordsTable}" RETURNING id) INSERT INTO "${recordsTable}" (external_id, title, detail, value, status, created_at) VALUES ($1, $2, $3, $4, $5, $6), ($7, $8, $9, $10, $11, $12), ($13, $14, $15, $16, $17, $18) RETURNING id, external_id, title, detail, value, status, created_at`,
+      `DELETE FROM "${recordsTable}"`,
+      `INSERT INTO "${recordsTable}" (external_id, title, detail, value, status, created_at) VALUES ($1, $2, $3, $4, $5, $6), ($7, $8, $9, $10, $11, $12), ($13, $14, $15, $16, $17, $18) RETURNING id, external_id, title, detail, value, status, created_at`,
       `UPDATE "${recordsTable}" SET status = $2 WHERE external_id = $1 RETURNING id, external_id, title, detail, value, status, created_at`,
       `DELETE FROM "${recordsTable}" WHERE external_id = $1 RETURNING id`,
     ];
@@ -359,6 +364,13 @@ test('each of the 100 Founding apps builds its own working app and reads its BYO
         `${app.name} records route query passes published SQL validation`
       );
     }
+    assert.ok(recordsRoute.includes('pool.connect()'), `${app.name} records reset uses one transaction connection`);
+    assert.ok(recordsRoute.includes("client.query('BEGIN')"), `${app.name} records reset starts a transaction`);
+    assert.ok(recordsRoute.includes('LOCK TABLE'), `${app.name} records reset locks the records table`);
+    assert.ok(recordsRoute.includes('IN EXCLUSIVE MODE'), `${app.name} records reset uses an exclusive table lock`);
+    assert.ok(recordsRoute.includes("client.query('COMMIT')"), `${app.name} records reset commits a transaction`);
+    assert.ok(recordsRoute.includes("client.query('ROLLBACK')"), `${app.name} records reset rolls back a failed transaction`);
+    assert.ok(recordsRoute.includes('client.release()'), `${app.name} records reset releases its client`);
     assert.ok(envExample.includes('DATABASE_URL'), `${app.name} env example lists optional DATABASE_URL`);
     assert.equal('drizzle-orm' in (packageJson.dependencies ?? {}), false);
     assert.ok(packageJson.dependencies?.pg, `${app.name} depends on pg for optional records storage`);

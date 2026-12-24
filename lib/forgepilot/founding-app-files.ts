@@ -449,7 +449,6 @@ const RESET_RECORDS_SQL = (() => {
     );
   }).join(', ');
   return (
-    'WITH cleared AS (DELETE FROM "' + TABLE + '" RETURNING id) ' +
     'INSERT INTO "' + TABLE + '" (external_id, title, detail, value, status, created_at) VALUES ' +
     values + ' RETURNING ' + RECORD_COLUMNS
   );
@@ -655,17 +654,29 @@ export async function PUT() {
   }
   try {
     const snapshot = await withPool(url, async (pool) => {
-      const now = Date.now();
-      const params = INITIAL_RECORD_SEED.flatMap((seed, index) => [
-        seed.id,
-        seed.title,
-        seed.detail,
-        seed.value,
-        asStatus(seed.status),
-        new Date(now - index * 1000).toISOString(),
-      ]);
-      await pool.query<{ id: number }>(RESET_RECORDS_SQL, params);
-      await pool.query(SAVE_NOTES_SQL, [INITIAL_WORKSPACE_NOTES]);
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        await client.query('LOCK TABLE "' + TABLE + '" IN EXCLUSIVE MODE');
+        await client.query('DELETE FROM "' + TABLE + '"');
+        const now = Date.now();
+        const params = INITIAL_RECORD_SEED.flatMap((seed, index) => [
+          seed.id,
+          seed.title,
+          seed.detail,
+          seed.value,
+          asStatus(seed.status),
+          new Date(now - index * 1000).toISOString(),
+        ]);
+        await client.query<{ id: number }>(RESET_RECORDS_SQL, params);
+        await client.query(SAVE_NOTES_SQL, [INITIAL_WORKSPACE_NOTES]);
+        await client.query('COMMIT');
+      } catch (error) {
+        await client.query('ROLLBACK').catch(() => undefined);
+        throw error;
+      } finally {
+        client.release();
+      }
       return {
         records: await readAllRecords(pool),
         notes: await readWorkspaceNotes(pool),
