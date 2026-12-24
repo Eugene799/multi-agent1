@@ -253,6 +253,40 @@ test('POST /api/composio connects other toolkits without Cloudflare cleanup stat
   }
 });
 
+test('POST /api/composio disconnect requires explicit confirmation before revoking tokens', async () => {
+  const savedKey = process.env.COMPOSIO_API_KEY;
+  process.env.COMPOSIO_API_KEY = 'composio-route-key';
+  const originalFetch = globalThis.fetch;
+  let fetchCalls = 0;
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    fetchCalls += 1;
+    throw new Error(`Unexpected request ${String(input)}`);
+  }) as typeof fetch;
+  try {
+    for (const payload of [
+      { action: 'disconnect', toolkit: 'vercel' },
+      { action: 'disconnect', toolkit: 'vercel', confirmed: false },
+      { action: 'disconnect', toolkit: 'vercel', confirmed: 'true' },
+    ]) {
+      const response = await POST(
+        new Request('http://localhost/api/composio', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', cookie, origin: 'http://localhost' },
+          body: JSON.stringify(payload),
+        })
+      );
+      assert.equal(response.status, 403);
+      const body = (await response.json()) as { error?: string };
+      assert.match(body.error ?? '', /confirm the disconnect/i);
+    }
+    assert.equal(fetchCalls, 0, 'no confirmation leaves Composio untouched');
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (savedKey === undefined) delete process.env.COMPOSIO_API_KEY;
+    else process.env.COMPOSIO_API_KEY = savedKey;
+  }
+});
+
 test('POST /api/composio disconnect removes every account for the service and revokes tokens', async () => {
   const savedKey = process.env.COMPOSIO_API_KEY;
   process.env.COMPOSIO_API_KEY = 'composio-route-key';
@@ -282,7 +316,7 @@ test('POST /api/composio disconnect removes every account for the service and re
       new Request('http://localhost/api/composio', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', cookie, origin: 'http://localhost' },
-        body: JSON.stringify({ action: 'disconnect', toolkit: 'vercel' }),
+        body: JSON.stringify({ action: 'disconnect', toolkit: 'vercel', confirmed: true }),
       })
     );
     assert.equal(response.status, 200);
@@ -340,7 +374,7 @@ test('POST /api/composio disconnect reports partial failure and keeps the succes
       new Request('http://localhost/api/composio', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', cookie, origin: 'http://localhost' },
-        body: JSON.stringify({ action: 'disconnect', toolkit: 'vercel' }),
+        body: JSON.stringify({ action: 'disconnect', toolkit: 'vercel', confirmed: true }),
       })
     );
     assert.equal(response.status, 502);
@@ -386,7 +420,7 @@ test('POST /api/composio disconnect uses mapped toolkit slugs for Cloudflare and
       new Request('http://localhost/api/composio', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', cookie, origin: 'http://localhost' },
-        body: JSON.stringify({ action: 'disconnect', toolkit }),
+        body: JSON.stringify({ action: 'disconnect', toolkit, confirmed: true }),
       })
     );
   try {
@@ -428,7 +462,7 @@ test('POST /api/composio disconnect refuses a read-only viewer before calling Co
       new Request('http://localhost/api/composio', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', cookie: viewerCookie, origin: 'http://localhost' },
-        body: JSON.stringify({ action: 'disconnect', toolkit: 'vercel' }),
+        body: JSON.stringify({ action: 'disconnect', toolkit: 'vercel', confirmed: true }),
       })
     );
     assert.equal(response.status, 403);

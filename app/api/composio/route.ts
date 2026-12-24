@@ -187,6 +187,7 @@ export async function POST(request: Request) {
 
     if (body.action === 'disconnect') {
       if (!canWrite(context.user.role)) return errorResponse('Read-only members cannot disconnect services.', 403);
+      if (body.confirmed !== true) return errorResponse('Confirm the disconnect before it revokes the saved token.', 403);
       const accounts = await listComposioConnectedAccounts({ apiKey: context.apiKey, userId });
       const label = COMPOSIO_TOOLKITS[toolkit].label;
       const matches = accounts.filter((account) => appComposioToolkit(account.toolkit) === toolkit);

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   PLATFORM_CONFIG,
   PROJECT_TYPE_CATALOG,
@@ -481,8 +481,12 @@ function ComposioIntegrationPanel({ project, role }: { project?: BuildProject; r
   const [toolsRefreshKey, setToolsRefreshKey] = useState(0);
   const [busy, setBusy] = useState(false);
   const [disconnecting, setDisconnecting] = useState(false);
+  const [disconnectToolkit, setDisconnectToolkit] = useState<ComposioToolkitId | null>(null);
   const [cloudflareTokenCheck, setCloudflareTokenCheck] = useState<CloudflareTokenCheck | null>(null);
   const [cloudflareCleanupFailed, setCloudflareCleanupFailed] = useState(false);
+  const confirmingDisconnect = disconnectToolkit === selectedToolkit;
+  const disconnectButtonRef = useRef<HTMLButtonElement | null>(null);
+  const cancelDisconnectRef = useRef<HTMLButtonElement | null>(null);
   const refresh = async () => {
     const response = await fetch('/api/composio', { cache: 'no-store' });
     const data = await response.json() as { configured?: boolean; aiConfigured?: boolean; toolkits?: ComposioToolkitInfo[]; accounts?: ComposioAccountInfo[]; cloudflareTokenCheck?: CloudflareTokenCheck | null; error?: string };
@@ -492,7 +496,7 @@ function ComposioIntegrationPanel({ project, role }: { project?: BuildProject; r
     setCloudflareTokenCheck(check);
     // A failed Cloudflare token check is the next step, so select Cloudflare
     // to put the Reconnect account button in reach right after a connect.
-    if (check && check.ok === false) setSelectedToolkit('cloudflare');
+    if (check && check.ok === false) { setSelectedToolkit('cloudflare'); setDisconnectToolkit(null); }
   };
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -517,28 +521,39 @@ function ComposioIntegrationPanel({ project, role }: { project?: BuildProject; r
         setAccounts(data.accounts ?? []);
         const check = data.cloudflareTokenCheck ?? null;
         setCloudflareTokenCheck(check);
-        if (check && check.ok === false) setSelectedToolkit('cloudflare');
+        if (check && check.ok === false) { setSelectedToolkit('cloudflare'); setDisconnectToolkit(null); }
       })
       .catch((error: unknown) => {
         if (active) setMessage(error instanceof Error ? error.message : 'Could not load Composio services.');
       });
     return () => { active = false; };
   }, []);
+  useEffect(() => {
+    if (confirmingDisconnect) cancelDisconnectRef.current?.focus();
+  }, [confirmingDisconnect]);
   const activeConnected = accounts.some((account) => account.toolkit === selectedToolkit && account.status.toUpperCase() === 'ACTIVE');
-  const hasConnections = accounts.some((account) => account.toolkit === selectedToolkit);
+  const selectedToolkitAccounts = accounts.filter((account) => account.toolkit === selectedToolkit);
+  const hasConnections = selectedToolkitAccounts.length > 0;
   const canChangeConnections = role !== 'viewer';
   const selectedToolkitConfigured = Boolean(toolkits.find((item) => item.id === selectedToolkit)?.configured);
   const selectedToolkitLabel = toolkits.find((item) => item.id === selectedToolkit)?.label ?? selectedToolkit;
+  const disconnectConfirmDetail = selectedToolkitAccounts.length === 1
+    ? `This removes the saved ${selectedToolkitLabel} connection and revokes its token. This cannot be undone.`
+    : `This removes all ${selectedToolkitAccounts.length} ${selectedToolkitLabel} connections and revokes their tokens. This cannot be undone.`;
   const connect = async () => {
     setBusy(true); setMessage('');
     try { const data = await postComposio({ action: 'connect', toolkit: selectedToolkit }); if (!data.redirectUrl) throw new Error('Composio did not return a connection link.'); window.location.assign(data.redirectUrl); }
     catch (error) { setMessage(error instanceof Error ? error.message : 'Could not start provider connection.'); setBusy(false); }
   };
-  const disconnect = async () => {
+  const closeDisconnectConfirm = () => {
+    setDisconnectToolkit(null);
+    window.requestAnimationFrame(() => disconnectButtonRef.current?.focus());
+  };
+  const disconnect = async (toolkit: ComposioToolkitId) => {
     setDisconnecting(true); setMessage(''); setSuggestion(null); setConfirmed(false); setActionResult(null);
     try {
-      const data = await postComposio({ action: 'disconnect', toolkit: selectedToolkit });
-      const label = toolkits.find((item) => item.id === selectedToolkit)?.label ?? selectedToolkit;
+      const data = await postComposio({ action: 'disconnect', toolkit, confirmed: true });
+      const label = toolkits.find((item) => item.id === toolkit)?.label ?? toolkit;
       const removed = typeof data.removed === 'number' ? data.removed : 0;
       setMessage(removed > 1 ? `${label} disconnected (${removed} accounts). The saved token was revoked.` : `${label} disconnected. The saved token was revoked.`);
       // The disconnect already succeeded, so a refresh failure must not hide that.
@@ -549,7 +564,11 @@ function ComposioIntegrationPanel({ project, role }: { project?: BuildProject; r
       // A partial failure may have removed some accounts, so show what is left.
       await refresh().catch(() => {});
     }
-    finally { setDisconnecting(false); }
+    finally {
+      setDisconnecting(false);
+      setDisconnectToolkit(null);
+      window.requestAnimationFrame(() => disconnectButtonRef.current?.focus());
+    }
   };
   const suggest = async (event: React.FormEvent) => {
     event.preventDefault(); if (!project) return;
@@ -576,10 +595,53 @@ function ComposioIntegrationPanel({ project, role }: { project?: BuildProject; r
   };
   return (
     <section className="surface p-5 space-y-4" aria-labelledby="composio-title">
-      <div className="flex items-start gap-3"><div className="rounded-lg bg-violet-100 p-2 text-violet-700"><Plug className="h-4 w-4" /></div><div className="min-w-0 flex-1"><h2 id="composio-title" className="text-base font-semibold text-text">Composio connections and AI actions</h2><p className="mt-1 text-xs text-muted">Connect GitHub, Cloudflare, hosting, collaboration, and storage accounts. AI suggestions require your review and confirmation.</p></div><button type="button" onClick={() => { setToolsRefreshKey((key) => key + 1); void refresh().catch((error: unknown) => setMessage(error instanceof Error ? error.message : 'Refresh failed.')); }} className="text-xs text-blue-700 underline">Refresh</button></div>
+      <div className="flex items-start gap-3"><div className="rounded-lg bg-violet-100 p-2 text-violet-700"><Plug className="h-4 w-4" /></div><div className="min-w-0 flex-1"><h2 id="composio-title" className="text-base font-semibold text-text">Composio connections and AI actions</h2><p className="mt-1 text-xs text-muted">Connect GitHub, Cloudflare, hosting, collaboration, and storage accounts. AI suggestions require your review and confirmation.</p></div><button type="button" onClick={() => { setDisconnectToolkit(null); setToolsRefreshKey((key) => key + 1); void refresh().catch((error: unknown) => setMessage(error instanceof Error ? error.message : 'Refresh failed.')); }} className="text-xs text-blue-700 underline">Refresh</button></div>
       {!configured && <p className="rounded-md bg-amber-50 p-3 text-xs text-amber-900">Composio is not configured on the server.</p>}
       {configured && !aiConfigured && <p className="rounded-md bg-amber-50 p-3 text-xs text-amber-900">Account connections are available, but AI suggestions need the server-side OLLAMA_API_KEY.</p>}
-      <div className="grid gap-3 sm:grid-cols-[1fr_auto]"><label className="text-xs font-medium text-text">Connected service<select value={selectedToolkit} onChange={(event) => { setSelectedToolkit(event.target.value as ComposioToolkitId); setSuggestion(null); setConfirmed(false); setActionResult(null); }} className="mt-1 block w-full rounded-lg border border-line-strong bg-surface px-3 py-2 text-sm">{toolkits.map((item) => <option key={item.id} value={item.id}>{item.label}{accounts.some((a) => a.toolkit === item.id && a.status.toUpperCase() === 'ACTIVE') ? ' · connected' : ''}{!item.configured ? ' · setup required' : ''}</option>)}</select></label><div className="flex flex-wrap gap-2 self-end"><button type="button" disabled={busy || disconnecting || !configured || !selectedToolkitConfigured} onClick={() => void connect()} className="rounded-lg bg-violet-700 px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">{activeConnected ? 'Reconnect account' : 'Connect account'}</button>{canChangeConnections && hasConnections && <button type="button" data-testid="composio-disconnect" disabled={busy || disconnecting} onClick={() => void disconnect()} className="rounded-lg border border-red-200 px-4 py-2 text-xs font-semibold text-red-700 hover:bg-red-50 disabled:opacity-50">{disconnecting ? 'Disconnecting…' : 'Disconnect'}</button>}</div></div>
+      <div className="grid gap-3 sm:grid-cols-[1fr_auto]"><label className="text-xs font-medium text-text">Connected service<select value={selectedToolkit} onChange={(event) => { setSelectedToolkit(event.target.value as ComposioToolkitId); setSuggestion(null); setConfirmed(false); setActionResult(null); setDisconnectToolkit(null); }} className="mt-1 block w-full rounded-lg border border-line-strong bg-surface px-3 py-2 text-sm">{toolkits.map((item) => <option key={item.id} value={item.id}>{item.label}{accounts.some((a) => a.toolkit === item.id && a.status.toUpperCase() === 'ACTIVE') ? ' · connected' : ''}{!item.configured ? ' · setup required' : ''}</option>)}</select></label><div className="flex flex-wrap gap-2 self-end"><button type="button" disabled={busy || disconnecting || !configured || !selectedToolkitConfigured} onClick={() => void connect()} className="rounded-lg bg-violet-700 px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">{activeConnected ? 'Reconnect account' : 'Connect account'}</button>{canChangeConnections && hasConnections && !confirmingDisconnect && <button ref={disconnectButtonRef} type="button" data-testid="composio-disconnect" disabled={busy || disconnecting} onClick={() => setDisconnectToolkit(selectedToolkit)} className="rounded-lg border border-red-200 px-4 py-2 text-xs font-semibold text-red-700 hover:bg-red-50 disabled:opacity-50">{disconnecting ? 'Disconnecting…' : 'Disconnect'}</button>}</div></div>
+      {canChangeConnections && hasConnections && confirmingDisconnect && (
+        <div
+          role="alertdialog"
+          aria-labelledby="composio-disconnect-confirm-title"
+          aria-describedby="composio-disconnect-confirm-detail"
+          data-testid="composio-disconnect-confirm"
+          className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-950"
+          onKeyDown={(event) => {
+            if (event.key === 'Escape' && !busy && !disconnecting) {
+              event.preventDefault();
+              closeDisconnectConfirm();
+            }
+          }}
+        >
+          <p id="composio-disconnect-confirm-title" className="font-semibold">
+            Disconnect {selectedToolkitLabel}?
+          </p>
+          <p id="composio-disconnect-confirm-detail" className="mt-1">
+            {disconnectConfirmDetail}
+          </p>
+          <div className="mt-2 flex flex-wrap gap-2">
+            <button
+              type="button"
+              data-testid="composio-disconnect-confirm-button"
+              disabled={busy || disconnecting}
+              onClick={() => void disconnect(selectedToolkit)}
+              className="rounded-lg border border-red-300 bg-red-50 px-4 py-2 text-xs font-semibold text-red-700 hover:bg-red-100 disabled:opacity-50"
+            >
+              {disconnecting ? 'Disconnecting…' : 'Confirm disconnect'}
+            </button>
+            <button
+              ref={cancelDisconnectRef}
+              type="button"
+              data-testid="composio-disconnect-cancel"
+              disabled={busy || disconnecting}
+              onClick={closeDisconnectConfirm}
+              className="rounded-lg border border-line-strong bg-surface px-4 py-2 text-xs font-medium text-text hover:bg-surface-2 disabled:opacity-50"
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
       {accounts.filter((a) => a.status.toUpperCase() === 'ACTIVE').map((account) => <span key={account.id} className="mr-2 inline-flex rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[11px] text-emerald-800">{toolkits.find((item) => item.id === account.toolkit)?.label ?? account.toolkit}{account.displayName ? ` · ${account.displayName}` : ''}</span>)}
       {cloudflareCleanupFailed && <p role="alert" data-testid="composio-cloudflare-cleanup-warning" className="rounded-md border border-[#fecaca] bg-[#fef2f2] p-3 text-xs text-[#991b1b]">The old Cloudflare connection could not be removed. Click Reconnect account and enter the Cloudflare token again to replace it.</p>}
       {cloudflareTokenCheck && !cloudflareTokenCheck.ok && <p role="alert" data-testid="composio-cloudflare-token-check" className="rounded-md border border-[#fde68a] bg-[#fffbeb] p-3 text-xs text-[#92400e]">{describeCloudflareTokenCheckWarning(cloudflareTokenCheck, 'Reconnect account')}</p>}
