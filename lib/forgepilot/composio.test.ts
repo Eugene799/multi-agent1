@@ -110,12 +110,18 @@ test('approval tokens bind exact user, toolkit, action, arguments, and expiry', 
     toolSlug: 'GITHUB_CREATE_A_REPO', now: 2_000,
   });
   assert.deepEqual(approved?.arguments, { name: 'reviewed-repo' });
+  assert.match(approved?.nonce ?? '', /^[A-Za-z0-9_-]{16,64}$/);
+  const secondToken = createComposioApprovalToken({
+    secret: 'server-secret', userId: 'user-a', projectId: 'project-a', toolkit: 'github',
+    toolSlug: 'GITHUB_CREATE_A_REPO', arguments: { name: 'reviewed-repo' }, now: 1_000,
+  });
+  assert.notEqual(secondToken, token, 'each approval carries its own single-use nonce');
   assert.equal(verifyComposioApprovalToken({ token, secret: 'server-secret', userId: 'user-b', projectId: 'project-a', toolkit: 'github', toolSlug: 'GITHUB_CREATE_A_REPO', now: 2_000 }), null);
   assert.equal(verifyComposioApprovalToken({ token, secret: 'server-secret', userId: 'user-a', projectId: 'project-b', toolkit: 'github', toolSlug: 'GITHUB_CREATE_A_REPO', now: 2_000 }), null);
   assert.equal(verifyComposioApprovalToken({ token, secret: 'server-secret', userId: 'user-a', projectId: 'project-a', toolkit: 'github', toolSlug: 'GITHUB_DELETE_REPO', now: 2_000 }), null);
   assert.equal(verifyComposioApprovalToken({ token, secret: 'server-secret', userId: 'user-a', projectId: 'project-a', toolkit: 'github', toolSlug: 'GITHUB_CREATE_A_REPO', now: 301_000 }), null);
   const [payload, signature] = token.split('.');
-  const changedPayload = `${Buffer.from(JSON.stringify({ userId: 'user-a', projectId: 'project-a', toolkit: 'github', toolSlug: 'GITHUB_CREATE_A_REPO', arguments: { name: 'other-repo' }, expiresAt: 301_000 })).toString('base64url')}.${signature}`;
+  const changedPayload = `${Buffer.from(JSON.stringify({ userId: 'user-a', projectId: 'project-a', toolkit: 'github', toolSlug: 'GITHUB_CREATE_A_REPO', arguments: { name: 'other-repo' }, nonce: approved?.nonce, expiresAt: 301_000 })).toString('base64url')}.${signature}`;
   assert.equal(verifyComposioApprovalToken({ token: changedPayload, secret: 'server-secret', userId: 'user-a', projectId: 'project-a', toolkit: 'github', toolSlug: 'GITHUB_CREATE_A_REPO', now: 2_000 }), null);
   assert.ok(payload);
 });

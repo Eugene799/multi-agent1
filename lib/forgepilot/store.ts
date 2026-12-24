@@ -599,6 +599,30 @@ export async function rememberProjectDeployResult(
   );
 }
 
+/**
+ * Marks a Composio action approval as used before its action runs. The nonce is
+ * the primary key, so a repeated or parallel execute of the same approval loses
+ * the insert and must not run the action again.
+ */
+export async function consumeComposioApproval(params: {
+  workspaceId: string;
+  userId: string;
+  nonce: string;
+  expiresAt: number;
+  now?: number;
+}): Promise<boolean> {
+  const now = params.now ?? Date.now();
+  await run('DELETE FROM composio_approval_uses WHERE expires_at <= ?', [now]);
+  const inserted = await all<{ nonce: string }>(
+    `INSERT INTO composio_approval_uses (nonce, workspace_id, user_id, expires_at, used_at)
+     VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT (nonce) DO NOTHING
+     RETURNING nonce`,
+    [params.nonce, params.workspaceId, params.userId, params.expiresAt, new Date(now).toISOString()]
+  );
+  return inserted.length > 0;
+}
+
 export async function recordAudit(
   workspaceId: string,
   userId: string,

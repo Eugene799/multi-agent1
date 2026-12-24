@@ -6,7 +6,7 @@ import {
   sessionCookieOptions,
 } from '@/lib/forgepilot/auth';
 import { chatWithOllamaCloud } from '@/lib/forgepilot/ollama-client';
-import { readPlatformState, recordAudit } from '@/lib/forgepilot/store';
+import { consumeComposioApproval, readPlatformState, recordAudit } from '@/lib/forgepilot/store';
 import {
   COMPOSIO_CONNECT_STATE_COOKIE,
   COMPOSIO_CONNECT_STATE_TTL_MS,
@@ -19,6 +19,7 @@ import {
   isSupportedComposioToolkitSlug,
   createComposioApprovalToken,
   createComposioConnectLink,
+  deleteComposioConnectedAccount,
   executeComposioAction,
   getComposioEnvironment,
   verifyComposioApprovalToken,
@@ -184,6 +185,27 @@ export async function POST(request: Request) {
       return response;
     }
 
+    if (body.action === 'disconnect') {
+      if (!canWrite(context.user.role)) return errorResponse('Read-only members cannot disconnect services.', 403);
+      const accounts = await listComposioConnectedAccounts({ apiKey: context.apiKey, userId });
+      const label = COMPOSIO_TOOLKITS[toolkit].label;
+      const matches = accounts.filter((account) => appComposioToolkit(account.toolkit) === toolkit);
+      if (matches.length === 0) return errorResponse(`No ${label} account is connected.`, 409);
+      let removed = 0;
+      let failed = 0;
+      for (const account of matches) {
+        const deleted = await deleteComposioConnectedAccount({ apiKey: context.apiKey, connectedAccountId: account.id });
+        if (deleted) removed += 1;
+        else failed += 1;
+      }
+      await recordAudit(context.user.workspaceId, context.user.id, 'composio.disconnected', JSON.stringify({ toolkit, removed, failed }));
+      if (failed > 0) {
+        const noun = matches.length === 1 ? 'connection' : 'connections';
+        return errorResponse(`Composio could not remove ${failed} of ${matches.length} ${label} ${noun}. Try again.`, 502);
+      }
+      return NextResponse.json({ disconnected: true, removed }, { headers: { 'Cache-Control': 'no-store' } });
+    }
+
     let actionToolkitSlug: string | undefined;
     let activeConnectedAccountId = '';
     if (body.action === 'tools' || body.action === 'suggest' || body.action === 'execute') {
@@ -273,6 +295,13 @@ export async function POST(request: Request) {
       const approved = verifyComposioApprovalToken({ token: approvalToken, secret: context.apiKey, userId, projectId, toolkit, toolSlug });
       if (!approved) return errorResponse('Action approval is invalid or expired. Request a fresh suggestion and review it again.', 403);
       if (!jsonObjectWithinLimit(approved.arguments)) return errorResponse('Approved action arguments exceed the 20 KB limit.');
+      const consumed = await consumeComposioApproval({
+        workspaceId: context.user.workspaceId,
+        userId: context.user.id,
+        nonce: approved.nonce,
+        expiresAt: approved.expiresAt,
+      });
+      if (!consumed) return errorResponse('This action approval was already used. Request a fresh suggestion and review it again.', 409);
       const result = await executeComposioAction({ apiKey: context.apiKey, userId, connectedAccountId: activeConnectedAccountId, toolSlug, arguments: approved.arguments });
       await recordAudit(context.user.workspaceId, context.user.id, 'composio.action.completed', JSON.stringify({ projectId, toolkit, toolSlug }));
       return NextResponse.json({ result: result ?? null }, { headers: { 'Cache-Control': 'no-store' } });

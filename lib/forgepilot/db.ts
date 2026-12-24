@@ -9,7 +9,7 @@ import { createInitialProjects } from './engine';
 
 export const LEGACY_WORKSPACE_ID = 'ws-default';
 const DEFAULT_RETENTION_DAYS = 90;
-const SCHEMA_VERSION = 28;
+const SCHEMA_VERSION = 29;
 
 export interface Db {
   all<T = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<T[]>;
@@ -814,6 +814,23 @@ const SQLITE_MIGRATIONS: SqliteMigration[] = [
         ON project_app_settings (project_id, name);
     `,
   },
+  {
+    // One row for each spent Composio action approval. The nonce primary key
+    // makes a repeated or parallel execute fail the insert, so one approval
+    // can never run its action twice.
+    version: 29,
+    sql: `
+      CREATE TABLE IF NOT EXISTS composio_approval_uses (
+        nonce TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        expires_at INTEGER NOT NULL,
+        used_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS composio_approval_uses_expires_idx
+        ON composio_approval_uses (expires_at);
+    `,
+  },
 ];
 
 const POSTGRES_SCHEMA = `
@@ -1264,6 +1281,15 @@ const POSTGRES_SCHEMA = `
     ON two_factor_challenges (user_id);
   CREATE INDEX IF NOT EXISTS two_factor_challenges_expires_idx
     ON two_factor_challenges (expires_at);
+  CREATE TABLE IF NOT EXISTS composio_approval_uses (
+    nonce TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    expires_at BIGINT NOT NULL,
+    used_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS composio_approval_uses_expires_idx
+    ON composio_approval_uses (expires_at);
   CREATE TABLE IF NOT EXISTS team_invites (
     id TEXT PRIMARY KEY,
     workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,

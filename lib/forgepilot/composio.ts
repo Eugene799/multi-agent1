@@ -225,10 +225,12 @@ export interface ComposioApproval {
   toolkit: ComposioToolkit;
   toolSlug: string;
   arguments: Record<string, unknown>;
+  /** Unique id of this approval; the execute route spends it on first use. */
+  nonce: string;
   expiresAt: number;
 }
 
-export function createComposioApprovalToken(params: Omit<ComposioApproval, 'expiresAt'> & {
+export function createComposioApprovalToken(params: Omit<ComposioApproval, 'expiresAt' | 'nonce'> & {
   secret: string;
   now?: number;
 }): string {
@@ -238,6 +240,7 @@ export function createComposioApprovalToken(params: Omit<ComposioApproval, 'expi
     toolkit: params.toolkit,
     toolSlug: params.toolSlug,
     arguments: params.arguments,
+    nonce: randomBytes(18).toString('base64url'),
     expiresAt: (params.now ?? Date.now()) + 5 * 60 * 1000,
   };
   return signComposioPayload(payload, params.secret);
@@ -257,6 +260,8 @@ export function verifyComposioApprovalToken(params: {
   if (
     typeof payload.expiresAt !== 'number' ||
     payload.expiresAt <= (params.now ?? Date.now()) ||
+    typeof payload.nonce !== 'string' ||
+    !/^[A-Za-z0-9_-]{16,64}$/.test(payload.nonce) ||
     payload.userId !== params.userId ||
     payload.projectId !== params.projectId ||
     payload.toolkit !== params.toolkit ||

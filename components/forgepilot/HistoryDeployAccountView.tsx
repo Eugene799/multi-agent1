@@ -37,6 +37,11 @@ import {
   type CloudflareConnectNotice,
   type CloudflareTokenCheck,
 } from '@/lib/forgepilot/cloudflare-connection';
+import {
+  normalizeComposioTools,
+  searchComposioTools,
+  type ComposioToolInfo,
+} from '@/lib/forgepilot/composio-tool-list';
 import { InteractiveProjectPreview } from './InteractiveProjectPreview';
 import { CustomDomainPanel } from './CustomDomainPanel';
 import { AppSettingsPanel } from './AppSettingsPanel';
@@ -362,6 +367,7 @@ type ComposioToolkitId = 'github' | 'vercel' | 'netlify' | 'render' | 'slack' | 
 interface ComposioToolkitInfo { id: ComposioToolkitId; label: string; configured: boolean }
 interface ComposioAccountInfo { id: string; toolkit: string; status: string; displayName: string | null }
 interface ComposioSuggestion { toolSlug: string; toolName: string; arguments: Record<string, unknown>; explanation: string; approvalToken: string }
+interface ComposioApiResponse { error?: string; redirectUrl?: string; suggestion?: ComposioSuggestion; result?: unknown; removed?: number; tools?: unknown }
 
 const COMPOSIO_RESULT_PREVIEW_LIMIT = 2000;
 
@@ -379,7 +385,89 @@ function formatComposioResult(result: unknown): { text: string; summary: string 
   };
 }
 
-function ComposioIntegrationPanel({ project }: { project?: BuildProject }) {
+async function postComposio(payload: Record<string, unknown>): Promise<ComposioApiResponse> {
+  const response = await fetch('/api/composio', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await response.json() as ComposioApiResponse;
+  if (!response.ok) throw new Error(data.error ?? 'Composio request failed.');
+  return data;
+}
+
+/** Short, searchable list of the selected service's tools for the connected account. */
+function ComposioToolsBrowser({ toolkit, label }: { toolkit: ComposioToolkitId; label: string }) {
+  const [toolSearch, setToolSearch] = useState('');
+  const [toolsResult, setToolsResult] = useState<{ tools: ComposioToolInfo[]; error?: string } | null>(null);
+  const [reloadKey, setReloadKey] = useState(0);
+  useEffect(() => {
+    let active = true;
+    void postComposio({ action: 'tools', toolkit })
+      .then((data) => {
+        if (active) setToolsResult({ tools: normalizeComposioTools(data.tools) });
+      })
+      .catch((error: unknown) => {
+        if (active) {
+          setToolsResult({
+            tools: [],
+            error: error instanceof Error ? error.message : 'Could not load tools.',
+          });
+        }
+      });
+    return () => { active = false; };
+  }, [toolkit, reloadKey]);
+  const loading = toolsResult === null;
+  const error = toolsResult?.error ?? '';
+  const tools = toolsResult?.tools ?? [];
+  const query = toolSearch.trim();
+  const { matching, visible } = searchComposioTools(tools, toolSearch);
+  return (
+    <div data-testid="composio-tools" className="space-y-2 border-t border-line pt-4">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <p className="text-xs font-semibold text-text">Available {label} tools{!loading && !error && tools.length > 0 ? ` · ${tools.length}` : ''}</p>
+        {query && !loading && !error && tools.length > 0 && <span className="text-[11px] text-muted">{matching.length} matching</span>}
+      </div>
+      <label htmlFor="composio-tool-search" className="sr-only">Search {label} tools</label>
+      <input id="composio-tool-search" data-testid="composio-tool-search" type="search" value={toolSearch} onChange={(event) => setToolSearch(event.target.value)} maxLength={100} placeholder={`Search ${label} tools`} className="w-full rounded-lg border border-line-strong bg-surface px-3 py-2 text-xs" />
+      {loading ? (
+        <p role="status" className="text-xs text-muted">Loading tools…</p>
+      ) : error ? (
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-amber-50 p-2 text-xs text-amber-900">
+          <span>{error}</span>
+          <button type="button" onClick={() => { setToolsResult(null); setReloadKey((key) => key + 1); }} className="underline">Try again</button>
+        </div>
+      ) : tools.length === 0 ? (
+        <p className="text-xs text-muted">No tools are available for this service.</p>
+      ) : matching.length === 0 ? (
+        <p className="text-xs text-muted">No tools match “{query}”.</p>
+      ) : (
+        <>
+          <ul className="max-h-56 overflow-auto rounded-lg border border-line bg-surface">
+            {visible.map((tool) => (
+              <li key={tool.slug} data-testid="composio-tool-item" className="border-b border-line px-3 py-2 last:border-b-0">
+                <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                  <span className="text-xs font-semibold text-text">{tool.name}</span>
+                  <span className="font-mono text-[10px] text-muted">{tool.slug}</span>
+                </div>
+                {tool.description && <p className="mt-0.5 line-clamp-2 text-[11px] text-muted">{tool.description}</p>}
+              </li>
+            ))}
+          </ul>
+          {matching.length > visible.length && (
+            <p className="text-[11px] text-muted">
+              {query
+                ? `Showing the first ${visible.length} of ${matching.length} matches. Type to narrow the list.`
+                : `Showing ${visible.length} of ${tools.length} tools. Search to find more.`}
+            </p>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
+function ComposioIntegrationPanel({ project, role }: { project?: BuildProject; role?: 'owner' | 'admin' | 'member' | 'viewer' }) {
   const [toolkits, setToolkits] = useState<ComposioToolkitInfo[]>([]);
   const [accounts, setAccounts] = useState<ComposioAccountInfo[]>([]);
   const [configured, setConfigured] = useState(false);
@@ -390,7 +478,9 @@ function ComposioIntegrationPanel({ project }: { project?: BuildProject }) {
   const [confirmed, setConfirmed] = useState(false);
   const [message, setMessage] = useState('');
   const [actionResult, setActionResult] = useState<{ projectId: string; toolName: string; summary: string; text: string } | null>(null);
+  const [toolsRefreshKey, setToolsRefreshKey] = useState(0);
   const [busy, setBusy] = useState(false);
+  const [disconnecting, setDisconnecting] = useState(false);
   const [cloudflareTokenCheck, setCloudflareTokenCheck] = useState<CloudflareTokenCheck | null>(null);
   const [cloudflareCleanupFailed, setCloudflareCleanupFailed] = useState(false);
   const refresh = async () => {
@@ -435,21 +525,36 @@ function ComposioIntegrationPanel({ project }: { project?: BuildProject }) {
     return () => { active = false; };
   }, []);
   const activeConnected = accounts.some((account) => account.toolkit === selectedToolkit && account.status.toUpperCase() === 'ACTIVE');
-  const callApi = async (payload: Record<string, unknown>) => {
-    const response = await fetch('/api/composio', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
-    const data = await response.json() as { error?: string; redirectUrl?: string; suggestion?: ComposioSuggestion; result?: unknown };
-    if (!response.ok) throw new Error(data.error ?? 'Composio request failed.');
-    return data;
-  };
+  const hasConnections = accounts.some((account) => account.toolkit === selectedToolkit);
+  const canChangeConnections = role !== 'viewer';
+  const selectedToolkitConfigured = Boolean(toolkits.find((item) => item.id === selectedToolkit)?.configured);
+  const selectedToolkitLabel = toolkits.find((item) => item.id === selectedToolkit)?.label ?? selectedToolkit;
   const connect = async () => {
     setBusy(true); setMessage('');
-    try { const data = await callApi({ action: 'connect', toolkit: selectedToolkit }); if (!data.redirectUrl) throw new Error('Composio did not return a connection link.'); window.location.assign(data.redirectUrl); }
+    try { const data = await postComposio({ action: 'connect', toolkit: selectedToolkit }); if (!data.redirectUrl) throw new Error('Composio did not return a connection link.'); window.location.assign(data.redirectUrl); }
     catch (error) { setMessage(error instanceof Error ? error.message : 'Could not start provider connection.'); setBusy(false); }
+  };
+  const disconnect = async () => {
+    setDisconnecting(true); setMessage(''); setSuggestion(null); setConfirmed(false); setActionResult(null);
+    try {
+      const data = await postComposio({ action: 'disconnect', toolkit: selectedToolkit });
+      const label = toolkits.find((item) => item.id === selectedToolkit)?.label ?? selectedToolkit;
+      const removed = typeof data.removed === 'number' ? data.removed : 0;
+      setMessage(removed > 1 ? `${label} disconnected (${removed} accounts). The saved token was revoked.` : `${label} disconnected. The saved token was revoked.`);
+      // The disconnect already succeeded, so a refresh failure must not hide that.
+      await refresh().catch(() => {});
+    }
+    catch (error) {
+      setMessage(error instanceof Error ? error.message : 'Could not disconnect the service.');
+      // A partial failure may have removed some accounts, so show what is left.
+      await refresh().catch(() => {});
+    }
+    finally { setDisconnecting(false); }
   };
   const suggest = async (event: React.FormEvent) => {
     event.preventDefault(); if (!project) return;
     setBusy(true); setSuggestion(null); setConfirmed(false); setMessage(''); setActionResult(null);
-    try { const data = await callApi({ action: 'suggest', toolkit: selectedToolkit, task, projectId: project.id }); if (!data.suggestion) throw new Error('No action suggestion was returned.'); setSuggestion(data.suggestion); }
+    try { const data = await postComposio({ action: 'suggest', toolkit: selectedToolkit, task, projectId: project.id }); if (!data.suggestion) throw new Error('No action suggestion was returned.'); setSuggestion(data.suggestion); }
     catch (error) { setMessage(error instanceof Error ? error.message : 'Could not suggest an action.'); }
     finally { setBusy(false); }
   };
@@ -457,7 +562,7 @@ function ComposioIntegrationPanel({ project }: { project?: BuildProject }) {
     if (!project || !suggestion || !confirmed) return;
     setBusy(true); setMessage('');
     try {
-      const data = await callApi({ action: 'execute', toolkit: selectedToolkit, toolSlug: suggestion.toolSlug, projectId: project.id, arguments: suggestion.arguments, confirmed: true, approvalToken: suggestion.approvalToken });
+      const data = await postComposio({ action: 'execute', toolkit: selectedToolkit, toolSlug: suggestion.toolSlug, projectId: project.id, arguments: suggestion.arguments, confirmed: true, approvalToken: suggestion.approvalToken });
       const formatted = formatComposioResult(data.result);
       setActionResult(formatted.text ? { projectId: project.id, toolName: suggestion.toolName, ...formatted } : null);
       setMessage('The confirmed action completed successfully.');
@@ -471,16 +576,18 @@ function ComposioIntegrationPanel({ project }: { project?: BuildProject }) {
   };
   return (
     <section className="surface p-5 space-y-4" aria-labelledby="composio-title">
-      <div className="flex items-start gap-3"><div className="rounded-lg bg-violet-100 p-2 text-violet-700"><Plug className="h-4 w-4" /></div><div className="min-w-0 flex-1"><h2 id="composio-title" className="text-base font-semibold text-text">Composio connections and AI actions</h2><p className="mt-1 text-xs text-muted">Connect GitHub, Cloudflare, hosting, collaboration, and storage accounts. AI suggestions require your review and confirmation.</p></div><button type="button" onClick={() => void refresh().catch((error: unknown) => setMessage(error instanceof Error ? error.message : 'Refresh failed.'))} className="text-xs text-blue-700 underline">Refresh</button></div>
+      <div className="flex items-start gap-3"><div className="rounded-lg bg-violet-100 p-2 text-violet-700"><Plug className="h-4 w-4" /></div><div className="min-w-0 flex-1"><h2 id="composio-title" className="text-base font-semibold text-text">Composio connections and AI actions</h2><p className="mt-1 text-xs text-muted">Connect GitHub, Cloudflare, hosting, collaboration, and storage accounts. AI suggestions require your review and confirmation.</p></div><button type="button" onClick={() => { setToolsRefreshKey((key) => key + 1); void refresh().catch((error: unknown) => setMessage(error instanceof Error ? error.message : 'Refresh failed.')); }} className="text-xs text-blue-700 underline">Refresh</button></div>
       {!configured && <p className="rounded-md bg-amber-50 p-3 text-xs text-amber-900">Composio is not configured on the server.</p>}
       {configured && !aiConfigured && <p className="rounded-md bg-amber-50 p-3 text-xs text-amber-900">Account connections are available, but AI suggestions need the server-side OLLAMA_API_KEY.</p>}
-      <div className="grid gap-3 sm:grid-cols-[1fr_auto]"><label className="text-xs font-medium text-text">Connected service<select value={selectedToolkit} onChange={(event) => { setSelectedToolkit(event.target.value as ComposioToolkitId); setSuggestion(null); setConfirmed(false); setActionResult(null); }} className="mt-1 block w-full rounded-lg border border-line-strong bg-surface px-3 py-2 text-sm">{toolkits.map((item) => <option key={item.id} value={item.id}>{item.label}{accounts.some((a) => a.toolkit === item.id && a.status.toUpperCase() === 'ACTIVE') ? ' · connected' : ''}{!item.configured ? ' · setup required' : ''}</option>)}</select></label><button type="button" disabled={busy || !configured || !toolkits.find((item) => item.id === selectedToolkit)?.configured} onClick={() => void connect()} className="self-end rounded-lg bg-violet-700 px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">{activeConnected ? 'Reconnect account' : 'Connect account'}</button></div>
+      <div className="grid gap-3 sm:grid-cols-[1fr_auto]"><label className="text-xs font-medium text-text">Connected service<select value={selectedToolkit} onChange={(event) => { setSelectedToolkit(event.target.value as ComposioToolkitId); setSuggestion(null); setConfirmed(false); setActionResult(null); }} className="mt-1 block w-full rounded-lg border border-line-strong bg-surface px-3 py-2 text-sm">{toolkits.map((item) => <option key={item.id} value={item.id}>{item.label}{accounts.some((a) => a.toolkit === item.id && a.status.toUpperCase() === 'ACTIVE') ? ' · connected' : ''}{!item.configured ? ' · setup required' : ''}</option>)}</select></label><div className="flex flex-wrap gap-2 self-end"><button type="button" disabled={busy || disconnecting || !configured || !selectedToolkitConfigured} onClick={() => void connect()} className="rounded-lg bg-violet-700 px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">{activeConnected ? 'Reconnect account' : 'Connect account'}</button>{canChangeConnections && hasConnections && <button type="button" data-testid="composio-disconnect" disabled={busy || disconnecting} onClick={() => void disconnect()} className="rounded-lg border border-red-200 px-4 py-2 text-xs font-semibold text-red-700 hover:bg-red-50 disabled:opacity-50">{disconnecting ? 'Disconnecting…' : 'Disconnect'}</button>}</div></div>
       {accounts.filter((a) => a.status.toUpperCase() === 'ACTIVE').map((account) => <span key={account.id} className="mr-2 inline-flex rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[11px] text-emerald-800">{toolkits.find((item) => item.id === account.toolkit)?.label ?? account.toolkit}{account.displayName ? ` · ${account.displayName}` : ''}</span>)}
       {cloudflareCleanupFailed && <p role="alert" data-testid="composio-cloudflare-cleanup-warning" className="rounded-md border border-[#fecaca] bg-[#fef2f2] p-3 text-xs text-[#991b1b]">The old Cloudflare connection could not be removed. Click Reconnect account and enter the Cloudflare token again to replace it.</p>}
       {cloudflareTokenCheck && !cloudflareTokenCheck.ok && <p role="alert" data-testid="composio-cloudflare-token-check" className="rounded-md border border-[#fde68a] bg-[#fffbeb] p-3 text-xs text-[#92400e]">{describeCloudflareTokenCheckWarning(cloudflareTokenCheck, 'Reconnect account')}</p>}
+      {configured && activeConnected && <ComposioToolsBrowser key={`${selectedToolkit}:${toolsRefreshKey}`} toolkit={selectedToolkit} label={selectedToolkitLabel} />}
+      {configured && !activeConnected && selectedToolkitConfigured && <p className="text-[11px] text-muted">Connect {selectedToolkitLabel} to see its available tools.</p>}
       {activeConnected && !project && <p className="border-t border-line pt-4 text-xs text-muted">Select a project to use AI-suggested actions.</p>}
-      {activeConnected && project && <form onSubmit={(event) => void suggest(event)} className="space-y-2 border-t border-line pt-4"><label htmlFor="composio-task" className="text-xs font-semibold text-text">What should the AI do with this connected service?</label><div className="flex flex-col gap-2 sm:flex-row"><input id="composio-task" maxLength={2000} value={task} onChange={(event) => setTask(event.target.value)} className="min-w-0 flex-1 rounded-lg border border-line-strong px-3 py-2 text-xs" placeholder="Describe a task" /><button disabled={busy || !task.trim() || !aiConfigured} className="rounded-lg bg-ink px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">{busy ? 'Working…' : 'Suggest action'}</button></div></form>}
-      {suggestion && <div className="space-y-3 rounded-lg border border-violet-200 bg-violet-50 p-4"><div><p className="text-xs font-semibold text-violet-950">Suggested: {suggestion.toolName}</p><p className="mt-1 text-xs text-violet-900">{suggestion.explanation}</p></div><pre className="max-h-48 overflow-auto rounded bg-white p-3 text-[11px]">{JSON.stringify(suggestion.arguments, null, 2)}</pre><label className="flex items-start gap-2 text-xs"><input type="checkbox" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} /><span>I reviewed these arguments and authorize this service action.</span></label><button type="button" disabled={!confirmed || busy} onClick={() => void execute()} className="rounded-lg bg-violet-700 px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">Confirm and run action</button></div>}
+      {activeConnected && project && <form onSubmit={(event) => void suggest(event)} className="space-y-2 border-t border-line pt-4"><label htmlFor="composio-task" className="text-xs font-semibold text-text">What should the AI do with this connected service?</label><div className="flex flex-col gap-2 sm:flex-row"><input id="composio-task" maxLength={2000} value={task} onChange={(event) => setTask(event.target.value)} className="min-w-0 flex-1 rounded-lg border border-line-strong px-3 py-2 text-xs" placeholder="Describe a task" /><button disabled={busy || disconnecting || !task.trim() || !aiConfigured} className="rounded-lg bg-ink px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">{busy ? 'Working…' : 'Suggest action'}</button></div></form>}
+      {suggestion && <div className="space-y-3 rounded-lg border border-violet-200 bg-violet-50 p-4"><div><p className="text-xs font-semibold text-violet-950">Suggested: {suggestion.toolName}</p><p className="mt-1 text-xs text-violet-900">{suggestion.explanation}</p></div><pre className="max-h-48 overflow-auto rounded bg-white p-3 text-[11px]">{JSON.stringify(suggestion.arguments, null, 2)}</pre><label className="flex items-start gap-2 text-xs"><input type="checkbox" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} /><span>I reviewed these arguments and authorize this service action.</span></label><button type="button" disabled={!confirmed || busy || disconnecting} onClick={() => void execute()} className="rounded-lg bg-violet-700 px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">Confirm and run action</button></div>}
       {message && <p role="status" className="rounded-md bg-surface-2 p-3 text-xs">{message}</p>}
       {actionResult && actionResult.projectId === project?.id && <div role="status" data-testid="composio-action-result" className="space-y-1.5 rounded-lg border border-line bg-surface-2 p-3"><p className="text-xs font-semibold text-text">Result from {actionResult.toolName}{actionResult.summary ? ` · ${actionResult.summary}` : ''}</p><pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words rounded bg-white p-3 text-[11px] text-text">{actionResult.text}</pre></div>}
     </section>
@@ -557,7 +664,7 @@ export function IntegrationsView({
         returnTo="integrations"
         onFixGithubFeedback={onFixGithubFeedback}
       />
-      <ComposioIntegrationPanel project={project} />
+      <ComposioIntegrationPanel project={project} role={role} />
     </div>
   );
 }
