@@ -29,6 +29,7 @@ import {
   resolveComposioApiKey,
   resolveComposioAuthConfig,
 } from '@/lib/forgepilot/composio';
+import { selectComposioToolsForTask } from '@/lib/forgepilot/composio-tool-selection';
 import {
   inspectComposioCloudflareConnection,
   resolveComposioCloudflareConnection,
@@ -211,12 +212,15 @@ export async function POST(request: Request) {
       if (!project) return errorResponse('The selected project was not found in this workspace.', 404);
       const { tools } = await getComposioTools({ apiKey: context.apiKey, toolkit, toolkitSlug: actionToolkitSlug });
       if (tools.length === 0) return errorResponse('No actions are available for this service.', 409);
+      // Rank by the task first: a full GitHub catalog has over 1,000 tools,
+      // and sending every schema makes the model call slow and less accurate.
+      const candidateTools = selectComposioToolsForTask(tools, task);
       const modelResult = await chatWithOllamaCloud({
         prompt: JSON.stringify({
           task,
           toolkit,
           project: { id: project.id, name: project.name, prompt: project.prompt, checkpointVersion: project.checkpointVersion, files: project.files.map((file) => file.path) },
-          tools: tools.map((tool) => ({ slug: tool.slug, name: tool.name, description: tool.description, inputParameters: tool.inputParameters })),
+          tools: candidateTools,
         }),
         systemPrompt: 'Select at most one action from the supplied connected-service tools. Return only JSON: {"toolSlug":"exact slug","arguments":{},"explanation":"short reason"}. Never invent tools or arguments. If no safe match exists return {"toolSlug":"","arguments":{},"explanation":"No suitable action"}. Do not execute anything.',
         format: 'json',
@@ -229,7 +233,7 @@ export async function POST(request: Request) {
       if (!isRecord(suggestion) || typeof suggestion.toolSlug !== 'string' || typeof suggestion.explanation !== 'string' || !isRecord(suggestion.arguments)) {
         return errorResponse('AI returned an incomplete action suggestion.', 502);
       }
-      const selected = tools.find((tool) => tool.slug === suggestion.toolSlug);
+      const selected = candidateTools.find((tool) => tool.slug === suggestion.toolSlug);
       if (!selected) return errorResponse('AI suggested an action outside the available tool list.', 502);
       return NextResponse.json({
         suggestion: {

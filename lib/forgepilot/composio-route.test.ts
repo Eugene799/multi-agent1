@@ -754,3 +754,102 @@ test('POST /api/composio execute runs the approved tool directly with the active
     else process.env.COMPOSIO_API_KEY = savedKey;
   }
 });
+
+test('POST /api/composio suggest sends only task-matched tools to the model', async () => {
+  const savedKey = process.env.COMPOSIO_API_KEY;
+  const savedOllamaKey = process.env.OLLAMA_API_KEY;
+  process.env.COMPOSIO_API_KEY = 'composio-route-key';
+  process.env.OLLAMA_API_KEY = 'ollama-route-key';
+  const originalFetch = globalThis.fetch;
+  const catalog = [
+    ...Array.from({ length: 30 }, (_, index) => ({
+      slug: `VERCEL_CREATE_DNS_RECORD_${index}`,
+      name: `Create DNS record ${index}`,
+      description: 'Create a DNS record',
+      input_parameters: { type: 'object', properties: { name: { type: 'string' } } },
+    })),
+    {
+      slug: 'VERCEL_GET_PROJECTS',
+      name: 'Get projects',
+      description: 'List the projects in the account',
+      input_parameters: { type: 'object', properties: {} },
+    },
+  ];
+  let sentTools: Array<{ slug?: string }> = [];
+  let replyTool = 'VERCEL_GET_PROJECTS';
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input);
+    if (url.startsWith(`${COMPOSIO_API_BASE}/connected_accounts`)) {
+      return jsonResponse({
+        items: [{ id: 'ca_vercel_route', toolkit: { slug: 'vercel' }, status: 'ACTIVE' }],
+      });
+    }
+    if (url.startsWith(`${COMPOSIO_API_BASE}/tools?`)) {
+      return jsonResponse({ items: catalog });
+    }
+    const parsedUrl = new URL(url);
+    if (parsedUrl.origin === 'https://ollama.com' && parsedUrl.pathname === '/api/chat' && init?.method === 'POST') {
+      const payload = JSON.parse(String(init.body)) as {
+        messages?: Array<{ role: string; content: string }>;
+      };
+      const userPrompt = JSON.parse(
+        payload.messages?.find((message) => message.role === 'user')?.content ?? '{}'
+      ) as { tools?: Array<{ slug?: string }> };
+      sentTools = userPrompt.tools ?? [];
+      return jsonResponse({
+        model: 'glm-5.3-flash',
+        message: {
+          role: 'assistant',
+          content: JSON.stringify({
+            toolSlug: replyTool,
+            arguments: {},
+            explanation: 'Lists the projects',
+          }),
+        },
+        done: true,
+        prompt_eval_count: 10,
+        eval_count: 5,
+      });
+    }
+    throw new Error(`Unexpected request ${url}`);
+  }) as typeof fetch;
+  const askForSuggestion = () =>
+    POST(
+      new Request('http://localhost/api/composio', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', cookie, origin: 'http://localhost' },
+        body: JSON.stringify({
+          action: 'suggest',
+          toolkit: 'vercel',
+          projectId,
+          task: 'List my projects',
+        }),
+      })
+    );
+  try {
+    const response = await askForSuggestion();
+    const body = (await response.json()) as {
+      suggestion?: { toolSlug?: string; toolName?: string; approvalToken?: string };
+      error?: string;
+    };
+    assert.equal(response.status, 200, body.error);
+    assert.equal(body.suggestion?.toolSlug, 'VERCEL_GET_PROJECTS');
+    assert.equal(body.suggestion?.toolName, 'Get projects');
+    assert.match(body.suggestion?.approvalToken ?? '', /^[\w-]+\.[\w-]+$/);
+    assert.deepEqual(sentTools.map((tool) => tool.slug), ['VERCEL_GET_PROJECTS']);
+    assert.equal(catalog.length, 31, 'the catalog is much larger than the shortlist');
+
+    // A tool that exists in the catalog but was not sent to the model is refused.
+    replyTool = 'VERCEL_CREATE_DNS_RECORD_0';
+    const rejected = await askForSuggestion();
+    assert.equal(rejected.status, 502);
+    const rejectedBody = (await rejected.json()) as { error?: string };
+    assert.match(rejectedBody.error ?? '', /outside the available tool list/);
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (savedKey === undefined) delete process.env.COMPOSIO_API_KEY;
+    else process.env.COMPOSIO_API_KEY = savedKey;
+    if (savedOllamaKey === undefined) delete process.env.OLLAMA_API_KEY;
+    else process.env.OLLAMA_API_KEY = savedOllamaKey;
+  }
+});
