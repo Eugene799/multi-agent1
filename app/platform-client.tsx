@@ -54,6 +54,7 @@ import {
   IntegrationsView,
 } from '@/components/forgepilot/HistoryDeployAccountView';
 import { SoftwareFactoryView } from '@/components/forgepilot/SoftwareFactoryView';
+import { FoundingHundredView } from '@/components/forgepilot/FoundingHundredView';
 import { AdvancedEngineeringLabsView } from '@/components/forgepilot/AdvancedEngineeringLabsView';
 import { PlatformShell, type SaveStatus } from '@/components/forgepilot/PlatformShell';
 import { OperationsView } from '@/components/forgepilot/OperationsView';
@@ -1021,6 +1022,35 @@ export default function ForgePilotPlatformPage({
     }
   };
 
+  const handleFoundingProjectClaimed = (builtProject: BuildProject) => {
+    const next = [
+      builtProject,
+      ...projectsRef.current.filter((project) => project.id !== builtProject.id),
+    ];
+    projectsRef.current = next;
+    setProjects(next);
+    setActiveProjectId(builtProject.id);
+    setSaveStatus('saved');
+    handleNavigate('workspace');
+  };
+
+  const handleOpenFoundingProject = (projectId: string) => {
+    const found = projectsRef.current.find((project) => project.id === projectId);
+    if (!found) return;
+    setActiveProjectId(found.id);
+    setBuildError(null);
+    handleNavigate('workspace');
+  };
+
+  const foundingHundredView = (
+    <FoundingHundredView
+      role={authUser?.role}
+      projectIds={projects.map((project) => project.id)}
+      onOpenProject={handleOpenFoundingProject}
+      onProjectClaimed={handleFoundingProjectClaimed}
+    />
+  );
+
   if (!authChecked) {
     return (
       <main className="min-h-screen bg-canvas p-6">
@@ -1189,6 +1219,8 @@ export default function ForgePilotPlatformPage({
           <AnalyticsView projects={projects} onSelectProject={handleSelectProject} />
         ) : emptyWorkspaceContent(activeTab) === 'admin' && authUser?.isAdmin === true ? (
           <AdminDashboardView />
+        ) : emptyWorkspaceContent(activeTab) === 'founding-100' ? (
+          foundingHundredView
         ) : activeTab === 'deployment' ? (
           <div className="space-y-6">
             <CloudflareConnectNoticeBanner />
@@ -1258,6 +1290,8 @@ export default function ForgePilotPlatformPage({
               }}
             />
           )}
+
+          {activeTab === 'founding-100' && foundingHundredView}
 
           {activeTab === 'software-factory' && (
             <SoftwareFactoryView

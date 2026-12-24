@@ -82,6 +82,7 @@ export const NAVIGATION_TAB_IDS = [
   'analytics',
   'integrations',
   'software-factory',
+  'founding-100',
   'advanced-labs',
   'new-project',
   'workspace',

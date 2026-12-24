@@ -4,6 +4,7 @@ export type EmptyWorkspaceContent =
   | 'new-project'
   | 'analytics'
   | 'integrations'
+  | 'founding-100'
   | 'admin'
   | 'empty';
 
@@ -23,6 +24,7 @@ export function emptyWorkspaceContent(activeTab: string): EmptyWorkspaceContent 
   if (activeTab === 'new-project') return 'new-project';
   if (activeTab === 'analytics') return 'analytics';
   if (activeTab === 'integrations') return 'integrations';
+  if (activeTab === 'founding-100') return 'founding-100';
   if (activeTab === 'admin') return 'admin';
   return 'empty';
 }

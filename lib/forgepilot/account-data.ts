@@ -63,6 +63,7 @@ const WORKSPACE_DELETE_TABLES = [
   'settings',
   'audit_log',
   'composio_approval_uses',
+  'founding_claims',
   'memberships',
 ] as const;
 

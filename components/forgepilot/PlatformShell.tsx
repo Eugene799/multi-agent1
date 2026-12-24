@@ -10,6 +10,7 @@ import {
   Crown,
   Factory,
   FileCode2,
+  Gift,
   FlaskConical,
   Hammer,
   History,
@@ -51,6 +52,7 @@ const NAV_GROUPS: Array<{
     label: 'Factory',
     items: [
       { id: 'software-factory', label: 'Software factory', icon: Factory },
+      { id: 'founding-100', label: 'Founding 100', icon: Gift },
       { id: 'advanced-labs', label: 'Advanced labs', icon: FlaskConical },
     ],
   },

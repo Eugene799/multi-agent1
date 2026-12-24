@@ -9,7 +9,7 @@ import { createInitialProjects } from './engine';
 
 export const LEGACY_WORKSPACE_ID = 'ws-default';
 const DEFAULT_RETENTION_DAYS = 90;
-const SCHEMA_VERSION = 29;
+const SCHEMA_VERSION = 30;
 
 export interface Db {
   all<T = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<T[]>;
@@ -831,6 +831,26 @@ const SQLITE_MIGRATIONS: SqliteMigration[] = [
         ON composio_approval_uses (expires_at);
     `,
   },
+  {
+    // The first 100 subscribers claim one different app each. A building row
+    // holds its slot and app while the build runs; ready rows point at the
+    // saved project.
+    version: 30,
+    sql: `
+      CREATE TABLE IF NOT EXISTS founding_claims (
+        slot INTEGER PRIMARY KEY CHECK (slot BETWEEN 1 AND 100),
+        app_id TEXT NOT NULL UNIQUE,
+        user_id TEXT NOT NULL UNIQUE,
+        workspace_id TEXT NOT NULL UNIQUE,
+        status TEXT NOT NULL,
+        project_id TEXT,
+        claimed_at TEXT NOT NULL,
+        completed_at TEXT
+      );
+      CREATE INDEX IF NOT EXISTS founding_claims_workspace_idx
+        ON founding_claims (workspace_id);
+    `,
+  },
 ];
 
 const POSTGRES_SCHEMA = `
@@ -1306,6 +1326,18 @@ const POSTGRES_SCHEMA = `
     ON team_invites (email);
   CREATE INDEX IF NOT EXISTS team_invites_expires_idx
     ON team_invites (expires_at);
+  CREATE TABLE IF NOT EXISTS founding_claims (
+    slot INTEGER PRIMARY KEY CHECK (slot BETWEEN 1 AND 100),
+    app_id TEXT NOT NULL UNIQUE,
+    user_id TEXT NOT NULL UNIQUE,
+    workspace_id TEXT NOT NULL UNIQUE,
+    status TEXT NOT NULL,
+    project_id TEXT,
+    claimed_at TEXT NOT NULL,
+    completed_at TEXT
+  );
+  CREATE INDEX IF NOT EXISTS founding_claims_workspace_idx
+    ON founding_claims (workspace_id);
 `;
 
 function resolveDatabasePath(): string {
