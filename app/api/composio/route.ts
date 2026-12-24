@@ -6,6 +6,7 @@ import {
   sessionCookieOptions,
 } from '@/lib/forgepilot/auth';
 import { chatWithOllamaCloud } from '@/lib/forgepilot/ollama-client';
+import { logError } from '@/lib/forgepilot/logger';
 import { consumeComposioApproval, readPlatformState, recordAudit } from '@/lib/forgepilot/store';
 import {
   COMPOSIO_CONNECT_STATE_COOKIE,
@@ -55,6 +56,77 @@ function jsonObjectWithinLimit(value: unknown): value is Record<string, unknown>
   } catch {
     return false;
   }
+}
+
+type ComposioActionAuditDetail = {
+  projectId: string;
+  toolkit: string;
+  toolSlug: string;
+};
+
+function composioActionAuditDetailFromBody(body: Record<string, unknown>): ComposioActionAuditDetail {
+  return {
+    projectId: typeof body.projectId === 'string' ? body.projectId : '',
+    toolkit: typeof body.toolkit === 'string' ? body.toolkit : '',
+    toolSlug: typeof body.toolSlug === 'string' ? body.toolSlug : '',
+  };
+}
+
+function safeComposioFailureReason(error: unknown): string {
+  const message = error instanceof Error ? error.message : '';
+  if (/^Composio (?:action failed|could not list connected accounts) \(HTTP \d{3}\)\.$/.test(message)) {
+    return message;
+  }
+  if (message.startsWith('Composio reported that the action failed')) {
+    return 'Composio reported that the action failed.';
+  }
+  return 'The Composio action failed before it completed.';
+}
+
+function composioActionAuditEntry(detail: ComposioActionAuditDetail, reason: string): string {
+  const entry: Record<string, string> = {
+    projectId: detail.projectId.slice(0, 120),
+    toolkit: detail.toolkit.slice(0, 80),
+    toolSlug: detail.toolSlug.slice(0, 160),
+  };
+  const cleanReason = reason.replace(/\s+/g, ' ').trim().slice(0, 500);
+  if (cleanReason) entry.reason = cleanReason;
+  return JSON.stringify(entry);
+}
+
+async function recordComposioActionAudit(
+  user: { workspaceId: string; id: string },
+  outcome: 'refused' | 'failed',
+  detail: ComposioActionAuditDetail,
+  reason: string
+): Promise<void> {
+  try {
+    await recordAudit(
+      user.workspaceId,
+      user.id,
+      `composio.action.${outcome}`,
+      composioActionAuditEntry(detail, reason)
+    );
+  } catch (error) {
+    // The refusal or failure must still reach the caller when the audit write fails.
+    logError('composio.action.audit_failed', error, {
+      workspaceId: user.workspaceId,
+      userId: user.id,
+      outcome,
+      toolkit: detail.toolkit.slice(0, 80),
+      toolSlug: detail.toolSlug.slice(0, 160),
+    });
+  }
+}
+
+async function refuseComposioAction(
+  user: { workspaceId: string; id: string },
+  detail: ComposioActionAuditDetail,
+  message: string,
+  status = 400
+) {
+  await recordComposioActionAudit(user, 'refused', detail, message);
+  return errorResponse(message, status);
 }
 
 async function getContext(request: Request) {
@@ -118,7 +190,23 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   const context = await getContext(request);
   if (!context) return errorResponse('Sign in to use connected services.', 401);
-  if (!context.apiKey) return errorResponse('Composio is not configured on the server.', 503);
+  if (!context.apiKey) {
+    let body: unknown = null;
+    try {
+      body = await request.json();
+    } catch {
+      // Keep the unconfigured-server response when the body is not valid JSON.
+    }
+    if (isRecord(body) && body.action === 'execute') {
+      return refuseComposioAction(
+        context.user,
+        composioActionAuditDetailFromBody(body),
+        'Composio is not configured on the server.',
+        503
+      );
+    }
+    return errorResponse('Composio is not configured on the server.', 503);
+  }
 
   let body: unknown;
   try {
@@ -127,16 +215,38 @@ export async function POST(request: Request) {
     return errorResponse('Request body must be valid JSON.');
   }
   if (!isRecord(body) || typeof body.action !== 'string') return errorResponse('An action is required.');
+  const rawToolkit = typeof body.toolkit === 'string' ? body.toolkit : '';
+  const executeActionAudit =
+    body.action === 'execute' ? composioActionAuditDetailFromBody(body) : null;
   const origin = request.headers.get('origin');
-  if (!origin) return errorResponse('Origin header is required.', 403);
+  if (!origin) {
+    if (executeActionAudit) {
+      return refuseComposioAction(context.user, executeActionAudit, 'Origin header is required.', 403);
+    }
+    return errorResponse('Origin header is required.', 403);
+  }
   try {
-    if (new URL(origin).origin !== new URL(request.url).origin) return errorResponse('Cross-origin requests are not allowed.', 403);
+    if (new URL(origin).origin !== new URL(request.url).origin) {
+      if (executeActionAudit) {
+        return refuseComposioAction(context.user, executeActionAudit, 'Cross-origin requests are not allowed.', 403);
+      }
+      return errorResponse('Cross-origin requests are not allowed.', 403);
+    }
   } catch {
+    if (executeActionAudit) {
+      return refuseComposioAction(context.user, executeActionAudit, 'Invalid request origin.', 403);
+    }
     return errorResponse('Invalid request origin.', 403);
   }
-  const toolkit = typeof body.toolkit === 'string' ? body.toolkit : '';
-  if (!isComposioToolkit(toolkit)) return errorResponse('Choose a supported Composio service.');
+  if (!isComposioToolkit(rawToolkit)) {
+    if (executeActionAudit) {
+      return refuseComposioAction(context.user, executeActionAudit, 'Choose a supported Composio service.');
+    }
+    return errorResponse('Choose a supported Composio service.');
+  }
+  const toolkit = rawToolkit;
   const userId = context.composioUserId!;
+  let executeCompleted = false;
 
   try {
     if (body.action === 'connect') {
@@ -212,7 +322,11 @@ export async function POST(request: Request) {
     if (body.action === 'tools' || body.action === 'suggest' || body.action === 'execute') {
       const accounts = await listComposioConnectedAccounts({ apiKey: context.apiKey, userId });
       const activeAccount = findActiveComposioAccount(accounts, toolkit);
-      if (!activeAccount) return errorResponse(`Connect an active ${COMPOSIO_TOOLKITS[toolkit].label} account first.`, 409);
+      if (!activeAccount) {
+        const message = `Connect an active ${COMPOSIO_TOOLKITS[toolkit].label} account first.`;
+        if (executeActionAudit) return refuseComposioAction(context.user, executeActionAudit, message, 409);
+        return errorResponse(message, 409);
+      }
       activeConnectedAccountId = activeAccount.id;
       if (isSupportedComposioToolkitSlug(activeAccount.toolkit)) {
         actionToolkitSlug = activeAccount.toolkit;
@@ -276,13 +390,23 @@ export async function POST(request: Request) {
       }, { headers: { 'Cache-Control': 'no-store' } });
     }
 
-    if (body.action === 'execute') {
-      if (!canWrite(context.user.role)) return errorResponse('Read-only members cannot run connected-service actions.', 403);
-      if (body.confirmed !== true) return errorResponse('Explicit action confirmation is required.', 403);
+    if (body.action === 'execute' && executeActionAudit) {
+      const refuseExecute = (message: string, status = 400) =>
+        refuseComposioAction(context.user, executeActionAudit, message, status);
+      if (!canWrite(context.user.role)) {
+        return refuseExecute('Read-only members cannot run connected-service actions.', 403);
+      }
+      if (body.confirmed !== true) {
+        return refuseExecute('Explicit action confirmation is required.', 403);
+      }
       const projectId = typeof body.projectId === 'string' ? body.projectId : '';
-      if (!projectId || projectId.length > 120) return errorResponse('Select a saved project first.');
+      if (!projectId || projectId.length > 120) {
+        return refuseExecute('Select a saved project first.');
+      }
       const project = (await readPlatformState(context.user.workspaceId)).projects.find((item) => item.id === projectId);
-      if (!project) return errorResponse('The selected project was not found in this workspace.', 404);
+      if (!project) {
+        return refuseExecute('The selected project was not found in this workspace.', 404);
+      }
       const toolSlug = typeof body.toolSlug === 'string' ? body.toolSlug : '';
       const toolPrefixes = Array.from(
         new Set(
@@ -291,25 +415,37 @@ export async function POST(request: Request) {
             .map((value) => `${value.toLowerCase()}_`)
         )
       );
-      if (!toolSlug || !toolPrefixes.some((prefix) => toolSlug.toLowerCase().startsWith(prefix))) return errorResponse('Action does not belong to the selected service.');
+      if (!toolSlug || !toolPrefixes.some((prefix) => toolSlug.toLowerCase().startsWith(prefix))) {
+        return refuseExecute('Action does not belong to the selected service.');
+      }
       const approvalToken = typeof body.approvalToken === 'string' ? body.approvalToken : '';
       const approved = verifyComposioApprovalToken({ token: approvalToken, secret: context.apiKey, userId, projectId, toolkit, toolSlug });
-      if (!approved) return errorResponse('Action approval is invalid or expired. Request a fresh suggestion and review it again.', 403);
-      if (!jsonObjectWithinLimit(approved.arguments)) return errorResponse('Approved action arguments exceed the 20 KB limit.');
+      if (!approved) {
+        return refuseExecute('Action approval is invalid or expired. Request a fresh suggestion and review it again.', 403);
+      }
+      if (!jsonObjectWithinLimit(approved.arguments)) {
+        return refuseExecute('Approved action arguments exceed the 20 KB limit.');
+      }
       const consumed = await consumeComposioApproval({
         workspaceId: context.user.workspaceId,
         userId: context.user.id,
         nonce: approved.nonce,
         expiresAt: approved.expiresAt,
       });
-      if (!consumed) return errorResponse('This action approval was already used. Request a fresh suggestion and review it again.', 409);
+      if (!consumed) {
+        return refuseExecute('This action approval was already used. Request a fresh suggestion and review it again.', 409);
+      }
       const result = await executeComposioAction({ apiKey: context.apiKey, userId, connectedAccountId: activeConnectedAccountId, toolSlug, arguments: approved.arguments });
+      executeCompleted = true;
       await recordAudit(context.user.workspaceId, context.user.id, 'composio.action.completed', JSON.stringify({ projectId, toolkit, toolSlug }));
       return NextResponse.json({ result: result ?? null }, { headers: { 'Cache-Control': 'no-store' } });
     }
     return errorResponse('Unsupported Composio action.');
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Composio request failed.';
+    if (executeActionAudit && !executeCompleted) {
+      await recordComposioActionAudit(context.user, 'failed', executeActionAudit, safeComposioFailureReason(error));
+    }
     return errorResponse(message, 502);
   }
 }

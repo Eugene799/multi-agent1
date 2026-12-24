@@ -24,7 +24,7 @@ const {
 const { resetCloudflareTokenCheckCacheForTests } = await import('./composio-cloudflare');
 const { createInitialProjects } = await import('./engine');
 const { INITIAL_AGENTS, PLATFORM_CONFIG } = await import('./config');
-const { writePlatformState } = await import('./store');
+const { listAudit, writePlatformState } = await import('./store');
 const { run } = await import('./db');
 
 let dbDir = '';
@@ -37,6 +37,10 @@ function jsonResponse(data: unknown, status = 200): Response {
     status,
     headers: { 'Content-Type': 'application/json' },
   });
+}
+
+function parseAuditDetail(detail: string): Record<string, unknown> {
+  return JSON.parse(detail) as Record<string, unknown>;
 }
 
 before(async () => {
@@ -1036,6 +1040,14 @@ test('POST /api/composio execute refuses to reuse an approval token', async () =
     const replayBody = (await replay.json()) as { error?: string };
     assert.match(replayBody.error ?? '', /already used/i);
     assert.equal(executions.length, 1, 'the replayed approval does not run the action again');
+    const [replayAudit] = await listAudit(testUser.workspaceId, 1);
+    assert.ok(replayAudit, 'the replayed approval is audited');
+    assert.equal(replayAudit.action, 'composio.action.refused');
+    const replayDetail = parseAuditDetail(replayAudit.detail);
+    assert.equal(replayDetail.projectId, projectId);
+    assert.equal(replayDetail.toolkit, 'vercel');
+    assert.equal(replayDetail.toolSlug, toolSlug);
+    assert.match(String(replayDetail.reason ?? ''), /already used/i);
   } finally {
     globalThis.fetch = originalFetch;
     if (savedKey === undefined) delete process.env.COMPOSIO_API_KEY;
@@ -1097,6 +1109,334 @@ test('POST /api/composio execute lets only one parallel request spend an approva
     assert.deepEqual(statuses, [200, 409]);
     for (const response of responses) await response.json();
     assert.equal(executions.length, 1, 'only one parallel request runs the action');
+    const parallelAudit = await listAudit(testUser.workspaceId, 2);
+    assert.ok(parallelAudit.some((row) => row.action === 'composio.action.completed'));
+    assert.ok(parallelAudit.some((row) => row.action === 'composio.action.refused'));
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (savedKey === undefined) delete process.env.COMPOSIO_API_KEY;
+    else process.env.COMPOSIO_API_KEY = savedKey;
+  }
+});
+
+test('POST /api/composio execute records refused attempts in the audit log', async () => {
+  const savedKey = process.env.COMPOSIO_API_KEY;
+  process.env.COMPOSIO_API_KEY = 'composio-route-key';
+  const originalFetch = globalThis.fetch;
+  const toolSlug = 'VERCEL_GET_PROJECTS';
+  const executionCalls: string[] = [];
+  let activeAccounts: Array<{ id: string; toolkit: { slug: string }; status: string }> = [
+    { id: 'ca_vercel_route', toolkit: { slug: 'vercel' }, status: 'ACTIVE' },
+  ];
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input);
+    const method = init?.method ?? 'GET';
+    if (url.startsWith(`${COMPOSIO_API_BASE}/connected_accounts`)) {
+      return jsonResponse({ items: activeAccounts });
+    }
+    if (method === 'POST' && url === `${COMPOSIO_API_BASE}/tools/execute/${toolSlug}`) {
+      executionCalls.push(url);
+      return jsonResponse({ successful: true, data: {}, error: null });
+    }
+    throw new Error(`Unexpected request ${method} ${url}`);
+  }) as typeof fetch;
+  const userId = composioUserId(testUser.workspaceId, testUser.id);
+  const approvalToken = createComposioApprovalToken({
+    secret: 'composio-route-key',
+    userId,
+    projectId,
+    toolkit: 'vercel',
+    toolSlug,
+    arguments: { limit: '5' },
+  });
+  const executeRequest = (payload: Record<string, unknown>, requestCookie = cookie) =>
+    POST(
+      new Request('http://localhost/api/composio', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', cookie: requestCookie, origin: 'http://localhost' },
+        body: JSON.stringify({
+          action: 'execute',
+          toolkit: 'vercel',
+          toolSlug,
+          projectId,
+          arguments: { limit: '5' },
+          confirmed: true,
+          approvalToken,
+          ...payload,
+        }),
+      })
+    );
+  try {
+    const noOrigin = await POST(
+      new Request('http://localhost/api/composio', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', cookie },
+        body: JSON.stringify({
+          action: 'execute',
+          toolkit: 'vercel',
+          toolSlug,
+          projectId,
+          arguments: { limit: '5' },
+          confirmed: true,
+          approvalToken,
+        }),
+      })
+    );
+    assert.equal(noOrigin.status, 403);
+    const [noOriginEntry] = await listAudit(testUser.workspaceId, 1);
+    assert.ok(noOriginEntry, 'an execute attempt without an origin is audited');
+    assert.equal(noOriginEntry.action, 'composio.action.refused');
+    assert.match(String(parseAuditDetail(noOriginEntry.detail).reason ?? ''), /origin header is required/i);
+
+    const unconfirmed = await executeRequest({ confirmed: false });
+    assert.equal(unconfirmed.status, 403);
+    const [unconfirmedEntry] = await listAudit(testUser.workspaceId, 1);
+    assert.ok(unconfirmedEntry, 'an unconfirmed action is audited');
+    assert.equal(unconfirmedEntry.action, 'composio.action.refused');
+    const unconfirmedDetail = parseAuditDetail(unconfirmedEntry.detail);
+    assert.equal(unconfirmedDetail.projectId, projectId);
+    assert.equal(unconfirmedDetail.toolkit, 'vercel');
+    assert.equal(unconfirmedDetail.toolSlug, toolSlug);
+    assert.match(String(unconfirmedDetail.reason ?? ''), /explicit action confirmation/i);
+
+    const missingProject = await executeRequest({ projectId: 'proj-does-not-exist' });
+    assert.equal(missingProject.status, 404);
+    const [missingProjectEntry] = await listAudit(testUser.workspaceId, 1);
+    assert.ok(missingProjectEntry, 'a missing project is audited');
+    assert.equal(missingProjectEntry.action, 'composio.action.refused');
+    assert.equal(parseAuditDetail(missingProjectEntry.detail).projectId, 'proj-does-not-exist');
+
+    const wrongTool = await executeRequest({ toolSlug: 'GITHUB_CREATE_ISSUE' });
+    assert.equal(wrongTool.status, 400);
+    const [wrongToolEntry] = await listAudit(testUser.workspaceId, 1);
+    assert.ok(wrongToolEntry, 'a wrong-service tool is audited');
+    assert.equal(wrongToolEntry.action, 'composio.action.refused');
+    assert.equal(parseAuditDetail(wrongToolEntry.detail).toolSlug, 'GITHUB_CREATE_ISSUE');
+
+    const invalidApproval = await executeRequest({ approvalToken: 'not-a-valid-approval' });
+    assert.equal(invalidApproval.status, 403);
+    const [invalidApprovalEntry] = await listAudit(testUser.workspaceId, 1);
+    assert.ok(invalidApprovalEntry, 'a bad approval is audited');
+    assert.equal(invalidApprovalEntry.action, 'composio.action.refused');
+    assert.match(String(parseAuditDetail(invalidApprovalEntry.detail).reason ?? ''), /invalid or expired/i);
+
+    const oversizedArguments = { blob: 'x'.repeat(20_500) };
+    const oversizedToken = createComposioApprovalToken({
+      secret: 'composio-route-key',
+      userId,
+      projectId,
+      toolkit: 'vercel',
+      toolSlug,
+      arguments: oversizedArguments,
+    });
+    const oversized = await executeRequest({ approvalToken: oversizedToken, arguments: oversizedArguments });
+    assert.equal(oversized.status, 400);
+    const [oversizedEntry] = await listAudit(testUser.workspaceId, 1);
+    assert.ok(oversizedEntry, 'oversized action arguments are audited');
+    assert.equal(oversizedEntry.action, 'composio.action.refused');
+    assert.match(String(parseAuditDetail(oversizedEntry.detail).reason ?? ''), /20 KB limit/i);
+
+    const badToolkit = await executeRequest({ toolkit: 'not-a-service' });
+    assert.equal(badToolkit.status, 400);
+    const [badToolkitEntry] = await listAudit(testUser.workspaceId, 1);
+    assert.ok(badToolkitEntry, 'an unsupported service is audited');
+    assert.equal(badToolkitEntry.action, 'composio.action.refused');
+    assert.equal(parseAuditDetail(badToolkitEntry.detail).toolkit, 'not-a-service');
+
+    activeAccounts = [];
+    const unconnected = await executeRequest({});
+    assert.equal(unconnected.status, 409);
+    const [unconnectedEntry] = await listAudit(testUser.workspaceId, 1);
+    assert.ok(unconnectedEntry, 'a missing connection is audited');
+    assert.equal(unconnectedEntry.action, 'composio.action.refused');
+    assert.match(String(parseAuditDetail(unconnectedEntry.detail).reason ?? ''), /connect an active vercel account/i);
+
+    activeAccounts = [{ id: 'ca_vercel_viewer', toolkit: { slug: 'vercel' }, status: 'ACTIVE' }];
+    const viewer = await createAccount({
+      email: 'composio-route-audit-viewer@example.com',
+      password: 'correct-horse-battery-staple',
+      name: 'Composio Route Audit Viewer',
+    });
+    await run('UPDATE memberships SET role = ? WHERE user_id = ?', ['viewer', viewer.id]);
+    const viewerCookie = `${sessionCookieName()}=${await createSession(viewer.id)}`;
+    const viewerResponse = await executeRequest(
+      {
+        projectId: 'proj-viewer',
+        approvalToken: 'viewer-approval-token-not-for-audit',
+      },
+      viewerCookie
+    );
+    assert.equal(viewerResponse.status, 403);
+    const [viewerEntry] = await listAudit(viewer.workspaceId, 1);
+    assert.ok(viewerEntry, 'a read-only action attempt is audited in the viewer workspace');
+    assert.equal(viewerEntry.action, 'composio.action.refused');
+    assert.equal(viewerEntry.userId, viewer.id);
+    const viewerDetail = parseAuditDetail(viewerEntry.detail);
+    assert.equal(viewerDetail.projectId, 'proj-viewer');
+    assert.match(String(viewerDetail.reason ?? ''), /read-only members cannot run/i);
+    assert.equal(viewerEntry.detail.includes('viewer-approval-token-not-for-audit'), false);
+    assert.equal(executionCalls.length, 0, 'refused actions never reach Composio');
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (savedKey === undefined) delete process.env.COMPOSIO_API_KEY;
+    else process.env.COMPOSIO_API_KEY = savedKey;
+  }
+});
+
+test('POST /api/composio execute records a failed action in the audit log', async () => {
+  const savedKey = process.env.COMPOSIO_API_KEY;
+  process.env.COMPOSIO_API_KEY = 'composio-route-key';
+  const originalFetch = globalThis.fetch;
+  const toolSlug = 'VERCEL_GET_PROJECTS';
+  const executionCalls: string[] = [];
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input);
+    const method = init?.method ?? 'GET';
+    if (url.startsWith(`${COMPOSIO_API_BASE}/connected_accounts`)) {
+      return jsonResponse({
+        items: [{ id: 'ca_vercel_route', toolkit: { slug: 'vercel' }, status: 'ACTIVE' }],
+      });
+    }
+    if (method === 'POST' && url === `${COMPOSIO_API_BASE}/tools/execute/${toolSlug}`) {
+      executionCalls.push(url);
+      return jsonResponse({ successful: false, error: 'expired connection: argument-value-not-for-audit' });
+    }
+    throw new Error(`Unexpected request ${method} ${url}`);
+  }) as typeof fetch;
+  const userId = composioUserId(testUser.workspaceId, testUser.id);
+  const approvalToken = createComposioApprovalToken({
+    secret: 'composio-route-key',
+    userId,
+    projectId,
+    toolkit: 'vercel',
+    toolSlug,
+    arguments: { note: 'argument-value-not-for-audit' },
+  });
+  const auditBefore = await listAudit(testUser.workspaceId, 50);
+  const completedBefore = auditBefore.filter((row) => row.action === 'composio.action.completed').length;
+  try {
+    const response = await POST(
+      new Request('http://localhost/api/composio', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', cookie, origin: 'http://localhost' },
+        body: JSON.stringify({
+          action: 'execute',
+          toolkit: 'vercel',
+          toolSlug,
+          projectId,
+          arguments: { note: 'argument-value-not-for-audit' },
+          confirmed: true,
+          approvalToken,
+        }),
+      })
+    );
+    assert.equal(response.status, 502);
+    const body = (await response.json()) as { error?: string };
+    assert.match(body.error ?? '', /expired connection/);
+    assert.equal(executionCalls.length, 1, 'the action is sent to Composio once');
+
+    const auditAfter = await listAudit(testUser.workspaceId, 50);
+    const [failedEntry] = auditAfter;
+    assert.ok(failedEntry, 'a failed action is audited');
+    assert.equal(failedEntry.action, 'composio.action.failed');
+    const detail = parseAuditDetail(failedEntry.detail);
+    assert.equal(detail.projectId, projectId);
+    assert.equal(detail.toolkit, 'vercel');
+    assert.equal(detail.toolSlug, toolSlug);
+    assert.equal(detail.reason, 'Composio reported that the action failed.');
+    assert.equal(failedEntry.detail.includes('expired connection'), false);
+    assert.equal(failedEntry.detail.includes('argument-value-not-for-audit'), false);
+    assert.equal(failedEntry.detail.includes(approvalToken), false);
+    assert.equal(
+      auditAfter.filter((row) => row.action === 'composio.action.completed').length,
+      completedBefore,
+      'a failed action adds no completed audit entry'
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (savedKey === undefined) delete process.env.COMPOSIO_API_KEY;
+    else process.env.COMPOSIO_API_KEY = savedKey;
+  }
+});
+
+test('POST /api/composio execute audits a refusal when Composio is not configured', async () => {
+  const savedKey = process.env.COMPOSIO_API_KEY;
+  delete process.env.COMPOSIO_API_KEY;
+  const originalFetch = globalThis.fetch;
+  const fetchCalls: string[] = [];
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    fetchCalls.push(String(input));
+    throw new Error('Unexpected request');
+  }) as typeof fetch;
+  try {
+    const response = await POST(
+      new Request('http://localhost/api/composio', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', cookie, origin: 'http://localhost' },
+        body: JSON.stringify({
+          action: 'execute',
+          toolkit: 'vercel',
+          toolSlug: 'VERCEL_GET_PROJECTS',
+          projectId,
+          confirmed: true,
+          approvalToken: 'unconfigured-approval-token-not-for-audit',
+        }),
+      })
+    );
+    assert.equal(response.status, 503);
+    const [entry] = await listAudit(testUser.workspaceId, 1);
+    assert.ok(entry, 'an execute attempt without server configuration is audited');
+    assert.equal(entry.action, 'composio.action.refused');
+    const detail = parseAuditDetail(entry.detail);
+    assert.equal(detail.projectId, projectId);
+    assert.equal(detail.toolkit, 'vercel');
+    assert.equal(detail.toolSlug, 'VERCEL_GET_PROJECTS');
+    assert.match(String(detail.reason ?? ''), /not configured/i);
+    assert.equal(entry.detail.includes('unconfigured-approval-token-not-for-audit'), false);
+    assert.equal(fetchCalls.length, 0);
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (savedKey === undefined) delete process.env.COMPOSIO_API_KEY;
+    else process.env.COMPOSIO_API_KEY = savedKey;
+  }
+});
+
+test('POST /api/composio execute audits a failed account lookup', async () => {
+  const savedKey = process.env.COMPOSIO_API_KEY;
+  process.env.COMPOSIO_API_KEY = 'composio-route-key';
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = String(input);
+    if (url.startsWith(`${COMPOSIO_API_BASE}/connected_accounts`)) {
+      return jsonResponse({ error: 'upstream down' }, 500);
+    }
+    throw new Error(`Unexpected request ${url}`);
+  }) as typeof fetch;
+  try {
+    const response = await POST(
+      new Request('http://localhost/api/composio', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', cookie, origin: 'http://localhost' },
+        body: JSON.stringify({
+          action: 'execute',
+          toolkit: 'vercel',
+          toolSlug: 'VERCEL_GET_PROJECTS',
+          projectId,
+          confirmed: true,
+          approvalToken: 'lookup-failure-approval-token-not-for-audit',
+        }),
+      })
+    );
+    assert.equal(response.status, 502);
+    const [entry] = await listAudit(testUser.workspaceId, 1);
+    assert.ok(entry, 'a failed lookup before execute is audited');
+    assert.equal(entry.action, 'composio.action.failed');
+    const detail = parseAuditDetail(entry.detail);
+    assert.equal(detail.projectId, projectId);
+    assert.equal(detail.toolkit, 'vercel');
+    assert.equal(detail.toolSlug, 'VERCEL_GET_PROJECTS');
+    assert.equal(detail.reason, 'Composio could not list connected accounts (HTTP 500).');
+    assert.equal(entry.detail.includes('lookup-failure-approval-token-not-for-audit'), false);
   } finally {
     globalThis.fetch = originalFetch;
     if (savedKey === undefined) delete process.env.COMPOSIO_API_KEY;
