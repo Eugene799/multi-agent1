@@ -1,14 +1,19 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { devEnvironment, startDevServer } from '../../scripts/dev.mjs';
 
-const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-const nextBin = path.join(projectRoot, 'node_modules', 'next', 'dist', 'bin', 'next');
+/** Makes a temporary root with a stub Next.js binary, so tests need no install. */
+function makeStubRoot() {
+  const dir = mkdtempSync(path.join(tmpdir(), 'fp-dev-launcher-'));
+  const bin = path.join(dir, 'node_modules', 'next', 'dist', 'bin', 'next');
+  mkdirSync(path.dirname(bin), { recursive: true });
+  writeFileSync(bin, '');
+  return { dir, bin };
+}
 
 class FakeChild extends EventEmitter {
   exitCode: number | null = null;
@@ -37,6 +42,7 @@ test('local dev drops inherited Composio auth configs so local env files supply 
 });
 
 test('startDevServer starts next dev with forwarded args and the filtered env', () => {
+  const { dir, bin } = makeStubRoot();
   const child = new FakeChild();
   const spawns: Array<{
     cmd: string;
@@ -56,7 +62,7 @@ test('startDevServer starts next dev with forwarded args and the filtered env', 
         COMPOSIO_AUTH_CONFIG_CLOUDFLARE: 'ac_stale',
         COMPOSIO_AUTH_CONFIG_GITHUB: 'ac_stale_github',
       },
-      rootDir: projectRoot,
+      rootDir: dir,
       spawnImpl: (cmd, args, options) => {
         spawns.push({ cmd, args, options });
         return child;
@@ -67,8 +73,8 @@ test('startDevServer starts next dev with forwarded args and the filtered env', 
     assert.equal(spawns.length, 1);
     const spawned = spawns[0];
     assert.equal(spawned.cmd, process.execPath);
-    assert.deepEqual(spawned.args, [nextBin, 'dev', '--port', '3456']);
-    assert.equal(spawned.options.cwd, projectRoot);
+    assert.deepEqual(spawned.args, [bin, 'dev', '--port', '3456']);
+    assert.equal(spawned.options.cwd, dir);
     assert.equal(spawned.options.stdio, 'inherit');
     const childEnv = spawned.options.env;
     assert.equal(Object.hasOwn(childEnv, 'COMPOSIO_AUTH_CONFIG_CLOUDFLARE'), false);
@@ -80,10 +86,12 @@ test('startDevServer starts next dev with forwarded args and the filtered env', 
     child.emit('exit', 0, null);
     console.log = savedLog;
     process.exitCode = savedExitCode;
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 
 test('startDevServer forwards stop signals and reports the child status', () => {
+  const { dir } = makeStubRoot();
   const child = new FakeChild();
   const savedExitCode = process.exitCode;
   const savedSigint = process.listeners('SIGINT');
@@ -91,7 +99,7 @@ test('startDevServer forwards stop signals and reports the child status', () => 
   try {
     startDevServer({
       env: {},
-      rootDir: projectRoot,
+      rootDir: dir,
       spawnImpl: () => child,
     });
 
@@ -109,6 +117,7 @@ test('startDevServer forwards stop signals and reports the child status', () => 
     assert.equal(process.listeners('SIGTERM').length, savedSigterm.length);
   } finally {
     process.exitCode = savedExitCode;
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 
