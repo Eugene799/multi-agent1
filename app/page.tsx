@@ -15,6 +15,7 @@ type PageProps = {
     verified?: string | string[];
     invite_token?: string | string[];
     account_deleted?: string | string[];
+    mode?: string | string[];
   }>;
 };
 
@@ -29,6 +30,7 @@ export default async function Page({ searchParams }: PageProps) {
   const inviteToken =
     typeof params.invite_token === 'string' ? params.invite_token : '';
   const accountDeleted = params.account_deleted === '1';
+  const signInRequested = params.mode === 'signin';
   const env = await loadAccountEnvironment();
   const siteKey = turnstileSiteKey(env);
   return (
@@ -39,6 +41,7 @@ export default async function Page({ searchParams }: PageProps) {
       verifiedDone={verifiedDone}
       inviteToken={inviteToken}
       accountDeleted={accountDeleted}
+      signInRequested={signInRequested}
       turnstileSiteKey={siteKey}
     />
   );

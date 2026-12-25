@@ -1,4 +1,4 @@
-import { createEmailVerificationToken } from './auth';
+import { createEmailVerificationToken, createPasswordResetToken } from './auth';
 import {
   accountMailConfig,
   loadAccountEnvironment,
@@ -58,6 +58,27 @@ export function buildVerificationEmail(input: {
   };
 }
 
+export function buildAccountExistsEmail(input: {
+  origin: string;
+  resetUrl: string;
+  expiresAt: number;
+}): { subject: string; text: string } {
+  return {
+    subject: 'Your ForgePilot account already exists',
+    text: [
+      'You already have a ForgePilot account with this email address, so no new verification link is needed.',
+      '',
+      `Sign in here: ${input.origin}/?mode=signin`,
+      '',
+      'If you forgot your password, open this link to choose a new one:',
+      input.resetUrl,
+      '',
+      `This link works once and expires at ${new Date(input.expiresAt).toISOString()}.`,
+      'If you did not request this, ignore this email. Your password will not change.',
+    ].join('\n'),
+  };
+}
+
 async function releaseSlotQuietly(slot: AccountMailSendSlot | undefined): Promise<void> {
   if (!slot) return;
   try {
@@ -88,8 +109,31 @@ export async function sendVerificationEmail(
   );
 }
 
+export async function sendAccountExistsEmail(
+  input: { to: string; origin: string; resetUrl: string; expiresAt: number },
+  config: VerificationMailConfig = verificationMailConfig(),
+  send: typeof fetch = fetch,
+  options: AccountMailSendOptions = {}
+): Promise<VerificationMailResult> {
+  const message = buildAccountExistsEmail(input);
+  return sendAccountEmail(
+    {
+      kind: 'account_exists',
+      to: input.to,
+      subject: message.subject,
+      text: message.text,
+    },
+    config,
+    send,
+    undefined,
+    options
+  );
+}
+
 export interface IssueVerificationResult {
   issued: boolean;
+  /** True when the address belongs to an account that is already verified. */
+  accountExists?: boolean;
   mail?: VerificationMailResult;
   capped?: boolean;
   retryAfterSeconds?: number;
@@ -101,8 +145,10 @@ export interface IssueVerificationOptions {
 }
 
 /**
- * Creates a fresh link and mails it only for an unverified account. Unknown or
- * already verified addresses return issued: false so routes keep one reply.
+ * Creates a fresh link and mails it only for an unverified account. A verified
+ * account gets sign-in help with a one-time password reset link instead, so its
+ * owner still receives a useful email. Unknown addresses return issued: false
+ * and send nothing, so routes keep one reply for every address.
  * The hourly mail slot is reserved before the old link is replaced, so a full
  * cap leaves the current link valid and returns the same reply for any address.
  */
@@ -132,8 +178,22 @@ export async function issueEmailVerification(
   try {
     const verification = await createEmailVerificationToken(email);
     if (!verification) {
-      await releaseSlotQuietly(slot);
-      return { issued: false };
+      const reset = await createPasswordResetToken(email);
+      if (!reset) {
+        await releaseSlotQuietly(slot);
+        return { issued: false };
+      }
+
+      const origin = resolveVerificationOrigin(requestUrl, resolvedEnv);
+      const resetUrl = `${origin}/?reset_token=${encodeURIComponent(reset.token)}`;
+      handedOff = true;
+      const mail = await sendAccountExistsEmail(
+        { to: reset.email, origin, resetUrl, expiresAt: reset.expiresAt },
+        config,
+        fetch,
+        { reservedSlot: slot }
+      );
+      return { issued: false, accountExists: true, mail };
     }
 
     const origin = resolveVerificationOrigin(requestUrl, resolvedEnv);

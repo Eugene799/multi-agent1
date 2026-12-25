@@ -24,7 +24,7 @@ export interface AccountMailResult {
 }
 
 export interface AccountMailInput {
-  kind: 'password_reset' | 'email_verification' | 'team_invite';
+  kind: 'password_reset' | 'email_verification' | 'account_exists' | 'team_invite';
   to: string;
   subject: string;
   text: string;

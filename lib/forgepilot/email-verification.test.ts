@@ -20,6 +20,7 @@ const {
   createAccount,
   createEmailVerificationToken,
   emailIsVerified,
+  resetPasswordWithToken,
   verifyEmailWithToken,
 } = await import('./auth');
 const { all, run } = await import('./db');
@@ -188,6 +189,70 @@ test('signup accepts Gmail and other personal email addresses', async () => {
   });
 });
 
+test('signup with an existing verified Gmail account emails sign-in help and a reset link', async () => {
+  const email = 'existing.gmail.account@gmail.com';
+  const password = 'correct horse battery';
+  await createAccount({ email, password }, { emailVerified: true });
+
+  await withMailStub(async (calls) => {
+    const response = await signup(
+      jsonRequest('https://forgepilot.example/api/auth/signup', {
+        email: 'Existing.Gmail.Account@Gmail.com',
+        password: 'another password 123',
+        name: 'Existing Gmail',
+      })
+    );
+    assert.equal(response.status, 201, 'Gmail signup is accepted');
+    const body = (await response.json()) as {
+      ok?: boolean;
+      verificationRequired?: boolean;
+      verificationSent?: boolean;
+      message?: string;
+    };
+    assert.equal(body.ok, true);
+    assert.equal(body.verificationSent, true, 'the existing account owner gets an email');
+    assert.match(body.message ?? '', /next step/i);
+
+    assert.equal(calls.length, 1, 'signup sends one account email');
+    const mail = JSON.parse(String(calls[0]?.init?.body)) as {
+      to: string[];
+      subject: string;
+      text: string;
+    };
+    assert.deepEqual(mail.to, [email]);
+    assert.match(mail.subject, /account already exists/i);
+    assert.match(mail.text, /Sign in here: https:\/\/app\.example\.test\/\?mode=signin/);
+    assert.ok(
+      !mail.text.includes('verify_email_token='),
+      'a verified account gets no verification link'
+    );
+    const resetMatch = /https:\/\/app\.example\.test\/\?reset_token=([a-f0-9]+)/.exec(mail.text);
+    assert.ok(resetMatch?.[1], 'the mail carries a password reset link');
+    assert.equal(await resetPasswordWithToken(resetMatch[1], 'new password 456'), true);
+    const signedIn = await login(
+      jsonRequest('https://forgepilot.example/api/auth/login', {
+        email,
+        password: 'new password 456',
+      })
+    );
+    assert.equal(signedIn.status, 200, 'the reset link lets the Gmail owner sign in');
+
+    const fresh = await signup(
+      jsonRequest('https://forgepilot.example/api/auth/signup', {
+        email: 'fresh.gmail.account@gmail.com',
+        password: 'another password 789',
+      })
+    );
+    assert.equal(fresh.status, 201);
+    const freshBody = (await fresh.json()) as { message?: string };
+    assert.equal(
+      freshBody.message,
+      body.message,
+      'new and existing addresses get the same signup reply'
+    );
+  });
+});
+
 test('a verification token is stored hashed, works once, and records an audit entry', async () => {
   const email = 'verify-lib@team.dev';
   const user = await createAccount({ email, password: 'correct horse battery' });
@@ -309,8 +374,18 @@ test('account email limits stop repeated mail and keep the newest link valid', a
     );
     assert.equal(resend.status, 200);
     const resendBody = (await resend.json()) as { message?: string };
-    assert.match(resendBody.message ?? '', /If an unverified account exists/);
-    assert.equal(calls.length, 2, 'a verified account gets no resend mail');
+    assert.match(resendBody.message ?? '', /If an account exists/);
+    assert.equal(calls.length, 3, 'a verified account gets sign-in help mail');
+    const helpMail = JSON.parse(String(calls[2]?.init?.body)) as {
+      subject: string;
+      text: string;
+    };
+    assert.match(helpMail.subject, /account already exists/i);
+    assert.match(helpMail.text, /reset_token=[a-f0-9]+/);
+    assert.ok(
+      !helpMail.text.includes('verify_email_token='),
+      'a verified account gets no verification link'
+    );
 
     const unknown = await resendVerification(
       jsonRequest('https://forgepilot.example/api/auth/resend-verification', {
@@ -320,7 +395,7 @@ test('account email limits stop repeated mail and keep the newest link valid', a
     assert.equal(unknown.status, 200);
     const unknownBody = (await unknown.json()) as { message?: string };
     assert.equal(unknownBody.message, resendBody.message);
-    assert.equal(calls.length, 2);
+    assert.equal(calls.length, 3, 'an unknown address gets no mail');
   });
 });
 

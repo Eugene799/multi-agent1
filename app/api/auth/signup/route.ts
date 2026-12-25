@@ -19,7 +19,7 @@ import { checkTurnstile, TURNSTILE_ACTIONS } from '@/lib/forgepilot/turnstile';
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
 
-const SIGNUP_MESSAGE = 'Check your email to verify your account before signing in.';
+const SIGNUP_MESSAGE = 'Check your email for the next step to verify your account or sign in.';
 
 export async function POST(request: Request) {
   let body: {
@@ -88,7 +88,8 @@ export async function POST(request: Request) {
     } catch (error) {
       if (!(error instanceof AuthError) || error.code !== 'email_taken') throw error;
       // Do not reveal whether an account exists. An unverified account gets a
-      // fresh link; a verified account gets no mail but the same reply.
+      // fresh verification link; a verified account gets sign-in help and a
+      // reset link. Every address keeps the same reply.
     }
 
     const handoff = slot;
@@ -103,37 +104,42 @@ export async function POST(request: Request) {
       logError('auth.signup_verification_failed', error);
       return NextResponse.json(
         {
-          error:
-            'Your account was created, but we could not send the verification email. Please retry.',
+          error: 'We could not send the email. Please retry.',
           code: 'verification_mail_failed',
         },
         { status: 503, headers: { 'Cache-Control': 'no-store' } }
       );
     }
 
-    if (result.issued && result.mail?.outcome === 'failed') {
+    const attempted = result.issued || result.accountExists === true;
+    if (attempted && result.mail?.outcome === 'failed') {
       return NextResponse.json(
         {
-          error:
-            'Your account was created, but we could not send the verification email. Please retry.',
+          error: 'Could not send the email. Please retry.',
           code: 'verification_mail_failed',
         },
         { status: 503, headers: { 'Cache-Control': 'no-store' } }
       );
     }
 
-    const verificationSent = result.issued ? result.mail?.outcome === 'sent' : true;
-    const suppressed = result.issued && result.mail?.outcome === 'suppressed';
+    const verificationSent = attempted ? result.mail?.outcome === 'sent' : true;
+    const suppressed = attempted && result.mail?.outcome === 'suppressed';
+    // Use one reply for every address so the response cannot reveal whether an
+    // account exists.
+    let message: string;
+    if (verificationSent) {
+      message = SIGNUP_MESSAGE;
+    } else if (suppressed) {
+      message = 'The email was not sent because this address is blocked after a bounce or complaint.';
+    } else {
+      message = 'The email was not sent because mail is not configured. Retry after mail settings are fixed.';
+    }
     return NextResponse.json(
       {
         ok: true,
         verificationRequired: true,
         verificationSent,
-        message: verificationSent
-          ? SIGNUP_MESSAGE
-          : suppressed
-            ? 'Account created, but the verification email was not sent because this address is blocked after a bounce or complaint.'
-            : 'Account created, but the verification email was not sent because mail is not configured. Retry after mail settings are fixed.',
+        message,
       },
       { status: 201, headers: { 'Cache-Control': 'no-store' } }
     );

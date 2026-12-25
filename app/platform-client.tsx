@@ -118,6 +118,7 @@ export default function ForgePilotPlatformPage({
   verifiedDone = false,
   inviteToken = '',
   accountDeleted = false,
+  signInRequested = false,
   turnstileSiteKey = '',
 }: {
   resetToken?: string;
@@ -126,6 +127,7 @@ export default function ForgePilotPlatformPage({
   verifiedDone?: boolean;
   inviteToken?: string;
   accountDeleted?: boolean;
+  signInRequested?: boolean;
   turnstileSiteKey?: string;
 }) {
   const [activeTab, setActiveTab] = useState<NavigationTabId>('dashboard');
@@ -1076,7 +1078,7 @@ export default function ForgePilotPlatformPage({
             ? 'verify'
             : resetToken
               ? 'reset'
-              : verifiedDone || resetDone || accountDeletedNotice
+              : verifiedDone || resetDone || accountDeletedNotice || signInRequested
                 ? 'signin'
                 : 'signup'
         }

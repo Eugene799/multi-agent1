@@ -560,9 +560,9 @@ export function AuthScreen({
       }
       setNotice(
         data?.verificationSent === false
-          ? 'The verification email was not sent. Ask the site operator to check mail settings, then retry.'
+          ? 'The email was not sent. Ask the site operator to check mail settings, then retry.'
           : data?.message ||
-              'If an unverified account exists for that email, we sent a new verification link.'
+              'If an account exists for that email, we sent an email with the next step.'
       );
     } catch {
       setError('Could not reach the server. Check your connection and try again.');
@@ -681,8 +681,9 @@ export function AuthScreen({
                 <h1 className="font-display text-lg font-semibold text-text">Check your email</h1>
                 <p className="mt-1 text-xs leading-relaxed text-muted">
                   If this address is new or not verified yet, we sent a verification link to{' '}
-                  <span className="font-medium text-text">{email || 'your email'}</span>. Open
-                  the link in that email before you sign in.
+                  <span className="font-medium text-text">{email || 'your email'}</span>. If
+                  you already have an account, we sent sign-in help and a password reset link.
+                  Check your inbox to continue.
                   {inviteToken
                     ? ' The verification link brings you back to this invite.'
                     : ''}
@@ -696,7 +697,8 @@ export function AuthScreen({
                 <p>
                   <span className="font-medium text-text">No email after a minute?</span> Check
                   Spam or Junk and make sure the address is correct. Then use the resend button
-                  below. The link works once and expires after 24 hours.
+                  below. Links work once; verification links expire after 24 hours and reset
+                  links after 30 minutes.
                 </p>
                 <p>
                   <span className="font-medium text-text">Already have an account?</span> Sign
