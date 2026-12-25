@@ -171,6 +171,13 @@ async function checkTwilio(keys: Readonly<Record<string, string>>): Promise<Prov
   if (!sid.startsWith('AC') || !isAlnum(sid)) {
     return { ok: false, status: 'rejected', detail: 'Twilio account SID must start with AC.' };
   }
+  if (!/^\+[1-9]\d{7,14}$/.test(from) || !/^\+[1-9]\d{7,14}$/.test(to)) {
+    return {
+      ok: false,
+      status: 'rejected',
+      detail: 'Twilio sender and recipient numbers must use E.164 format, for example +15551234567.',
+    };
+  }
   return checkHttp('https://api.twilio.com/2010-04-01/Accounts/' + sid + '.json', {
     headers: { Authorization: 'Basic ' + btoa(sid + ':' + token) },
   });
@@ -375,7 +382,7 @@ export async function verifyProviderKey(
           Authorization: 'Basic ' + btoa(id + ':' + secret),
           'Content-Type': 'application/x-www-form-urlencoded',
         },
-        body: 'grant_type=client_credentials',
+        body: 'grant_type=client_credentials&scope=accounting.contacts',
       });
     }
     case 'OPENWEATHER_API_KEY':

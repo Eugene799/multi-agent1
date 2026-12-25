@@ -21,6 +21,11 @@ const { summarizeRevenue } = await import('./admin-overview');
 const { PLANS, CREDIT_PACKS } = await import('./plans');
 const { createAccount, createSession, sessionCookieName } = await import('./auth');
 const { GET: adminOverviewRoute } = await import('@/app/api/admin/overview/route');
+const { POST: freeFoundingClaimRoute } = await import('@/app/api/admin/founding/claims/route');
+const { reserveFoundingClaim, completeFoundingClaim, listFoundingClaims } = await import(
+  './founding-claims'
+);
+const { FOUNDING_APPS } = await import('./founding-hundred');
 
 let dbDir = '';
 
@@ -242,4 +247,276 @@ test('GET /api/admin/overview serves the platform owner and refuses other accoun
   assert.equal(typeof overview.domains.total, 'number');
   assert.equal(JSON.stringify(overview).includes('sk_live_'), false);
   assert.equal(JSON.stringify(overview).includes('sk_test_'), false);
+});
+
+test('admin overview lists Founding 100 claims and lets an operator free a building claim', async () => {
+  const adminEmail = 'founding-admin@example.com';
+  const previousAdminEmails = process.env.FORGEPILOT_ADMIN_EMAILS;
+  process.env.FORGEPILOT_ADMIN_EMAILS = adminEmail;
+  try {
+    const admin = await createAccount({
+      email: adminEmail,
+      password: 'correct-horse-battery-staple',
+      name: 'Founding Operator',
+    });
+    const builder = await createAccount({
+      email: 'founding-builder@example.com',
+      password: 'correct-horse-battery-staple',
+      name: 'Building Subscriber',
+    });
+    const delivered = await createAccount({
+      email: 'founding-delivered@example.com',
+      password: 'correct-horse-battery-staple',
+      name: 'Delivered Subscriber',
+    });
+    const adminCookie = `${sessionCookieName()}=${await createSession(admin.id)}`;
+    const builderCookie = `${sessionCookieName()}=${await createSession(builder.id)}`;
+
+    const buildingApp = FOUNDING_APPS[0];
+    const readyApp = FOUNDING_APPS[1];
+    const reserved = await reserveFoundingClaim({
+      userId: builder.id,
+      workspaceId: builder.workspaceId,
+      appId: buildingApp.id,
+      limit: 100,
+    });
+    assert.equal(reserved.ok, true, 'the first claimant reserves a building slot');
+    if (!reserved.ok) return;
+    const readyReserved = await reserveFoundingClaim({
+      userId: delivered.id,
+      workspaceId: delivered.workspaceId,
+      appId: readyApp.id,
+      limit: 100,
+    });
+    assert.equal(readyReserved.ok, true, 'the second claimant reserves a building slot');
+    if (!readyReserved.ok) return;
+    assert.equal(await completeFoundingClaim(delivered.id, 'proj-founding-ready'), true);
+
+    const readOverview = async (): Promise<AdminOverview> => {
+      const response = await adminOverviewRoute(
+        new Request('http://localhost/api/admin/overview', { headers: { cookie: adminCookie } })
+      );
+      assert.equal(response.status, 200);
+      return (await response.json()) as AdminOverview;
+    };
+
+    const overview = await readOverview();
+    assert.equal(overview.founding.limit, 100);
+    assert.equal(overview.founding.claimed, 2);
+    assert.equal(overview.founding.remaining, 98);
+    assert.equal(overview.founding.building, 1);
+    assert.equal(overview.founding.ready, 1);
+    assert.deepEqual(
+      overview.founding.claims.map((claim) => ({
+        slot: claim.slot,
+        appId: claim.appId,
+        appName: claim.appName,
+        userId: claim.userId,
+        workspaceId: claim.workspaceId,
+        workspaceName: claim.workspaceName,
+        status: claim.status,
+      })),
+      [
+        {
+          slot: reserved.claim.slot,
+          appId: buildingApp.id,
+          appName: buildingApp.name,
+          userId: builder.id,
+          workspaceId: builder.workspaceId,
+          workspaceName: builder.workspaceName,
+          status: 'building',
+        },
+        {
+          slot: readyReserved.claim.slot,
+          appId: readyApp.id,
+          appName: readyApp.name,
+          userId: delivered.id,
+          workspaceId: delivered.workspaceId,
+          workspaceName: delivered.workspaceName,
+          status: 'ready',
+        },
+      ]
+    );
+    const listedBuilding = overview.founding.claims[0];
+    const listedReady = overview.founding.claims[1];
+    assert.ok(Number.isFinite(Date.parse(listedBuilding.claimedAt)));
+    assert.equal(listedBuilding.completedAt, null);
+    assert.ok(listedReady.completedAt && Number.isFinite(Date.parse(listedReady.completedAt)));
+
+    const freeRequest = (body: unknown, cookie?: string): Request =>
+      new Request('http://localhost/api/admin/founding/claims', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(cookie ? { cookie } : {}),
+        },
+        body: JSON.stringify(body),
+      });
+
+    const anonymous = await freeFoundingClaimRoute(freeRequest({ slot: reserved.claim.slot }));
+    assert.equal(anonymous.status, 401);
+    const forbidden = await freeFoundingClaimRoute(
+      freeRequest({ slot: reserved.claim.slot }, builderCookie)
+    );
+    assert.equal(forbidden.status, 403);
+    assert.equal(((await forbidden.json()) as { code?: string }).code, 'forbidden');
+
+    const badJson = await freeFoundingClaimRoute(
+      new Request('http://localhost/api/admin/founding/claims', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', cookie: adminCookie },
+        body: '{',
+      })
+    );
+    assert.equal(badJson.status, 400);
+    assert.equal(((await badJson.json()) as { code?: string }).code, 'invalid_json');
+    const badSlot = await freeFoundingClaimRoute(
+      freeRequest(
+        { slot: 0, userId: builder.id, claimedAt: reserved.claim.claimedAt },
+        adminCookie
+      )
+    );
+    assert.equal(badSlot.status, 400);
+    assert.equal(((await badSlot.json()) as { code?: string }).code, 'invalid_slot');
+    const missingIdentity = await freeFoundingClaimRoute(
+      freeRequest({ slot: reserved.claim.slot }, adminCookie)
+    );
+    assert.equal(missingIdentity.status, 400);
+    assert.equal(((await missingIdentity.json()) as { code?: string }).code, 'invalid_claim');
+    const missing = await freeFoundingClaimRoute(
+      freeRequest({ slot: 99, userId: builder.id, claimedAt: reserved.claim.claimedAt }, adminCookie)
+    );
+    assert.equal(missing.status, 404);
+    assert.equal(((await missing.json()) as { code?: string }).code, 'claim_not_found');
+    const readyFree = await freeFoundingClaimRoute(
+      freeRequest(
+        {
+          slot: readyReserved.claim.slot,
+          userId: delivered.id,
+          claimedAt: readyReserved.claim.claimedAt,
+        },
+        adminCookie
+      )
+    );
+    assert.equal(readyFree.status, 409);
+    assert.equal(((await readyFree.json()) as { code?: string }).code, 'claim_not_building');
+    assert.equal(
+      (await listFoundingClaims()).some(
+        (claim) => claim.slot === readyReserved.claim.slot && claim.status === 'ready'
+      ),
+      true,
+      'a ready claim is never removed'
+    );
+
+    // The building claim was just made, so freeing it now succeeds before the
+    // 15-minute stale-claim expiry would release it.
+    const freed = await freeFoundingClaimRoute(
+      freeRequest(
+        {
+          slot: reserved.claim.slot,
+          userId: builder.id,
+          claimedAt: reserved.claim.claimedAt,
+        },
+        adminCookie
+      )
+    );
+    assert.equal(freed.status, 200);
+    assert.equal(freed.headers.get('cache-control'), 'no-store');
+    const freedBody = (await freed.json()) as {
+      ok?: boolean;
+      freed?: { slot?: number; appId?: string; appName?: string; workspaceId?: string };
+    };
+    assert.equal(freedBody.ok, true);
+    assert.equal(freedBody.freed?.slot, reserved.claim.slot);
+    assert.equal(freedBody.freed?.appId, buildingApp.id);
+    assert.equal(freedBody.freed?.appName, buildingApp.name);
+    assert.equal(freedBody.freed?.workspaceId, builder.workspaceId);
+    const remainingClaims = await listFoundingClaims();
+    assert.equal(remainingClaims.some((claim) => claim.slot === reserved.claim.slot), false);
+    assert.equal(remainingClaims.length, 1);
+
+    const freedAgain = await freeFoundingClaimRoute(
+      freeRequest(
+        {
+          slot: reserved.claim.slot,
+          userId: builder.id,
+          claimedAt: reserved.claim.claimedAt,
+        },
+        adminCookie
+      )
+    );
+    assert.equal(freedAgain.status, 404);
+    assert.equal(((await freedAgain.json()) as { code?: string }).code, 'claim_not_found');
+
+    const overviewAfter = await readOverview();
+    assert.equal(overviewAfter.founding.claimed, 1);
+    assert.equal(overviewAfter.founding.remaining, 99);
+    assert.equal(overviewAfter.founding.building, 0);
+    assert.equal(overviewAfter.founding.ready, 1);
+    assert.deepEqual(
+      overviewAfter.founding.claims.map((claim) => claim.slot),
+      [readyReserved.claim.slot]
+    );
+    const freedAudit = overviewAfter.audit.find(
+      (entry) => entry.action === 'admin.founding_claim_freed'
+    );
+    assert.ok(freedAudit, 'freeing a building claim is audited');
+    assert.match(freedAudit.detail, new RegExp(`Founding 100 slot ${reserved.claim.slot}`));
+    assert.match(freedAudit.detail, new RegExp(buildingApp.name));
+    assert.equal(freedAudit.userEmail, builder.email);
+    assert.equal(freedAudit.workspaceName, builder.workspaceName);
+
+    // The freed app and slot can be claimed again at once. A stale free request
+    // from the operator's old view must not remove the newer claim in that slot.
+    const reclaimer = await createAccount({
+      email: 'founding-reclaimer@example.com',
+      password: 'correct-horse-battery-staple',
+      name: 'Reclaim Subscriber',
+    });
+    const reclaimed = await reserveFoundingClaim({
+      userId: reclaimer.id,
+      workspaceId: reclaimer.workspaceId,
+      appId: buildingApp.id,
+      limit: 100,
+    });
+    assert.equal(reclaimed.ok, true);
+    if (!reclaimed.ok) return;
+    assert.equal(reclaimed.claim.slot, reserved.claim.slot);
+
+    const staleFree = await freeFoundingClaimRoute(
+      freeRequest(
+        {
+          slot: reserved.claim.slot,
+          userId: builder.id,
+          claimedAt: reserved.claim.claimedAt,
+        },
+        adminCookie
+      )
+    );
+    assert.equal(staleFree.status, 409);
+    assert.equal(((await staleFree.json()) as { code?: string }).code, 'claim_changed');
+    const claimsAfterStale = await listFoundingClaims();
+    assert.equal(
+      claimsAfterStale.some(
+        (claim) =>
+          claim.slot === reserved.claim.slot &&
+          claim.userId === reclaimer.id &&
+          claim.status === 'building'
+      ),
+      true,
+      'a stale free request never removes a newer claim in the same slot'
+    );
+    const overviewAfterStale = await readOverview();
+    assert.equal(overviewAfterStale.founding.claimed, 2);
+    assert.equal(overviewAfterStale.founding.remaining, 98);
+    assert.equal(
+      overviewAfterStale.audit.filter((entry) => entry.action === 'admin.founding_claim_freed')
+        .length,
+      1,
+      'a refused stale free is not audited as a freed claim'
+    );
+  } finally {
+    if (previousAdminEmails === undefined) delete process.env.FORGEPILOT_ADMIN_EMAILS;
+    else process.env.FORGEPILOT_ADMIN_EMAILS = previousAdminEmails;
+  }
 });

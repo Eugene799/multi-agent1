@@ -7,12 +7,18 @@ import path from 'node:path';
 if (!process.env.FORGEPILOT_TEST_DATABASE_URL) {
   delete process.env.DATABASE_URL;
 }
-for (const key of ['FORGEPILOT_APP_SECRETS_KEY', 'FORGEPILOT_TOKEN_KEY']) {
+for (const key of [
+  'FORGEPILOT_APP_SECRETS_KEY',
+  'FORGEPILOT_APP_SECRETS_KEY_OLD',
+  'FORGEPILOT_APP_SECRETS_KEY_FALLBACK',
+  'FORGEPILOT_TOKEN_KEY',
+]) {
   delete process.env[key];
 }
 
 const {
   APP_SETTINGS_KEY_ENV,
+  APP_SETTINGS_KEY_OLD_ENV,
   APP_SETTINGS_MAX_COUNT,
   AppSettingsError,
   appSettingKindProblem,
@@ -25,6 +31,7 @@ const {
   publishedAppEnvToken,
   readAppSettingsForRuntime,
   resolveAppSettingsKey,
+  rotateAppSettingsKey,
   saveAppSetting,
   verifyPublishedAppEnvToken,
   PUBLISHED_APP_ENV_TOKEN_HEADER,
@@ -42,6 +49,8 @@ const {
   DELETE: removeSettingRoute,
 } = await import('@/app/api/deploy/app-settings/route');
 const { POST: appEnvRoute } = await import('@/app/api/deploy/app-env/route');
+const { reissuePublishedWorkerAppEnvToken } = await import('./published-worker');
+const { rotateAppSecrets } = await import('./app-secrets-rotation');
 
 let dbDir = '';
 let ownerId = '';
@@ -55,10 +64,16 @@ const KEY = 'test-app-settings-key-1234567890';
 const OTHER_KEY = 'another-app-settings-key-987654321';
 const SECRET_VALUE = 'sk_live_route_secret_value';
 const originalKey = process.env.FORGEPILOT_APP_SECRETS_KEY;
+const originalOldKey = process.env.FORGEPILOT_APP_SECRETS_KEY_OLD;
 
 function setKey(value: string | undefined) {
   if (value === undefined) delete process.env.FORGEPILOT_APP_SECRETS_KEY;
   else process.env.FORGEPILOT_APP_SECRETS_KEY = value;
+}
+
+function setOldKey(value: string | undefined) {
+  if (value === undefined) delete process.env.FORGEPILOT_APP_SECRETS_KEY_OLD;
+  else process.env.FORGEPILOT_APP_SECRETS_KEY_OLD = value;
 }
 
 async function saveProject(
@@ -152,10 +167,12 @@ before(async () => {
   });
   otherCookie = `${sessionCookieName()}=${await createSession(other.id)}`;
   setKey(KEY);
+  setOldKey(undefined);
 });
 
 after(async () => {
   setKey(originalKey);
+  setOldKey(originalOldKey);
   await dropTestSchema();
   fs.rmSync(dbDir, { recursive: true, force: true });
 });
@@ -200,7 +217,43 @@ test('the key resolution and input validation reject weak or unsafe entries', ()
   assert.equal(resolveAppSettingsKey({ [APP_SETTINGS_KEY_ENV]: 'MY_KEY' }).key, '');
   const valid = resolveAppSettingsKey({ [APP_SETTINGS_KEY_ENV]: KEY });
   assert.equal(valid.key, KEY);
+  assert.equal(valid.oldKey, null);
+  assert.equal(valid.oldKeyError, null);
   assert.equal(valid.error, null);
+  const withOld = resolveAppSettingsKey({
+    [APP_SETTINGS_KEY_ENV]: KEY,
+    [APP_SETTINGS_KEY_OLD_ENV]: OTHER_KEY,
+  });
+  assert.equal(withOld.key, KEY);
+  assert.equal(withOld.oldKey, OTHER_KEY);
+  assert.equal(withOld.error, null);
+  assert.equal(
+    resolveAppSettingsKey({
+      [APP_SETTINGS_KEY_ENV]: KEY,
+      [APP_SETTINGS_KEY_OLD_ENV]: OTHER_KEY,
+      FORGEPILOT_APP_SECRETS_KEY_FALLBACK: OTHER_KEY,
+    }).oldKey,
+    OTHER_KEY,
+    'the fallback env alias is also accepted'
+  );
+  const weakOld = resolveAppSettingsKey({
+    [APP_SETTINGS_KEY_ENV]: KEY,
+    [APP_SETTINGS_KEY_OLD_ENV]: 'short',
+  });
+  assert.equal(
+    weakOld.oldKey,
+    null,
+    'a weak old key is ignored instead of breaking the primary key'
+  );
+  assert.match(weakOld.oldKeyError ?? '', /at least 16 characters/);
+  assert.equal(
+    resolveAppSettingsKey({
+      [APP_SETTINGS_KEY_ENV]: KEY,
+      [APP_SETTINGS_KEY_OLD_ENV]: KEY,
+    }).oldKey,
+    null,
+    'the same key is not kept as a duplicate fallback'
+  );
 
   assert.equal(appSettingNameProblem('STRIPE_SECRET_KEY'), null);
   assert.equal(appSettingNameProblem('APP_NAME_2'), null);
@@ -993,4 +1046,358 @@ test('the app-env route also allows the configured public APP_URL origin for Com
     if (savedAppUrl === undefined) delete process.env.APP_URL;
     else process.env.APP_URL = savedAppUrl;
   }
+});
+
+test('the previous key works as a fallback for saved values and app tokens', async () => {
+  const project = await saveProject('proj-settings-fallback');
+  await saveAppSetting({
+    workspaceId: ownerWorkspaceId,
+    projectId: project.id,
+    name: 'APP_NAME',
+    kind: 'setting',
+    value: 'Fallback App',
+    createdBy: ownerId,
+    encryptionKey: OTHER_KEY,
+  });
+  await saveAppSetting({
+    workspaceId: ownerWorkspaceId,
+    projectId: project.id,
+    name: 'STRIPE_SECRET_KEY',
+    kind: 'secret',
+    value: SECRET_VALUE,
+    createdBy: ownerId,
+    encryptionKey: OTHER_KEY,
+  });
+
+  const oldToken = publishedAppEnvToken(project.id, OTHER_KEY);
+  const newToken = publishedAppEnvToken(project.id, KEY);
+  assert.equal(
+    verifyPublishedAppEnvToken(project.id, oldToken, KEY, OTHER_KEY),
+    true
+  );
+  assert.equal(
+    verifyPublishedAppEnvToken(project.id, oldToken, KEY),
+    false,
+    'the old token is refused without the fallback key'
+  );
+  assert.equal(
+    verifyPublishedAppEnvToken(project.id, newToken, KEY, OTHER_KEY),
+    true
+  );
+  assert.equal(
+    verifyPublishedAppEnvToken(project.id, `${oldToken}0`, KEY, OTHER_KEY),
+    false
+  );
+
+  const primaryOnly = await listAppSettings(ownerWorkspaceId, project.id, KEY);
+  assert.equal(
+    primaryOnly.find((item) => item.name === 'APP_NAME')?.unreadable,
+    true
+  );
+  const withFallback = await listAppSettings(
+    ownerWorkspaceId,
+    project.id,
+    KEY,
+    OTHER_KEY
+  );
+  assert.equal(
+    withFallback.find((item) => item.name === 'APP_NAME')?.value,
+    'Fallback App'
+  );
+  assert.equal(
+    withFallback.find((item) => item.name === 'STRIPE_SECRET_KEY')?.unreadable,
+    undefined
+  );
+  assert.deepEqual(
+    await readAppSettingsForRuntime(project.id, KEY, OTHER_KEY),
+    { APP_NAME: 'Fallback App', STRIPE_SECRET_KEY: SECRET_VALUE }
+  );
+  await assert.rejects(
+    () => readAppSettingsForRuntime(project.id, KEY),
+    (error: unknown) =>
+      error instanceof AppSettingsError &&
+      error.code === 'settings_unreadable'
+  );
+
+  const envCall = (tokenValue: string): Request =>
+    new Request('https://platform.internal/api/deploy/app-env', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        [PUBLISHED_APP_ENV_TOKEN_HEADER]: tokenValue,
+      },
+      body: JSON.stringify({ projectId: project.id }),
+    });
+  const settingsBase = 'http://localhost/api/deploy/app-settings';
+  const listUrl = `${settingsBase}?projectId=${encodeURIComponent(project.id)}`;
+
+  setKey(KEY);
+  setOldKey(OTHER_KEY);
+  try {
+    const listed = await listSettingsRoute(getRequest(listUrl, cookie));
+    assert.equal(listed.status, 200);
+    const listBody = (await listed.json()) as {
+      settings: Array<{ name: string; value?: string; unreadable?: boolean }>;
+    };
+    assert.equal(
+      listBody.settings.find((item) => item.name === 'APP_NAME')?.value,
+      'Fallback App'
+    );
+
+    // While the fallback is set, an edit without a new value decrypts the old
+    // value and stores it again with the new primary key.
+    const beforeEdit = await rawRows(project.id);
+    for (const name of ['APP_NAME', 'STRIPE_SECRET_KEY']) {
+      const edit = await saveSettingRoute(
+        jsonRequest(
+          settingsBase,
+          {
+            projectId: project.id,
+            name,
+            kind: name === 'STRIPE_SECRET_KEY' ? 'secret' : 'setting',
+          },
+          cookie
+        )
+      );
+      assert.equal(edit.status, 200);
+      const beforeRow = beforeEdit.find((row) => row.name === name);
+      const afterRow = (await rawRows(project.id)).find(
+        (row) => row.name === name
+      );
+      assert.notEqual(afterRow?.value_encrypted, beforeRow?.value_encrypted);
+      assert.equal(afterRow?.created_by, beforeRow?.created_by);
+    }
+    assert.deepEqual(await readAppSettingsForRuntime(project.id, KEY), {
+      APP_NAME: 'Fallback App',
+      STRIPE_SECRET_KEY: SECRET_VALUE,
+    });
+
+    const oldTokenCall = await appEnvRoute(envCall(oldToken));
+    assert.equal(oldTokenCall.status, 200);
+    assert.deepEqual(await oldTokenCall.json(), {
+      ok: true,
+      env: { APP_NAME: 'Fallback App', STRIPE_SECRET_KEY: SECRET_VALUE },
+    });
+    const newTokenCall = await appEnvRoute(envCall(newToken));
+    assert.equal(newTokenCall.status, 200);
+    assert.deepEqual(await newTokenCall.json(), {
+      ok: true,
+      env: { APP_NAME: 'Fallback App', STRIPE_SECRET_KEY: SECRET_VALUE },
+    });
+  } finally {
+    setOldKey(undefined);
+    setKey(KEY);
+  }
+
+  assert.equal(
+    (await appEnvRoute(envCall(oldToken))).status,
+    401,
+    'the old token stops working after the fallback key is removed'
+  );
+  const afterRemoval = await appEnvRoute(envCall(newToken));
+  assert.equal(afterRemoval.status, 200);
+});
+
+test('key rotation re-encrypts saved values with the new key and reports unreadable rows', async () => {
+  const project = await saveProject('proj-settings-rotate');
+  const brokenProject = await saveProject('proj-settings-rotate-broken');
+  const now = '2026-12-22T10:00:00.000Z';
+  await saveAppSetting({
+    workspaceId: ownerWorkspaceId,
+    projectId: project.id,
+    name: 'OLD_SETTING',
+    kind: 'setting',
+    value: 'Old setting value',
+    createdBy: ownerId,
+    encryptionKey: OTHER_KEY,
+    now,
+  });
+  await saveAppSetting({
+    workspaceId: ownerWorkspaceId,
+    projectId: project.id,
+    name: 'OLD_SECRET',
+    kind: 'secret',
+    value: SECRET_VALUE,
+    createdBy: ownerId,
+    encryptionKey: OTHER_KEY,
+    now,
+  });
+  await saveAppSetting({
+    workspaceId: ownerWorkspaceId,
+    projectId: project.id,
+    name: 'CURRENT_SETTING',
+    kind: 'setting',
+    value: 'Current setting value',
+    createdBy: ownerId,
+    encryptionKey: KEY,
+    now,
+  });
+  await run(
+    `INSERT INTO project_app_settings
+       (workspace_id, project_id, name, kind, value_encrypted,
+        created_by, created_at, updated_at)
+     VALUES (?, ?, ?, 'setting', ?, ?, ?, ?)`,
+    [
+      ownerWorkspaceId,
+      brokenProject.id,
+      'BROKEN_SETTING',
+      'v1.broken.broken.broken',
+      ownerId,
+      now,
+      now,
+    ]
+  );
+
+  const before = await rawRows(project.id);
+  const [{ count: totalBefore }] = await all<{ count: number | string }>(
+    'SELECT COUNT(*) AS count FROM project_app_settings'
+  );
+  const scannedTotal = Number(totalBefore);
+  const rotated = await rotateAppSettingsKey({
+    encryptionKey: KEY,
+    oldEncryptionKey: OTHER_KEY,
+  });
+  assert.equal(rotated.scanned, scannedTotal);
+  assert.ok(rotated.reencrypted >= 2);
+  assert.ok(rotated.alreadyCurrent >= 1);
+  assert.equal(rotated.unreadable.length, 1);
+  assert.deepEqual(rotated.unreadable[0], {
+    workspaceId: ownerWorkspaceId,
+    projectId: brokenProject.id,
+    name: 'BROKEN_SETTING',
+    kind: 'setting',
+  });
+
+  const after = await rawRows(project.id);
+  for (const [name, kind] of [
+    ['OLD_SETTING', 'setting'],
+    ['OLD_SECRET', 'secret'],
+  ] as const) {
+    const oldRow = before.find((row) => row.name === name);
+    const newRow = after.find((row) => row.name === name);
+    assert.ok(oldRow && newRow);
+    assert.notEqual(newRow.value_encrypted, oldRow.value_encrypted);
+    assert.equal(newRow.updated_at, now, 'rotation keeps the row timestamp');
+    assert.equal(newRow.created_by, ownerId, 'rotation keeps row ownership');
+    assert.throws(() =>
+      decryptAppSettingValue(newRow.value_encrypted, OTHER_KEY, {
+        projectId: project.id,
+        name,
+        kind,
+      })
+    );
+    assert.equal(
+      decryptAppSettingValue(newRow.value_encrypted, KEY, {
+        projectId: project.id,
+        name,
+        kind,
+      }),
+      name === 'OLD_SECRET' ? SECRET_VALUE : 'Old setting value'
+    );
+  }
+  assert.equal(
+    after.find((row) => row.name === 'CURRENT_SETTING')?.value_encrypted,
+    before.find((row) => row.name === 'CURRENT_SETTING')?.value_encrypted,
+    'a value already encrypted with the new key is not rewritten'
+  );
+  assert.deepEqual(await readAppSettingsForRuntime(project.id, KEY), {
+    CURRENT_SETTING: 'Current setting value',
+    OLD_SECRET: SECRET_VALUE,
+    OLD_SETTING: 'Old setting value',
+  });
+  const [broken] = await all<{ value_encrypted: string }>(
+    'SELECT value_encrypted FROM project_app_settings WHERE project_id = ?',
+    [brokenProject.id]
+  );
+  assert.equal(broken?.value_encrypted, 'v1.broken.broken.broken');
+
+  const again = await rotateAppSettingsKey({
+    encryptionKey: KEY,
+    oldEncryptionKey: OTHER_KEY,
+  });
+  assert.equal(again.scanned, scannedTotal);
+  assert.equal(again.reencrypted, 0);
+  assert.equal(again.alreadyCurrent, scannedTotal - 1);
+  assert.equal(again.unreadable.length, 1);
+
+  const envRotation = await rotateAppSecrets({
+    env: {
+      [APP_SETTINGS_KEY_ENV]: KEY,
+      [APP_SETTINGS_KEY_OLD_ENV]: OTHER_KEY,
+    },
+  });
+  assert.equal(envRotation.ok, false, 'an unreadable row keeps the rotation incomplete');
+  assert.equal(envRotation.settings.scanned, scannedTotal);
+  assert.equal(envRotation.settings.unreadable.length, 1);
+  assert.equal(envRotation.releaseTokens?.scanned, 0);
+});
+
+test('stored Worker modules reissue only their app environment token', () => {
+  const oldToken = publishedAppEnvToken('proj-worker-token', OTHER_KEY);
+  const newToken = publishedAppEnvToken('proj-worker-token', KEY);
+  const config = {
+    projectId: 'proj-worker-token',
+    token: oldToken,
+    endpoint: 'https://platform.internal/api/deploy/app-env',
+    host: 'platform.internal',
+    tokenHeader: PUBLISHED_APP_ENV_TOKEN_HEADER,
+  };
+  const workerModule =
+    `const API_ROUTES = [];\n` +
+    `const APP_ENV_CONFIG = ${JSON.stringify(config)};\n` +
+    `const PLATFORM_ORIGIN = null;`;
+  const reissued = reissuePublishedWorkerAppEnvToken(
+    workerModule,
+    'proj-worker-token',
+    newToken
+  );
+  assert.equal(reissued.changed, true);
+  assert.equal(reissued.hasAppEnvConfig, true);
+  assert.ok(
+    reissued.module.includes(
+      `const APP_ENV_CONFIG = ${JSON.stringify({ ...config, token: newToken })};`
+    )
+  );
+  assert.equal(reissued.module.includes(oldToken), false);
+
+  assert.deepEqual(
+    reissuePublishedWorkerAppEnvToken(
+      reissued.module,
+      'proj-worker-token',
+      newToken
+    ),
+    { module: reissued.module, changed: false, hasAppEnvConfig: true }
+  );
+  const plain = 'const API_ROUTES = [];\nconst APP_ENV_CONFIG = null;';
+  assert.deepEqual(
+    reissuePublishedWorkerAppEnvToken(plain, 'proj-worker-token', newToken),
+    { module: plain, changed: false, hasAppEnvConfig: false }
+  );
+  assert.throws(
+    () =>
+      reissuePublishedWorkerAppEnvToken(
+        'const APP_ENV_CONFIG = {oops};\n',
+        'proj-worker-token',
+        newToken
+      ),
+    /unreadable APP_ENV_CONFIG/
+  );
+  assert.throws(
+    () =>
+      reissuePublishedWorkerAppEnvToken(
+        'const API_ROUTES = [];\nconst APP_ENV_CONFIG = broken;\n',
+        'proj-worker-token',
+        newToken
+      ),
+    /unreadable APP_ENV_CONFIG/
+  );
+  assert.throws(
+    () =>
+      reissuePublishedWorkerAppEnvToken(
+        workerModule,
+        'other-project',
+        newToken
+      ),
+    /another project/
+  );
 });

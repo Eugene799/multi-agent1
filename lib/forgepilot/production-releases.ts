@@ -3,6 +3,13 @@ import { all, isPostgres, run, transaction } from './db';
 import { hasApprovedClientReview } from './client-review';
 import { evaluateVerificationGate } from './engine';
 import {
+  APP_SETTINGS_KEY_ENV,
+  AppSettingsError,
+  publishedAppEnvToken,
+  resolveAppSettingsKeyAsync,
+} from './app-settings';
+import { reissuePublishedWorkerAppEnvToken } from './published-worker';
+import {
   deleteProductionWorker,
   deployFingerprint,
   isProductionWorkerName,
@@ -910,6 +917,307 @@ export async function rollbackProductionRelease(
       };
     }
   );
+}
+
+export interface ReissueProductionReleaseAppEnvTokensInput {
+  /** New primary key. Defaults to the key resolved from the environment. */
+  encryptionKey?: string;
+  /** When set, re-upload active production releases after storing new tokens. */
+  uploadActive?: {
+    credentials: ProductionReleaseCredentials;
+    fetchImpl?: typeof fetch;
+  } | null;
+}
+
+export interface ReissueReleaseFailure {
+  releaseId: string;
+  workspaceId: string;
+  projectId: string;
+  workerName: string;
+  reason: string;
+}
+
+export interface ReissueProductionReleaseAppEnvTokensResult {
+  scanned: number;
+  reissued: number;
+  alreadyCurrent: number;
+  skipped: number;
+  failed: ReissueReleaseFailure[];
+  activeReleases: number;
+  uploaded: number;
+  uploadFailures: ReissueReleaseFailure[];
+}
+
+interface ReleaseTokenRow {
+  id: string;
+  workspace_id: string;
+  project_id: string;
+  worker_name: string;
+  worker_module: string;
+  worker_metadata: string;
+  is_active: number | boolean | string;
+}
+
+/**
+ * Reissues the signed app environment token inside every stored production
+ * release artifact, including superseded releases kept for rollback. The
+ * stored release module is updated, and active production Workers can be
+ * re-uploaded with the rewritten module so they switch to the new token. The
+ * previous key fallback keeps Workers that still carry the old token working
+ * until they are updated or republished.
+ */
+export async function reissueProductionReleaseAppEnvTokens(
+  input: ReissueProductionReleaseAppEnvTokensInput = {}
+): Promise<ReissueProductionReleaseAppEnvTokensResult> {
+  let encryptionKey = input.encryptionKey;
+  if (!encryptionKey) {
+    const resolved = await resolveAppSettingsKeyAsync();
+    if (resolved.error) {
+      throw new AppSettingsError(
+        resolved.error,
+        'settings_not_configured',
+        503
+      );
+    }
+    encryptionKey = resolved.key;
+  }
+  if (!encryptionKey) {
+    throw new AppSettingsError(
+      `${APP_SETTINGS_KEY_ENV} is not configured. Set it as a Worker secret to reissue release tokens.`,
+      'settings_not_configured',
+      503
+    );
+  }
+  const primaryKey = encryptionKey;
+  const failed: ReissueReleaseFailure[] = [];
+  let scanned = 0;
+  let reissued = 0;
+  let alreadyCurrent = 0;
+  let skipped = 0;
+  type UploadTarget = {
+    releaseId: string;
+    workspaceId: string;
+    projectId: string;
+    workerName: string;
+    module: string;
+    metadata: string;
+  };
+  let uploadTargets: UploadTarget[] = [];
+
+  await transaction(async (tx) => {
+    if (await isPostgres()) {
+      await tx.run('LOCK TABLE project_releases IN SHARE ROW EXCLUSIVE MODE');
+    }
+    const rows = await tx.all<ReleaseTokenRow>(
+      `SELECT id, workspace_id, project_id, worker_name, worker_module,
+              worker_metadata, is_active
+         FROM project_releases
+        ORDER BY workspace_id ASC, project_id ASC, created_at ASC, id ASC`
+    );
+    scanned = rows.length;
+    const targets: UploadTarget[] = [];
+    for (const row of rows) {
+      const releaseId = String(row.id);
+      const projectId = String(row.project_id);
+      const workerName = String(row.worker_name);
+      const token = publishedAppEnvToken(projectId, primaryKey);
+      let result;
+      try {
+        result = reissuePublishedWorkerAppEnvToken(
+          String(row.worker_module ?? ''),
+          projectId,
+          token
+        );
+      } catch (error) {
+        failed.push({
+          releaseId,
+          workspaceId: String(row.workspace_id),
+          projectId,
+          workerName,
+          reason:
+            error instanceof Error ? error.message : 'Unknown release token error.',
+        });
+        continue;
+      }
+      if (!result.hasAppEnvConfig) {
+        skipped += 1;
+        continue;
+      }
+      if (result.changed) {
+        await tx.run(
+          `UPDATE project_releases
+              SET worker_module = ?
+            WHERE workspace_id = ? AND project_id = ? AND id = ?`,
+          [result.module, row.workspace_id, row.project_id, releaseId]
+        );
+        reissued += 1;
+      } else {
+        alreadyCurrent += 1;
+      }
+      if (Number(row.is_active) === 1) {
+        targets.push({
+          releaseId,
+          workspaceId: String(row.workspace_id),
+          projectId,
+          workerName,
+          module: result.module,
+          metadata: String(row.worker_metadata ?? ''),
+        });
+      }
+    }
+    uploadTargets = targets;
+  });
+
+  let uploaded = 0;
+  const uploadFailures: ReissueReleaseFailure[] = [];
+  const uploadActive = input.uploadActive;
+  if (uploadActive) {
+    const fetchImpl = uploadActive.fetchImpl ?? fetch;
+    for (const target of uploadTargets) {
+      try {
+        // Take the same per-app deploy lease as publish/release/rollback, then
+        // re-read the active release. A release that finished after the
+        // rotation transaction is current production code and must not be
+        // replaced with the older snapshot.
+        await withReleaseLease(
+          target.workspaceId,
+          target.projectId,
+          `rotate-env:${target.releaseId}`,
+          async () => {
+            const activeRows = await all<ReleaseTokenRow>(
+              `SELECT id, workspace_id, project_id, worker_name, worker_module,
+                      worker_metadata, is_active
+                 FROM project_releases
+                WHERE workspace_id = ? AND project_id = ? AND is_active = 1
+                ORDER BY created_at DESC, id DESC LIMIT 1`,
+              [target.workspaceId, target.projectId]
+            );
+            const active = activeRows[0];
+            if (!active) return;
+            const releaseId = String(active.id);
+            const workerName = String(active.worker_name);
+            const expectedWorkerName = productionWorkerName(target.projectId);
+            if (
+              workerName !== expectedWorkerName ||
+              !isProductionWorkerName(workerName)
+            ) {
+              uploadFailures.push({
+                releaseId,
+                workspaceId: target.workspaceId,
+                projectId: target.projectId,
+                workerName,
+                reason: `The stored release Worker "${workerName}" is not this app's production Worker "${expectedWorkerName}", so nothing was uploaded.`,
+              });
+              return;
+            }
+            const token = publishedAppEnvToken(target.projectId, primaryKey);
+            let workerModule = String(active.worker_module ?? '');
+            let reissued;
+            try {
+              reissued = reissuePublishedWorkerAppEnvToken(
+                workerModule,
+                target.projectId,
+                token
+              );
+            } catch (error) {
+              uploadFailures.push({
+                releaseId,
+                workspaceId: target.workspaceId,
+                projectId: target.projectId,
+                workerName,
+                reason:
+                  error instanceof Error
+                    ? error.message
+                    : 'Unknown release token error.',
+              });
+              return;
+            }
+            if (!reissued.hasAppEnvConfig) return;
+            if (reissued.changed) {
+              workerModule = reissued.module;
+              try {
+                await run(
+                  `UPDATE project_releases
+                      SET worker_module = ?
+                    WHERE workspace_id = ? AND project_id = ? AND id = ?`,
+                  [
+                    workerModule,
+                    target.workspaceId,
+                    target.projectId,
+                    releaseId,
+                  ]
+                );
+              } catch (error) {
+                uploadFailures.push({
+                  releaseId,
+                  workspaceId: target.workspaceId,
+                  projectId: target.projectId,
+                  workerName,
+                  reason: `Could not save the reissued token before upload: ${
+                    error instanceof Error ? error.message : 'database error'
+                  }`,
+                });
+                return;
+              }
+            }
+            let upload: { ok: boolean; detail: string };
+            try {
+              upload = await uploadWorkerArtifact(
+                workerName,
+                uploadActive.credentials,
+                {
+                  module: workerModule,
+                  metadata: String(active.worker_metadata ?? ''),
+                },
+                fetchImpl
+              );
+            } catch (error) {
+              upload = {
+                ok: false,
+                detail:
+                  error instanceof Error ? error.message : 'Upload failed.',
+              };
+            }
+            if (upload.ok) {
+              uploaded += 1;
+            } else {
+              uploadFailures.push({
+                releaseId,
+                workspaceId: target.workspaceId,
+                projectId: target.projectId,
+                workerName,
+                reason: upload.detail,
+              });
+            }
+          }
+        );
+      } catch (error) {
+        uploadFailures.push({
+          releaseId: target.releaseId,
+          workspaceId: target.workspaceId,
+          projectId: target.projectId,
+          workerName: target.workerName,
+          reason:
+            error instanceof ProductionReleaseError
+              ? error.message
+              : error instanceof Error
+                ? error.message
+                : 'Could not take the app deploy lease for token upload.',
+        });
+      }
+    }
+  }
+
+  return {
+    scanned,
+    reissued,
+    alreadyCurrent,
+    skipped,
+    failed,
+    activeReleases: uploadTargets.length,
+    uploaded,
+    uploadFailures,
+  };
 }
 
 export interface RetireDeletedProjectsInput {

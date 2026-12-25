@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowRight,
   CheckCircle2,
@@ -13,6 +13,7 @@ import {
   Sparkles,
   User,
 } from 'lucide-react';
+import { CREDIT_PACKS, PAID_PLAN_IDS, PLANS } from '@/lib/forgepilot/plans';
 import { TURNSTILE_ACTIONS } from '@/lib/forgepilot/turnstile-actions';
 import { TurnstileWidget } from './TurnstileWidget';
 
@@ -28,6 +29,7 @@ export interface AuthUser {
 }
 
 const ATOM_DOMAIN_URL = 'https://www.atom.com/rm/0AIWo64LAP';
+const CONTACT_EMAIL = 'dmarc@network-x-ai.win';
 
 function AtomPromoSection() {
   const highlights = [
@@ -132,6 +134,25 @@ function AtomPromoSection() {
   );
 }
 
+const PAID_PLANS = PAID_PLAN_IDS.map((id) => PLANS[id]);
+const CREDIT_PRICE_USD = CREDIT_PACKS.credits_10.priceUsd / CREDIT_PACKS.credits_10.credits;
+
+function focusPricingTarget() {
+  requestAnimationFrame(() => {
+    document.getElementById('forgepilot-pricing')?.focus({ preventScroll: true });
+  });
+}
+
+function focusFirstAuthField() {
+  document
+    .querySelector<HTMLElement>('#auth-card form input:not([type="hidden"]):not([disabled])')
+    ?.focus({ preventScroll: true });
+}
+
+function prefersReducedMotion() {
+  return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+}
+
 const PROMO_FEATURES = [
   {
     title: '55 agents, one pipeline',
@@ -167,12 +188,12 @@ function ForgePilotPromoSection({ onStart }: { onStart: () => void }) {
     >
       <div className="space-y-6 p-5 sm:p-7">
         <div>
-          <h2
+          <h1
             id="forgepilot-promo-title"
             className="max-w-xl font-display text-2xl font-semibold leading-tight tracking-tight text-text sm:text-3xl"
           >
             From one prompt to a live product.
-          </h2>
+          </h1>
           <p className="mt-3 max-w-xl text-sm leading-relaxed text-muted">
             ForgePilot is an AI software factory. It plans, builds, tests and deploys your
             app with a team of 55 AI agents. You stay in control at every gate.
@@ -197,7 +218,15 @@ function ForgePilotPromoSection({ onStart }: { onStart: () => void }) {
         </div>
 
         <p className="text-xs text-muted">
-          Built for solo founders and small engineering teams.
+          Built for solo founders and small engineering teams. Creating an account is free and
+          needs no card; paid plans start at ${PLANS.basic.priceMonthlyUsd}/month.{' '}
+          <a
+            href="#forgepilot-pricing"
+            onClick={focusPricingTarget}
+            className="font-medium text-text underline hover:text-accent"
+          >
+            See pricing
+          </a>
         </p>
 
         <ul id="forgepilot-features" className="grid scroll-mt-4 gap-3 sm:grid-cols-2">
@@ -219,17 +248,91 @@ function ForgePilotPromoSection({ onStart }: { onStart: () => void }) {
         </ul>
 
         <div className="rounded-control border border-line bg-surface-2 p-4">
-          <p className="text-xs font-semibold uppercase tracking-wide text-accent">Founding 100</p>
+          <h2 className="text-xs font-semibold uppercase tracking-wide text-accent">
+            Live example
+          </h2>
+          <p className="mt-1.5 text-sm font-semibold text-text">SLA Compliance Portal</p>
+          <p className="mt-1 text-xs leading-relaxed text-muted">
+            Try a working app that ForgePilot built from one prompt. Add a record and filter
+            the list. No sign-up needed; the demo resets on reload.
+          </p>
+          <a
+            href="/demo"
+            target="_blank"
+            rel="noreferrer"
+            className="mt-3 inline-flex min-h-9 items-center justify-center gap-2 rounded-control border border-line-strong bg-surface px-4 text-sm font-medium text-text transition-colors hover:bg-surface-2"
+          >
+            Open the live demo
+            <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+            <span className="sr-only"> (opens in a new tab)</span>
+          </a>
+        </div>
+
+        <div
+          id="forgepilot-pricing"
+          tabIndex={-1}
+          className="scroll-mt-4 rounded-control border border-line bg-surface-2 p-4"
+        >
+          <h2 className="text-xs font-semibold uppercase tracking-wide text-accent">
+            Pricing
+          </h2>
+          <p className="mt-1.5 text-sm leading-relaxed text-text">
+            Creating an account is free. Builds need a paid plan or a Founding 100 slot. Paid
+            plans start at{' '}
+            <span className="font-semibold">${PLANS.basic.priceMonthlyUsd}/month</span>, and
+            each app build costs one credit.
+          </p>
+          <ul className="mt-3 grid gap-2 sm:grid-cols-2">
+            {PAID_PLANS.map((plan) => (
+              <li
+                key={plan.id}
+                className="rounded-control border border-line bg-surface px-3 py-2.5"
+              >
+                <p className="flex items-baseline justify-between gap-2 text-sm font-semibold text-text">
+                  <span>{plan.name}</span>
+                  <span className="font-mono text-xs font-medium text-muted">
+                    ${plan.priceMonthlyUsd}/month
+                  </span>
+                </p>
+                <p className="mt-1 text-[11px] leading-relaxed text-muted">
+                  {plan.creditsPerMonth} builds a month and up to {plan.livePreviews} live
+                  previews at a time
+                </p>
+              </li>
+            ))}
+          </ul>
+          <p className="mt-3 text-[11px] leading-relaxed text-muted">
+            Extra credits cost ${CREDIT_PRICE_USD} each on a paid plan. Monthly credits reset
+            each billing period. Cancel any time; the plan ends at the end of the paid month.
+            Payments are processed by Stripe; prices are in US dollars.
+          </p>
+        </div>
+
+        <div className="rounded-control border border-line bg-surface-2 p-4">
+          <h2 className="text-xs font-semibold uppercase tracking-wide text-accent">
+            Founding 100
+          </h2>
           <p className="mt-1.5 text-sm leading-relaxed text-text">
             The first 100 subscribers can each claim one ready-made app and have ForgePilot
             build it for free. You bring your own integration keys.
           </p>
         </div>
 
+        <p className="text-xs leading-relaxed text-muted">
+          Questions about plans, refunds or setup before you sign up?{' '}
+          <a
+            href={`mailto:${CONTACT_EMAIL}`}
+            className="font-medium text-text underline hover:text-accent"
+          >
+            Email {CONTACT_EMAIL}
+          </a>
+          .
+        </p>
+
         <div className="border-t border-line pt-5">
-          <h3 className="font-display text-lg font-semibold leading-tight tracking-tight text-text">
+          <h2 className="font-display text-lg font-semibold leading-tight tracking-tight text-text">
             You bring the idea. ForgePilot builds the rest.
-          </h3>
+          </h2>
           <button
             type="button"
             onClick={onStart}
@@ -244,7 +347,15 @@ function ForgePilotPromoSection({ onStart }: { onStart: () => void }) {
   );
 }
 
-type Mode = 'signin' | 'signup' | 'forgot' | 'reset' | 'verify' | 'verify-pending' | 'twofactor';
+type Mode =
+  | 'signin'
+  | 'signup'
+  | 'forgot'
+  | 'reset'
+  | 'verify'
+  | 'verify-new-link'
+  | 'verify-pending'
+  | 'twofactor';
 
 export interface AuthScreenProps {
   onSignedIn: (user: AuthUser) => void;
@@ -293,12 +404,29 @@ export function AuthScreen({
   const [inviteLookupFailed, setInviteLookupFailed] = useState(false);
   const [turnstileToken, setTurnstileToken] = useState('');
   const [turnstileReset, setTurnstileReset] = useState(0);
+  const [pendingFromVerifyLink, setPendingFromVerifyLink] = useState(false);
+  const modeRef = useRef(mode);
 
   const siteKey = turnstileSiteKey.trim();
   const turnstileRequired = Boolean(siteKey);
+  const changeMode = (next: Mode) => {
+    modeRef.current = next;
+    setMode(next);
+  };
   const resetTurnstile = () => {
     setTurnstileToken('');
     setTurnstileReset((count) => count + 1);
+  };
+  const openNewVerificationLinkForm = () => {
+    resetTurnstile();
+    changeMode('verify-new-link');
+    requestAnimationFrame(() => document.getElementById('auth-email')?.focus());
+  };
+  const clearVerifyTokenFromUrl = () => {
+    const url = new URL(window.location.href);
+    if (!url.searchParams.has('verify_email_token')) return;
+    url.searchParams.delete('verify_email_token');
+    window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
   };
 
   useEffect(() => {
@@ -331,6 +459,10 @@ export function AuthScreen({
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
     if (busy) return;
+    if (mode === 'verify-new-link') {
+      await resendVerification();
+      return;
+    }
 
     if (mode === 'reset') {
       if (!resetToken) {
@@ -348,7 +480,7 @@ export function AuthScreen({
     }
     if (mode === 'twofactor' && !challengeToken) {
       setError('This sign-in attempt expired. Sign in with your password again.');
-      setMode('signin');
+      changeMode('signin');
       return;
     }
     if ((mode === 'signup' || mode === 'forgot') && turnstileRequired && !turnstileToken) {
@@ -368,10 +500,12 @@ export function AuthScreen({
           body: JSON.stringify({ token: verifyToken }),
         });
         const data = (await response.json().catch(() => null)) as
-          | { message?: string; error?: string }
+          | { message?: string; error?: string; code?: string }
           | null;
         if (!response.ok) {
+          if (modeRef.current !== 'verify') return;
           setError(data?.error || `The server responded with HTTP ${response.status}.`);
+          if (data?.code === 'invalid_verification_token') openNewVerificationLinkForm();
           return;
         }
         const next = new URLSearchParams({ verified: 'done' });
@@ -394,7 +528,7 @@ export function AuthScreen({
           if (data?.code === 'invalid_challenge' || data?.code === 'too_many_attempts') {
             setChallengeToken('');
             setCode('');
-            setMode('signin');
+            changeMode('signin');
           }
           return;
         }
@@ -479,7 +613,8 @@ export function AuthScreen({
               'The account is created, but the verification email was not sent. Ask the site operator to check mail settings, then use Resend verification email.'
           );
         }
-        setMode('verify-pending');
+        setPendingFromVerifyLink(false);
+        changeMode('verify-pending');
         return;
       }
 
@@ -514,7 +649,7 @@ export function AuthScreen({
         setCanResend(false);
         setChallengeToken(data.challengeToken);
         setCode('');
-        setMode('twofactor');
+        changeMode('twofactor');
         setError(null);
         setNotice(null);
         return;
@@ -542,6 +677,7 @@ export function AuthScreen({
       setError('Complete the bot check and try again.');
       return;
     }
+    const requestMode = modeRef.current;
     setBusy(true);
     setError(null);
     setNotice(null);
@@ -549,23 +685,38 @@ export function AuthScreen({
       const response = await fetch('/api/auth/resend-verification', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, turnstileToken: turnstileToken || undefined }),
+        body: JSON.stringify({
+          email,
+          inviteToken: inviteToken || undefined,
+          turnstileToken: turnstileToken || undefined,
+        }),
       });
       const data = (await response.json().catch(() => null)) as
         | { message?: string; error?: string; verificationSent?: boolean }
         | null;
+      if (modeRef.current !== requestMode) return;
       if (!response.ok) {
         setError(data?.error || `The server responded with HTTP ${response.status}.`);
         return;
       }
-      setNotice(
+      const nextNotice =
         data?.verificationSent === false
           ? 'The email was not sent. Ask the site operator to check mail settings, then retry.'
           : data?.message ||
-              'If an account exists for that email, we sent an email with the next step.'
-      );
+            'If an account exists for that email, we sent an email with the next step.';
+      if (requestMode === 'verify-new-link') {
+        if (data?.verificationSent === false) setNotice(nextNotice);
+        setCanResend(false);
+        setPendingFromVerifyLink(true);
+        changeMode('verify-pending');
+        clearVerifyTokenFromUrl();
+        return;
+      }
+      setNotice(nextNotice);
     } catch {
-      setError('Could not reach the server. Check your connection and try again.');
+      if (modeRef.current === requestMode) {
+        setError('Could not reach the server. Check your connection and try again.');
+      }
     } finally {
       resetTurnstile();
       setBusy(false);
@@ -573,12 +724,13 @@ export function AuthScreen({
   };
 
   const switchMode = (next: Mode) => {
-    setMode(next);
+    changeMode(next);
     resetTurnstile();
     setError(null);
     setNotice(null);
     setConfirmPassword('');
     setCanResend(false);
+    setPendingFromVerifyLink(false);
     if (next !== 'twofactor') {
       setChallengeToken('');
       setCode('');
@@ -586,13 +738,17 @@ export function AuthScreen({
   };
 
   const handlePromoStart = () => {
+    // Focus an existing field inside the click so mobile keyboards open on the tap.
+    focusFirstAuthField();
     switchMode('signup');
-    // Wait for the taller create-account form to render before scrolling.
+    // Wait for the create-account form to render before scrolling and focusing.
     requestAnimationFrame(() => {
       requestAnimationFrame(() => {
-        document
-          .getElementById('auth-card')
-          ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        focusFirstAuthField();
+        document.getElementById('auth-card')?.scrollIntoView({
+          behavior: prefersReducedMotion() ? 'auto' : 'smooth',
+          block: 'start',
+        });
       });
     });
   };
@@ -606,10 +762,11 @@ export function AuthScreen({
       ? TURNSTILE_ACTIONS.signup
       : mode === 'forgot'
         ? TURNSTILE_ACTIONS.forgotPassword
-        : mode === 'signin' && canResend
+        : mode === 'verify-new-link' || (mode === 'signin' && canResend)
           ? TURNSTILE_ACTIONS.resendVerification
           : null;
-  const submitNeedsTurnstile = mode === 'signup' || mode === 'forgot';
+  const submitNeedsTurnstile =
+    mode === 'signup' || mode === 'forgot' || mode === 'verify-new-link';
   const turnstileBlocked = submitNeedsTurnstile && turnstileRequired && !turnstileToken;
 
   const submitLabel =
@@ -619,11 +776,13 @@ export function AuthScreen({
         ? 'Send reset link'
         : mode === 'reset'
           ? 'Set new password'
-          : mode === 'verify'
-            ? 'Verify email'
-            : mode === 'signin'
-              ? 'Sign in to workspace'
-              : 'Create workspace';
+          : mode === 'verify-new-link'
+            ? 'Send new verification link'
+            : mode === 'verify'
+              ? 'Verify email'
+              : mode === 'signin'
+                ? 'Sign in to workspace'
+                : 'Create workspace';
 
   const errorBox = error && (
     <p
@@ -678,7 +837,7 @@ export function AuthScreen({
           {mode === 'verify-pending' ? (
             <div className="space-y-4">
               <div>
-                <h1 className="font-display text-lg font-semibold text-text">Check your email</h1>
+                <h2 className="font-display text-lg font-semibold text-text">Check your email</h2>
                 <p className="mt-1 text-xs leading-relaxed text-muted">
                   If this address is new or not verified yet, we sent a verification link to{' '}
                   <span className="font-medium text-text">{email || 'your email'}</span>. If
@@ -740,7 +899,7 @@ export function AuthScreen({
                   type="button"
                   onClick={() => {
                     setEmail('');
-                    switchMode('signup');
+                    switchMode(pendingFromVerifyLink ? 'verify-new-link' : 'signup');
                     requestAnimationFrame(() => document.getElementById('auth-email')?.focus());
                   }}
                   className="rounded px-2 py-1.5 text-muted underline hover:text-text"
@@ -751,6 +910,28 @@ export function AuthScreen({
             </div>
           ) : (
             <>
+              {showTabs && (
+                <div className="mb-5 rounded-control border border-line bg-surface-2 px-3 py-2 text-[11px] leading-relaxed text-muted">
+                  <span className="font-medium text-text">Free to create an account.</span>{' '}
+                  Builds need a paid plan or a Founding 100 slot; plans start at $
+                  {PLANS.basic.priceMonthlyUsd}/month.{' '}
+                  <a
+                    href="#forgepilot-pricing"
+                    onClick={focusPricingTarget}
+                    className="whitespace-nowrap font-medium text-text underline hover:text-accent"
+                  >
+                    See pricing
+                  </a>
+                  {' · '}
+                  <a
+                    href={`mailto:${CONTACT_EMAIL}`}
+                    className="whitespace-nowrap font-medium text-text underline hover:text-accent"
+                  >
+                    Contact
+                  </a>
+                </div>
+              )}
+
               {showTabs && (
                 <div className="mb-5 flex rounded-control border border-line bg-surface-2 p-1">
                   <button
@@ -782,7 +963,7 @@ export function AuthScreen({
 
               {mode === 'forgot' && (
                 <div className="mb-5">
-                  <h1 className="font-display text-lg font-semibold text-text">Reset your password</h1>
+                  <h2 className="font-display text-lg font-semibold text-text">Reset your password</h2>
                   <p className="mt-1 text-xs leading-relaxed text-muted">
                     Enter the email for your account. We will send a one-time reset link.
                   </p>
@@ -791,29 +972,35 @@ export function AuthScreen({
 
               {mode === 'reset' && (
                 <div className="mb-5">
-                  <h1 className="font-display text-lg font-semibold text-text">
+                  <h2 className="font-display text-lg font-semibold text-text">
                     Choose a new password
-                  </h1>
+                  </h2>
                   <p className="mt-1 text-xs leading-relaxed text-muted">
                     Reset links work once and expire after 30 minutes.
                   </p>
                 </div>
               )}
 
-              {mode === 'verify' && (
+              {(mode === 'verify' || mode === 'verify-new-link') && (
                 <div className="mb-5">
-                  <h1 className="font-display text-lg font-semibold text-text">Verify your email</h1>
+                  <h2 className="font-display text-lg font-semibold text-text">
+                    {mode === 'verify-new-link'
+                      ? 'Request a new verification link'
+                      : 'Verify your email'}
+                  </h2>
                   <p className="mt-1 text-xs leading-relaxed text-muted">
-                    Use the button below to prove this email address belongs to you.
+                    {mode === 'verify-new-link'
+                      ? 'Enter the email for your account. We will email the next step to verify it or reset your password.'
+                      : 'Use the button below to prove this email address belongs to you.'}
                   </p>
                 </div>
               )}
 
               {mode === 'twofactor' && (
                 <div className="mb-5">
-                  <h1 className="font-display text-lg font-semibold text-text">
+                  <h2 className="font-display text-lg font-semibold text-text">
                     Two-step sign-in
-                  </h1>
+                  </h2>
                   <p className="mt-1 text-xs leading-relaxed text-muted">
                     Enter the 6-digit code from your authenticator app. You can also enter one of
                     your recovery codes.
@@ -868,10 +1055,22 @@ export function AuthScreen({
                         className="field w-full pl-9"
                         placeholder="name@example.com"
                         aria-describedby={
-                          mode === 'signup' ? 'auth-email-note auth-email-existing' : undefined
+                          mode === 'signup'
+                            ? 'auth-email-note auth-email-existing'
+                            : mode === 'verify-new-link'
+                              ? 'auth-verify-email-note'
+                              : undefined
                         }
                       />
                     </div>
+                    {mode === 'verify-new-link' && (
+                      <p
+                        id="auth-verify-email-note"
+                        className="mt-1 text-[11px] leading-relaxed text-muted"
+                      >
+                        Check Spam or Junk if the new link does not arrive after a minute.
+                      </p>
+                    )}
                     {mode === 'signup' && (
                       <>
                         <p
@@ -1082,6 +1281,8 @@ export function AuthScreen({
                 >
                   {busy ? (
                     <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                  ) : mode === 'verify-new-link' ? (
+                    <Mail className="h-4 w-4" aria-hidden="true" />
                   ) : (
                     <ArrowRight className="h-4 w-4" aria-hidden="true" />
                   )}
@@ -1089,7 +1290,7 @@ export function AuthScreen({
                 </button>
               </form>
 
-              {(mode === 'forgot' || mode === 'reset' || mode === 'verify') && (
+              {(mode === 'forgot' || mode === 'reset') && (
                 <button
                   type="button"
                   onClick={() => switchMode('signin')}
@@ -1097,6 +1298,44 @@ export function AuthScreen({
                 >
                   Back to sign in
                 </button>
+              )}
+
+              {(mode === 'verify' || mode === 'verify-new-link') && (
+                <div className="mt-4 flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-xs">
+                  {mode === 'verify' ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setError(null);
+                        setNotice(null);
+                        openNewVerificationLinkForm();
+                      }}
+                      className="rounded px-2 py-1.5 font-medium text-muted underline hover:text-text"
+                    >
+                      Request a new link
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setError(null);
+                        setNotice(null);
+                        resetTurnstile();
+                        changeMode('verify');
+                      }}
+                      className="rounded px-2 py-1.5 font-medium text-muted underline hover:text-text"
+                    >
+                      Verify this link instead
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => switchMode('signin')}
+                    className="rounded px-2 py-1.5 font-medium text-muted underline hover:text-text"
+                  >
+                    Back to sign in
+                  </button>
+                </div>
               )}
 
               {mode === 'twofactor' && (
@@ -1116,11 +1355,13 @@ export function AuthScreen({
                     ? 'We give the same reply for every address so nobody can test which emails have accounts.'
                     : mode === 'reset'
                       ? 'After the change, every old session is signed out.'
-                      : mode === 'verify'
-                        ? 'This link works once and expires after 24 hours. After it works, sign in with your password. If the link is invalid or expired, sign in with your email and password and use Resend verification email.'
-                        : mode === 'twofactor'
-                          ? 'An authenticator code works once. Recovery codes work once each.'
-                          : 'Sessions stay signed in for 30 days on this device.'}
+                      : mode === 'verify-new-link'
+                        ? 'The new link works once and expires after 24 hours. After it works, sign in with your password.'
+                        : mode === 'verify'
+                          ? 'This link works once and expires after 24 hours. After it works, sign in with your password. If the link is invalid or expired, use Request a new link.'
+                          : mode === 'twofactor'
+                            ? 'An authenticator code works once. Recovery codes work once each.'
+                            : 'Sessions stay signed in for 30 days on this device.'}
               </p>
 
               <nav
@@ -1137,6 +1378,10 @@ export function AuthScreen({
                 <span aria-hidden="true">·</span>
                 <a href="/refunds" className="underline hover:text-text">
                   Refund &amp; cancellation
+                </a>
+                <span aria-hidden="true">·</span>
+                <a href={`mailto:${CONTACT_EMAIL}`} className="underline hover:text-text">
+                  Contact
                 </a>
               </nav>
             </>

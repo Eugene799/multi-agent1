@@ -1,4 +1,7 @@
+import type { Metadata } from 'next';
+import { cookies } from 'next/headers';
 import { loadAccountEnvironment } from '@/lib/forgepilot/account-email';
+import { sessionCookieName } from '@/lib/forgepilot/auth';
 import { turnstileSiteKey } from '@/lib/forgepilot/turnstile';
 import ForgePilotPlatformPage from './platform-client';
 
@@ -6,6 +9,10 @@ import ForgePilotPlatformPage from './platform-client';
 // the year-long prerender cache kept showing stale result after a deploy. A
 // dynamic route renders per request and sends no-store.
 export const dynamic = 'force-dynamic';
+
+export const metadata: Metadata = {
+  alternates: { canonical: '/' },
+};
 
 type PageProps = {
   searchParams?: Promise<{
@@ -33,6 +40,9 @@ export default async function Page({ searchParams }: PageProps) {
   const signInRequested = params.mode === 'signin';
   const env = await loadAccountEnvironment();
   const siteKey = turnstileSiteKey(env);
+  // A visitor without a session cookie is signed out. Render the landing page on
+  // the server for them so crawlers get the heading and copy without JavaScript.
+  const hasSession = Boolean((await cookies()).get(sessionCookieName())?.value.trim());
   return (
     <ForgePilotPlatformPage
       resetToken={resetToken}
@@ -43,6 +53,7 @@ export default async function Page({ searchParams }: PageProps) {
       accountDeleted={accountDeleted}
       signInRequested={signInRequested}
       turnstileSiteKey={siteKey}
+      initialSignedOut={!hasSession}
     />
   );
 }

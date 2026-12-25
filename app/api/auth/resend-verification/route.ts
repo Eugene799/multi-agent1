@@ -16,7 +16,7 @@ const GENERIC_MESSAGE =
   'If an account exists for that email, we sent an email with the next step.';
 
 export async function POST(request: Request) {
-  let body: { email?: string; turnstileToken?: unknown };
+  let body: { email?: string; inviteToken?: string; turnstileToken?: unknown };
   try {
     body = await request.json();
   } catch {
@@ -30,6 +30,7 @@ export async function POST(request: Request) {
       { status: 400 }
     );
   }
+  const inviteToken = String(body.inviteToken ?? '');
 
   try {
     const botCheck = await checkTurnstile({
@@ -55,7 +56,7 @@ export async function POST(request: Request) {
       });
     }
 
-    const result = await issueEmailVerification(request.url, email);
+    const result = await issueEmailVerification(request.url, email, undefined, { inviteToken });
     if (result.capped) {
       const capped = accountMailHourlyCapResponse(result.retryAfterSeconds ?? 3600);
       return NextResponse.json(capped.body, capped.init);

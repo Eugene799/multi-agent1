@@ -31,6 +31,7 @@ const {
 } = await import('./app-settings');
 const { alignFoundingTasks, buildFoundingProjectFiles } = await import('./founding-app-files');
 const { FOUNDING_APP_SPECS, foundingSpecFor } = await import('./founding-app-specs');
+const { verifyByokKey, verifyFoundingKeys } = await import('./byok-verify');
 const {
   FOUNDING_CLAIM_BUILDING_TTL_MS,
   listFoundingClaims,
@@ -39,7 +40,7 @@ const {
 const { createBuildProject, runVerificationPipeline } = await import('./engine');
 const { compilePreviewApp } = await import('./preview-build');
 const { publishedSqlError } = await import('./published-db');
-const { all, run } = await import('./db');
+const { all, run, isPostgres } = await import('./db');
 const { listAudit, readPlatformState } = await import('./store');
 const {
   BUILD_PROMPT_MAX_CHARS,
@@ -93,13 +94,125 @@ function claimRequest(body: unknown, cookieHeader?: string): Request {
   });
 }
 
+function supabaseTestKey(label: string): string {
+  const payload = Buffer.from(
+    JSON.stringify({
+      role: 'service_role',
+      ref: 'projtestref',
+      exp: Math.floor(Date.now() / 1000) + 24 * 60 * 60,
+      label,
+    })
+  ).toString('base64url');
+  return `test-header.${payload}.test-signature`;
+}
+
+// Test keys pass the provider format checks the claim route runs before a
+// slot is reserved. The server still asks the mocked provider about them.
 function keysFor(app: (typeof FOUNDING_APPS)[number]): Record<string, string> {
-  return Object.fromEntries(
-    app.integrations.map((integration, index) => [
-      integration.envVar,
-      `own-key-${app.number}-${index}-not-for-logs`,
-    ])
+  const keys: Record<string, string> = {};
+  for (const [index, integration] of app.integrations.entries()) {
+    const value = `own-key-${app.number}-${index}-not-for-logs`;
+    switch (integration.envVar) {
+      case 'SUPABASE_SERVICE_ROLE_KEY':
+        keys[integration.envVar] = supabaseTestKey(value);
+        break;
+      case 'SHOPIFY_STORE_DOMAIN':
+        keys[integration.envVar] = `store-${app.number}-${index}.myshopify.com`;
+        break;
+      case 'TWILIO_ACCOUNT_SID':
+        keys[integration.envVar] = `AC${app.number}${index}testaccount`;
+        break;
+      case 'ZENDESK_SUBDOMAIN':
+        keys[integration.envVar] = `support-${app.number}-${index}`;
+        break;
+      case 'QUICKBOOKS_REALM_ID':
+        keys[integration.envVar] = `QB${app.number}${index}`;
+        break;
+      case 'CLOUDINARY_CLOUD_NAME':
+        keys[integration.envVar] = `cloud-${app.number}-${index}`;
+        break;
+      case 'ALGOLIA_APPLICATION_ID':
+        keys[integration.envVar] = `APPID${app.number}${index}`;
+        break;
+      case 'MAILCHIMP_API_KEY':
+        keys[integration.envVar] = `ownkey${app.number}${index}-us21`;
+        break;
+      case 'TWILIO_FROM_NUMBER':
+        keys[integration.envVar] = `+1555${String(app.number).padStart(4, '0')}${index}`;
+        break;
+      case 'TWILIO_TO_NUMBER':
+        keys[integration.envVar] = `+1556${String(app.number).padStart(4, '0')}${index}`;
+        break;
+      default:
+        keys[integration.envVar] = value;
+    }
+  }
+  return keys;
+}
+
+function allIntegrationKeys(): Record<string, string> {
+  const keys: Record<string, string> = {};
+  for (const app of FOUNDING_APPS) {
+    for (const [name, value] of Object.entries(keysFor(app))) {
+      if (!(name in keys)) keys[name] = value;
+    }
+  }
+  return keys;
+}
+
+interface ProviderCheckCall {
+  url: string;
+  method: string;
+  headers: Record<string, string>;
+  body: string;
+}
+
+function providerCheckOkResponse(): Response {
+  return new Response(
+    JSON.stringify({
+      ok: true,
+      status: 'OK',
+      results: [],
+      data: { viewer: { id: 'viewer-1' } },
+    }),
+    { status: 200, headers: { 'content-type': 'application/json' } }
   );
+}
+
+// Replaces fetch for provider key checks. A handler can return a response for
+// one provider call; every other call gets a generic body that passes each
+// provider check (Slack ok, Google Maps status OK, Linear data and no errors).
+function installProviderCheckMock(
+  handler?: (request: {
+    url: string;
+    method: string;
+    headers: Headers;
+    body: string;
+  }) => Response | null
+): { calls: ProviderCheckCall[]; restore: () => void } {
+  const originalFetch = globalThis.fetch;
+  const calls: ProviderCheckCall[] = [];
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    const method = (init?.method ?? 'GET').toUpperCase();
+    const headers = new Headers(init?.headers);
+    const body = typeof init?.body === 'string' ? init.body : '';
+    const call: ProviderCheckCall = {
+      url,
+      method,
+      headers: Object.fromEntries(headers.entries()),
+      body,
+    };
+    calls.push(call);
+    const handled = handler?.({ url, method, headers, body });
+    return handled ?? providerCheckOkResponse();
+  }) as typeof fetch;
+  return {
+    calls,
+    restore: () => {
+      globalThis.fetch = originalFetch;
+    },
+  };
 }
 
 async function loadGeneratedActionsRoute(app: (typeof FOUNDING_APPS)[number]): Promise<{
@@ -1451,6 +1564,173 @@ test('a stale building claim releases its slot and app', async () => {
   assert.equal((await listFoundingClaims()).length, 0);
 });
 
+async function installClaimReadyFailure(): Promise<() => Promise<void>> {
+  if (await isPostgres()) {
+    await run(
+      `CREATE OR REPLACE FUNCTION founding_test_block_ready()
+       RETURNS trigger AS $$
+       BEGIN
+         IF NEW.status = 'ready' THEN
+           RAISE EXCEPTION 'test failure during claim completion';
+         END IF;
+         RETURN NEW;
+       END;
+       $$ LANGUAGE plpgsql`
+    );
+    await run(
+      `CREATE TRIGGER founding_test_block_ready
+       BEFORE UPDATE ON founding_claims
+       FOR EACH ROW EXECUTE FUNCTION founding_test_block_ready()`
+    );
+    return async () => {
+      await run('DROP TRIGGER IF EXISTS founding_test_block_ready ON founding_claims');
+      await run('DROP FUNCTION IF EXISTS founding_test_block_ready()');
+    };
+  }
+  await run(
+    `CREATE TRIGGER founding_test_block_ready
+     BEFORE UPDATE ON founding_claims
+     WHEN NEW.status = 'ready'
+     BEGIN
+       SELECT RAISE(ABORT, 'test failure during claim completion');
+     END`
+  );
+  return async () => {
+    await run('DROP TRIGGER IF EXISTS founding_test_block_ready');
+  };
+}
+
+async function installKeyInsertFailure(keyName: string): Promise<() => Promise<void>> {
+  if (await isPostgres()) {
+    await run(
+      `CREATE OR REPLACE FUNCTION founding_test_block_key()
+       RETURNS trigger AS $$
+       BEGIN
+         IF NEW.name = '${keyName}' THEN
+           RAISE EXCEPTION 'test failure during key save';
+         END IF;
+         RETURN NEW;
+       END;
+       $$ LANGUAGE plpgsql`
+    );
+    await run(
+      `CREATE TRIGGER founding_test_block_key
+       BEFORE INSERT ON project_app_settings
+       FOR EACH ROW EXECUTE FUNCTION founding_test_block_key()`
+    );
+    return async () => {
+      await run('DROP TRIGGER IF EXISTS founding_test_block_key ON project_app_settings');
+      await run('DROP FUNCTION IF EXISTS founding_test_block_key()');
+    };
+  }
+  await run(
+    `CREATE TRIGGER founding_test_block_key
+     BEFORE INSERT ON project_app_settings
+     WHEN NEW.name = '${keyName}'
+     BEGIN
+       SELECT RAISE(ABORT, 'test failure during key save');
+     END`
+  );
+  return async () => {
+    await run('DROP TRIGGER IF EXISTS founding_test_block_key');
+  };
+}
+
+test('a failed Founding 100 claim save rolls back the app, keys, checkpoints and slot', async () => {
+  const app = FOUNDING_APPS[0];
+  assert.equal(app.integrations.length, 2, 'the test app has two keys to save');
+  const assertNothingSaved = async (workspaceId: string) => {
+    assert.equal(
+      (
+        await all<{ slot: number }>('SELECT slot FROM founding_claims WHERE workspace_id = ?', [
+          workspaceId,
+        ])
+      ).length,
+      0,
+      'the building claim is released'
+    );
+    assert.equal(
+      (
+        await all<{ id: string }>('SELECT id FROM projects WHERE workspace_id = ?', [workspaceId])
+      ).length,
+      0,
+      'no project row or deletion stamp is left'
+    );
+    assert.equal(
+      (
+        await all<{ name: string }>(
+          'SELECT name FROM project_app_settings WHERE workspace_id = ?',
+          [workspaceId]
+        )
+      ).length,
+      0,
+      'no saved key is left'
+    );
+    assert.equal(
+      (
+        await all<{ project_id: string }>(
+          'SELECT project_id FROM checkpoint_snapshots WHERE workspace_id = ?',
+          [workspaceId]
+        )
+      ).length,
+      0,
+      'no checkpoint snapshot is left'
+    );
+    assert.equal((await readPlatformState(workspaceId)).projects.length, 0);
+    assert.equal(
+      (await listAudit(workspaceId, 10)).some((entry) => entry.action === 'founding.app_claimed'),
+      false,
+      'a failed save writes no claim audit row'
+    );
+  };
+
+  // Failure 1: the claim update fails before any app row is saved.
+  const readyUser = await createTestUser('founding-save-fail-ready@example.com');
+  let readyResponse: Response;
+  {
+    const restore = await installClaimReadyFailure();
+    const checks = installProviderCheckMock();
+    try {
+      readyResponse = await claimFoundingApp(
+        claimRequest({ appId: app.id, keys: keysFor(app) }, readyUser.cookie)
+      );
+    } finally {
+      checks.restore();
+      await restore();
+    }
+  }
+  assert.equal(readyResponse.status, 503);
+  const readyBody = (await readyResponse.json()) as { code?: string; error?: string };
+  assert.equal(readyBody.code, 'save_failed');
+  assert.match(readyBody.error ?? '', /free slot was released/i);
+  await assertNothingSaved(readyUser.workspaceId);
+
+  // Failure 2: the second key insert fails after the claim update, project
+  // row, checkpoint and first key were written in the same transaction.
+  const keyUser = await createTestUser('founding-save-fail-key@example.com');
+  let keyResponse: Response;
+  {
+    const restore = await installKeyInsertFailure(app.integrations[1].envVar);
+    const checks = installProviderCheckMock();
+    try {
+      keyResponse = await claimFoundingApp(
+        claimRequest({ appId: app.id, keys: keysFor(app) }, keyUser.cookie)
+      );
+    } finally {
+      checks.restore();
+      await restore();
+    }
+  }
+  assert.equal(keyResponse.status, 503);
+  assert.equal(((await keyResponse.json()) as { code?: string }).code, 'save_failed');
+  await assertNothingSaved(keyUser.workspaceId);
+  assert.equal(
+    (await listFoundingClaims()).length,
+    0,
+    'failed saves leave the catalog slot and app free'
+  );
+});
+
 test('POST /api/founding/claim builds one free app, saves BYOK keys encrypted, and audits it', async () => {
   const app = FOUNDING_APPS[0];
   const user = await createTestUser('founding-winner@example.com');
@@ -1464,10 +1744,17 @@ test('POST /api/founding/claim builds one free app, saves BYOK keys encrypted, a
   );
   assert.equal(Number(billingBefore[0]?.count ?? 0), 0);
 
-  const response = await claimFoundingApp(
-    claimRequest({ appId: app.id, keys }, user.cookie)
-  );
+  const checks = installProviderCheckMock();
+  let response: Response;
+  try {
+    response = await claimFoundingApp(
+      claimRequest({ appId: app.id, keys }, user.cookie)
+    );
+  } finally {
+    checks.restore();
+  }
   assert.equal(response.status, 201);
+  assert.equal(checks.calls.length, 2, 'Stripe and Resend are each checked once before the claim');
   const bodyText = await response.text();
   for (const value of Object.values(keys)) {
     assert.equal(bodyText.includes(value), false, 'the claim response never returns a BYOK key');
@@ -1608,11 +1895,22 @@ test('POST /api/founding/claim builds one free app, saves BYOK keys encrypted, a
   assert.equal(readApp?.claimed, true);
   assert.equal(readApp?.claimedByYou, true);
 
-  const repeat = await claimFoundingApp(
-    claimRequest({ appId: FOUNDING_APPS[1].id, keys: keysFor(FOUNDING_APPS[1]) }, user.cookie)
-  );
+  const repeatChecks = installProviderCheckMock(() => new Response('', { status: 401 }));
+  let repeat: Response;
+  try {
+    repeat = await claimFoundingApp(
+      claimRequest({ appId: FOUNDING_APPS[1].id, keys: keysFor(FOUNDING_APPS[1]) }, user.cookie)
+    );
+  } finally {
+    repeatChecks.restore();
+  }
   assert.equal(repeat.status, 409);
   assert.equal(((await repeat.json()) as { code?: string }).code, 'already_claimed');
+  assert.equal(
+    repeatChecks.calls.length,
+    0,
+    'an existing claim is refused before any provider key check'
+  );
 });
 
 test('POST /api/founding/claim delivers a different working app for the next subscriber', async () => {
@@ -1622,10 +1920,17 @@ test('POST /api/founding/claim delivers a different working app for the next sub
   assert.ok(spec);
   assert.equal(spec.archetype, 'calculator');
   const before = (await listFoundingClaims()).length;
-  const response = await claimFoundingApp(
-    claimRequest({ appId: app.id, keys: keysFor(app) }, user.cookie)
-  );
+  const checks = installProviderCheckMock();
+  let response: Response;
+  try {
+    response = await claimFoundingApp(
+      claimRequest({ appId: app.id, keys: keysFor(app) }, user.cookie)
+    );
+  } finally {
+    checks.restore();
+  }
   assert.equal(response.status, 201);
+  assert.equal(checks.calls.length, 2, 'QuickBooks and Xero are each checked once before the claim');
   const body = (await response.json()) as {
     claim?: { slot?: number; status?: string; projectId?: string };
     project?: {
@@ -1655,22 +1960,346 @@ test('POST /api/founding/claim delivers a different working app for the next sub
   assert.ok(state.projects.some((project) => project.id === body.project?.id));
 });
 
+test('POST /api/founding/claim checks BYOK keys before a slot is used', async () => {
+  const app = FOUNDING_APPS[3];
+  const user = await createTestUser('founding-key-check@example.com');
+  const keys = keysFor(app);
+  const stripeKey = keys.STRIPE_SECRET_KEY;
+  const claimsBefore = await listFoundingClaims();
+
+  const rejectedChecks = installProviderCheckMock(({ url }) =>
+    url === 'https://api.stripe.com/v1/balance'
+      ? new Response(JSON.stringify({ error: { message: 'Invalid API Key' } }), {
+          status: 401,
+          headers: { 'content-type': 'application/json' },
+        })
+      : null
+  );
+  let rejectedResponse: Response;
+  let rejectedText: string;
+  try {
+    rejectedResponse = await claimFoundingApp(
+      claimRequest({ appId: app.id, keys }, user.cookie)
+    );
+    rejectedText = await rejectedResponse.text();
+  } finally {
+    rejectedChecks.restore();
+  }
+
+  assert.equal(rejectedResponse.status, 400);
+  const rejectedBody = JSON.parse(rejectedText) as {
+    code?: string;
+    error?: string;
+    keyFailures?: Array<{
+      envVar?: string;
+      envVars?: string[];
+      label?: string;
+      status?: string;
+      detail?: string;
+    }>;
+  };
+  assert.equal(rejectedBody.code, 'byok_key_rejected');
+  assert.match(rejectedBody.error ?? '', /Founding 100 key check failed\./);
+  assert.match(rejectedBody.error ?? '', /Stripe: Provider rejected the key\./);
+  assert.match(rejectedBody.error ?? '', /Fix the key and try again\./);
+  assert.match(rejectedBody.error ?? '', /No free app slot was used\./);
+  assert.equal(rejectedBody.keyFailures?.length, 1);
+  assert.equal(rejectedBody.keyFailures?.[0]?.envVar, 'STRIPE_SECRET_KEY');
+  assert.deepEqual(rejectedBody.keyFailures?.[0]?.envVars, ['STRIPE_SECRET_KEY']);
+  assert.equal(rejectedBody.keyFailures?.[0]?.label, 'Stripe');
+  assert.equal(rejectedBody.keyFailures?.[0]?.status, 'rejected');
+  assert.equal(rejectedBody.keyFailures?.[0]?.detail, 'Provider rejected the key.');
+  assert.equal(
+    rejectedText.includes(stripeKey),
+    false,
+    'the rejected response never returns the submitted key'
+  );
+  assert.ok(
+    rejectedChecks.calls.some(
+      (call) =>
+        call.url === 'https://api.stripe.com/v1/balance' &&
+        call.headers.authorization === `Bearer ${stripeKey}`
+    ),
+    'the server asks the provider about the submitted key'
+  );
+
+  const claimsAfterReject = await listFoundingClaims();
+  assert.equal(claimsAfterReject.length, claimsBefore.length, 'a rejected key uses no slot');
+  assert.equal(
+    claimsAfterReject.some((claim) => claim.userId === user.id),
+    false,
+    'a rejected key leaves the subscriber without a claim'
+  );
+  const stateAfterReject = await readPlatformState(user.workspaceId);
+  assert.equal(stateAfterReject.projects.length, 0, 'a rejected key saves no app');
+  const secretsAfterReject = await all<{ count: number | string }>(
+    'SELECT COUNT(*) AS count FROM project_app_settings WHERE workspace_id = ?',
+    [user.workspaceId]
+  );
+  assert.equal(Number(secretsAfterReject[0]?.count ?? 0), 0, 'a rejected key saves no secret');
+
+  const fixedKeys = {
+    ...keys,
+    STRIPE_SECRET_KEY: `${stripeKey}-fixed-with-a-real-provider-key-format`,
+  };
+  const acceptedChecks = installProviderCheckMock();
+  let acceptedResponse: Response;
+  let acceptedBody: { ok?: boolean; claim?: { slot?: number; appId?: string } };
+  try {
+    acceptedResponse = await claimFoundingApp(
+      claimRequest({ appId: app.id, keys: fixedKeys }, user.cookie)
+    );
+    acceptedBody = (await acceptedResponse.json()) as typeof acceptedBody;
+  } finally {
+    acceptedChecks.restore();
+  }
+  assert.equal(acceptedResponse.status, 201);
+  assert.equal(acceptedBody.ok, true);
+  assert.equal(acceptedBody.claim?.appId, app.id);
+  assert.equal(acceptedBody.claim?.slot, claimsBefore.length + 1);
+  assert.ok(
+    acceptedChecks.calls.some(
+      (call) =>
+        call.url === 'https://api.stripe.com/v1/balance' &&
+        call.headers.authorization === `Bearer ${fixedKeys.STRIPE_SECRET_KEY}`
+    ),
+    'the fixed key is checked before the claim is saved'
+  );
+  const claimsAfterFix = await listFoundingClaims();
+  assert.equal(claimsAfterFix.length, claimsBefore.length + 1);
+  assert.equal(
+    claimsAfterFix.some((claim) => claim.userId === user.id && claim.appId === app.id),
+    true,
+    'the same subscriber can still claim the app after fixing the key'
+  );
+});
+
+test('POST /api/founding/claim uses no slot when a provider cannot confirm a key', async () => {
+  const app = FOUNDING_APPS[4];
+  const user = await createTestUser('founding-key-unconfirmed@example.com');
+  const keys = keysFor(app);
+  const claimsBefore = await listFoundingClaims();
+  const scenarios: Array<{
+    status: 'unreachable' | 'unverified';
+    detail: string;
+    handler: () => Response | null;
+  }> = [
+    {
+      status: 'unreachable',
+      detail: 'Could not reach the provider from this server.',
+      handler: () => {
+        throw new Error('connect ECONNREFUSED');
+      },
+    },
+    {
+      status: 'unverified',
+      detail: 'Provider returned HTTP 500.',
+      handler: () => new Response('upstream error', { status: 500 }),
+    },
+  ];
+  for (const scenario of scenarios) {
+    const checks = installProviderCheckMock(scenario.handler);
+    let response!: Response;
+    let body!: {
+      code?: string;
+      error?: string;
+      keyFailures?: Array<{
+        envVar?: string;
+        envVars?: string[];
+        label?: string;
+        status?: string;
+        detail?: string;
+      }>;
+    };
+    try {
+      response = await claimFoundingApp(
+        claimRequest({ appId: app.id, keys }, user.cookie)
+      );
+      body = (await response.json()) as typeof body;
+    } finally {
+      checks.restore();
+    }
+    assert.equal(response.status, 503, scenario.status);
+    assert.equal(body.code, 'byok_check_failed');
+    assert.ok(body.error?.includes(`Supabase: ${scenario.detail}`), body.error);
+    assert.ok(
+      body.error?.includes('Check the key value, or try again in a moment.'),
+      body.error
+    );
+    assert.ok(body.error?.includes('No free app slot was used.'), body.error);
+    assert.equal(body.keyFailures?.length, 1);
+    assert.equal(body.keyFailures?.[0]?.envVar, 'SUPABASE_SERVICE_ROLE_KEY');
+    assert.equal(body.keyFailures?.[0]?.status, scenario.status);
+    assert.equal(checks.calls.length, 1, 'one provider request checks the key');
+  }
+  const claimsAfter = await listFoundingClaims();
+  assert.equal(claimsAfter.length, claimsBefore.length);
+  assert.equal(claimsAfter.some((claim) => claim.userId === user.id), false);
+  const state = await readPlatformState(user.workspaceId);
+  assert.equal(state.projects.length, 0);
+});
+
+test('platform BYOK checks match the generated provider checks for every integration key', async () => {
+  const app = FOUNDING_APPS[0];
+  const providerFile = buildFoundingProjectFiles(app).find(
+    (file) => file.path === 'src/lib/integrations/providers.ts'
+  );
+  assert.ok(providerFile, 'the generated app has a provider helper file');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'founding-byok-parity-'));
+  const providerPath = path.join(dir, 'providers.ts');
+  fs.writeFileSync(providerPath, providerFile.content);
+  const keys = allIntegrationKeys();
+  assert.equal(Object.keys(keys).length, 39, 'the catalog uses 39 integration key names');
+
+  const calls: ProviderCheckCall[] = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    const headers = new Headers(init?.headers);
+    calls.push({
+      url,
+      method: (init?.method ?? 'GET').toUpperCase(),
+      headers: Object.fromEntries(headers.entries()),
+      body: typeof init?.body === 'string' ? init.body : '',
+    });
+    return providerCheckOkResponse();
+  }) as typeof fetch;
+
+  try {
+    const loaded = (await import(pathToFileURL(providerPath).href)) as {
+      verifyProviderKey: (
+        envVar: string,
+        value: string,
+        keyValues: Readonly<Record<string, string>>
+      ) => Promise<{ ok: boolean; status: string; detail: string }>;
+    };
+    for (const envVar of Object.keys(keys).sort()) {
+      calls.length = 0;
+      const platform = await verifyByokKey(envVar, keys[envVar], keys);
+      const platformCalls = [...calls];
+      calls.length = 0;
+      const generated = await loaded.verifyProviderKey(envVar, keys[envVar], keys);
+      const generatedCalls = [...calls];
+      assert.equal(platform.ok, true, `${envVar} platform check: ${platform.detail}`);
+      assert.equal(platform.status, 'connected', `${envVar} platform status`);
+      assert.equal(generated.ok, true, `${envVar} generated check: ${generated.detail}`);
+      assert.equal(generated.status, 'connected', `${envVar} generated status`);
+      assert.equal(platform.detail, generated.detail, `${envVar} detail matches`);
+      assert.ok(platformCalls.length > 0, `${envVar} has an automatic provider check`);
+      assert.deepEqual(
+        platformCalls,
+        generatedCalls,
+        `${envVar} uses the same provider request in the platform and the generated app`
+      );
+      if (envVar === 'XERO_CLIENT_ID') {
+        assert.ok(
+          platformCalls.some((call) => call.body.includes('scope=accounting.contacts')),
+          'the Xero check asks for the contacts scope the app action needs'
+        );
+      }
+      if (envVar === 'TWILIO_FROM_NUMBER') {
+        assert.ok(
+          platformCalls.some((call) => call.url.includes('/Accounts/')),
+          'the Twilio check calls the account endpoint with valid phone values'
+        );
+      }
+    }
+
+    calls.length = 0;
+    const multi = FOUNDING_APPS[32];
+    assert.ok(multi.integrations.some((item) => item.envVar === 'CLOUDINARY_API_SECRET'));
+    assert.ok(multi.integrations.some((item) => item.envVar === 'RESEND_API_KEY'));
+    const grouped = await verifyFoundingKeys(multi.integrations, keys);
+    assert.equal(grouped.ok, true, JSON.stringify(grouped.failures));
+    assert.equal(
+      calls.filter((call) => call.url.startsWith('https://api.cloudinary.com/')).length,
+      1,
+      'the three Cloudinary keys are checked with one provider request'
+    );
+    assert.equal(calls.length, 2, 'Cloudinary and Resend each get one check request');
+
+    const twilioApp = FOUNDING_APPS.find(
+      (item) =>
+        item.integrations.some((integration) => integration.envVar === 'TWILIO_TO_NUMBER') &&
+        item.integrations.every((integration) => integration.envVar.startsWith('TWILIO_'))
+    );
+    assert.ok(twilioApp, 'a catalog app uses Twilio');
+    calls.length = 0;
+    const badNumber = await verifyFoundingKeys(twilioApp.integrations, {
+      ...keys,
+      ...keysFor(twilioApp),
+      TWILIO_TO_NUMBER: '555-0100',
+    });
+    assert.equal(badNumber.ok, false);
+    assert.equal(badNumber.failures.length, 1);
+    assert.equal(badNumber.failures[0].label, 'Twilio');
+    assert.match(badNumber.failures[0].detail, /E\.164/);
+    assert.equal(calls.length, 0, 'a malformed Twilio number fails before the provider is called');
+
+    const rejectedChecks = installProviderCheckMock(({ url }) =>
+      url.startsWith('https://api.cloudinary.com/')
+        ? new Response('', { status: 403 })
+        : null
+    );
+    let failed: Awaited<ReturnType<typeof verifyFoundingKeys>>;
+    try {
+      failed = await verifyFoundingKeys(multi.integrations, keys);
+    } finally {
+      rejectedChecks.restore();
+    }
+    assert.equal(failed.ok, false);
+    assert.equal(failed.failures.length, 1);
+    assert.equal(failed.failures[0].label, 'Cloudinary');
+    assert.equal(failed.failures[0].envVar, 'CLOUDINARY_API_KEY');
+    assert.deepEqual(
+      [...failed.failures[0].envVars].sort(),
+      ['CLOUDINARY_API_KEY', 'CLOUDINARY_API_SECRET', 'CLOUDINARY_CLOUD_NAME']
+    );
+    assert.equal(failed.failures[0].status, 'rejected');
+    assert.equal(
+      rejectedChecks.calls.filter((call) => call.url.startsWith('https://api.cloudinary.com/')).length,
+      1,
+      'a rejected Cloudinary group makes one request'
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('POST /api/founding/claim rejects a taken app and stops at the 100-slot cap', async () => {
   const takenApp = FOUNDING_APPS[0];
   const other = await createTestUser('founding-second@example.com');
-  const taken = await claimFoundingApp(
-    claimRequest({ appId: takenApp.id, keys: keysFor(takenApp) }, other.cookie)
-  );
+  const takenChecks = installProviderCheckMock(() => new Response('', { status: 401 }));
+  let taken: Response;
+  try {
+    taken = await claimFoundingApp(
+      claimRequest({ appId: takenApp.id, keys: keysFor(takenApp) }, other.cookie)
+    );
+  } finally {
+    takenChecks.restore();
+  }
   assert.equal(taken.status, 409);
   assert.equal(((await taken.json()) as { code?: string }).code, 'app_claimed');
+  assert.equal(
+    takenChecks.calls.length,
+    0,
+    'a taken app is refused before any provider key check'
+  );
 
   const secondApp = FOUNDING_APPS[1];
-  const second = await claimFoundingApp(
-    claimRequest({ appId: secondApp.id, keys: keysFor(secondApp) }, other.cookie)
-  );
+  const secondChecks = installProviderCheckMock();
+  let second: Response;
+  try {
+    second = await claimFoundingApp(
+      claimRequest({ appId: secondApp.id, keys: keysFor(secondApp) }, other.cookie)
+    );
+  } finally {
+    secondChecks.restore();
+  }
   assert.equal(second.status, 201);
   const secondBody = (await second.json()) as { claim?: { slot?: number } };
-  assert.equal(secondBody.claim?.slot, 3);
+  assert.equal(secondBody.claim?.slot, 4);
 
   const existing = await listFoundingClaims();
   const takenApps = new Set(existing.map((claim) => claim.appId));
@@ -1702,11 +2331,22 @@ test('POST /api/founding/claim rejects a taken app and stops at the 100-slot cap
   assert.equal((await listFoundingClaims()).length, 100);
 
   const late = await createTestUser('founding-late@example.com');
-  const full = await claimFoundingApp(
-    claimRequest({ appId: FOUNDING_APPS[99].id, keys: keysFor(FOUNDING_APPS[99]) }, late.cookie)
-  );
+  const fullChecks = installProviderCheckMock(() => new Response('', { status: 401 }));
+  let full: Response;
+  try {
+    full = await claimFoundingApp(
+      claimRequest({ appId: FOUNDING_APPS[99].id, keys: keysFor(FOUNDING_APPS[99]) }, late.cookie)
+    );
+  } finally {
+    fullChecks.restore();
+  }
   assert.equal(full.status, 409);
   assert.equal(((await full.json()) as { code?: string }).code, 'limit_reached');
+  assert.equal(
+    fullChecks.calls.length,
+    0,
+    'a full catalog is refused before any provider key check'
+  );
   assert.equal((await listFoundingClaims()).length, 100);
   const lateState = await readPlatformState(late.workspaceId);
   assert.equal(lateState.projects.length, 0, 'a full catalog builds no app');

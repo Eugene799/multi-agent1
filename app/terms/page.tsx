@@ -5,6 +5,7 @@ export const metadata: Metadata = {
   title: 'Terms of Service',
   description:
     'The terms for using ForgePilot: accounts, paid plans, credits, your content, AI output and acceptable use.',
+  alternates: { canonical: '/terms' },
 };
 
 export default function TermsOfServicePage() {

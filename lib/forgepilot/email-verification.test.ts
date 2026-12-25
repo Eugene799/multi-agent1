@@ -399,6 +399,43 @@ test('account email limits stop repeated mail and keep the newest link valid', a
   });
 });
 
+test('a verification resend from an invite keeps the invite token in the new link', async () => {
+  const email = 'verify-invite-resend@team.dev';
+  const badEmail = 'verify-invite-bad@team.dev';
+  const inviteToken = 'a'.repeat(32);
+  await createAccount({ email, password: 'correct horse battery' });
+  await createAccount({ email: badEmail, password: 'correct horse battery' });
+
+  await withMailStub(async (calls) => {
+    const response = await resendVerification(
+      jsonRequest('https://forgepilot.example/api/auth/resend-verification', {
+        email,
+        inviteToken,
+      })
+    );
+    assert.equal(response.status, 200);
+    assert.equal(calls.length, 1, 'resend sends one verification email');
+    const mail = JSON.parse(String(calls[0]?.init?.body)) as { text: string };
+    assert.match(mail.text, /verify_email_token=[a-f0-9]+/);
+    assert.ok(
+      mail.text.includes(`invite_token=${inviteToken}`),
+      'the new verification link brings the visitor back to the invite'
+    );
+
+    const bad = await resendVerification(
+      jsonRequest('https://forgepilot.example/api/auth/resend-verification', {
+        email: badEmail,
+        inviteToken: 'not-a-valid-invite-token',
+      })
+    );
+    assert.equal(bad.status, 200);
+    assert.equal(calls.length, 2, 'the second resend sends one email');
+    const badMail = JSON.parse(String(calls[1]?.init?.body)) as { text: string };
+    assert.match(badMail.text, /verify_email_token=[a-f0-9]+/);
+    assert.ok(!badMail.text.includes('invite_token='), 'a malformed invite token is left out');
+  });
+});
+
 test('signup reports a failed verification email instead of claiming it was sent', async () => {
   const email = 'verify-fail@team.dev';
   const password = 'correct horse battery';

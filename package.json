@@ -10,6 +10,7 @@
     "start": "next start",
     "backup": "bash scripts/backup.sh",
     "billing:setup": "bun scripts/setup-stripe-billing.ts",
+    "app-secrets:rotate": "bun scripts/rotate-app-secrets-key.ts",
     "lint": "eslint .",
     "test": "bun test lib/forgepilot/*.test.ts",
     "smoke:live": "bun scripts/live-smoke.ts",

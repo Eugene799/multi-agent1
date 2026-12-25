@@ -18,7 +18,7 @@ import {
   Users,
   Wallet,
 } from 'lucide-react';
-import type { AdminOverview } from '@/lib/forgepilot/admin-overview';
+import type { AdminFoundingClaim, AdminOverview } from '@/lib/forgepilot/admin-overview';
 
 function money(cents: number): string {
   return new Intl.NumberFormat('en-US', {
@@ -106,6 +106,8 @@ export function AdminDashboardView() {
   const [data, setData] = useState<AdminOverview | null>(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
+  const [freeingSlot, setFreeingSlot] = useState<number | null>(null);
+  const [foundingActionError, setFoundingActionError] = useState('');
 
   const requestOverview = useCallback(async (): Promise<AdminOverview> => {
     const response = await fetch('/api/admin/overview', { cache: 'no-store' });
@@ -126,6 +128,7 @@ export function AdminDashboardView() {
   const load = useCallback(async () => {
     setLoading(true);
     setError('');
+    setFoundingActionError('');
     try {
       setData(await requestOverview());
     } catch (caught) {
@@ -134,6 +137,49 @@ export function AdminDashboardView() {
       setLoading(false);
     }
   }, [requestOverview]);
+
+  const freeBuildingClaim = async (claim: AdminFoundingClaim) => {
+    if (freeingSlot !== null) return;
+    setFreeingSlot(claim.slot);
+    setFoundingActionError('');
+    try {
+      const response = await fetch('/api/admin/founding/claims', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          slot: claim.slot,
+          userId: claim.userId,
+          claimedAt: claim.claimedAt,
+        }),
+      });
+      const body = (await response.json().catch(() => null)) as
+        | { error?: unknown }
+        | null;
+      if (!response.ok) {
+        if (response.status === 404 || response.status === 409) {
+          try {
+            setData(await requestOverview());
+          } catch {
+            // Keep the action error. A manual refresh can load the overview again.
+          }
+        }
+        const message =
+          body && typeof body === 'object' && typeof body.error === 'string'
+            ? body.error
+            : `Could not free slot ${claim.slot} (HTTP ${response.status}).`;
+        throw new Error(message);
+      }
+      await load();
+    } catch (caught) {
+      setFoundingActionError(
+        caught instanceof Error && caught.message
+          ? caught.message
+          : 'Could not free this building claim. Please retry.'
+      );
+    } finally {
+      setFreeingSlot(null);
+    }
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -199,8 +245,8 @@ export function AdminDashboardView() {
             Admin dashboard
           </h1>
           <p className="mt-1.5 max-w-2xl text-sm text-muted">
-            Revenue, accounts, workspaces, projects, deployments, audit activity and system status
-            across the whole platform. Signed in as{' '}
+            Revenue, accounts, workspaces, projects, deployments, Founding 100 claims, audit
+            activity and system status across the whole platform. Signed in as{' '}
             <span className="font-medium text-text">{data.adminEmail}</span>.
           </p>
         </div>
@@ -450,6 +496,105 @@ export function AdminDashboardView() {
           </div>
         </section>
       </div>
+
+      <section className="surface min-w-0 p-5" aria-labelledby="admin-founding-title">
+        <div className="flex flex-wrap items-start justify-between gap-3 border-b border-line pb-3">
+          <div className="min-w-0">
+            <h2 id="admin-founding-title" className="text-base font-semibold text-text">
+              Founding 100 claims
+            </h2>
+            <p className="mt-0.5 text-xs text-muted">
+              {number(data.founding.claimed)} of {number(data.founding.limit)} claimed ·{' '}
+              {number(data.founding.building)} building · {number(data.founding.ready)} ready
+            </p>
+          </div>
+          <span className="shrink-0 rounded-full border border-line bg-surface-2 px-2.5 py-1 font-mono text-[10px] font-semibold uppercase text-muted">
+            {number(data.founding.remaining)} left
+          </span>
+        </div>
+        {foundingActionError && (
+          <p
+            role="alert"
+            className="mt-3 rounded-control border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800"
+          >
+            {foundingActionError}
+          </p>
+        )}
+        {data.founding.claims.length === 0 ? (
+          <p className="mt-3 text-xs text-muted">
+            No Founding 100 claims yet. All {number(data.founding.limit)} slots are open.
+          </p>
+        ) : (
+          <div className="scroll-thin mt-3 overflow-x-auto">
+            <table className="w-full min-w-[720px] text-left text-xs">
+              <thead>
+                <tr className="border-b border-line text-[10px] uppercase tracking-wide text-muted">
+                  <th className="py-2 pr-3 font-medium">Slot</th>
+                  <th className="py-2 pr-3 font-medium">App</th>
+                  <th className="py-2 pr-3 font-medium">Workspace</th>
+                  <th className="py-2 pr-3 font-medium">Status</th>
+                  <th className="py-2 pr-3 font-medium">Time</th>
+                  <th className="py-2 text-right font-medium">Action</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-line">
+                {data.founding.claims.map((claim) => (
+                  <tr key={claim.slot}>
+                    <td className="whitespace-nowrap py-2.5 pr-3 align-top font-mono tabular-nums text-text">
+                      #{String(claim.slot).padStart(3, '0')}
+                    </td>
+                    <td className="py-2.5 pr-3 align-top">
+                      <p className="font-medium text-text">{claim.appName}</p>
+                      <p className="mt-0.5 font-mono text-[10px] text-muted">{claim.appId}</p>
+                    </td>
+                    <td className="py-2.5 pr-3 align-top">
+                      <p className="truncate font-medium text-text">{claim.workspaceName}</p>
+                      <p
+                        className="mt-0.5 max-w-[180px] truncate font-mono text-[10px] text-muted"
+                        title={claim.workspaceId}
+                      >
+                        {claim.workspaceId}
+                      </p>
+                    </td>
+                    <td className="whitespace-nowrap py-2.5 pr-3 align-top">
+                      <span
+                        className={`inline-flex rounded-full border px-2 py-0.5 text-[10px] font-medium ${
+                          claim.status === 'ready'
+                            ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                            : 'border-amber-200 bg-amber-50 text-amber-900'
+                        }`}
+                      >
+                        {claim.status}
+                      </span>
+                    </td>
+                    <td className="whitespace-nowrap py-2.5 pr-3 align-top text-muted">
+                      <p title={`Claimed ${claim.claimedAt}`}>{when(claim.claimedAt)}</p>
+                      <p className="mt-0.5 text-[10px] text-muted">
+                        {claim.completedAt ? `Ready ${when(claim.completedAt)}` : 'Claimed'}
+                      </p>
+                    </td>
+                    <td className="whitespace-nowrap py-2.5 text-right align-top">
+                      {claim.status === 'building' ? (
+                        <button
+                          type="button"
+                          onClick={() => void freeBuildingClaim(claim)}
+                          disabled={freeingSlot !== null}
+                          aria-label={`Free building claim for slot ${claim.slot}`}
+                          className="inline-flex min-h-8 items-center rounded-control border border-line-strong bg-surface px-2.5 text-[11px] font-semibold text-text hover:bg-surface-2 disabled:opacity-60"
+                        >
+                          {freeingSlot === claim.slot ? 'Freeing…' : 'Free slot'}
+                        </button>
+                      ) : (
+                        <span className="text-[10px] text-muted">Delivered</span>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
 
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
         <section className="surface min-w-0 p-5" aria-labelledby="admin-accounts-title">

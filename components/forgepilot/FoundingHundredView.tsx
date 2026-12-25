@@ -261,8 +261,9 @@ export function FoundingHundredView({
         <p className="mt-1 max-w-3xl text-xs text-muted">
           The first 100 subscribers each get one different working app built free with ForgePilot,
           with its own workspace, sample data, fields and actions. You must bring your own keys for
-          every integration the app uses. Your keys are stored as encrypted app secret keys and are
-          never shown in the browser again.
+          every integration the app uses. ForgePilot checks each key with its provider before it
+          uses a slot, so a key that fails uses no free app. Your keys are stored as encrypted app
+          secret keys and are never shown in the browser again.
         </p>
       </header>
 
@@ -529,8 +530,9 @@ export function FoundingHundredView({
                       </div>
                       {submitting && (
                         <p className="text-[11px] text-muted" role="status">
-                          ForgePilot is building and checking your app with its own workspace,
-                          records and integration key checks. Keep this page open.
+                          ForgePilot is checking your keys with their providers and building your
+                          app with its own workspace, records and integration key checks. Keep this
+                          page open.
                         </p>
                       )}
                     </form>

@@ -21,6 +21,68 @@ export interface PublishedWorkerApiParts {
   definitions: string;
 }
 
+export interface ReissuedPublishedWorkerAppEnv {
+  module: string;
+  changed: boolean;
+  hasAppEnvConfig: boolean;
+}
+
+/**
+ * Replaces the signed app environment token embedded in a stored Worker
+ * module with a token signed by the new settings key. Releases without app
+ * environment configuration are returned unchanged. Corrupt configuration or
+ * a configuration for another project throws so rotation reports the release
+ * instead of silently uploading the wrong token.
+ */
+export function reissuePublishedWorkerAppEnvToken(
+  workerModule: string,
+  projectId: string,
+  token: string
+): ReissuedPublishedWorkerAppEnv {
+  const source = typeof workerModule === 'string' ? workerModule : '';
+  const match = source.match(/^const APP_ENV_CONFIG = (\{.*\}|null);$/m);
+  if (!match) {
+    if (/^const APP_ENV_CONFIG\b/m.test(source)) {
+      throw new Error(
+        'The stored Worker module has an unreadable APP_ENV_CONFIG block.'
+      );
+    }
+    return { module: source, changed: false, hasAppEnvConfig: false };
+  }
+  if (match[1] === 'null') {
+    return { module: source, changed: false, hasAppEnvConfig: false };
+  }
+  let config: Record<string, unknown>;
+  try {
+    const parsed: unknown = JSON.parse(match[1]);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error('APP_ENV_CONFIG is not an object.');
+    }
+    config = parsed as Record<string, unknown>;
+  } catch {
+    throw new Error('The stored Worker module has an unreadable APP_ENV_CONFIG block.');
+  }
+  if (config.projectId !== projectId) {
+    throw new Error(
+      'The stored Worker module APP_ENV_CONFIG belongs to another project.'
+    );
+  }
+  if (typeof config.token !== 'string' || !config.token) {
+    throw new Error('The stored Worker module APP_ENV_CONFIG has no token.');
+  }
+  if (config.token === token) {
+    return { module: source, changed: false, hasAppEnvConfig: true };
+  }
+  return {
+    module: source.replace(
+      match[0],
+      `const APP_ENV_CONFIG = ${JSON.stringify({ ...config, token })};`
+    ),
+    changed: true,
+    hasAppEnvConfig: true,
+  };
+}
+
 /**
  * Builds the raw JavaScript the published Worker uses for its API routes.
  *

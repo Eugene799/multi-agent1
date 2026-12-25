@@ -120,6 +120,7 @@ export default function ForgePilotPlatformPage({
   accountDeleted = false,
   signInRequested = false,
   turnstileSiteKey = '',
+  initialSignedOut = false,
 }: {
   resetToken?: string;
   resetDone?: boolean;
@@ -129,6 +130,7 @@ export default function ForgePilotPlatformPage({
   accountDeleted?: boolean;
   signInRequested?: boolean;
   turnstileSiteKey?: string;
+  initialSignedOut?: boolean;
 }) {
   const [activeTab, setActiveTab] = useState<NavigationTabId>('dashboard');
 
@@ -160,7 +162,7 @@ export default function ForgePilotPlatformPage({
   );
   const [projects, setProjects] = useState<BuildProject[]>([]);
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
-  const [authChecked, setAuthChecked] = useState(false);
+  const [authChecked, setAuthChecked] = useState(initialSignedOut);
   const [pendingInviteToken, setPendingInviteToken] = useState(inviteToken);
   const [stateLoaded, setStateLoaded] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -199,8 +201,10 @@ export default function ForgePilotPlatformPage({
   const activeProject =
     projects.find((p) => p.id === activeProjectId) || projects[0];
 
-  // Establish the session before loading any workspace data.
+  // Establish the session before loading any workspace data. A visitor with no
+  // session cookie is already signed out, so the server rendered the landing page.
   useEffect(() => {
+    if (initialSignedOut) return;
     let mounted = true;
 
     fetch('/api/auth/me', { cache: 'no-store' })
@@ -226,7 +230,7 @@ export default function ForgePilotPlatformPage({
     return () => {
       mounted = false;
     };
-  }, []);
+  }, [initialSignedOut]);
 
   // Replay a save that a reload interrupted, then load durable server state.
   useEffect(() => {
