@@ -2,7 +2,7 @@
 
 import React, { useEffect, useMemo, useState } from 'react';
 import { PROJECT_TYPE_CATALOG } from '@/lib/forgepilot/config';
-import type { AgentDefinition, BuildProject, ProjectType } from '@/lib/forgepilot/types';
+import type { AgentDefinition, BuildProject, NavigationTabId, ProjectType } from '@/lib/forgepilot/types';
 
 interface OperationsViewProps {
   projects: BuildProject[];
@@ -10,12 +10,12 @@ interface OperationsViewProps {
   activeProject: BuildProject | undefined;
   onCreateTemplate: (template: { name: string; prompt: string; projectType: ProjectType }) => void;
   onRestoreBackup: (projects: BuildProject[]) => void;
+  onNavigate: (tab: NavigationTabId) => void;
 }
 
-const inputClass = 'w-full rounded-lg border border-line-strong bg-surface px-3 py-2 text-xs text-text';
 const cardClass = 'surface space-y-3 p-5';
 
-export function OperationsView({ projects, agents, activeProject, onCreateTemplate, onRestoreBackup }: OperationsViewProps) {
+export function OperationsView({ projects, agents, activeProject, onCreateTemplate, onRestoreBackup, onNavigate }: OperationsViewProps) {
   const [health, setHealth] = useState<{
     status?: string;
     database?: string;
@@ -23,8 +23,11 @@ export function OperationsView({ projects, agents, activeProject, onCreateTempla
     modelGeneration?: { configured?: boolean; defaultModel?: string };
   } | null>(null);
   const [healthError, setHealthError] = useState('Checking runtime health…');
-  const [repoUrl, setRepoUrl] = useState('');
-  const [repoMessage, setRepoMessage] = useState('Repository linking is local to this browser; GitHub OAuth is required for pushes and pull requests.');
+  const [githubStatus, setGithubStatus] = useState<{
+    configured?: boolean;
+    connected?: boolean;
+    login?: string | null;
+  } | null>(null);
   const [restoreMessage, setRestoreMessage] = useState('');
 
   useEffect(() => {
@@ -41,6 +44,20 @@ export function OperationsView({ projects, agents, activeProject, onCreateTempla
     void check();
     const timer = window.setInterval(check, 60_000);
     return () => { mounted = false; window.clearInterval(timer); };
+  }, []);
+
+  useEffect(() => {
+    let mounted = true;
+    fetch('/api/github/status', { cache: 'no-store' })
+      .then(async (response) => {
+        if (!response.ok) return null;
+        return response.json() as Promise<{ configured?: boolean; connected?: boolean; login?: string | null }>;
+      })
+      .then((status) => {
+        if (mounted && status) setGithubStatus(status);
+      })
+      .catch(() => {});
+    return () => { mounted = false; };
   }, []);
 
   const totalTasks = projects.reduce((sum, project) => sum + project.tasks.length, 0);
@@ -71,17 +88,6 @@ export function OperationsView({ projects, agents, activeProject, onCreateTempla
       setRestoreMessage(`Restored ${restored.length} project(s).`);
     } catch (error) {
       setRestoreMessage(error instanceof Error ? error.message : 'Could not restore this backup.');
-    }
-  };
-
-  const saveRepo = () => {
-    try {
-      const parsed = new URL(repoUrl.trim());
-      if (parsed.hostname !== 'github.com' || parsed.pathname.split('/').filter(Boolean).length < 2) throw new Error();
-      window.localStorage.setItem('forgepilot:github-repository', parsed.toString().replace(/\.git$/, ''));
-      setRepoMessage(`Repository saved for this browser: ${parsed.toString()}. OAuth is still required to push code or open pull requests.`);
-    } catch {
-      setRepoMessage('Enter a valid GitHub repository URL, such as https://github.com/owner/repository.');
     }
   };
 
@@ -121,7 +127,18 @@ export function OperationsView({ projects, agents, activeProject, onCreateTempla
                   : 'checking'}
               </strong>
             </li>
-            <li>GitHub OAuth: <span className="text-amber-700">not connected</span></li>
+            <li>
+              GitHub OAuth:{' '}
+              <strong className={githubStatus?.connected ? 'text-emerald-700' : 'text-amber-700'}>
+                {githubStatus
+                  ? githubStatus.connected
+                    ? `connected · @${githubStatus.login}`
+                    : githubStatus.configured
+                      ? 'configured · not connected'
+                      : 'not configured'
+                  : 'checking'}
+              </strong>
+            </li>
           </ul>
           <p className="text-[11px] text-muted">Add production secrets in Cloudflare Worker → Settings → Variables and Secrets.</p>
         </article>
@@ -136,13 +153,21 @@ export function OperationsView({ projects, agents, activeProject, onCreateTempla
 
         <article className={cardClass}>
           <h2 className="text-sm font-semibold">GitHub repository</h2>
-          <p className="text-xs text-muted">Save a repository reference and open it. Pushes and PR creation need a GitHub App/OAuth integration.</p>
-          <input className={inputClass} aria-label="GitHub repository URL" placeholder="https://github.com/owner/repository" value={repoUrl} onChange={(event) => setRepoUrl(event.target.value)} />
-          <div className="flex gap-2">
-            <button type="button" className="rounded-lg bg-ink px-3 py-2 text-xs font-medium text-white" onClick={saveRepo}>Save repository</button>
-            {repoUrl.startsWith('https://github.com/') && <a className="rounded-lg border border-line-strong px-3 py-2 text-xs" href={repoUrl} target="_blank" rel="noreferrer">Open GitHub</a>}
-          </div>
-          <p className="text-[11px] text-muted" role="status">{repoMessage}</p>
+          <p className="text-xs text-muted">Connect GitHub in Integrations, link a repository in Deployment, then push a branch or open a pull request.</p>
+          <button
+            type="button"
+            className="w-fit rounded-lg bg-ink px-3 py-2 text-xs font-medium text-white"
+            onClick={() => onNavigate('integrations')}
+          >
+            Open GitHub integrations
+          </button>
+          <p className="text-[11px] text-muted" role="status">
+            {githubStatus?.connected
+              ? `Connected as @${githubStatus.login}. Repository links are stored per project.`
+              : githubStatus?.configured
+                ? 'GitHub OAuth is configured. Connect an account to push code.'
+                : 'GitHub OAuth is not configured on the server.'}
+          </p>
         </article>
 
         <article className={cardClass}>
@@ -184,7 +209,7 @@ export function OperationsView({ projects, agents, activeProject, onCreateTempla
 
       <section className="rounded-lg border border-amber-200 bg-amber-50 p-4 text-xs text-amber-950">
         <h2 className="font-semibold">Integrations requiring setup</h2>
-        <p className="mt-1">Automated GitHub commits/PRs, email invitations and role administration, deployment-provider rollback, and real model-cost accounting require GitHub OAuth, an email provider, provider API access, and model usage telemetry. This app does not claim those external actions are configured. Checkpoint exports and the existing explicit production approval gate are available now.</p>
+        <p className="mt-1">Email invitations and role administration, deployment-provider rollback, and real model-cost accounting require an email provider, provider API access, and model usage telemetry. Native GitHub connect supports branch pushes and pull requests from Deployment. Checkpoint exports and the existing explicit production approval gate are available now.</p>
       </section>
     </div>
   );

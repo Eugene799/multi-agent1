@@ -18,20 +18,14 @@ export const PLATFORM_CONFIG = {
   deployWorkerName: 'multi-agent1',
 };
 
-// Rolling cap on model-backed builds per workspace. The count lives in the same
-// settings row as the rest of the workspace state, so it is enforced wherever
-// the app's database is (hosted Postgres/Supabase in production).
-export const BUILD_QUOTA = {
-  windowMs: 60 * 60 * 1000,
-  maxBuildsPerWorkspace: 20,
-} as const;
+// The form and /api/build share one prompt limit, so a long prompt the form
+// accepts is never rejected by the route.
+export const BUILD_PROMPT_MAX_CHARS = 20_000;
 
-// How many preview Workers one workspace may keep live at Cloudflare. Cloudflare
-// caps the account's Workers, so a single workspace reaching that cap would
-// silently stop every other workspace from publishing a preview.
-export const PREVIEW_QUOTA = {
-  maxPreviewsPerWorkspace: 20,
-} as const;
+// GitHub review comments and failed check details are capped before they enter
+// the model prompt, so one noisy pull request cannot fill the context window.
+export const BUILD_FEEDBACK_MAX_CHARS = 8_000;
+
 
 export const AUTO_ROUTER_CONFIG: AutoRouterConfig = {
   id: 'auto',

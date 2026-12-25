@@ -57,6 +57,7 @@ test('health reports a missing model key without failing the endpoint', async ()
   assert.equal(body.modelGeneration.endpoint, 'https://ollama.com');
   assert.deepEqual(body.warnings, [
     'OLLAMA_API_KEY is not set, so builds fall back to the deterministic template tree.',
+    'The unverified-account cleanup has never recorded a run.',
     'RESEND_API_KEY or ALERT_EMAIL_TO is not set, so no alert mail is sent.',
   ]);
 });
@@ -68,7 +69,10 @@ test('health reports a configured model key with no warning', async () => {
   assert.equal(body.modelGeneration.configured, true);
   assert.deepEqual(
     body.warnings,
-    ['RESEND_API_KEY or ALERT_EMAIL_TO is not set, so no alert mail is sent.'],
+    [
+      'The unverified-account cleanup has never recorded a run.',
+      'RESEND_API_KEY or ALERT_EMAIL_TO is not set, so no alert mail is sent.',
+    ],
     'the model key is set, so only the mail key is still missing'
   );
 });
@@ -107,23 +111,57 @@ test('health shows alert mail as not configured without a key', async () => {
   }
 });
 
-test('health shows alert mail as configured, with no mail warning', async () => {
+test('health warns when account mail uses the shared onboarding sender', async () => {
   const savedKey = process.env.RESEND_API_KEY;
   const savedTo = process.env.ALERT_EMAIL_TO;
+  const savedFrom = process.env.ALERT_EMAIL_FROM;
   process.env.RESEND_API_KEY = 're_test_key';
   process.env.ALERT_EMAIL_TO = 'owner@example.test';
+  delete process.env.ALERT_EMAIL_FROM;
   try {
     const { body } = await withKey('test-key-not-a-real-secret', health);
 
     assert.equal(body.alertMail.configured, true);
     assert.equal(body.alertMail.hasApiKey, true);
     assert.equal(body.alertMail.hasRecipient, true);
-    assert.deepEqual(body.warnings, [], 'nothing is missing');
+    assert.equal(body.alertMail.sender, 'onboarding@resend.dev');
+    assert.equal(body.warnings.length, 2);
+    assert.equal(body.warnings[0], 'The unverified-account cleanup has never recorded a run.');
+    assert.match(body.warnings[1], /onboarding@resend\.dev/);
+    assert.match(body.warnings[1], /ALERT_EMAIL_FROM/);
   } finally {
     if (savedKey === undefined) delete process.env.RESEND_API_KEY;
     else process.env.RESEND_API_KEY = savedKey;
     if (savedTo === undefined) delete process.env.ALERT_EMAIL_TO;
     else process.env.ALERT_EMAIL_TO = savedTo;
+    if (savedFrom === undefined) delete process.env.ALERT_EMAIL_FROM;
+    else process.env.ALERT_EMAIL_FROM = savedFrom;
+  }
+});
+
+test('health shows no warning when account mail uses a custom sender', async () => {
+  const savedKey = process.env.RESEND_API_KEY;
+  const savedTo = process.env.ALERT_EMAIL_TO;
+  const savedFrom = process.env.ALERT_EMAIL_FROM;
+  process.env.RESEND_API_KEY = 're_test_key';
+  process.env.ALERT_EMAIL_TO = 'owner@example.test';
+  process.env.ALERT_EMAIL_FROM = 'noreply@example.test';
+  try {
+    const { body } = await withKey('test-key-not-a-real-secret', health);
+
+    assert.equal(body.alertMail.sender, 'noreply@example.test');
+    assert.deepEqual(
+      body.warnings,
+      ['The unverified-account cleanup has never recorded a run.'],
+      'the job with no recorded run is the only warning'
+    );
+  } finally {
+    if (savedKey === undefined) delete process.env.RESEND_API_KEY;
+    else process.env.RESEND_API_KEY = savedKey;
+    if (savedTo === undefined) delete process.env.ALERT_EMAIL_TO;
+    else process.env.ALERT_EMAIL_TO = savedTo;
+    if (savedFrom === undefined) delete process.env.ALERT_EMAIL_FROM;
+    else process.env.ALERT_EMAIL_FROM = savedFrom;
   }
 });
 
@@ -324,4 +362,102 @@ test('health says why outsideCheck is null when no token is set', async () => {
     else process.env.GITHUB_ACTIONS_TOKEN = savedToken;
     resetOutsideCheckCache();
   }
+});
+
+// The unverified-account cleanup shares the cron. Health must show its last
+// run so a failed or stopped cleanup is visible without the Worker logs.
+
+test('health warns when the unverified-account cleanup has never recorded a run', async () => {
+  const { run } = await import('./db');
+  const { UNVERIFIED_ACCOUNT_CLEANUP_STATUS_KEY } = await import(
+    './unverified-account-cleanup-status'
+  );
+  await run('DELETE FROM meta WHERE key = ?', [UNVERIFIED_ACCOUNT_CLEANUP_STATUS_KEY]);
+
+  const { body } = await withKey('test-key-not-a-real-secret', health);
+
+  assert.equal(body.unverifiedAccountCleanup.lastRunAt, null);
+  assert.equal(body.unverifiedAccountCleanup.ageSeconds, null);
+  assert.equal(body.unverifiedAccountCleanup.stale, true);
+  assert.deepEqual(
+    body.warnings.filter((line: string) => /unverified-account cleanup/i.test(line)),
+    ['The unverified-account cleanup has never recorded a run.'],
+    'the Operations panel shows the job that never started'
+  );
+});
+
+test('health reports a recent successful cleanup without a warning', async () => {
+  const { recordUnverifiedAccountCleanupStatus } = await import(
+    './unverified-account-cleanup-status'
+  );
+  const ranAt = new Date().toISOString();
+  await recordUnverifiedAccountCleanupStatus({
+    at: ranAt,
+    outcome: 'ok',
+    examined: 3,
+    deletedAccounts: 2,
+    deletedWorkspaces: 1,
+    failed: 0,
+  });
+
+  const { body } = await withKey('test-key-not-a-real-secret', health);
+
+  assert.equal(body.unverifiedAccountCleanup.lastRunAt, ranAt);
+  assert.equal(body.unverifiedAccountCleanup.outcome, 'ok');
+  assert.equal(body.unverifiedAccountCleanup.stale, false);
+  assert.equal(body.unverifiedAccountCleanup.examined, 3);
+  assert.equal(body.unverifiedAccountCleanup.deletedAccounts, 2);
+  assert.equal(body.unverifiedAccountCleanup.deletedWorkspaces, 1);
+  assert.equal(body.unverifiedAccountCleanup.failed, 0);
+  assert.equal(
+    body.warnings.some((line: string) => /unverified-account cleanup/i.test(line)),
+    false
+  );
+});
+
+test('health warns when the unverified-account cleanup failed', async () => {
+  const { recordUnverifiedAccountCleanupStatus } = await import(
+    './unverified-account-cleanup-status'
+  );
+  await recordUnverifiedAccountCleanupStatus({
+    at: new Date().toISOString(),
+    outcome: 'failed',
+    examined: 2,
+    deletedAccounts: 1,
+    deletedWorkspaces: 1,
+    failed: 1,
+    reason: '1 account could not be cleaned.',
+  });
+
+  const { body } = await withKey('test-key-not-a-real-secret', health);
+
+  assert.equal(body.unverifiedAccountCleanup.outcome, 'failed');
+  assert.equal(body.unverifiedAccountCleanup.failed, 1);
+  assert.equal(body.unverifiedAccountCleanup.reason, '1 account could not be cleaned.');
+  assert.match(
+    body.warnings.join(' '),
+    /The unverified-account cleanup failed: 1 account could not be cleaned\./
+  );
+});
+
+test('health warns when the unverified-account cleanup is stale', async () => {
+  const { recordUnverifiedAccountCleanupStatus } = await import(
+    './unverified-account-cleanup-status'
+  );
+  await recordUnverifiedAccountCleanupStatus({
+    at: new Date(Date.now() - 31 * 60 * 1000).toISOString(),
+    outcome: 'ok',
+    examined: 0,
+    deletedAccounts: 0,
+    deletedWorkspaces: 0,
+    failed: 0,
+  });
+
+  const { body } = await withKey('test-key-not-a-real-secret', health);
+
+  assert.equal(body.unverifiedAccountCleanup.stale, true);
+  assert.match(
+    body.warnings.join(' '),
+    /The unverified-account cleanup is stale: the last run was at/
+  );
 });

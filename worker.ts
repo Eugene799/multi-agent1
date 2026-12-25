@@ -1,41 +1,31 @@
 // @ts-ignore `.open-next/worker.js` exists only after `bun run build`.
 import worker from './.open-next/worker.js';
-import { runScheduledVerifyDispatch } from './lib/forgepilot/verify-cron';
-import { notifyOutsideCheckFailed, notifyOverduePreviews } from './lib/forgepilot/alerts-store';
-import { findProjectsWithPendingRecord } from './lib/forgepilot/store';
-import type { VerifyCronEnv } from './lib/forgepilot/verify-cron';
+import {
+  runScheduledJobs,
+  type ScheduledJobEnv,
+} from './lib/forgepilot/scheduled-jobs';
+import {
+  handleDmarcEmail,
+  type DmarcEmailEnv,
+  type DmarcEmailMessage,
+} from './lib/forgepilot/dmarc-inbound';
 
 /**
  * The entry point the deployment bundles. The generated OpenNext worker exports
  * only `fetch`, so this wrapper keeps that handler and adds the Cron Trigger
- * handler. Cloudflare runs the cron on its own schedule, which does not drop
- * runs the way GitHub's scheduler does.
+ * and Email Routing handlers. Cloudflare runs the cron on its own schedule,
+ * which does not drop runs the way GitHub's scheduler does.
  */
 const workerHandler = {
   fetch: worker.fetch,
-  async scheduled(controller: { cron: string }, env: VerifyCronEnv): Promise<void> {
-    // The store is passed in, so the cron module itself stays free of the
-    // database layer and its tests need no database.
-    await runScheduledVerifyDispatch(
-      env,
-      controller.cron,
-      undefined,
-      findProjectsWithPendingRecord,
-      // A cron has no request, so the bindings are the only source here.
-      (notices) =>
-        notifyOverduePreviews(notices, Date.now(), {
-          apiKey: env.RESEND_API_KEY,
-          to: env.ALERT_EMAIL_TO,
-          from: env.ALERT_EMAIL_FROM,
-        }),
-      // A broken outside check shows only on GitHub until this mail names it.
-      (read) =>
-        notifyOutsideCheckFailed(read, Date.now(), {
-          apiKey: env.RESEND_API_KEY,
-          to: env.ALERT_EMAIL_TO,
-          from: env.ALERT_EMAIL_FROM,
-        })
-    );
+  async scheduled(
+    controller: { cron: string },
+    env: ScheduledJobEnv
+  ): Promise<void> {
+    await runScheduledJobs(controller, env);
+  },
+  async email(message: DmarcEmailMessage, env: DmarcEmailEnv): Promise<void> {
+    await handleDmarcEmail(message, env);
   },
 };
 

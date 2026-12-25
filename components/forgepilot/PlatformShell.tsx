@@ -7,13 +7,16 @@ import {
   ChevronRight,
   CircleAlert,
   Cpu,
+  Crown,
   Factory,
   FileCode2,
+  Gift,
   FlaskConical,
   Hammer,
   History,
   LayoutDashboard,
   Gauge,
+  Mail,
   Plug,
   Menu,
   Activity,
@@ -49,6 +52,7 @@ const NAV_GROUPS: Array<{
     label: 'Factory',
     items: [
       { id: 'software-factory', label: 'Software factory', icon: Factory },
+      { id: 'founding-100', label: 'Founding 100', icon: Gift },
       { id: 'advanced-labs', label: 'Advanced labs', icon: FlaskConical },
     ],
   },
@@ -68,8 +72,13 @@ const NAV_GROUPS: Array<{
       { id: 'integrations', label: 'Integrations', icon: Plug },
       { id: 'history', label: 'Build history', icon: History },
       { id: 'operations', label: 'Operations', icon: Activity },
+      { id: 'dmarc', label: 'DMARC reports', icon: Mail },
       { id: 'account', label: 'Settings', icon: Settings },
     ],
+  },
+  {
+    label: 'Platform',
+    items: [{ id: 'admin', label: 'Admin', icon: Crown }],
   },
 ];
 
@@ -158,19 +167,24 @@ function SaveIndicator({
 function NavList({
   activeTab,
   onNavigate,
+  isAdmin = false,
 }: {
   activeTab: NavigationTabId;
   onNavigate: (tab: NavigationTabId) => void;
+  isAdmin?: boolean;
 }) {
   return (
     <nav aria-label="Primary" className="min-h-0 flex-1 overflow-y-auto scroll-thin px-3 pb-4">
-      {NAV_GROUPS.map((group) => (
+      {NAV_GROUPS.map((group) => {
+        const items = group.items.filter((item) => item.id !== 'admin' || isAdmin);
+        if (items.length === 0) return null;
+        return (
         <div key={group.label} className="pt-4 first:pt-2">
           <div className="px-2 pb-1.5 font-mono text-[10px] uppercase tracking-[0.16em] text-[#8f939a]">
             {group.label}
           </div>
           <ul className="space-y-0.5">
-            {group.items.map((item) => {
+            {items.map((item) => {
               const Icon = item.icon;
               const active = activeTab === item.id;
               return (
@@ -196,7 +210,8 @@ function NavList({
             })}
           </ul>
         </div>
-      ))}
+        );
+      })}
     </nav>
   );
 }
@@ -260,19 +275,21 @@ function Sidebar({
   activeProject,
   agentCount,
   account,
+  isAdmin = false,
 }: {
   activeTab: NavigationTabId;
   onNavigate: (tab: NavigationTabId) => void;
   activeProject: BuildProject | undefined;
   agentCount: number;
   account?: { email: string; workspaceName: string; onSignOut: () => void };
+  isAdmin?: boolean;
 }) {
   return (
     <>
       <div className="shrink-0 px-5 pt-5 pb-2">
         <BrandMark />
       </div>
-      <NavList activeTab={activeTab} onNavigate={onNavigate} />
+      <NavList activeTab={activeTab} onNavigate={onNavigate} isAdmin={isAdmin} />
       <div className="shrink-0 border-t border-white/10 p-3">
         <ActiveBuildCard project={activeProject} agentCount={agentCount} onNavigate={onNavigate} />
       </div>
@@ -301,6 +318,7 @@ export function PlatformShell({
   saveStatus,
   onRetrySave,
   account,
+  isAdmin = false,
   children,
 }: {
   activeTab: NavigationTabId;
@@ -310,6 +328,7 @@ export function PlatformShell({
   saveStatus: SaveStatus;
   onRetrySave: () => void;
   account?: { email: string; workspaceName: string; onSignOut: () => void };
+  isAdmin?: boolean;
   children: React.ReactNode;
 }) {
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -412,6 +431,7 @@ export function PlatformShell({
           activeProject={activeProject}
           agentCount={agentCount}
           account={account}
+          isAdmin={isAdmin}
         />
       </div>
 
@@ -441,7 +461,7 @@ export function PlatformShell({
                 <X className="h-5 w-5" />
               </button>
             </div>
-            <NavList activeTab={activeTab} onNavigate={navigate} />
+            <NavList activeTab={activeTab} onNavigate={navigate} isAdmin={isAdmin} />
             <div className="border-t border-white/10 p-3">
               <ActiveBuildCard
                 project={activeProject}

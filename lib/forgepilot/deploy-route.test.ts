@@ -8,6 +8,9 @@ import type { BuildProject, VerificationCheckResult } from './types';
 
 let dbDir = '';
 let cookie = '';
+let ownerId = '';
+let savedStripeKey: string | undefined;
+let savedAdminEmails: string | undefined;
 // Project settings inject DATABASE_URL into every command. Tests keep their
 // isolated temp SQLite database unless they explicitly opt into Postgres.
 if (!process.env.FORGEPILOT_TEST_DATABASE_URL) {
@@ -21,6 +24,12 @@ delete process.env.CF_API_TOKEN;
 // A project setting can carry the real account id; the stubs set their own so a
 // test can prove which calls were made.
 delete process.env.CLOUDFLARE_ACCOUNT_ID;
+// The route can ask GitHub for an outside verify run when a full-stack check is
+// missing or a publish is pending; keep these tests off that network too.
+delete process.env.GITHUB_ACTIONS_TOKEN;
+// The status route checks the member's Composio connection when a server key is
+// present; keep these tests off that network unless a test sets its own key.
+delete process.env.COMPOSIO_API_KEY;
 
 const postgresUrl = process.env.DATABASE_URL;
 
@@ -40,10 +49,16 @@ const { cleanUpTestRun, dropTestSchema, isLoopbackUrl } = await import(
 );
 const { run } = await import('./db');
 const { previewWorkerName } = await import('./deploy-publish');
+const { COMPOSIO_API_BASE } = await import('./composio');
+const { resetCloudflareTokenCheckCacheForTests } = await import(
+  './composio-cloudflare'
+);
+const { filesFingerprint } = await import('./sandbox-verify');
 const { resetCloudflareTokenVerifyCacheForTests } = await import(
   './deploy-credentials'
 );
 const { createAccount, createSession, sessionCookieName } = await import('./auth');
+const { approveClientReview, createClientReviewLink } = await import('./client-review');
 
 const ACCOUNT_ID = 'acct-preview-test';
 
@@ -83,6 +98,7 @@ async function withCloudflareStub(
   const original = globalThis.fetch;
   const calls: CloudflareCall[] = [];
   resetCloudflareTokenVerifyCacheForTests();
+  resetCloudflareTokenCheckCacheForTests();
   globalThis.fetch = (async (
     input: string | URL | Request,
     init?: RequestInit
@@ -105,10 +121,13 @@ async function withCloudflareStub(
   }
 }
 
-async function savePassingProject(projectId?: string): Promise<BuildProject> {
+async function savePassingProject(
+  projectId?: string,
+  options: { approved?: boolean } = {}
+): Promise<BuildProject> {
   const [seed] = createInitialProjects(INITIAL_AGENTS);
   assert.ok(seed, 'seed project should exist');
-  const passed = withCheckStatus(seed, 'passed');
+  const passed = withFreshVerification(withCheckStatus(seed, 'passed'));
   // A distinct id gives a test its own publish lease and replay marker, so one
   // test's publish cannot replay into the next.
   const savedPassing = projectId
@@ -120,7 +139,23 @@ async function savePassingProject(projectId?: string): Promise<BuildProject> {
     concurrencyLimit: PLATFORM_CONFIG.defaultConcurrency,
     retentionDays: 90,
   });
+  if (options.approved !== false) await approveProject(savedPassing);
   return savedPassing;
+}
+
+/** Records an approved review link for a build the test already saved. */
+async function approveProject(
+  project: BuildProject,
+  workspaceId = LEGACY_WORKSPACE_ID,
+  createdBy = ownerId
+): Promise<void> {
+  const { token } = await createClientReviewLink({
+    workspaceId,
+    projectId: project.id,
+    project,
+    createdBy,
+  });
+  await approveClientReview(token, { reviewerName: 'Client Reviewer' });
 }
 
 function withCheckStatus(
@@ -133,11 +168,40 @@ function withCheckStatus(
   };
 }
 
+/** Gives tests a sandbox run whose full-stack check matches the build files. */
+function withFreshVerification(project: BuildProject): BuildProject {
+  const rows = project.checks.map((check) =>
+    check.id === 'api-endpoint-checks' || check.id === 'database-schema-checks'
+      ? {
+          ...check,
+          status: 'passed' as const,
+          durationMs: 20,
+          details: 'Full-stack check passed against Postgres.',
+        }
+      : { ...check }
+  );
+  return {
+    ...project,
+    checks: rows,
+    sandboxVerification: {
+      ranAt: new Date(0).toISOString(),
+      fingerprint: filesFingerprint(project.files),
+      rows,
+    },
+  };
+}
+
 before(async () => {
   // One bun process runs every file, so each file points the store at its own
   // database before it opens one.
   dbDir = fs.mkdtempSync(path.join(os.tmpdir(), 'forgepilot-deploy-route-'));
   process.env.FORGEPILOT_DB_PATH = path.join(dbDir, 'test.db');
+  savedStripeKey = process.env.STRIPE_SECRET_KEY;
+  process.env.STRIPE_SECRET_KEY = 'sk_test_deploy_route';
+  // The original platform Cloudflare deployment tests use this account as the
+  // platform owner, because the platform target is owner-only.
+  savedAdminEmails = process.env.FORGEPILOT_ADMIN_EMAILS;
+  process.env.FORGEPILOT_ADMIN_EMAILS = 'deploy-route@example.com';
   await cleanUpTestRun();
   const user = await createAccount({
     email: 'deploy-route@example.com',
@@ -149,11 +213,29 @@ before(async () => {
     LEGACY_WORKSPACE_ID,
     'the first account adopts the seeded workspace these tests write into'
   );
+  ownerId = user.id;
   cookie = `${sessionCookieName()}=${await createSession(user.id)}`;
+  // Publishing a preview needs a plan; Basic allows three live previews in
+  // test mode, which this local test server honors.
+  await run(
+    `INSERT INTO workspace_billing
+       (workspace_id, plan, status, updated_at, stripe_livemode)
+     VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT (workspace_id) DO UPDATE SET
+       plan = excluded.plan,
+       status = excluded.status,
+       stripe_livemode = excluded.stripe_livemode,
+       updated_at = excluded.updated_at`,
+    [LEGACY_WORKSPACE_ID, 'basic', 'active', new Date().toISOString(), 0]
+  );
 });
 
 after(async () => {
   await dropTestSchema();
+  if (savedStripeKey === undefined) delete process.env.STRIPE_SECRET_KEY;
+  else process.env.STRIPE_SECRET_KEY = savedStripeKey;
+  if (savedAdminEmails === undefined) delete process.env.FORGEPILOT_ADMIN_EMAILS;
+  else process.env.FORGEPILOT_ADMIN_EMAILS = savedAdminEmails;
   fs.rmSync(dbDir, { recursive: true, force: true });
 });
 
@@ -183,15 +265,19 @@ test('POST /api/deploy refuses saved failing checks even when the body claims th
   };
   assert.equal(body.deployed, false);
   assert.equal(body.code, 'verification_checks_failed');
+  const fastChecks = savedFailing.checks.filter(
+    (check) =>
+      check.id !== 'api-endpoint-checks' && check.id !== 'database-schema-checks'
+  );
   assert.equal(
     body.blockingChecks?.length,
-    savedFailing.checks.length,
-    'every saved failing check should be reported as blocking'
+    fastChecks.length,
+    'every saved fast check should be reported as blocking'
   );
-  for (const check of savedFailing.checks) {
+  for (const check of fastChecks) {
     assert.ok(
       body.blockingChecks?.some((blocking) => blocking.id === check.id),
-      `expected saved check ${check.id} to block promotion`
+      `expected saved check ${check.id} to block preview publish`
     );
   }
 
@@ -203,12 +289,85 @@ test('POST /api/deploy refuses saved failing checks even when the body claims th
   );
 });
 
+test('POST /api/deploy publishes a preview without waiting for the full-stack check', async () => {
+  const [seed] = createInitialProjects(INITIAL_AGENTS);
+  assert.ok(seed, 'seed project should exist');
+  const staticOnly = {
+    ...withCheckStatus(seed, 'passed'),
+    id: 'preview-fast-publish-test',
+    name: 'Preview Fast Publish Test',
+  };
+  await writePlatformState(LEGACY_WORKSPACE_ID, {
+    agents: INITIAL_AGENTS,
+    projects: [staticOnly],
+    concurrencyLimit: PLATFORM_CONFIG.defaultConcurrency,
+    retentionDays: 90,
+  });
+  await approveProject(staticOnly);
+
+  const { response, calls } = await withCloudflareStub(publishStub, () =>
+    POST(deployRequest(staticOnly))
+  );
+
+  assert.equal(response.status, 200, 'the preview publishes with fast checks only');
+  const body = (await response.json()) as {
+    deployed?: boolean;
+    record?: { status?: string; environment?: string };
+    code?: string;
+  };
+  assert.equal(body.deployed, true);
+  assert.equal(body.record?.status, 'deployed');
+  assert.equal(body.record?.environment, 'preview');
+  assert.equal(body.code, undefined);
+  assert.equal(uploads(calls), 1, 'the preview Worker is uploaded');
+});
+
+test('POST /api/deploy still refuses a preview when a fast check failed', async () => {
+  const [seed] = createInitialProjects(INITIAL_AGENTS);
+  assert.ok(seed, 'seed project should exist');
+  const failedFast = {
+    ...withCheckStatus(seed, 'passed'),
+    id: 'preview-fast-fail-test',
+    name: 'Preview Fast Fail Test',
+  };
+  failedFast.checks = failedFast.checks.map((check) =>
+    check.id === 'typescript-validation' ? { ...check, status: 'failed' } : check
+  );
+  await writePlatformState(LEGACY_WORKSPACE_ID, {
+    agents: INITIAL_AGENTS,
+    projects: [failedFast],
+    concurrencyLimit: PLATFORM_CONFIG.defaultConcurrency,
+    retentionDays: 90,
+  });
+
+  const { response, calls } = await withCloudflareStub(
+    () => jsonResponse({ success: true, result: {} }),
+    () => POST(deployRequest(failedFast))
+  );
+
+  assert.equal(response.status, 409);
+  const body = (await response.json()) as {
+    deployed?: boolean;
+    code?: string;
+    blockingChecks?: Array<{ id?: string }>;
+  };
+  assert.equal(body.deployed, false);
+  assert.equal(body.code, 'verification_checks_failed');
+  assert.ok(body.blockingChecks?.some((check) => check.id === 'typescript-validation'));
+  assert.equal(
+    'fullStackCheck' in body,
+    false,
+    'a preview refusal reports only the fast checks that block it'
+  );
+  assert.equal(calls.length, 0, 'nothing reaches Cloudflare while a fast check fails');
+});
+
 test('POST /api/deploy uses saved passing checks even when the body claims failures', async () => {
   const [seed] = createInitialProjects(INITIAL_AGENTS);
   assert.ok(seed, 'seed project should exist');
   assert.ok(seed.checks.length > 0, 'seed project should carry verification checks');
 
-  const savedPassing = withCheckStatus(seed, 'passed');
+  const savedPassing = withFreshVerification(withCheckStatus(seed, 'passed'));
   const claimedFailing = withCheckStatus(savedPassing, 'failed');
 
   await writePlatformState(LEGACY_WORKSPACE_ID, {
@@ -217,6 +376,7 @@ test('POST /api/deploy uses saved passing checks even when the body claims failu
     concurrencyLimit: PLATFORM_CONFIG.defaultConcurrency,
     retentionDays: 90,
   });
+  await approveProject(savedPassing);
 
   const response = await POST(deployRequest(claimedFailing));
 
@@ -238,6 +398,55 @@ test('POST /api/deploy uses saved passing checks even when the body claims failu
     stored.checks.every((check) => check.status === 'passed'),
     'the posted failing checks must not overwrite the saved state'
   );
+});
+
+test('POST /api/deploy waits for client approval before publishing', async () => {
+  const savedPassing = await savePassingProject('preview-approval-gate-test', {
+    approved: false,
+  });
+
+  const { response, calls } = await withCloudflareStub(publishStub, () =>
+    POST(deployRequest(savedPassing))
+  );
+  assert.equal(response.status, 409, 'an unapproved build cannot publish');
+  const body = (await response.json()) as {
+    deployed?: boolean;
+    code?: string;
+    error?: string;
+  };
+  assert.equal(body.deployed, false);
+  assert.equal(body.code, 'client_approval_required');
+  assert.match(body.error ?? '', /client approval/i);
+  assert.equal(calls.length, 0, 'nothing reaches Cloudflare before approval');
+
+  const noPlan = await withCloudflareStub(publishStub, () =>
+    POST(deployRequest(savedPassing))
+  );
+  assert.equal(noPlan.calls.length, 0, 'a retry without an approval still uploads nothing');
+
+  const { token } = await createClientReviewLink({
+    workspaceId: LEGACY_WORKSPACE_ID,
+    projectId: savedPassing.id,
+    project: savedPassing,
+    createdBy: ownerId,
+  });
+  const pending = await POST(deployRequest(savedPassing));
+  assert.equal(pending.status, 409, 'a link waiting for the client does not open the gate');
+  assert.equal(
+    ((await pending.json()) as { code?: string }).code,
+    'client_approval_required'
+  );
+
+  await approveClientReview(token, { reviewerName: 'Client Reviewer' });
+  const approved = await withCloudflareStub(publishStub, () =>
+    POST(deployRequest(savedPassing))
+  );
+  assert.equal(approved.response.status, 200, 'client approval opens the publish gate');
+  assert.equal(
+    ((await approved.response.json()) as { deployed?: boolean }).deployed,
+    true
+  );
+  assert.equal(uploads(approved.calls), 1, 'the approved build uploads once');
 });
 
 test('POST /api/deploy publishes a verified build to its own Worker and returns the live URL', async () => {
@@ -273,6 +482,12 @@ test('POST /api/deploy publishes a verified build to its own Worker and returns 
       environment?: string;
       url?: string;
       verifiedAt?: string;
+      postPublishCheck?: {
+        route?: string;
+        usesDatabase?: boolean;
+        ok?: boolean;
+        status?: number | null;
+      };
     };
   };
   assert.equal(body.deployed, true, 'a verified build must be published');
@@ -283,6 +498,10 @@ test('POST /api/deploy publishes a verified build to its own Worker and returns 
     /^\d{4}-\d{2}-\d{2}T/,
     'a deployed record carries the time the URL was verified'
   );
+  assert.equal(body.record?.postPublishCheck?.route, '/api/items');
+  assert.equal(body.record?.postPublishCheck?.usesDatabase, true);
+  assert.equal(body.record?.postPublishCheck?.ok, true, 'the record stores the passing API and database check');
+  assert.equal(body.record?.postPublishCheck?.status, 200);
 
   const workerName = previewWorkerName(savedPassing.id);
   assert.equal(body.liveUrl, `https://${workerName}.acme-team.workers.dev`);
@@ -292,8 +511,21 @@ test('POST /api/deploy publishes a verified build to its own Worker and returns 
   const form = uploaded as FormData;
   const metadata = JSON.parse(String(form.get('metadata'))) as {
     main_module?: string;
+    compatibility_flags?: string[];
+    bindings?: Array<{ type?: string; name?: string; service?: string }>;
   };
   assert.equal(metadata.main_module, 'worker.mjs');
+  assert.ok(
+    metadata.compatibility_flags?.includes('nodejs_compat'),
+    'the Worker keeps Node compatibility for its API runtime'
+  );
+  assert.ok(
+    metadata.bindings?.some(
+      (binding) =>
+        binding.type === 'service' && binding.name === 'PLATFORM' && binding.service === 'multi-agent1'
+    ),
+    'the published Worker can reach the platform database route'
+  );
   const script = form.get('worker.mjs');
   assert.ok(script instanceof Blob, 'the Worker module must be uploaded');
   const source = await script.text();
@@ -353,6 +585,51 @@ test('POST /api/deploy publishes a verified build to its own Worker and returns 
     new Request('https://preview.workers.dev/assets/missing.js')
   );
   assert.equal(missingAsset.status, 404, 'a missing asset is not answered with HTML');
+
+  const api = await worker.default.fetch(
+    new Request('https://preview.workers.dev/api/items')
+  );
+  assert.equal(
+    api.status,
+    500,
+    'the template API fails closed when its published database binding is unavailable'
+  );
+  const apiBody = (await api.json()) as { items?: unknown[]; error?: string };
+  assert.match(apiBody.error ?? '', /Could not read workspace records/);
+  assert.equal(apiBody.items, undefined, 'the API route never returns hardcoded local records');
+});
+
+test('a failed post-publish API check is recorded on the deployment', async () => {
+  const savedPassing = await savePassingProject('preview-api-check-fail-test');
+
+  const { response } = await withCloudflareStub(
+    (url, init) => {
+      if (url.endsWith('/api/items')) {
+        return jsonResponse({ error: 'database is down' }, 500);
+      }
+      return publishStub(url, init);
+    },
+    () => POST(deployRequest(savedPassing))
+  );
+
+  assert.equal(response.status, 200);
+  const body = (await response.json()) as {
+    deployed?: boolean;
+    record?: {
+      status?: string;
+      verifiedAt?: string;
+      notes?: string;
+      postPublishCheck?: { route?: string; ok?: boolean; status?: number | null; detail?: string };
+    };
+  };
+  assert.equal(body.deployed, false, 'a broken database API is not a working preview');
+  assert.equal(body.record?.status, 'failed');
+  assert.equal(body.record?.verifiedAt, undefined);
+  assert.equal(body.record?.postPublishCheck?.route, '/api/items');
+  assert.equal(body.record?.postPublishCheck?.ok, false);
+  assert.equal(body.record?.postPublishCheck?.status, 500);
+  assert.match(body.record?.postPublishCheck?.detail ?? '', /answered 500/);
+  assert.match(body.record?.notes ?? '', /Post-publish API check/);
 });
 
 test('POST /api/deploy requires a signed-in session before publishing', async () => {
@@ -620,6 +897,145 @@ test('GET /api/deploy reuses one cached token verification', async () => {
   assert.equal(body.second.cloudflareTokenVerified, true);
 });
 
+test('GET /api/deploy reports a read-only Composio token with the missing permission', async () => {
+  const savedKey = process.env.COMPOSIO_API_KEY;
+  const savedAuth = process.env.COMPOSIO_AUTH_CONFIG_CLOUDFLARE;
+  process.env.COMPOSIO_API_KEY = 'composio-status-key';
+  process.env.COMPOSIO_AUTH_CONFIG_CLOUDFLARE = 'ac_status_cloudflare';
+  const proxies: Array<{ method: string; endpoint: string }> = [];
+  const handler = (url: string, init?: RequestInit): Response => {
+    if (url.startsWith(`${COMPOSIO_API_BASE}/connected_accounts`)) {
+      return jsonResponse({
+        items: [
+          { id: 'ca_cf_status', toolkit: { slug: 'cloudflare_api_key' }, status: 'ACTIVE' },
+        ],
+      });
+    }
+    if (url === `${COMPOSIO_API_BASE}/tools/execute/proxy`) {
+      const payload = JSON.parse(String(init?.body)) as { method: string; endpoint: string };
+      proxies.push({ method: payload.method, endpoint: payload.endpoint });
+      if (payload.method === 'GET' && payload.endpoint === '/accounts') {
+        return jsonResponse({
+          status: 200,
+          data: {
+            success: true,
+            result: [{ id: 'acct_status', name: 'Read Only Account' }],
+          },
+        });
+      }
+      if (
+        payload.method === 'POST' &&
+        payload.endpoint.startsWith(
+          '/accounts/acct_status/workers/scripts/multi-agent1-permission-probe-'
+        ) &&
+        payload.endpoint.endsWith('/subdomain')
+      ) {
+        return jsonResponse({
+          status: 403,
+          data: {
+            success: false,
+            errors: [{ message: 'No access to the specified resource.' }],
+          },
+        });
+      }
+    }
+    throw new Error(`Unexpected request ${url}`);
+  };
+  try {
+    const { response } = await withCloudflareStub(handler, () => GET(statusRequest()), {});
+    assert.equal(response.status, 200);
+    const body = (await response.json()) as {
+      composio?: {
+        connected?: boolean;
+        detail?: string;
+        accounts?: Array<{
+          id?: string;
+          tokenCheck?: { ok?: boolean; missingPermissions?: string[]; detail?: string };
+        }>;
+      };
+    };
+    assert.equal(body.composio?.connected, true);
+    const account = body.composio?.accounts?.[0];
+    assert.equal(account?.id, 'acct_status');
+    assert.equal(account?.tokenCheck?.ok, false);
+    assert.deepEqual(account?.tokenCheck?.missingPermissions, ['Workers Scripts: Edit']);
+    assert.match(account?.tokenCheck?.detail ?? '', /missing Workers Scripts: Edit/);
+    assert.match(account?.tokenCheck?.detail ?? '', /Click Reconnect Cloudflare/);
+    assert.match(body.composio?.detail ?? '', /missing Workers Scripts: Edit/);
+    assert.equal(proxies.length, 2, 'only the account lookup and the permission probe ran');
+    assert.deepEqual(proxies[0], { method: 'GET', endpoint: '/accounts' });
+    assert.equal(proxies[1].method, 'POST');
+    assert.match(
+      proxies[1].endpoint,
+      /^\/accounts\/acct_status\/workers\/scripts\/multi-agent1-permission-probe-[a-f0-9]+\/subdomain$/
+    );
+  } finally {
+    if (savedKey === undefined) delete process.env.COMPOSIO_API_KEY;
+    else process.env.COMPOSIO_API_KEY = savedKey;
+    if (savedAuth === undefined) delete process.env.COMPOSIO_AUTH_CONFIG_CLOUDFLARE;
+    else process.env.COMPOSIO_AUTH_CONFIG_CLOUDFLARE = savedAuth;
+  }
+});
+
+test('GET /api/deploy accepts a Composio token that can edit Workers', async () => {
+  const savedKey = process.env.COMPOSIO_API_KEY;
+  const savedAuth = process.env.COMPOSIO_AUTH_CONFIG_CLOUDFLARE;
+  process.env.COMPOSIO_API_KEY = 'composio-status-key';
+  process.env.COMPOSIO_AUTH_CONFIG_CLOUDFLARE = 'ac_status_cloudflare';
+  const handler = (url: string, init?: RequestInit): Response => {
+    if (url.startsWith(`${COMPOSIO_API_BASE}/connected_accounts`)) {
+      return jsonResponse({
+        items: [
+          { id: 'ca_cf_status', toolkit: { slug: 'cloudflare_api_key' }, status: 'ACTIVE' },
+        ],
+      });
+    }
+    if (url === `${COMPOSIO_API_BASE}/tools/execute/proxy`) {
+      const payload = JSON.parse(String(init?.body)) as { method: string; endpoint: string };
+      if (payload.method === 'GET' && payload.endpoint === '/accounts') {
+        return jsonResponse({
+          status: 200,
+          data: { success: true, result: [{ id: 'acct_status', name: 'Edit Account' }] },
+        });
+      }
+      if (payload.method === 'POST' && payload.endpoint.endsWith('/subdomain')) {
+        return jsonResponse({
+          status: 404,
+          data: {
+            success: false,
+            errors: [{ code: 10007, message: 'This Worker does not exist on your account.' }],
+          },
+        });
+      }
+    }
+    throw new Error(`Unexpected request ${url}`);
+  };
+  try {
+    const { response } = await withCloudflareStub(handler, () => GET(statusRequest()), {});
+    assert.equal(response.status, 200);
+    const body = (await response.json()) as {
+      composio?: {
+        connected?: boolean;
+        detail?: string;
+        accounts?: Array<{
+          id?: string;
+          tokenCheck?: { ok?: boolean; missingPermissions?: string[] };
+        }>;
+      };
+    };
+    assert.equal(body.composio?.connected, true);
+    const account = body.composio?.accounts?.[0];
+    assert.equal(account?.tokenCheck?.ok, true);
+    assert.deepEqual(account?.tokenCheck?.missingPermissions, []);
+    assert.equal(body.composio?.detail, 'Connected Cloudflare account is ready.');
+  } finally {
+    if (savedKey === undefined) delete process.env.COMPOSIO_API_KEY;
+    else process.env.COMPOSIO_API_KEY = savedKey;
+    if (savedAuth === undefined) delete process.env.COMPOSIO_AUTH_CONFIG_CLOUDFLARE;
+    else process.env.COMPOSIO_AUTH_CONFIG_CLOUDFLARE = savedAuth;
+  }
+});
+
 test('POST /api/deploy writes the deployment record and an audit entry itself', async () => {
   const savedPassing = await savePassingProject('deploy-record-test');
 
@@ -739,12 +1155,24 @@ function publishStub(url: string, init?: RequestInit): Response {
         { status: 200, headers: { 'content-type': 'text/css; charset=utf-8' } }
       );
     }
+    if (url.endsWith('/api/items')) return jsonResponse({ items: [] });
     return new Response('<!doctype html><div id="root"></div>', {
       status: 200,
       headers: { 'content-type': 'text/html; charset=utf-8' },
     });
   }
   return jsonResponse({ success: true, result: { subdomain: 'acme-team' } });
+}
+
+/** Answers the preview URL with 404, so a publish stays pending. */
+function unreachablePreviewStub(url: string, init?: RequestInit): Response {
+  if (url.includes('.workers.dev/')) {
+    return new Response('not found', {
+      status: 404,
+      headers: { 'content-type': 'text/plain; charset=utf-8' },
+    });
+  }
+  return publishStub(url, init);
 }
 
 function uploads(calls: CloudflareCall[]): number {
@@ -790,11 +1218,51 @@ test('a second publish of one build reuses the first result instead of uploading
   );
 });
 
+test('a failed publish after upload stays retryable instead of replaying the failure', async () => {
+  const savedPassing = await savePassingProject('preview-retry-fail-test');
+  let apiCalls = 0;
+
+  const { calls } = await withCloudflareStub(
+    (url, init) => {
+      if (url.endsWith('/api/items')) {
+        apiCalls += 1;
+        return apiCalls === 1
+          ? jsonResponse({ error: 'database warming up' }, 500)
+          : jsonResponse({ items: [] });
+      }
+      return publishStub(url, init);
+    },
+    async () => {
+      const first = await POST(deployRequest(savedPassing));
+      const firstBody = (await first.json()) as {
+        deployed?: boolean;
+        record?: { status?: string; id?: string };
+      };
+      assert.equal(firstBody.deployed, false);
+      assert.equal(firstBody.record?.status, 'failed');
+
+      const second = await POST(deployRequest(savedPassing));
+      const secondBody = (await second.json()) as {
+        deployed?: boolean;
+        replayed?: boolean;
+        record?: { status?: string; id?: string };
+      };
+      assert.equal(secondBody.replayed, undefined, 'a failed result is not replayed');
+      assert.equal(secondBody.deployed, true);
+      assert.equal(secondBody.record?.status, 'deployed');
+      assert.notEqual(secondBody.record?.id, firstBody.record?.id);
+      return jsonResponse({ ok: true });
+    }
+  );
+
+  assert.equal(uploads(calls), 2, 'the failed publish is retried and uploads again');
+});
+
 test('the publish record names the classes the preview cannot style', async () => {
   const savedPassing = await savePassingProject('preview-style-gap-test');
   const page = savedPassing.files.find((file) => file.path === 'src/app/page.tsx');
   assert.ok(page, 'the generated tree carries a page');
-  const withModelClasses: BuildProject = {
+  const withModelClasses: BuildProject = withFreshVerification({
     ...savedPassing,
     files: savedPassing.files.map((file) =>
       file.path === 'src/app/page.tsx'
@@ -807,13 +1275,14 @@ test('the publish record names the classes the preview cannot style', async () =
           }
         : file
     ),
-  };
+  });
   await writePlatformState(LEGACY_WORKSPACE_ID, {
     agents: INITIAL_AGENTS,
     projects: [withModelClasses],
     concurrencyLimit: PLATFORM_CONFIG.defaultConcurrency,
     retentionDays: 90,
   });
+  await approveProject(withModelClasses);
 
   const { response } = await withCloudflareStub(publishStub, () =>
     POST(deployRequest(withModelClasses))
@@ -844,7 +1313,7 @@ test('the publish record names a class the page chooses at runtime', async () =>
   const savedPassing = await savePassingProject('preview-runtime-class-test');
   const page = savedPassing.files.find((file) => file.path === 'src/app/page.tsx');
   assert.ok(page, 'the generated tree carries a page');
-  const withRuntimeClass: BuildProject = {
+  const withRuntimeClass: BuildProject = withFreshVerification({
     ...savedPassing,
     files: savedPassing.files.map((file) =>
       file.path === 'src/app/page.tsx'
@@ -857,13 +1326,14 @@ test('the publish record names a class the page chooses at runtime', async () =>
           }
         : file
     ),
-  };
+  });
   await writePlatformState(LEGACY_WORKSPACE_ID, {
     agents: INITIAL_AGENTS,
     projects: [withRuntimeClass],
     concurrencyLimit: PLATFORM_CONFIG.defaultConcurrency,
     retentionDays: 90,
   });
+  await approveProject(withRuntimeClass);
 
   const { response } = await withCloudflareStub(publishStub, () =>
     POST(deployRequest(withRuntimeClass))
@@ -1016,30 +1486,42 @@ test('a preview whose heading classes are computed still deploys', async () => {
   assert.match(body.record?.verifiedAt ?? '', /^\d{4}-\d{2}-\d{2}T/);
 });
 
-test('an upload whose URL does not answer is not recorded as deployed', async () => {
+test('an upload whose URL does not answer is recorded as pending with its publish details', async () => {
   const savedPassing = await savePassingProject('preview-dead-url-test');
+  const page = savedPassing.files.find((file) => file.path === 'src/app/page.tsx');
+  assert.ok(page, 'the generated tree carries a page');
+  const withRuntimeClass: BuildProject = withFreshVerification({
+    ...savedPassing,
+    files: savedPassing.files.map((file) =>
+      file.path === 'src/app/page.tsx'
+        ? {
+            ...file,
+            content: page.content.replace(
+              'className="max-w-5xl mx-auto p-8 space-y-6"',
+              'className={`max-w-5xl mx-auto p-8 space-y-6 ${["animate-pulse"][0]}`}'
+            ),
+          }
+        : file
+    ),
+  });
+  await writePlatformState(LEGACY_WORKSPACE_ID, {
+    agents: INITIAL_AGENTS,
+    projects: [withRuntimeClass],
+    concurrencyLimit: PLATFORM_CONFIG.defaultConcurrency,
+    retentionDays: 90,
+  });
+  await approveProject(withRuntimeClass);
 
-  const { response } = await withCloudflareStub(
-    (url, init) => {
-      if (url.includes('.workers.dev/')) {
-        return new Response('not found', {
-          status: 404,
-          headers: { 'content-type': 'text/plain; charset=utf-8' },
-        });
-      }
-      return publishStub(url, init);
-    },
-    () => POST(deployRequest(savedPassing))
+  const { response } = await withCloudflareStub(unreachablePreviewStub, () =>
+    POST(deployRequest(withRuntimeClass))
   );
 
   assert.equal(response.status, 200);
   const body = (await response.json()) as {
     deployed?: boolean;
-    liveUrl?: string;
     record?: {
       status?: string;
       notes?: string;
-      url?: string;
       verifiedAt?: string;
     };
   };
@@ -1050,13 +1532,30 @@ test('an upload whose URL does not answer is not recorded as deployed', async ()
     'the platform cannot read the preview, so it waits for an outside check'
   );
   assert.equal(body.record?.verifiedAt, undefined);
+  const notes = body.record?.notes ?? '';
+  // The seed project carries one API route and one SQL migration.
+  assert.match(notes, /API routes bundled: \/api\/items\./);
+  if (postgresUrl) {
+    assert.match(
+      notes,
+      /The database schema "[^"]+" is ready: (?:1 migration\(s\) applied, 0 already applied|0 migration\(s\) applied, 1 already applied)\./,
+      'the Postgres suite says the migration was applied or already applied'
+    );
+  } else {
+    assert.match(
+      notes,
+      /No database connection is configured here, so 1 migration file\(s\) did not run/,
+      'the SQLite suite has no database connection and says the migration did not run'
+    );
+  }
   assert.match(
-    body.record?.notes ?? '',
+    notes,
     /Only a check from outside this Worker can confirm the page/,
     'the note says what settles the record, in words that still read once it is settled'
   );
-  assert.doesNotMatch(body.record?.notes ?? '', /this publish is pending/);
-  assert.match(body.record?.notes ?? '', /HTTP 404/);
+  assert.doesNotMatch(notes, /this publish is pending/);
+  assert.match(notes, /HTTP 404/);
+  assert.match(notes, /chosen at runtime/, 'a pending record still says why part of the page is plain');
 
   const stored = await getProjectById(savedPassing.id, LEGACY_WORKSPACE_ID);
   assert.equal(stored?.deployments[0]?.status, 'pending');
@@ -1066,7 +1565,7 @@ test('the record note starts the style note as a new sentence', async () => {
   const savedPassing = await savePassingProject('preview-note-space-test');
   const page = savedPassing.files.find((file) => file.path === 'src/app/page.tsx');
   assert.ok(page, 'the generated tree carries a page');
-  const withRuntimeClass: BuildProject = {
+  const withRuntimeClass: BuildProject = withFreshVerification({
     ...savedPassing,
     files: savedPassing.files.map((file) =>
       file.path === 'src/app/page.tsx'
@@ -1079,13 +1578,14 @@ test('the record note starts the style note as a new sentence', async () => {
           }
         : file
     ),
-  };
+  });
   await writePlatformState(LEGACY_WORKSPACE_ID, {
     agents: INITIAL_AGENTS,
     projects: [withRuntimeClass],
     concurrencyLimit: PLATFORM_CONFIG.defaultConcurrency,
     retentionDays: 90,
   });
+  await approveProject(withRuntimeClass);
 
   const { response } = await withCloudflareStub(publishStub, () =>
     POST(deployRequest(withRuntimeClass))
@@ -1101,72 +1601,22 @@ test('the record note starts the style note as a new sentence', async () => {
   );
 });
 
-test('a pending publish still names the class the page chooses at runtime', async () => {
-  const savedPassing = await savePassingProject('preview-dead-url-runtime-test');
-  const page = savedPassing.files.find((file) => file.path === 'src/app/page.tsx');
-  assert.ok(page, 'the generated tree carries a page');
-  const withRuntimeClass: BuildProject = {
-    ...savedPassing,
-    files: savedPassing.files.map((file) =>
-      file.path === 'src/app/page.tsx'
-        ? {
-            ...file,
-            content: page.content.replace(
-              'className="max-w-5xl mx-auto p-8 space-y-6"',
-              'className={`max-w-5xl mx-auto p-8 space-y-6 ${\["animate-pulse"\][0]}`}'
-            ),
-          }
-        : file
-    ),
-  };
-  await writePlatformState(LEGACY_WORKSPACE_ID, {
-    agents: INITIAL_AGENTS,
-    projects: [withRuntimeClass],
-    concurrencyLimit: PLATFORM_CONFIG.defaultConcurrency,
-    retentionDays: 90,
-  });
-
-  const { response } = await withCloudflareStub(
-    (url, init) => {
-      if (url.includes('.workers.dev/')) {
-        return new Response('not found', {
-          status: 404,
-          headers: { 'content-type': 'text/plain; charset=utf-8' },
-        });
-      }
-      return publishStub(url, init);
-    },
-    () => POST(deployRequest(withRuntimeClass))
-  );
-
-  const body = (await response.json()) as {
-    deployed?: boolean;
-    record?: { status?: string; notes?: string };
-  };
-  assert.equal(body.deployed, false);
-  assert.equal(body.record?.status, 'pending');
-  assert.match(
-    body.record?.notes ?? '',
-    /chosen at runtime/,
-    'a pending record still says why a part of the page is plain'
-  );
-});
-
-test('an edited build at the same checkpoint still publishes', async () => {
+test('an edited build at the same checkpoint needs a new client approval before it publishes', async () => {
   const savedPassing = await savePassingProject('preview-edited-test');
 
   const { calls } = await withCloudflareStub(publishStub, async () => {
-    await POST(deployRequest(savedPassing));
+    const first = await POST(deployRequest(savedPassing));
+    assert.equal(first.status, 200, 'the approved original build publishes');
 
     const firstFile = savedPassing.files[0];
     assert.ok(firstFile, 'the build carries files');
-    const edited: BuildProject = {
+    const edited: BuildProject = withFreshVerification({
       ...savedPassing,
       files: [
         ...savedPassing.files,
         { ...firstFile, path: 'src/edited.ts', content: 'export const edited = true;\n' },
       ],
-    };
+    });
     await writePlatformState(LEGACY_WORKSPACE_ID, {
       agents: INITIAL_AGENTS,
       projects: [edited],
@@ -1174,6 +1624,13 @@ test('an edited build at the same checkpoint still publishes', async () => {
       retentionDays: 90,
     });
 
+    const blocked = await POST(deployRequest(edited));
+    assert.equal(blocked.status, 409, 'edited files need a fresh approval');
+    const blockedBody = (await blocked.json()) as { code?: string; replayed?: boolean };
+    assert.equal(blockedBody.code, 'client_approval_required');
+    assert.equal(blockedBody.replayed, undefined);
+
+    await approveProject(edited);
     const second = await POST(deployRequest(edited));
     const secondBody = (await second.json()) as { replayed?: boolean };
     assert.equal(
@@ -1184,7 +1641,116 @@ test('an edited build at the same checkpoint still publishes', async () => {
     return jsonResponse({ ok: true });
   });
 
-  assert.equal(uploads(calls), 2, 'the edited build reaches Cloudflare');
+  assert.equal(uploads(calls), 2, 'the approved edited build reaches Cloudflare');
+});
+
+test('POST /api/deploy refuses a workspace with no active plan before anything is uploaded', async () => {
+  const unplanned = await createAccount({
+    email: 'deploy-no-plan@example.com',
+    password: 'correct-horse-battery-staple',
+    name: 'Deploy No Plan',
+  });
+  const [seed] = createInitialProjects(INITIAL_AGENTS);
+  assert.ok(seed, 'seed project should exist');
+  const savedPassing = withCheckStatus(seed, 'passed');
+  await writePlatformState(unplanned.workspaceId, {
+    agents: INITIAL_AGENTS,
+    projects: [savedPassing],
+    concurrencyLimit: PLATFORM_CONFIG.defaultConcurrency,
+    retentionDays: 90,
+  });
+  await approveProject(savedPassing, unplanned.workspaceId, unplanned.id);
+  const noPlanCookie = `${sessionCookieName()}=${await createSession(unplanned.id)}`;
+
+  const { response, calls } = await withCloudflareStub(publishStub, () =>
+    POST(
+      new Request('http://localhost/api/deploy', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', cookie: noPlanCookie },
+        body: JSON.stringify({ project: savedPassing, userAuthorized: true }),
+      })
+    )
+  );
+
+  assert.equal(response.status, 402, 'no active plan is a refusal, not a publish');
+  const body = (await response.json()) as {
+    deployed?: boolean;
+    code?: string;
+    error?: string;
+  };
+  assert.equal(body.deployed, false);
+  assert.equal(body.code, 'plan_required');
+  assert.match(body.error ?? '', /no active plan/i);
+  assert.equal(uploads(calls), 0, 'nothing reaches Cloudflare without a plan');
+});
+
+test('POST /api/deploy blocks a test-key live site even when a preview override is set', async () => {
+  const savedPassing = await savePassingProject('preview-live-test-key');
+  process.env.FORGEPILOT_PREVIEW_LIMIT = '5';
+  const previousAdminEmails = process.env.FORGEPILOT_ADMIN_EMAILS;
+  delete process.env.FORGEPILOT_ADMIN_EMAILS;
+  let response: Response;
+  let calls: CloudflareCall[] = [];
+  try {
+    ({ response, calls } = await withCloudflareStub(publishStub, () =>
+      POST(
+        new Request('https://network-x-ai.win/api/deploy', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', cookie },
+          body: JSON.stringify({ project: savedPassing, userAuthorized: true }),
+        })
+      )
+    ));
+  } finally {
+    delete process.env.FORGEPILOT_PREVIEW_LIMIT;
+    if (previousAdminEmails === undefined) delete process.env.FORGEPILOT_ADMIN_EMAILS;
+    else process.env.FORGEPILOT_ADMIN_EMAILS = previousAdminEmails;
+  }
+  assert.equal(response.status, 402, 'a test key on the live site cannot publish previews');
+  const body = (await response.json()) as {
+    deployed?: boolean;
+    code?: string;
+    error?: string;
+  };
+  assert.equal(body.deployed, false);
+  assert.equal(body.code, 'plan_required');
+  assert.match(body.error ?? '', /test key/i);
+  assert.equal(uploads(calls), 0, 'nothing reaches Cloudflare');
+});
+
+test('POST /api/deploy does not publish a test-card plan when the key is live', async () => {
+  const savedPassing = await savePassingProject('preview-live-key-test-row');
+  const previousKey = process.env.STRIPE_SECRET_KEY;
+  const previousAdminEmails = process.env.FORGEPILOT_ADMIN_EMAILS;
+  process.env.STRIPE_SECRET_KEY = 'sk_live_deploy_route';
+  delete process.env.FORGEPILOT_ADMIN_EMAILS;
+  let response: Response;
+  let calls: CloudflareCall[] = [];
+  try {
+    ({ response, calls } = await withCloudflareStub(publishStub, () =>
+      POST(
+        new Request('https://network-x-ai.win/api/deploy', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', cookie },
+          body: JSON.stringify({ project: savedPassing, userAuthorized: true }),
+        })
+      )
+    ));
+  } finally {
+    process.env.STRIPE_SECRET_KEY = previousKey;
+    if (previousAdminEmails === undefined) delete process.env.FORGEPILOT_ADMIN_EMAILS;
+    else process.env.FORGEPILOT_ADMIN_EMAILS = previousAdminEmails;
+  }
+  assert.equal(response.status, 402, 'the stored test-card plan is not honored on a live key');
+  const body = (await response.json()) as {
+    deployed?: boolean;
+    code?: string;
+    error?: string;
+  };
+  assert.equal(body.deployed, false);
+  assert.equal(body.code, 'plan_required');
+  assert.match(body.error ?? '', /no active plan/i);
+  assert.equal(uploads(calls), 0, 'nothing reaches Cloudflare');
 });
 
 test('a workspace at its preview limit is refused before anything is uploaded', async () => {
@@ -1400,3 +1966,403 @@ test(
     assert.equal(claims.filter((claim) => claim.kind === 'busy').length, 1);
   }
 );
+
+test('POST /api/deploy with target composio publishes through the member Cloudflare connection', async () => {
+  const savedPassing = await savePassingProject('preview-composio-test');
+  const workerName = previewWorkerName(savedPassing.id);
+  const directExecutions: Array<Record<string, unknown>> = [];
+  const proxyEndpoints: string[] = [];
+  const savedComposioKey = process.env.COMPOSIO_API_KEY;
+  const savedComposioAuth = process.env.COMPOSIO_AUTH_CONFIG_CLOUDFLARE;
+  const savedAppUrl = process.env.APP_URL;
+  process.env.COMPOSIO_API_KEY = 'composio-deploy-route-key';
+  process.env.COMPOSIO_AUTH_CONFIG_CLOUDFLARE = 'ac_composio_cloudflare';
+  process.env.APP_URL = 'https://network-x-ai.win';
+
+  const handler = (url: string, init?: RequestInit): Response => {
+    if (url.startsWith(`${COMPOSIO_API_BASE}/connected_accounts`)) {
+      return jsonResponse({
+        items: [
+          {
+            id: 'ca_cf_route',
+            toolkit: { slug: 'cloudflare_api_key' },
+            status: 'ACTIVE',
+            state: { val: { displayName: 'Member Cloudflare' } },
+          },
+        ],
+      });
+    }
+    if (url === `${COMPOSIO_API_BASE}/tools/execute/CLOUDFLARE_API_KEY_DEPLOY_WORKER_SCRIPT`) {
+      directExecutions.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+      return jsonResponse({ successful: true, data: { ok: true } });
+    }
+    if (url === `${COMPOSIO_API_BASE}/tools/execute/proxy`) {
+      const payload = JSON.parse(String(init?.body)) as {
+        endpoint: string;
+        method: string;
+      };
+      proxyEndpoints.push(`${payload.method} ${payload.endpoint}`);
+      if (payload.method === 'GET' && payload.endpoint === '/accounts') {
+        return jsonResponse({
+          status: 200,
+          data: {
+            success: true,
+            result: [
+              { id: 'acct_user_1', name: 'Member Cloudflare' },
+              { id: 'acct_user_2', name: 'Second Cloudflare Account' },
+            ],
+          },
+        });
+      }
+      const accountId = payload.endpoint.startsWith('/accounts/')
+        ? (payload.endpoint.split('/')[2] ?? '')
+        : '';
+      if (
+        payload.method === 'GET' &&
+        accountId &&
+        payload.endpoint === `/accounts/${accountId}/workers/scripts`
+      ) {
+        return jsonResponse({ status: 200, data: { success: true, result: [] } });
+      }
+      if (
+        payload.method === 'GET' &&
+        accountId &&
+        payload.endpoint === `/accounts/${accountId}/workers/subdomain`
+      ) {
+        return jsonResponse({
+          status: 200,
+          data: { success: true, result: { subdomain: 'member-team' } },
+        });
+      }
+      if (payload.method === 'POST' && accountId && payload.endpoint.endsWith('/subdomain')) {
+        return jsonResponse({
+          status: 200,
+          data: { success: true, result: { enabled: true } },
+        });
+      }
+      return jsonResponse({ status: 404, data: { success: false } });
+    }
+    return publishStub(url, init);
+  };
+
+  let response: Response;
+  let replayResponse: Response;
+  let accountTwoResponse: Response;
+  let platformResponse: Response;
+  let directCountAfterFirst = 0;
+  let directCountAfterReplay = 0;
+  let directCountAfterAccountTwo = 0;
+  let calls: CloudflareCall[] = [];
+  try {
+    ({ response } = await withCloudflareStub(
+      handler,
+      () =>
+        POST(
+          new Request('http://localhost/api/deploy', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', cookie },
+            body: JSON.stringify({
+              project: savedPassing,
+              userAuthorized: true,
+              target: 'composio',
+              cloudflareAccountId: 'acct_user_1',
+            }),
+          })
+        ),
+      {}
+    ));
+    directCountAfterFirst = directExecutions.length;
+    replayResponse = await withCloudflareStub(
+      handler,
+      () =>
+        POST(
+          new Request('http://localhost/api/deploy', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', cookie },
+            body: JSON.stringify({
+              project: savedPassing,
+              userAuthorized: true,
+              target: 'composio',
+              cloudflareAccountId: 'acct_user_1',
+            }),
+          })
+        ),
+      {}
+    ).then((result) => result.response);
+    directCountAfterReplay = directExecutions.length;
+    accountTwoResponse = await withCloudflareStub(
+      handler,
+      () =>
+        POST(
+          new Request('http://localhost/api/deploy', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', cookie },
+            body: JSON.stringify({
+              project: savedPassing,
+              userAuthorized: true,
+              target: 'composio',
+              cloudflareAccountId: 'acct_user_2',
+            }),
+          })
+        ),
+      {}
+    ).then((result) => result.response);
+    directCountAfterAccountTwo = directExecutions.length;
+    ({ response: platformResponse, calls } = await withCloudflareStub(
+      handler,
+      () =>
+        POST(
+          new Request('http://localhost/api/deploy', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', cookie },
+            body: JSON.stringify({
+              project: savedPassing,
+              userAuthorized: true,
+              target: 'platform',
+            }),
+          })
+        ),
+      {}
+    ));
+  } finally {
+    if (savedComposioKey === undefined) delete process.env.COMPOSIO_API_KEY;
+    else process.env.COMPOSIO_API_KEY = savedComposioKey;
+    if (savedComposioAuth === undefined) delete process.env.COMPOSIO_AUTH_CONFIG_CLOUDFLARE;
+    else process.env.COMPOSIO_AUTH_CONFIG_CLOUDFLARE = savedComposioAuth;
+    if (savedAppUrl === undefined) delete process.env.APP_URL;
+    else process.env.APP_URL = savedAppUrl;
+  }
+
+  assert.equal(response!.status, 200);
+  const body = (await response!.json()) as {
+    deployed?: boolean;
+    liveUrl?: string;
+    record?: { status?: string; notes?: string; url?: string };
+  };
+  assert.equal(body.deployed, true);
+  assert.equal(body.record?.status, 'deployed');
+  assert.equal(body.liveUrl, `https://${workerName}.member-team.workers.dev`);
+  assert.equal(body.record?.url, body.liveUrl);
+  assert.match(body.record?.notes ?? '', /Composio connected Cloudflare account "Member Cloudflare" \(acct_user_1\)/);
+
+  assert.equal(directCountAfterFirst, 1);
+  const direct = directExecutions[0];
+  assert.equal(direct.connected_account_id, 'ca_cf_route');
+  const args = direct.arguments as Record<string, unknown>;
+  assert.equal(args.account_id, 'acct_user_1');
+  assert.equal(args.script_name, workerName);
+  assert.equal(args.compatibility_date, '2026-12-01');
+  assert.deepEqual(args.compatibility_flags, ['nodejs_compat']);
+  const script = String(args.script_content);
+  assert.match(script, /const PLATFORM_ORIGIN = "https:\/\/network-x-ai\.win";/);
+  assert.match(script, /PLATFORM_ORIGIN \+ '\/api\/deploy\/app-env'/);
+  assert.match(script, /PLATFORM_ORIGIN \+ '\/api\/deploy\/db'/);
+  assert.deepEqual(proxyEndpoints.slice(0, 4), [
+    'GET /accounts',
+    'GET /accounts/acct_user_1/workers/scripts',
+    `POST /accounts/acct_user_1/workers/scripts/${workerName}/subdomain`,
+    'GET /accounts/acct_user_1/workers/subdomain',
+  ]);
+  assert.equal(
+    proxyEndpoints.some((entry) => entry.includes('CLOUDFLARE') || entry.includes('/tools')),
+    false
+  );
+
+  const replayBody = (await replayResponse!.json()) as {
+    replayed?: boolean;
+    deployed?: boolean;
+  };
+  assert.equal(replayBody.replayed, true, 'a repeated Composio publish reuses its result');
+  assert.equal(replayBody.deployed, true);
+  assert.equal(directCountAfterReplay, 1, 'the replay does not upload the Worker again');
+
+  const accountTwoBody = (await accountTwoResponse!.json()) as {
+    replayed?: boolean;
+    deployed?: boolean;
+    liveUrl?: string;
+  };
+  assert.equal(accountTwoBody.replayed, undefined, 'another Cloudflare account is not a replay');
+  assert.equal(accountTwoBody.deployed, true);
+  assert.equal(
+    directCountAfterAccountTwo,
+    2,
+    'the same build uploads once to each selected account'
+  );
+  assert.equal(
+    ((directExecutions[1].arguments as Record<string, unknown>).account_id),
+    'acct_user_2'
+  );
+  assert.equal(
+    proxyEndpoints.includes(
+      `POST /accounts/acct_user_2/workers/scripts/${workerName}/subdomain`
+    ),
+    true
+  );
+
+  const platformBody = (await platformResponse!.json()) as {
+    deployed?: boolean;
+    replayed?: boolean;
+    record?: { status?: string };
+  };
+  assert.equal(platformBody.deployed, false, 'the platform claim does not replay the Composio result');
+  assert.equal(platformBody.replayed, undefined);
+  assert.equal(platformBody.record?.status, 'blocked-missing-credentials');
+  assert.equal(
+    calls.some((call) => call.url.includes('api.cloudflare.com') || call.url.includes(`${COMPOSIO_API_BASE}/tools`)),
+    false,
+    'the platform target never calls the member Composio connection'
+  );
+});
+
+test('POST /api/deploy asks for Reconnect Cloudflare on the Deployment page when no account is listed', async () => {
+  const savedPassing = await savePassingProject('preview-composio-no-accounts');
+  const savedComposioKey = process.env.COMPOSIO_API_KEY;
+  const savedComposioAuth = process.env.COMPOSIO_AUTH_CONFIG_CLOUDFLARE;
+  process.env.COMPOSIO_API_KEY = 'composio-deploy-route-key';
+  process.env.COMPOSIO_AUTH_CONFIG_CLOUDFLARE = 'ac_composio_cloudflare';
+  const handler = (url: string, init?: RequestInit): Response => {
+    if (url.startsWith(`${COMPOSIO_API_BASE}/connected_accounts`)) {
+      return jsonResponse({
+        items: [
+          { id: 'ca_cf_empty', toolkit: { slug: 'cloudflare_api_key' }, status: 'ACTIVE' },
+        ],
+      });
+    }
+    if (url === `${COMPOSIO_API_BASE}/tools/execute/proxy`) {
+      const payload = JSON.parse(String(init?.body)) as { endpoint: string; method: string };
+      if (payload.method === 'GET' && payload.endpoint === '/accounts') {
+        return jsonResponse({ status: 200, data: { success: true, result: [] } });
+      }
+    }
+    throw new Error(`Unexpected request ${url}`);
+  };
+  try {
+    const { response, calls } = await withCloudflareStub(
+      handler,
+      () =>
+        POST(
+          new Request('http://localhost/api/deploy', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', cookie },
+            body: JSON.stringify({
+              project: savedPassing,
+              userAuthorized: true,
+              target: 'composio',
+            }),
+          })
+        ),
+      {}
+    );
+    assert.equal(response.status, 409);
+    const body = (await response.json()) as {
+      deployed?: boolean;
+      code?: string;
+      error?: string;
+      record?: { status?: string; notes?: string };
+    };
+    assert.equal(body.deployed, false);
+    assert.equal(body.code, 'cloudflare_account_unavailable');
+    assert.equal(body.record?.status, 'blocked-missing-credentials');
+    assert.match(
+      body.error ?? '',
+      /Click Reconnect Cloudflare on the Deployment page and retry/
+    );
+    assert.doesNotMatch(body.error ?? '', /Integrations/);
+    assert.equal(body.record?.notes, body.error);
+    assert.equal(
+      calls.some((call) => call.url.includes('CLOUDFLARE_API_KEY_DEPLOY_WORKER_SCRIPT')),
+      false,
+      'no Worker upload runs when the connection lists no Cloudflare account'
+    );
+  } finally {
+    if (savedComposioKey === undefined) delete process.env.COMPOSIO_API_KEY;
+    else process.env.COMPOSIO_API_KEY = savedComposioKey;
+    if (savedComposioAuth === undefined) delete process.env.COMPOSIO_AUTH_CONFIG_CLOUDFLARE;
+    else process.env.COMPOSIO_AUTH_CONFIG_CLOUDFLARE = savedComposioAuth;
+  }
+});
+
+test('non-admin callers cannot use the platform Cloudflare target and default to Composio', async () => {
+  const caller = await createAccount({
+    email: 'platform-target-member@example.com',
+    password: 'correct-horse-battery-staple',
+    name: 'Platform Target Member',
+  });
+  assert.equal(caller.isAdmin, false);
+  const [seed] = createInitialProjects(INITIAL_AGENTS);
+  assert.ok(seed, 'seed project should exist');
+  const savedPassing = withFreshVerification(withCheckStatus(seed, 'passed'));
+  await writePlatformState(caller.workspaceId, {
+    agents: INITIAL_AGENTS,
+    projects: [savedPassing],
+    concurrencyLimit: PLATFORM_CONFIG.defaultConcurrency,
+    retentionDays: 90,
+  });
+  await approveProject(savedPassing, caller.workspaceId, caller.id);
+  await run(
+    `INSERT INTO workspace_billing
+       (workspace_id, plan, status, updated_at, stripe_livemode)
+     VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT (workspace_id) DO UPDATE SET
+       plan = excluded.plan,
+       status = excluded.status,
+       stripe_livemode = excluded.stripe_livemode,
+       updated_at = excluded.updated_at`,
+    [caller.workspaceId, 'basic', 'active', new Date().toISOString(), 0]
+  );
+  const memberCookie = `${sessionCookieName()}=${await createSession(caller.id)}`;
+  const call = (target?: 'platform' | 'composio') =>
+    POST(
+      new Request('http://localhost/api/deploy', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', cookie: memberCookie },
+        body: JSON.stringify({
+          project: savedPassing,
+          userAuthorized: true,
+          ...(target ? { target } : {}),
+        }),
+      })
+    );
+
+  const platformAttempt = await withCloudflareStub(publishStub, () =>
+    call('platform')
+  );
+  assert.equal(platformAttempt.response.status, 403);
+  const platformBody = (await platformAttempt.response.json()) as {
+    deployed?: boolean;
+    code?: string;
+    error?: string;
+  };
+  assert.equal(platformBody.deployed, false);
+  assert.equal(platformBody.code, 'platform_target_forbidden');
+  assert.match(platformBody.error ?? '', /platform owner/i);
+  assert.match(
+    platformBody.error ?? '',
+    /Connect Cloudflare or Reconnect Cloudflare on the Deployment page/
+  );
+  assert.doesNotMatch(platformBody.error ?? '', /Integrations/);
+  assert.equal(platformAttempt.calls.length, 0, 'the platform account is never contacted');
+
+  const savedComposioKey = process.env.COMPOSIO_API_KEY;
+  delete process.env.COMPOSIO_API_KEY;
+  try {
+    const defaultAttempt = await withCloudflareStub(publishStub, () => call());
+    assert.equal(defaultAttempt.response.status, 503);
+    const defaultBody = (await defaultAttempt.response.json()) as {
+      deployed?: boolean;
+      code?: string;
+      error?: string;
+    };
+    assert.equal(defaultBody.deployed, false);
+    assert.equal(defaultBody.code, 'composio_not_configured');
+    assert.match(defaultBody.error ?? '', /Composio/i);
+    assert.equal(
+      defaultAttempt.calls.length,
+      0,
+      'a non-admin default publish never falls back to the platform account'
+    );
+  } finally {
+    if (savedComposioKey === undefined) delete process.env.COMPOSIO_API_KEY;
+    else process.env.COMPOSIO_API_KEY = savedComposioKey;
+  }
+});

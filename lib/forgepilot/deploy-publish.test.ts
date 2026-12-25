@@ -1,6 +1,21 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { isEmptyStylesheet, verifyPublishedPreview } from './deploy-publish';
+import {
+  describeDatabaseChanges,
+  isEmptyStylesheet,
+  publishBuildPreview,
+  verifyPublishedPreview,
+} from './deploy-publish';
+import {
+  applyPublishedMigrations,
+  collectPublishedMigrations,
+  publishedMigrationFingerprint,
+  publishedProjectSchema,
+  type MigrationClient,
+} from './published-db';
+import { INITIAL_AGENTS } from './config';
+import { createInitialProjects } from './engine';
+import { publishedAppEnvToken } from './app-settings';
 
 test('a stylesheet with no bytes is empty', () => {
   assert.equal(isEmptyStylesheet(''), true);
@@ -21,6 +36,156 @@ test('any rule at all means the sheet is not empty', () => {
     false,
     'a comment in front of a rule is not an empty sheet'
   );
+});
+
+test('published migrations run once in the project schema, in path order', async () => {
+  const migrations = collectPublishedMigrations({
+    name: 'Migrated app',
+    files: [
+      { path: 'drizzle/0001_second.sql', content: 'CREATE TABLE second (id int);' },
+      { path: 'README.md', content: '# not sql' },
+      { path: 'drizzle/0000_first.sql', content: 'CREATE TABLE first (id int);' },
+      { path: 'drizzle/empty.sql', content: '   ' },
+    ],
+  });
+  assert.deepEqual(
+    migrations.map((migration) => migration.path),
+    ['drizzle/0000_first.sql', 'drizzle/0001_second.sql']
+  );
+
+  const queries: Array<{ text: string; values?: unknown[] }> = [];
+  const client: MigrationClient = {
+    async query(text, values) {
+      queries.push({ text, values });
+      return { rows: [] };
+    },
+  };
+  const first = await applyPublishedMigrations('proj-migrate-test', migrations, { client });
+
+  assert.equal(first.schema, publishedProjectSchema('proj-migrate-test'));
+  assert.match(first.schema, /^fp_app_[0-9a-f]{16}_proj_migrate_test$/);
+  assert.deepEqual(first.applied, [
+    'drizzle/0000_first.sql',
+    'drizzle/0001_second.sql',
+  ]);
+  assert.deepEqual(first.alreadyApplied, []);
+  assert.ok(
+    queries.some((entry) => entry.text === `CREATE SCHEMA IF NOT EXISTS "${first.schema}"`)
+  );
+  assert.ok(
+    queries.some(
+      (entry) =>
+        entry.text === "SELECT set_config('search_path', $1, true)" &&
+        Array.isArray(entry.values) &&
+        entry.values[0] === `"${first.schema}"`
+    ),
+    'the schema is selected with a transaction-local search_path'
+  );
+  assert.equal(
+    queries.some((entry) => /^SET search_path/.test(entry.text)),
+    false,
+    'no session-level search_path is left on a pooled connection'
+  );
+  assert.ok(queries.some((entry) => entry.text === 'CREATE TABLE first (id int);'));
+  assert.ok(queries.some((entry) => entry.text === 'CREATE TABLE second (id int);'));
+  const insert = queries.find((entry) =>
+    entry.text.includes(`INSERT INTO "${first.schema}"."_forgepilot_migrations"`)
+  );
+  assert.ok(insert, 'each applied migration is recorded');
+  assert.deepEqual(insert?.values, [
+    'drizzle/0000_first.sql',
+    publishedMigrationFingerprint('CREATE TABLE first (id int);'),
+  ]);
+
+  const secondQueries: Array<{ text: string; values?: unknown[] }> = [];
+  const secondClient: MigrationClient = {
+    async query(text, values) {
+      secondQueries.push({ text, values });
+      if (/^SELECT "path", "fingerprint" FROM/.test(text)) {
+        return {
+          rows: migrations.map((migration) => ({
+            path: migration.path,
+            fingerprint: publishedMigrationFingerprint(migration.sql),
+          })),
+        };
+      }
+      return { rows: [] };
+    },
+  };
+  const second = await applyPublishedMigrations('proj-migrate-test', migrations, {
+    client: secondClient,
+  });
+  assert.deepEqual(second.applied, [], 'an applied migration is not run twice');
+  assert.deepEqual(second.alreadyApplied, [
+    'drizzle/0000_first.sql',
+    'drizzle/0001_second.sql',
+  ]);
+  assert.equal(
+    secondQueries.some((entry) => /CREATE TABLE (first|second)/.test(entry.text)),
+    false,
+    'existing tables are left untouched'
+  );
+});
+
+test('a changed applied migration fails before its SQL runs again', async () => {
+  const applied = {
+    path: 'drizzle/0001_init.sql',
+    sql: 'CREATE TABLE items (id int);',
+  };
+  const queries: Array<{ text: string; values?: unknown[] }> = [];
+  const client: MigrationClient = {
+    async query(text, values) {
+      queries.push({ text, values });
+      if (/^SELECT "path", "fingerprint" FROM/.test(text)) {
+        return {
+          rows: [
+            { path: applied.path, fingerprint: publishedMigrationFingerprint(applied.sql) },
+          ],
+        };
+      }
+      return { rows: [] };
+    },
+  };
+
+  await assert.rejects(
+    () =>
+      applyPublishedMigrations(
+        'proj-migrate-drift',
+        [{ path: applied.path, sql: 'CREATE TABLE items (id int, name text);' }],
+        { client }
+      ),
+    /drizzle\/0001_init\.sql.*changed after it was applied/
+  );
+  assert.equal(
+    queries.some((entry) => entry.text.includes('CREATE TABLE items (id int, name text)')),
+    false,
+    'the changed migration must not run against the live schema'
+  );
+  assert.equal(queries.some((entry) => entry.text === 'BEGIN'), false);
+});
+
+test('an applied migration recorded before fingerprints gets one on the next publish', async () => {
+  const migration = {
+    path: 'drizzle/0001_legacy.sql',
+    sql: 'CREATE TABLE items (id int);',
+  };
+  const queries: Array<{ text: string; values?: unknown[] }> = [];
+  const client: MigrationClient = {
+    async query(text, values) {
+      queries.push({ text, values });
+      if (/^SELECT "path", "fingerprint" FROM/.test(text)) {
+        return { rows: [{ path: migration.path, fingerprint: null }] };
+      }
+      return { rows: [] };
+    },
+  };
+
+  const result = await applyPublishedMigrations('proj-migrate-legacy', [migration], { client });
+  assert.deepEqual(result.applied, []);
+  assert.deepEqual(result.alreadyApplied, [migration.path]);
+  const backfill = queries.find((entry) => entry.text.includes('UPDATE') && entry.text.includes('SET "fingerprint"'));
+  assert.deepEqual(backfill?.values, [publishedMigrationFingerprint(migration.sql), migration.path]);
+  assert.equal(queries.some((entry) => entry.text === 'BEGIN'), false);
 });
 
 const BASE = 'https://preview.example.workers.dev';
@@ -246,4 +411,212 @@ test('without browser credentials verification claims only what the bytes show',
     false,
     'no browser is asked for when none is configured'
   );
+});
+
+test('a failure after migrations names what remains and says retry is safe', () => {
+  const changes = describeDatabaseChanges({
+    schema: 'fp_app_demo',
+    applied: ['drizzle/0000_init.sql'],
+    alreadyApplied: [],
+    publishFailed: true,
+  });
+
+  assert.equal(changes.retrySafe, true);
+  assert.deepEqual(changes.applied, ['drizzle/0000_init.sql']);
+  assert.match(changes.detail, /publish failed after the database migrations ran/);
+  assert.match(changes.detail, /drizzle\/0000_init\.sql/);
+  assert.match(changes.detail, /these database changes remain/);
+  assert.match(changes.detail, /Retry is safe/);
+  assert.match(changes.detail, /will not run applied migrations again/);
+});
+
+test('a partial migration failure names the failed file and what already ran', () => {
+  const changes = describeDatabaseChanges({
+    schema: 'fp_app_demo',
+    applied: ['drizzle/0000_init.sql'],
+    alreadyApplied: ['drizzle/0000_seed.sql'],
+    failedMigration: 'drizzle/0001_more.sql',
+  });
+
+  assert.equal(changes.failedMigration, 'drizzle/0001_more.sql');
+  assert.equal(changes.retrySafe, true);
+  assert.deepEqual(changes.alreadyApplied, ['drizzle/0000_seed.sql']);
+  assert.match(changes.detail, /0000_init\.sql/);
+  assert.match(changes.detail, /0000_seed\.sql/);
+  assert.match(changes.detail, /0001_more\.sql/);
+  assert.match(changes.detail, /did not complete/);
+  assert.match(changes.detail, /Retry is safe/);
+});
+
+function publishApiStub(url: string, init?: RequestInit, failUpload = false): Response {
+  if (init?.method === 'PUT' && url.includes('/workers/scripts/')) {
+    return failUpload
+      ? new Response(
+          JSON.stringify({ success: false, errors: [{ message: 'Authentication error' }] }),
+          { status: 403, headers: { 'content-type': 'application/json' } }
+        )
+      : new Response(JSON.stringify({ success: true, result: {} }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+  }
+  if (init?.method === 'POST' && url.endsWith('/subdomain')) {
+    return new Response(JSON.stringify({ success: true, result: { enabled: true } }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  }
+  if (init?.method === 'GET' && url.endsWith('/workers/subdomain')) {
+    return new Response(
+      JSON.stringify({ success: true, result: { subdomain: 'acme-team' } }),
+      { status: 200, headers: { 'content-type': 'application/json' } }
+    );
+  }
+  if (url.includes('.workers.dev/')) {
+    if (url.endsWith('/assets/app.js')) {
+      return new Response('createRoot(document.getElementById("root"));', {
+        status: 200,
+        headers: { 'content-type': 'application/javascript; charset=utf-8' },
+      });
+    }
+    if (url.endsWith('/assets/app.css')) {
+      return new Response('.x { color: red; }', {
+        status: 200,
+        headers: { 'content-type': 'text/css; charset=utf-8' },
+      });
+    }
+    if (url.endsWith('/api/items')) {
+      return new Response(JSON.stringify({ items: [] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json; charset=utf-8' },
+      });
+    }
+    return new Response('<!doctype html><div id="root"></div>', {
+      status: 200,
+      headers: { 'content-type': 'text/html; charset=utf-8' },
+    });
+  }
+  return new Response('not found', { status: 404 });
+}
+
+test('a failed upload after migrations returns the remaining database changes', async () => {
+  const [seed] = createInitialProjects(INITIAL_AGENTS);
+  assert.ok(seed);
+  const project = { ...seed, id: 'proj-publish-migration-fail' };
+  const migrations = collectPublishedMigrations(project);
+  assert.ok(migrations[0], 'the seed build carries a migration');
+  const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) =>
+    publishApiStub(String(input), init, true)) as typeof fetch;
+
+  const result = await publishBuildPreview(
+    project,
+    CREDENTIALS,
+    fetchImpl,
+    {
+      databaseSecret: async () => 'secret',
+      migrate: async () => ({
+        schema: 'fp_app_publish_fail_demo',
+        applied: [migrations[0].path],
+        alreadyApplied: [],
+      }),
+    }
+  );
+
+  assert.equal(result.published, false);
+  assert.equal(result.databaseChanges?.schema, 'fp_app_publish_fail_demo');
+  assert.deepEqual(result.databaseChanges?.applied, [migrations[0].path]);
+  assert.equal(result.databaseChanges?.retrySafe, true);
+  assert.match(result.detail, /publish failed after the database migrations ran/);
+  assert.match(result.detail, /Retry is safe/);
+  assert.match(result.detail, /will not run applied migrations again/);
+});
+
+test('a retry after migrations skips them and says the schema is reused', async () => {
+  const [seed] = createInitialProjects(INITIAL_AGENTS);
+  assert.ok(seed);
+  const project = { ...seed, id: 'proj-publish-migration-retry' };
+  const migrations = collectPublishedMigrations(project);
+  assert.ok(migrations[0], 'the seed build carries a migration');
+  const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) =>
+    publishApiStub(String(input), init)) as typeof fetch;
+
+  const result = await publishBuildPreview(project, CREDENTIALS, fetchImpl, {
+    databaseSecret: async () => 'secret',
+    migrate: async () => ({
+      schema: 'fp_app_publish_retry_demo',
+      applied: [],
+      alreadyApplied: [migrations[0].path],
+    }),
+  });
+
+  assert.equal(result.published, true);
+  assert.equal(result.verification?.verified, true);
+  assert.deepEqual(result.databaseChanges?.applied, []);
+  assert.deepEqual(result.databaseChanges?.alreadyApplied, [migrations[0].path]);
+  assert.match(result.apiDetail ?? '', /0 migration\(s\) applied, 1 already applied/);
+  assert.match(result.apiDetail ?? '', /Retry reuses this schema and will not run applied migrations again/);
+  assert.match(result.databaseChanges?.detail ?? '', /retry will not run applied migrations again/);
+});
+
+test('publishing an API app embeds a signed app env token, never the key or setting values', async () => {
+  const [seed] = createInitialProjects(INITIAL_AGENTS);
+  assert.ok(seed);
+  const project = { ...seed, id: 'proj-publish-app-env' };
+  const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) =>
+    publishApiStub(String(input), init)) as typeof fetch;
+  const key = 'publish-app-settings-key-1234567890';
+  const result = await publishBuildPreview(project, CREDENTIALS, fetchImpl, {
+    databaseSecret: async () => 'secret',
+    appSettingsKey: async () => key,
+    migrate: async () => ({
+      schema: 'fp_app_publish_app_env',
+      applied: [],
+      alreadyApplied: [],
+    }),
+    captureArtifact: true,
+  });
+
+  assert.equal(result.published, true);
+  assert.ok(result.artifact, 'the release artifact is captured');
+  const token = publishedAppEnvToken(project.id, key);
+  assert.ok(result.artifact.module.includes(token), 'the module carries the signed project token');
+  assert.ok(result.artifact.module.includes('https://platform.internal/api/deploy/app-env'));
+  assert.equal(result.artifact.module.includes(key), false, 'the encryption key never enters the Worker');
+  assert.equal(result.artifact.metadata.includes(token), false, 'metadata holds no token');
+  assert.doesNotMatch(
+    result.apiDetail ?? '',
+    /FORGEPILOT_APP_SECRETS_KEY is not configured/
+  );
+
+  const withoutKey = await publishBuildPreview(project, CREDENTIALS, fetchImpl, {
+    databaseSecret: async () => 'secret',
+    migrate: async () => ({
+      schema: 'fp_app_publish_app_env',
+      applied: [],
+      alreadyApplied: [],
+    }),
+  });
+  assert.equal(withoutKey.published, true);
+  assert.match(
+    withoutKey.apiDetail ?? '',
+    /Saved app settings and secret keys did not load into this build's API routes: FORGEPILOT_APP_SECRETS_KEY is not set/
+  );
+
+  const savedKey = process.env.FORGEPILOT_APP_SECRETS_KEY;
+  process.env.FORGEPILOT_APP_SECRETS_KEY = 'short';
+  try {
+    const shortKey = await publishBuildPreview(project, CREDENTIALS, fetchImpl, {
+      databaseSecret: async () => 'secret',
+      migrate: async () => ({
+        schema: 'fp_app_publish_app_env',
+        applied: [],
+        alreadyApplied: [],
+      }),
+    });
+    assert.equal(shortKey.published, true);
+    assert.match(shortKey.apiDetail ?? '', /at least 16 characters/);
+  } finally {
+    if (savedKey === undefined) delete process.env.FORGEPILOT_APP_SECRETS_KEY;
+    else process.env.FORGEPILOT_APP_SECRETS_KEY = savedKey;
+  }
 });

@@ -1,8 +1,14 @@
 import { NextResponse } from 'next/server';
+import { accountMailConfig } from '@/lib/forgepilot/account-email';
 import { ALERT_FROM_DEFAULT, alertConfig } from '@/lib/forgepilot/alerts';
 import { databaseKind, pingDatabase, sqliteStoreIsScratch } from '@/lib/forgepilot/db';
 import { errorSummary, logError, logWarn } from '@/lib/forgepilot/logger';
 import { findDamagedChecks } from '@/lib/forgepilot/preview-checks';
+import {
+  describeUnverifiedAccountCleanupStatus,
+  readUnverifiedAccountCleanupStatus,
+  unverifiedAccountCleanupWarning,
+} from '@/lib/forgepilot/unverified-account-cleanup-status';
 import { describeCronStatus, readCronStatus } from '@/lib/forgepilot/verify-cron-status';
 import { outsideCheckWarning, readOutsideCheck } from '@/lib/forgepilot/verify-run-status';
 import { DEFAULT_OLLAMA_CLOUD_MODEL, OLLAMA_CLOUD_HOST } from '@/lib/forgepilot/ollama-client';
@@ -35,6 +41,14 @@ function modelGenerationStatus() {
 
 const ALERT_MAIL_WARNING =
   'RESEND_API_KEY or ALERT_EMAIL_TO is not set, so no alert mail is sent.';
+const SHARED_ACCOUNT_MAIL_WARNING = `Account mail uses the shared ${ALERT_FROM_DEFAULT} sender. Resend delivers it only to the account owner, so verify a domain and set ALERT_EMAIL_FROM before other users need verification or reset email.`;
+
+function accountMailSenderWarning(): string | null {
+  const config = accountMailConfig();
+  if (!config.apiKey) return null;
+  const sender = (config.from ?? ALERT_FROM_DEFAULT).toLowerCase();
+  return sender.includes(ALERT_FROM_DEFAULT) ? SHARED_ACCOUNT_MAIL_WARNING : null;
+}
 
 /**
  * A missing mail key is silent by design: alerts only appear in the log. This
@@ -84,6 +98,7 @@ export async function GET() {
   const sqliteScratch = database === 'sqlite' ? sqliteStoreIsScratch() : null;
   const model = modelGenerationStatus();
   const mail = alertMailStatus();
+  const accountMailWarning = accountMailSenderWarning();
   const alertMail = {
     configured: mail.configured,
     hasApiKey: mail.hasApiKey,
@@ -101,6 +116,12 @@ export async function GET() {
     // When the Worker cron last asked GitHub for a run, so a stopped or skipped
     // cron shows here without opening GitHub.
     const verifyCron = describeCronStatus(await readCronStatus());
+    // The cleanup shares the verify cron. Its last run shows when the job
+    // failed or stopped, without opening the Worker logs.
+    const unverifiedAccountCleanup = describeUnverifiedAccountCleanupStatus(
+      await readUnverifiedAccountCleanupStatus()
+    );
+    const cleanupWarning = unverifiedAccountCleanupWarning(unverifiedAccountCleanup);
     // A broken sweep keeps a publish pending and nothing else notices, so the
     // count sits in the same output a reader already checks.
     const late = verifyCron.overduePreviews;
@@ -113,6 +134,7 @@ export async function GET() {
     const outsideWarning = outside.status ? outsideCheckWarning(outside.status) : null;
     const warnings = [
       ...model.warnings,
+      ...(cleanupWarning ? [cleanupWarning] : []),
       ...(late > 0
         ? [
             `${late} publish${late === 1 ? '' : 'es'} waited too long for an outside check. The preview sweep may be broken.`,
@@ -121,6 +143,7 @@ export async function GET() {
       ...(damaged !== null && damaged > 0 ? [damagedWarning(damaged)] : []),
       ...(outsideWarning ? [outsideWarning] : []),
       ...(mail.warning ? [mail.warning] : []),
+      ...(accountMailWarning ? [accountMailWarning] : []),
     ];
     return NextResponse.json(
       {
@@ -129,6 +152,7 @@ export async function GET() {
         databaseUrlConfigured,
         sqliteScratch,
         verifyCron,
+        unverifiedAccountCleanup,
         previewChecks,
         outsideCheck: outside.status,
         outsideCheckReason: outside.reason,

@@ -5,6 +5,7 @@ import {
   sandboxCheckRows,
   withSandboxVerification,
   type SandboxCommandResult,
+  type SandboxFullStackResult,
   type SandboxRunResult,
 } from '@/lib/forgepilot/sandbox-verify';
 import { readPlatformState, writePlatformState } from '@/lib/forgepilot/store';
@@ -39,6 +40,12 @@ function isCommand(value: unknown): value is SandboxCommandResult {
     typeof record.durationMs === 'number' &&
     typeof record.output === 'string'
   );
+}
+
+function isFullStack(value: unknown): value is SandboxFullStackResult {
+  if (typeof value !== 'object' || value === null) return false;
+  const record = value as Record<string, unknown>;
+  return isCommand(record.migrations) && isCommand(record.api);
 }
 
 /** One build's files, so the runner can write them into its sandbox. */
@@ -95,6 +102,15 @@ export async function POST(
       { status: 400 }
     );
   }
+  if (record.fullStack !== undefined && !isFullStack(record.fullStack)) {
+    return NextResponse.json(
+      {
+        error:
+          'Send fullStack with migrations and api, each with ok, durationMs and output.',
+      },
+      { status: 400 }
+    );
+  }
 
   try {
     const workspaceId = verifyWorkspace(request);
@@ -104,7 +120,11 @@ export async function POST(
       return NextResponse.json({ error: 'No such build.', code: 'not_found' }, { status: 404 });
     }
 
-    const run: SandboxRunResult = { tsc: record.tsc, build: record.build };
+    const run: SandboxRunResult = {
+      tsc: record.tsc,
+      build: record.build,
+      ...(record.fullStack !== undefined ? { fullStack: record.fullStack } : {}),
+    };
     const updated = withSandboxVerification(project, sandboxCheckRows(run));
     await writePlatformState(workspaceId, {
       ...state,

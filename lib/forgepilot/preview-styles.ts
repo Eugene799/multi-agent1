@@ -894,17 +894,82 @@ function ruleFor(token: string): string | null {
   return null;
 }
 
+/** Removes Tailwind-only directives a browser cannot run from project CSS. */
+function sanitizeProjectCss(css: string): string {
+  return css
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/@import\s+[^;]*tailwindcss[^;]*;/gi, '')
+    .replace(/@tailwind\s+[^;]+;/gi, '')
+    .replace(/@theme(?:\s+[^{]+)?\s*\{/gi, ':root {')
+    .trim();
+}
+
+/** Class names a project stylesheet defines in its selectors. */
+function cssClassNames(css: string): Set<string> {
+  const names = new Set<string>();
+  let prelude = '';
+  let quote = '';
+
+  for (let index = 0; index < css.length; index += 1) {
+    const char = css[index] ?? '';
+    if (quote) {
+      if (char === '\\') index += 1;
+      else if (char === quote) quote = '';
+      continue;
+    }
+    if (char === '"' || char === "'") {
+      quote = char;
+      continue;
+    }
+    if (char === '\\') {
+      prelude += char;
+      if (index + 1 < css.length) {
+        prelude += css[index + 1];
+        index += 1;
+      }
+      continue;
+    }
+    if (char === '{') {
+      const selector = prelude.trim();
+      if (selector && !selector.startsWith('@')) {
+        const withoutStrings = selector.replace(/(["'])(?:\\.|(?!\1)[\s\S])*\1/g, '');
+        for (const match of withoutStrings.matchAll(
+          /\.((?:\\.|[A-Za-z0-9_-]|[^\x00-\x7F])+)/g
+        )) {
+          const name = match[1]?.replace(/\\(.)/g, '$1');
+          if (name) names.add(name);
+        }
+      }
+      prelude = '';
+      continue;
+    }
+    if (char === ';' || char === '}') {
+      prelude = '';
+      continue;
+    }
+    prelude += char;
+  }
+
+  return names;
+}
+
 /**
  * Compiles the literal class names a page writes into CSS. Rules are emitted
- * once per class, in first-seen order, and every class this compiler does not
- * understand is returned as a gap.
+ * once per class, in first-seen order. Project CSS is appended after the
+ * compiled utilities, and a class it defines is not reported as a gap.
  */
 export function compilePreviewStyles(
-  classNames: Iterable<string>
+  classNames: Iterable<string>,
+  projectCss: Iterable<string> = []
 ): CompiledPreviewStyles {
   const rules: string[] = [];
   const gaps = new Set<string>();
   const seen = new Set<string>();
+  const customSources = [...projectCss].map(sanitizeProjectCss).filter(Boolean);
+  const customClasses = new Set<string>();
+  for (const source of customSources) {
+    for (const name of cssClassNames(source)) customClasses.add(name);
+  }
 
   for (const className of classNames) {
     const token = className.trim();
@@ -912,8 +977,10 @@ export function compilePreviewStyles(
     seen.add(token);
     const rule = ruleFor(token);
     if (rule) rules.push(rule);
-    else gaps.add(token);
+    else if (!customClasses.has(token)) gaps.add(token);
   }
 
+  const custom = customSources.join('\n');
+  if (custom) rules.push(custom);
   return { css: rules.join('\n'), gaps: [...gaps].sort() };
 }

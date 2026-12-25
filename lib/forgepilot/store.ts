@@ -39,15 +39,6 @@ const DEFAULT_RETENTION_DAYS = 90;
  */
 export const PROJECT_TOMBSTONE_LIMIT = 100;
 export const PROJECT_TOMBSTONE_MAX_AGE_DAYS = 90;
-export const BUILD_QUOTA_KEY = 'buildQuota.startedAt';
-
-export interface BuildQuotaReservation {
-  allowed: boolean;
-  used: number;
-  limit: number;
-  retryAfterSeconds: number;
-}
-
 
 export { LEGACY_WORKSPACE_ID, resetStoreForTests };
 
@@ -166,6 +157,23 @@ export async function restoreProjectCheckpoint(workspaceId: string, projectId: s
 export async function listDeploymentHistory(workspaceId: string, projectId: string, limit = 30): Promise<Array<DeploymentRecord & { projectId: string }>> {
   const project = await getProjectById(projectId, workspaceId);
   return (project?.deployments ?? []).slice(0, limit).map((record) => ({ ...record, projectId }));
+}
+
+/**
+ * Every saved project row in every workspace, including deletion stamps. The
+ * scheduled preview cleanup uses this to tell a live preview from one whose
+ * project is gone. A read failure throws, so the caller skips cleanup.
+ */
+export async function listAllProjectStates(): Promise<
+  Array<{ id: string; deleted: boolean }>
+> {
+  const rows = await all<{ id: string; deleted_at: string | null }>(
+    'SELECT id, deleted_at FROM projects'
+  );
+  return rows.map((row) => ({
+    id: String(row.id),
+    deleted: row.deleted_at !== null && row.deleted_at !== undefined,
+  }));
 }
 
 export async function listWorkspaceProjectStates(
@@ -366,6 +374,45 @@ export async function writePlatformState(
           )`,
       [workspaceId, expiredBefore, workspaceId, PROJECT_TOMBSTONE_LIMIT]
     );
+    await tx.run(
+      `DELETE FROM github_repo_links
+        WHERE workspace_id = ?
+          AND project_id NOT IN (
+            SELECT id FROM projects WHERE workspace_id = ? AND deleted_at IS NULL
+          )`,
+      [workspaceId, workspaceId]
+    );
+    // A removed app loses its saved secrets at once, even if a tombstone or a
+    // release row lingers.
+    await tx.run(
+      `DELETE FROM project_app_settings
+        WHERE workspace_id = ?
+          AND project_id NOT IN (
+            SELECT id FROM projects WHERE workspace_id = ? AND deleted_at IS NULL
+          )`,
+      [workspaceId, workspaceId]
+    );
+    // A deleted build must stop being shareable, so its frozen snapshots,
+    // comments and links are removed together with the project tombstone.
+    await tx.run(
+      `DELETE FROM project_review_comments
+        WHERE link_id IN (
+          SELECT id FROM project_review_links
+           WHERE workspace_id = ?
+             AND project_id NOT IN (
+               SELECT id FROM projects WHERE workspace_id = ? AND deleted_at IS NULL
+             )
+        )`,
+      [workspaceId, workspaceId]
+    );
+    await tx.run(
+      `DELETE FROM project_review_links
+        WHERE workspace_id = ?
+          AND project_id NOT IN (
+            SELECT id FROM projects WHERE workspace_id = ? AND deleted_at IS NULL
+          )`,
+      [workspaceId, workspaceId]
+    );
 
     for (const [key, value] of [
       ['concurrencyLimit', String(input.concurrencyLimit)],
@@ -390,83 +437,10 @@ export async function writePlatformState(
 }
 
 /**
- * Reserves one model-backed build for a workspace inside a rolling window.
- * The recent start times are a settings row, so the count is stored in the
- * same database as every other workspace write instead of a separate ledger.
- *
- * Parallel requests must not overshoot the cap, so the read-modify-write is
- * serialized: Postgres locks the row with `FOR UPDATE` until the transaction
- * commits, and file-backed SQLite queues its transactions on one connection
- * (`BEGIN IMMEDIATE`), where `FOR UPDATE` does not exist.
- */
-export async function reserveBuildQuota(
-  workspaceId: string,
-  limit: number,
-  windowMs: number
-): Promise<BuildQuotaReservation> {
-  const now = Date.now();
-  const since = now - windowMs;
-  const lockClause = (await isPostgres()) ? ' FOR UPDATE' : '';
-
-  return transaction(async (tx) => {
-    // Create the row before locking it, so two requests that both find no row
-    // cannot both read an empty, unlocked slot and both append.
-    await tx.run(
-      `INSERT INTO settings (workspace_id, key, value) VALUES (?, ?, ?)
-       ON CONFLICT (workspace_id, key) DO NOTHING`,
-      [workspaceId, BUILD_QUOTA_KEY, '[]']
-    );
-
-    // A parallel reservation blocks here until the transaction ahead of it
-    // commits, then re-reads the row that build just wrote.
-    const rows = await tx.all<{ value: string }>(
-      `SELECT value FROM settings WHERE workspace_id = ? AND key = ?${lockClause}`,
-      [workspaceId, BUILD_QUOTA_KEY]
-    );
-
-    let starts: number[] = [];
-    if (rows[0]?.value) {
-      try {
-        const parsed: unknown = JSON.parse(String(rows[0].value));
-        if (Array.isArray(parsed)) {
-          starts = parsed.filter(
-            (value): value is number => typeof value === 'number' && Number.isFinite(value)
-          );
-        }
-      } catch {
-        starts = [];
-      }
-    }
-
-    const inWindow = starts.filter((startedAt) => startedAt > since);
-    if (inWindow.length >= limit) {
-      return {
-        allowed: false,
-        used: inWindow.length,
-        limit,
-        retryAfterSeconds: Math.max(
-          1,
-          Math.ceil((inWindow[0] + windowMs - now) / 1000)
-        ),
-      };
-    }
-
-    inWindow.push(now);
-    await tx.run(
-      `INSERT INTO settings (workspace_id, key, value) VALUES (?, ?, ?)
-       ON CONFLICT (workspace_id, key) DO UPDATE SET value = excluded.value`,
-      [workspaceId, BUILD_QUOTA_KEY, JSON.stringify(inWindow)]
-    );
-
-    return { allowed: true, used: inWindow.length, limit, retryAfterSeconds: 0 };
-  });
-}
-
-/**
  * A publish is a read-modify-write against Cloudflare followed by a ledger
  * write, so two clicks (or two tabs) must not both run it. The claim is a
- * settings row per project, locked the same way the build quota row is:
- * `FOR UPDATE` on Postgres, one queued transaction at a time on SQLite.
+ * settings row per project, locked with `FOR UPDATE` on Postgres and by the
+ * queued transaction on SQLite.
  */
 export const DEPLOY_LEASE_TTL_MS = 90_000;
 /** How long a finished publish may be reused instead of uploaded again. */
@@ -609,6 +583,9 @@ export async function rememberProjectDeployResult(
   buildKey: string,
   record: DeploymentRecord
 ): Promise<void> {
+  // A failed or pending attempt must stay retryable; only a deployed record is
+  // reused for a rapid second click.
+  if (record.status !== 'deployed') return;
   const value = JSON.stringify({
     buildKey,
     completedAt: Date.now(),
@@ -620,6 +597,30 @@ export async function rememberProjectDeployResult(
      ON CONFLICT (workspace_id, key) DO UPDATE SET value = excluded.value`,
     [workspaceId, deployResultKey(projectId), value]
   );
+}
+
+/**
+ * Marks a Composio action approval as used before its action runs. The nonce is
+ * the primary key, so a repeated or parallel execute of the same approval loses
+ * the insert and must not run the action again.
+ */
+export async function consumeComposioApproval(params: {
+  workspaceId: string;
+  userId: string;
+  nonce: string;
+  expiresAt: number;
+  now?: number;
+}): Promise<boolean> {
+  const now = params.now ?? Date.now();
+  await run('DELETE FROM composio_approval_uses WHERE expires_at <= ?', [now]);
+  const inserted = await all<{ nonce: string }>(
+    `INSERT INTO composio_approval_uses (nonce, workspace_id, user_id, expires_at, used_at)
+     VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT (nonce) DO NOTHING
+     RETURNING nonce`,
+    [params.nonce, params.workspaceId, params.userId, params.expiresAt, new Date(now).toISOString()]
+  );
+  return inserted.length > 0;
 }
 
 export async function recordAudit(

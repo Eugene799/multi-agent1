@@ -1,5 +1,5 @@
 import { logError } from './logger';
-import { sandboxMatchesFiles } from './sandbox-verify';
+import { projectNeedsSandboxRun } from './sandbox-verify';
 import type { SandboxSetup } from './sandbox-verify';
 import type { BuildProject } from './types';
 
@@ -68,14 +68,7 @@ function ref(config: DispatchConfig): string {
  * The queue in /api/verify uses the same rule.
  */
 export function projectIdsNeedingVerify(projects: BuildProject[]): string[] {
-  return projects
-    .filter(
-      (project) =>
-        project.files.length > 0 &&
-        (!project.sandboxVerification ||
-          !sandboxMatchesFiles(project.files, project.sandboxVerification))
-    )
-    .map((project) => project.id);
+  return projects.filter(projectNeedsSandboxRun).map((project) => project.id);
 }
 
 export function projectsNeedingVerify(projects: BuildProject[]): number {

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { Client } from 'pg';
 
 let dbDir = '';
 let cookie = '';
@@ -24,6 +25,31 @@ const { createInitialProjects } = await import('./engine');
 const { cleanUpTestRun, dropTestSchema } = await import('./test-run');
 const { run } = await import('./db');
 const { createAccount, createSession, sessionCookieName } = await import('./auth');
+const { applyPublishedMigrations, publishedProjectRole, publishedProjectSchema } = await import(
+  './published-db'
+);
+
+const SAVED_DATABASE_URL = process.env.DATABASE_URL;
+function loopback(url: string | undefined): boolean {
+  if (!url) return false;
+  try {
+    const host = new URL(url).hostname;
+    return host === 'localhost' || host === '127.0.0.1' || host === '::1';
+  } catch {
+    return false;
+  }
+}
+function adminUrl(url: string): string {
+  const parsed = new URL(url);
+  parsed.searchParams.delete('options');
+  return parsed.toString();
+}
+const postgresTestSkip =
+  !process.env.FORGEPILOT_TEST_DATABASE_URL ||
+  !SAVED_DATABASE_URL ||
+  !loopback(SAVED_DATABASE_URL)
+    ? 'needs DATABASE_URL set to a local test Postgres'
+    : false;
 
 const ACCOUNT_ID = 'acct-previews-test';
 const PREVIEW = 'multi-agent1-preview-proj-demo';
@@ -71,7 +97,7 @@ async function withCloudflareStub(
   }
 }
 
-function request(method: 'GET' | 'DELETE', payload?: unknown, as: string = cookie): Request {
+function request(method: 'GET' | 'DELETE' | 'POST', payload?: unknown, as: string = cookie): Request {
   return new Request('http://localhost/api/deploy/previews', {
     method,
     headers: { 'Content-Type': 'application/json', cookie: as },
@@ -387,3 +413,88 @@ test('the preview routes require a session and the write role', async () => {
   const viewer = await DELETE(request('DELETE', { workerName: PREVIEW }, viewerCookie));
   assert.equal(viewer.status, 403);
 });
+
+test(
+  'DELETE and sweep drop the published database schema of removed previews',
+  { skip: postgresTestSkip, timeout: 30_000 },
+  async () => {
+    const baseUrl = adminUrl(SAVED_DATABASE_URL as string);
+    const admin = new Client({ connectionString: baseUrl });
+    await admin.connect();
+    const deletedId = 'proj-schema-delete';
+    const sweptId = 'proj-schema-sweep';
+    const deletedSchema = publishedProjectSchema(deletedId);
+    const sweptSchema = publishedProjectSchema(sweptId);
+    const deletedRole = publishedProjectRole(deletedSchema);
+    const sweptRole = publishedProjectRole(sweptSchema);
+    const migrations = [
+      {
+        path: 'drizzle/0001_init.sql',
+        sql: 'CREATE TABLE items (id serial PRIMARY KEY);',
+      },
+    ];
+
+    const schemaExists = async (schema: string): Promise<boolean> => {
+      const result = await admin.query(
+        'SELECT to_regnamespace($1) IS NOT NULL AS present',
+        [schema]
+      );
+      return (result.rows[0] as { present: boolean }).present;
+    };
+    const roleExists = async (role: string): Promise<boolean> => {
+      const result = await admin.query(
+        'SELECT count(*)::int AS count FROM pg_roles WHERE rolname = $1',
+        [role]
+      );
+      return (result.rows[0] as { count: number }).count > 0;
+    };
+
+    try {
+      await saveOwnedProject(deletedId);
+      await applyPublishedMigrations(deletedId, migrations, { databaseUrl: baseUrl });
+      const removed = await withCloudflareStub(
+        () => jsonResponse({ success: true, result: {} }),
+        () =>
+          DELETE(
+            request('DELETE', { workerName: previewWorkerName(deletedId) })
+          )
+      );
+      assert.equal(removed.response.status, 200);
+      const removedBody = (await removed.response.json()) as { message?: string };
+      assert.match(removedBody.message ?? '', /published database schema was removed/);
+      assert.equal(await schemaExists(deletedSchema), false);
+      assert.equal(await roleExists(deletedRole), false);
+
+      await saveOwnedProject(sweptId);
+      await applyPublishedMigrations(sweptId, migrations, { databaseUrl: baseUrl });
+      const sweptPreview = previewWorkerName(sweptId);
+      const swept = await withCloudflareStub(
+        () =>
+          jsonResponse({
+            success: true,
+            result: [
+              {
+                id: sweptPreview,
+                modified_on: new Date(Date.now() - 40 * 24 * 60 * 60 * 1000).toISOString(),
+              },
+            ],
+          }),
+        () => POST(request('POST'))
+      );
+      assert.equal(swept.response.status, 200);
+      const sweptBody = (await swept.response.json()) as { deleted?: string[] };
+      assert.deepEqual(sweptBody.deleted, [sweptPreview]);
+      assert.equal(await schemaExists(sweptSchema), false);
+      assert.equal(await roleExists(sweptRole), false);
+    } finally {
+      for (const schema of [deletedSchema, sweptSchema]) {
+        await admin.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`).catch(() => undefined);
+      }
+      for (const role of [deletedRole, sweptRole]) {
+        await admin.query(`REVOKE "${role}" FROM CURRENT_USER`).catch(() => undefined);
+        await admin.query(`DROP ROLE IF EXISTS "${role}"`).catch(() => undefined);
+      }
+      await admin.end().catch(() => undefined);
+    }
+  }
+);

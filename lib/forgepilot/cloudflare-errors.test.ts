@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   cloudflareErrorGuidance,
   describeCloudflareError,
+  describeComposioCloudflareError,
 } from './cloudflare-errors';
 
 test('a wrong-endpoint rejection says where an account-owned token verifies', () => {
@@ -57,4 +58,46 @@ test('an unmapped code keeps Cloudflare\'s own message unchanged', () => {
 test('an empty error list falls back to the HTTP status', () => {
   assert.equal(describeCloudflareError([], 502), 'HTTP 502');
   assert.equal(describeCloudflareError(undefined, 500), 'HTTP 500');
+});
+
+test('a revoked connected token says to reconnect instead of naming server env vars', () => {
+  const detail = describeComposioCloudflareError(
+    [{ code: 9109, message: 'Invalid access token' }],
+    403,
+    'account lookup'
+  );
+
+  assert.match(detail, /connected API token/);
+  assert.match(detail, /revoked or expired/);
+  assert.match(detail, /Click Reconnect Cloudflare/);
+  assert.match(detail, /Workers Scripts: Edit/);
+  assert.match(detail, /Account Settings: Read/);
+  assert.doesNotMatch(detail, /CLOUDFLARE_API_TOKEN|Custom web addresses/);
+});
+
+test('a read-only connected token says the Worker upload needs edit permission', () => {
+  const detail = describeComposioCloudflareError(
+    [{ message: 'No access to the specified resource.' }],
+    403,
+    'Worker upload'
+  );
+
+  assert.match(detail, /rejected the Worker upload/);
+  assert.match(detail, /lacks a needed permission/);
+  assert.match(detail, /Workers Scripts: Edit/);
+  assert.match(detail, /Click Reconnect Cloudflare/);
+  assert.match(detail, /No access to the specified resource/);
+});
+
+test('a message-only authentication error names a revoked or expired token', () => {
+  const detail = describeComposioCloudflareError(
+    [{ message: 'Authentication error' }],
+    403,
+    'Worker upload'
+  );
+
+  assert.match(detail, /connected API token/);
+  assert.match(detail, /revoked or expired/);
+  assert.match(detail, /Click Reconnect Cloudflare/);
+  assert.doesNotMatch(detail, /lacks a needed permission/);
 });

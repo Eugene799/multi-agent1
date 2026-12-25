@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   PLATFORM_CONFIG,
   PROJECT_TYPE_CATALOG,
@@ -10,7 +10,10 @@ import type {
   BuildProject,
   NavigationTabId,
 } from '@/lib/forgepilot/types';
-import { evaluateVerificationGate } from '@/lib/forgepilot/engine';
+import {
+  evaluatePreviewGate,
+  evaluateVerificationGate,
+} from '@/lib/forgepilot/engine';
 import { ledgerDetail } from '@/lib/forgepilot/deploy-ledger';
 import {
   canDeletePreview,
@@ -24,7 +27,31 @@ import {
   resolveGateStatus,
   resolveTokenBadge,
 } from '@/lib/forgepilot/deploy-badge';
+import {
+  CLOUDFLARE_CLEANUP_RESULT_PARAM,
+  CLOUDFLARE_CONNECT_RESULT_PARAM,
+  cloudflareConnectNoticeFromSearch,
+  describeCloudflareConnectNotice,
+  describeCloudflareTokenCheckWarning,
+  resolveCloudflareConnectControl,
+  type CloudflareConnectNotice,
+  type CloudflareTokenCheck,
+} from '@/lib/forgepilot/cloudflare-connection';
+import {
+  normalizeComposioTools,
+  searchComposioTools,
+  type ComposioToolInfo,
+} from '@/lib/forgepilot/composio-tool-list';
 import { InteractiveProjectPreview } from './InteractiveProjectPreview';
+import { CustomDomainPanel } from './CustomDomainPanel';
+import { AppSettingsPanel } from './AppSettingsPanel';
+import { ClientReviewPanel } from './ClientReviewPanel';
+import { ProductionReleasePanel } from './ProductionReleasePanel';
+import { GitHubPanel } from './GitHubPanel';
+import { BillingPanel } from './BillingPanel';
+import { CloudflareTokenGuide } from './CloudflareTokenGuide';
+import { AccountDeletionPanel, AccountSecurityPanel, TeamPanel } from './AccountTeamView';
+import type { AuthUser } from './AuthScreen';
 import {
   CheckCircle2,
   Download,
@@ -39,6 +66,26 @@ import {
   ShieldCheck,
   Trash2,
 } from 'lucide-react';
+
+// The panel remounts when the build changes, including edits saved at the same
+// checkpoint number. The server still owns the approval decision; this key
+// only clears stale UI state before the panel reads the new status.
+function reviewUiBuildKey(project: BuildProject): string {
+  let hash = 2166136261;
+  const push = (text: string) => {
+    for (let index = 0; index < text.length; index += 1) {
+      hash ^= text.charCodeAt(index);
+      hash = Math.imul(hash, 16777619);
+    }
+  };
+  push(`v${project.checkpointVersion}`);
+  push(project.name);
+  for (const file of [...project.files].sort((a, b) => a.path.localeCompare(b.path))) {
+    push(file.path);
+    push(file.content);
+  }
+  return `${project.id}:${(hash >>> 0).toString(16)}`;
+}
 
 type ReadinessTone = 'ok' | 'pending' | 'bad';
 
@@ -65,23 +112,52 @@ interface ServerDeployStatus {
   fastBuildTargetSeconds: number;
   cloudflareTokenVerified?: boolean | null;
   cloudflareTokenDetail?: string;
+  composio?: {
+    configured: boolean;
+    cloudflareAuthConfigured: boolean;
+    connected: boolean;
+    connectionId: string | null;
+    accounts: Array<{ id: string; name: string; tokenCheck?: CloudflareTokenCheck }>;
+    detail: string;
+  };
 }
 
-function useServerDeployStatus(): ServerDeployStatus | null {
-  const [status, setStatus] = useState<ServerDeployStatus | null>(null);
+type ServerDeployStatusState = ServerDeployStatus | null | undefined;
+
+/** undefined while the request is in flight, null when it failed. */
+function useServerDeployStatus(): ServerDeployStatusState {
+  const [status, setStatus] = useState<ServerDeployStatusState>(undefined);
   useEffect(() => {
     let active = true;
     fetch('/api/deploy', { cache: 'no-store' })
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
-        if (active && data) setStatus(data);
+        if (active) setStatus(data ?? null);
       })
-      .catch(() => {});
+      .catch(() => {
+        if (active) setStatus(null);
+      });
     return () => {
       active = false;
     };
   }, []);
   return status;
+}
+
+function serverStatusLabel(
+  status: ServerDeployStatusState,
+  ready: boolean | undefined,
+  readyLabel: string,
+  missingLabel = 'Not Detected'
+): string {
+  if (status === undefined) return 'Checking…';
+  if (status === null) return 'Status unavailable';
+  return ready ? readyLabel : missingLabel;
+}
+
+function serverStatusTone(status: ServerDeployStatusState, ready: boolean | undefined): string {
+  if (status === undefined || status === null) return 'text-[#475569]';
+  return ready ? 'text-[#065f46]' : 'text-[#92400e]';
 }
 
 interface BuildHistoryViewProps {
@@ -287,130 +363,388 @@ export function BuildHistoryView({
   );
 }
 
-type ComposioToolkitId = 'github' | 'vercel' | 'netlify' | 'render' | 'slack' | 'linear' | 'googledrive';
-const COMPOSIO_TOOLKIT_IDS: ComposioToolkitId[] = ['github', 'vercel', 'netlify', 'render', 'slack', 'linear', 'googledrive'];
+type ComposioToolkitId = 'github' | 'vercel' | 'netlify' | 'render' | 'slack' | 'linear' | 'googledrive' | 'cloudflare';
 interface ComposioToolkitInfo { id: ComposioToolkitId; label: string; configured: boolean }
 interface ComposioAccountInfo { id: string; toolkit: string; status: string; displayName: string | null }
 interface ComposioSuggestion { toolSlug: string; toolName: string; arguments: Record<string, unknown>; explanation: string; approvalToken: string }
-type ComposioSetupRequirements = Partial<Record<ComposioToolkitId, string[]>>;
+interface ComposioApiResponse { error?: string; redirectUrl?: string; suggestion?: ComposioSuggestion; result?: unknown; removed?: number; tools?: unknown }
 
-function ComposioIntegrationPanel({ project }: { project?: BuildProject }) {
+const COMPOSIO_RESULT_PREVIEW_LIMIT = 2000;
+
+/** Turns an action result into a short, readable preview and an item count. */
+function formatComposioResult(result: unknown): { text: string; summary: string } {
+  if (result === null || result === undefined) return { text: '', summary: '' };
+  const text = (typeof result === 'string' ? result : JSON.stringify(result, null, 2) ?? '').trim();
+  if (!text) return { text: '', summary: '' };
+  const summary = Array.isArray(result)
+    ? `${result.length} ${result.length === 1 ? 'item' : 'items'}`
+    : '';
+  return {
+    text: text.length <= COMPOSIO_RESULT_PREVIEW_LIMIT ? text : `${text.slice(0, COMPOSIO_RESULT_PREVIEW_LIMIT).trimEnd()}\n… (shortened)`,
+    summary,
+  };
+}
+
+async function postComposio(payload: Record<string, unknown>): Promise<ComposioApiResponse> {
+  const response = await fetch('/api/composio', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await response.json() as ComposioApiResponse;
+  if (!response.ok) throw new Error(data.error ?? 'Composio request failed.');
+  return data;
+}
+
+/** Short, searchable list of the selected service's tools for the connected account. */
+function ComposioToolsBrowser({ toolkit, label }: { toolkit: ComposioToolkitId; label: string }) {
+  const [toolSearch, setToolSearch] = useState('');
+  const [toolsResult, setToolsResult] = useState<{ tools: ComposioToolInfo[]; error?: string } | null>(null);
+  const [reloadKey, setReloadKey] = useState(0);
+  useEffect(() => {
+    let active = true;
+    void postComposio({ action: 'tools', toolkit })
+      .then((data) => {
+        if (active) setToolsResult({ tools: normalizeComposioTools(data.tools) });
+      })
+      .catch((error: unknown) => {
+        if (active) {
+          setToolsResult({
+            tools: [],
+            error: error instanceof Error ? error.message : 'Could not load tools.',
+          });
+        }
+      });
+    return () => { active = false; };
+  }, [toolkit, reloadKey]);
+  const loading = toolsResult === null;
+  const error = toolsResult?.error ?? '';
+  const tools = toolsResult?.tools ?? [];
+  const query = toolSearch.trim();
+  const { matching, visible } = searchComposioTools(tools, toolSearch);
+  return (
+    <div data-testid="composio-tools" className="space-y-2 border-t border-line pt-4">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <p className="text-xs font-semibold text-text">Available {label} tools{!loading && !error && tools.length > 0 ? ` · ${tools.length}` : ''}</p>
+        {query && !loading && !error && tools.length > 0 && <span className="text-[11px] text-muted">{matching.length} matching</span>}
+      </div>
+      <label htmlFor="composio-tool-search" className="sr-only">Search {label} tools</label>
+      <input id="composio-tool-search" data-testid="composio-tool-search" type="search" value={toolSearch} onChange={(event) => setToolSearch(event.target.value)} maxLength={100} placeholder={`Search ${label} tools`} className="w-full rounded-lg border border-line-strong bg-surface px-3 py-2 text-xs" />
+      {loading ? (
+        <p role="status" className="text-xs text-muted">Loading tools…</p>
+      ) : error ? (
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-amber-50 p-2 text-xs text-amber-900">
+          <span>{error}</span>
+          <button type="button" onClick={() => { setToolsResult(null); setReloadKey((key) => key + 1); }} className="underline">Try again</button>
+        </div>
+      ) : tools.length === 0 ? (
+        <p className="text-xs text-muted">No tools are available for this service.</p>
+      ) : matching.length === 0 ? (
+        <p className="text-xs text-muted">No tools match “{query}”.</p>
+      ) : (
+        <>
+          <ul className="max-h-56 overflow-auto rounded-lg border border-line bg-surface">
+            {visible.map((tool) => (
+              <li key={tool.slug} data-testid="composio-tool-item" className="border-b border-line px-3 py-2 last:border-b-0">
+                <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                  <span className="text-xs font-semibold text-text">{tool.name}</span>
+                  <span className="font-mono text-[10px] text-muted">{tool.slug}</span>
+                </div>
+                {tool.description && <p className="mt-0.5 line-clamp-2 text-[11px] text-muted">{tool.description}</p>}
+              </li>
+            ))}
+          </ul>
+          {matching.length > visible.length && (
+            <p className="text-[11px] text-muted">
+              {query
+                ? `Showing the first ${visible.length} of ${matching.length} matches. Type to narrow the list.`
+                : `Showing ${visible.length} of ${tools.length} tools. Search to find more.`}
+            </p>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
+function ComposioIntegrationPanel({ project, role }: { project?: BuildProject; role?: 'owner' | 'admin' | 'member' | 'viewer' }) {
   const [toolkits, setToolkits] = useState<ComposioToolkitInfo[]>([]);
   const [accounts, setAccounts] = useState<ComposioAccountInfo[]>([]);
-  const [setupRequirements, setSetupRequirements] = useState<ComposioSetupRequirements>({});
   const [configured, setConfigured] = useState(false);
   const [aiConfigured, setAiConfigured] = useState(false);
-  const [selectedToolkit, setSelectedToolkit] = useState<ComposioToolkitId>(() => {
-    if (typeof window === 'undefined') return 'github';
-    const toolkit = new URLSearchParams(window.location.search).get('toolkit');
-    return COMPOSIO_TOOLKIT_IDS.includes(toolkit as ComposioToolkitId)
-      ? toolkit as ComposioToolkitId
-      : 'github';
-  });
+  const [selectedToolkit, setSelectedToolkit] = useState<ComposioToolkitId>('github');
   const [task, setTask] = useState('Create a pull request for the current project');
   const [suggestion, setSuggestion] = useState<ComposioSuggestion | null>(null);
   const [confirmed, setConfirmed] = useState(false);
   const [message, setMessage] = useState('');
+  const [actionResult, setActionResult] = useState<{ projectId: string; toolName: string; summary: string; text: string } | null>(null);
+  const [toolsRefreshKey, setToolsRefreshKey] = useState(0);
   const [busy, setBusy] = useState(false);
+  const [disconnecting, setDisconnecting] = useState(false);
+  const [disconnectToolkit, setDisconnectToolkit] = useState<ComposioToolkitId | null>(null);
+  const [cloudflareTokenCheck, setCloudflareTokenCheck] = useState<CloudflareTokenCheck | null>(null);
+  const [cloudflareCleanupFailed, setCloudflareCleanupFailed] = useState(false);
+  const confirmingDisconnect = disconnectToolkit === selectedToolkit;
+  const disconnectButtonRef = useRef<HTMLButtonElement | null>(null);
+  const cancelDisconnectRef = useRef<HTMLButtonElement | null>(null);
   const refresh = async () => {
     const response = await fetch('/api/composio', { cache: 'no-store' });
-    const data = await response.json() as { configured?: boolean; aiConfigured?: boolean; toolkits?: ComposioToolkitInfo[]; setupRequirements?: ComposioSetupRequirements; accounts?: ComposioAccountInfo[]; error?: string };
+    const data = await response.json() as { configured?: boolean; aiConfigured?: boolean; toolkits?: ComposioToolkitInfo[]; accounts?: ComposioAccountInfo[]; cloudflareTokenCheck?: CloudflareTokenCheck | null; error?: string };
     if (!response.ok) throw new Error(data.error ?? 'Could not load Composio services.');
     setConfigured(Boolean(data.configured)); setAiConfigured(Boolean(data.aiConfigured)); setToolkits(data.toolkits ?? []); setAccounts(data.accounts ?? []);
-    setSetupRequirements(data.setupRequirements ?? {});
+    const check = data.cloudflareTokenCheck ?? null;
+    setCloudflareTokenCheck(check);
+    // A failed Cloudflare token check is the next step, so select Cloudflare
+    // to put the Reconnect account button in reach right after a connect.
+    if (check && check.ok === false) { setSelectedToolkit('cloudflare'); setDisconnectToolkit(null); }
   };
   useEffect(() => {
+    const timer = window.setTimeout(() => {
+      if (new URLSearchParams(window.location.search).get('cloudflare_cleanup') !== 'failed') return;
+      setCloudflareCleanupFailed(true);
+      // A failed cleanup leaves the old connection listed, so put the Reconnect
+      // account button in reach with Cloudflare selected.
+      setSelectedToolkit('cloudflare');
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, []);
+  useEffect(() => {
     let active = true;
-    const callbackParams = new URLSearchParams(window.location.search);
-    const callbackToolkit = callbackParams.get('toolkit');
-    const hasReturnedFromConnect = callbackParams.get('composio') === 'connected';
     void fetch('/api/composio', { cache: 'no-store' })
       .then(async (response) => {
-        const data = await response.json() as { configured?: boolean; aiConfigured?: boolean; toolkits?: ComposioToolkitInfo[]; setupRequirements?: ComposioSetupRequirements; accounts?: ComposioAccountInfo[]; error?: string };
+        const data = await response.json() as { configured?: boolean; aiConfigured?: boolean; toolkits?: ComposioToolkitInfo[]; accounts?: ComposioAccountInfo[]; cloudflareTokenCheck?: CloudflareTokenCheck | null; error?: string };
         if (!response.ok) throw new Error(data.error ?? 'Could not load Composio services.');
         if (!active) return;
-        if (COMPOSIO_TOOLKIT_IDS.includes(callbackToolkit as ComposioToolkitId)) {
-          setSelectedToolkit(callbackToolkit as ComposioToolkitId);
-        }
         setConfigured(Boolean(data.configured));
         setAiConfigured(Boolean(data.aiConfigured));
         setToolkits(data.toolkits ?? []);
-        const loadedAccounts = data.accounts ?? [];
-        setAccounts(loadedAccounts);
-        setSetupRequirements(data.setupRequirements ?? {});
-        if (hasReturnedFromConnect) {
-          const requestedToolkit = COMPOSIO_TOOLKIT_IDS.includes(callbackToolkit as ComposioToolkitId)
-            ? callbackToolkit as ComposioToolkitId
-            : 'github';
-          const account = loadedAccounts.find((item) =>
-            item.toolkit === requestedToolkit && item.status.toUpperCase() === 'ACTIVE'
-          );
-          setMessage(account
-            ? `${data.toolkits?.find((item) => item.id === requestedToolkit)?.label ?? 'Service'} connected successfully.`
-            : 'Authorization returned to ForgePilot. The service is still connecting; use Refresh to check again.');
-        }
+        setAccounts(data.accounts ?? []);
+        const check = data.cloudflareTokenCheck ?? null;
+        setCloudflareTokenCheck(check);
+        if (check && check.ok === false) { setSelectedToolkit('cloudflare'); setDisconnectToolkit(null); }
       })
       .catch((error: unknown) => {
         if (active) setMessage(error instanceof Error ? error.message : 'Could not load Composio services.');
       });
     return () => { active = false; };
   }, []);
+  useEffect(() => {
+    if (confirmingDisconnect) cancelDisconnectRef.current?.focus();
+  }, [confirmingDisconnect]);
   const activeConnected = accounts.some((account) => account.toolkit === selectedToolkit && account.status.toUpperCase() === 'ACTIVE');
-  const missingSetup = setupRequirements[selectedToolkit] ?? [];
-  const callApi = async (payload: Record<string, unknown>) => {
-    const response = await fetch('/api/composio', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
-    const data = await response.json() as { error?: string; redirectUrl?: string; suggestion?: ComposioSuggestion };
-    if (!response.ok) throw new Error(data.error ?? 'Composio request failed.');
-    return data;
-  };
+  const selectedToolkitAccounts = accounts.filter((account) => account.toolkit === selectedToolkit);
+  const hasConnections = selectedToolkitAccounts.length > 0;
+  const canChangeConnections = role !== 'viewer';
+  const selectedToolkitConfigured = Boolean(toolkits.find((item) => item.id === selectedToolkit)?.configured);
+  const selectedToolkitLabel = toolkits.find((item) => item.id === selectedToolkit)?.label ?? selectedToolkit;
+  const disconnectConfirmDetail = selectedToolkitAccounts.length === 1
+    ? `This removes the saved ${selectedToolkitLabel} connection and revokes its token. This cannot be undone.`
+    : `This removes all ${selectedToolkitAccounts.length} ${selectedToolkitLabel} connections and revokes their tokens. This cannot be undone.`;
   const connect = async () => {
     setBusy(true); setMessage('');
-    try { const data = await callApi({ action: 'connect', toolkit: selectedToolkit }); if (!data.redirectUrl) throw new Error('Composio did not return a connection link.'); window.location.assign(data.redirectUrl); }
+    try { const data = await postComposio({ action: 'connect', toolkit: selectedToolkit }); if (!data.redirectUrl) throw new Error('Composio did not return a connection link.'); window.location.assign(data.redirectUrl); }
     catch (error) { setMessage(error instanceof Error ? error.message : 'Could not start provider connection.'); setBusy(false); }
+  };
+  const closeDisconnectConfirm = () => {
+    setDisconnectToolkit(null);
+    window.requestAnimationFrame(() => disconnectButtonRef.current?.focus());
+  };
+  const disconnect = async (toolkit: ComposioToolkitId) => {
+    setDisconnecting(true); setMessage(''); setSuggestion(null); setConfirmed(false); setActionResult(null);
+    try {
+      const data = await postComposio({ action: 'disconnect', toolkit, confirmed: true });
+      const label = toolkits.find((item) => item.id === toolkit)?.label ?? toolkit;
+      const removed = typeof data.removed === 'number' ? data.removed : 0;
+      setMessage(removed > 1 ? `${label} disconnected (${removed} accounts). The saved token was revoked.` : `${label} disconnected. The saved token was revoked.`);
+      // The disconnect already succeeded, so a refresh failure must not hide that.
+      await refresh().catch(() => {});
+    }
+    catch (error) {
+      setMessage(error instanceof Error ? error.message : 'Could not disconnect the service.');
+      // A partial failure may have removed some accounts, so show what is left.
+      await refresh().catch(() => {});
+    }
+    finally {
+      setDisconnecting(false);
+      setDisconnectToolkit(null);
+      window.requestAnimationFrame(() => disconnectButtonRef.current?.focus());
+    }
   };
   const suggest = async (event: React.FormEvent) => {
     event.preventDefault(); if (!project) return;
-    setBusy(true); setSuggestion(null); setConfirmed(false); setMessage('');
-    try { const data = await callApi({ action: 'suggest', toolkit: selectedToolkit, task, projectId: project.id }); if (!data.suggestion) throw new Error('No action suggestion was returned.'); setSuggestion(data.suggestion); }
+    setBusy(true); setSuggestion(null); setConfirmed(false); setMessage(''); setActionResult(null);
+    try { const data = await postComposio({ action: 'suggest', toolkit: selectedToolkit, task, projectId: project.id }); if (!data.suggestion) throw new Error('No action suggestion was returned.'); setSuggestion(data.suggestion); }
     catch (error) { setMessage(error instanceof Error ? error.message : 'Could not suggest an action.'); }
     finally { setBusy(false); }
   };
   const execute = async () => {
     if (!project || !suggestion || !confirmed) return;
     setBusy(true); setMessage('');
-    try { await callApi({ action: 'execute', toolkit: selectedToolkit, toolSlug: suggestion.toolSlug, projectId: project.id, arguments: suggestion.arguments, confirmed: true, approvalToken: suggestion.approvalToken }); setMessage('The confirmed action completed successfully.'); setSuggestion(null); setConfirmed(false); await refresh(); }
+    try {
+      const data = await postComposio({ action: 'execute', toolkit: selectedToolkit, toolSlug: suggestion.toolSlug, projectId: project.id, arguments: suggestion.arguments, confirmed: true, approvalToken: suggestion.approvalToken });
+      const formatted = formatComposioResult(data.result);
+      setActionResult(formatted.text ? { projectId: project.id, toolName: suggestion.toolName, ...formatted } : null);
+      setMessage('The confirmed action completed successfully.');
+      setSuggestion(null);
+      setConfirmed(false);
+      // The action already succeeded, so a refresh failure must not hide that.
+      await refresh().catch(() => {});
+    }
     catch (error) { setMessage(error instanceof Error ? error.message : 'The action failed.'); }
     finally { setBusy(false); }
   };
   return (
     <section className="surface p-5 space-y-4" aria-labelledby="composio-title">
-      <div className="flex items-start gap-3"><div className="rounded-lg bg-violet-100 p-2 text-violet-700"><Plug className="h-4 w-4" /></div><div className="min-w-0 flex-1"><h2 id="composio-title" className="text-base font-semibold text-text">Composio connections and AI actions</h2><p className="mt-1 text-xs text-muted">Connect GitHub, hosting, collaboration, and storage accounts. AI suggestions require your review and confirmation.</p></div><button type="button" onClick={() => void refresh().catch((error: unknown) => setMessage(error instanceof Error ? error.message : 'Refresh failed.'))} className="text-xs text-blue-700 underline">Refresh</button></div>
+      <div className="flex items-start gap-3"><div className="rounded-lg bg-violet-100 p-2 text-violet-700"><Plug className="h-4 w-4" /></div><div className="min-w-0 flex-1"><h2 id="composio-title" className="text-base font-semibold text-text">Composio connections and AI actions</h2><p className="mt-1 text-xs text-muted">Connect GitHub, Cloudflare, hosting, collaboration, and storage accounts. AI suggestions require your review and confirmation.</p></div><button type="button" onClick={() => { setDisconnectToolkit(null); setToolsRefreshKey((key) => key + 1); void refresh().catch((error: unknown) => setMessage(error instanceof Error ? error.message : 'Refresh failed.')); }} className="text-xs text-blue-700 underline">Refresh</button></div>
       {!configured && <p className="rounded-md bg-amber-50 p-3 text-xs text-amber-900">Composio is not configured on the server.</p>}
       {configured && !aiConfigured && <p className="rounded-md bg-amber-50 p-3 text-xs text-amber-900">Account connections are available, but AI suggestions need the server-side OLLAMA_API_KEY.</p>}
-      <div className="grid gap-3 sm:grid-cols-[1fr_auto]"><label className="text-xs font-medium text-text">Connected service<select value={selectedToolkit} onChange={(event) => { setSelectedToolkit(event.target.value as ComposioToolkitId); setSuggestion(null); setConfirmed(false); }} className="mt-1 block w-full rounded-lg border border-line-strong bg-surface px-3 py-2 text-sm">{toolkits.map((item) => <option key={item.id} value={item.id}>{item.label}{accounts.some((a) => a.toolkit === item.id && a.status.toUpperCase() === 'ACTIVE') ? ' · connected' : ''}{!item.configured ? ' · setup required' : ''}</option>)}</select></label><button type="button" disabled={busy || !configured || !toolkits.find((item) => item.id === selectedToolkit)?.configured} onClick={() => void connect()} className="self-end rounded-lg bg-violet-700 px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">{activeConnected ? 'Reconnect account' : 'Connect account'}</button></div>
-      {missingSetup.length > 0 && <p role="status" className="rounded-md bg-amber-50 p-3 text-xs text-amber-900">Connect account is disabled until the server is configured with: {missingSetup.join(', ')}.</p>}
+      <div className="grid gap-3 sm:grid-cols-[1fr_auto]"><label className="text-xs font-medium text-text">Connected service<select value={selectedToolkit} onChange={(event) => { setSelectedToolkit(event.target.value as ComposioToolkitId); setSuggestion(null); setConfirmed(false); setActionResult(null); setDisconnectToolkit(null); }} className="mt-1 block w-full rounded-lg border border-line-strong bg-surface px-3 py-2 text-sm">{toolkits.map((item) => <option key={item.id} value={item.id}>{item.label}{accounts.some((a) => a.toolkit === item.id && a.status.toUpperCase() === 'ACTIVE') ? ' · connected' : ''}{!item.configured ? ' · setup required' : ''}</option>)}</select></label><div className="flex flex-wrap gap-2 self-end"><button type="button" disabled={busy || disconnecting || !configured || !selectedToolkitConfigured} onClick={() => void connect()} className="rounded-lg bg-violet-700 px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">{activeConnected ? 'Reconnect account' : 'Connect account'}</button>{canChangeConnections && hasConnections && !confirmingDisconnect && <button ref={disconnectButtonRef} type="button" data-testid="composio-disconnect" disabled={busy || disconnecting} onClick={() => setDisconnectToolkit(selectedToolkit)} className="rounded-lg border border-red-200 px-4 py-2 text-xs font-semibold text-red-700 hover:bg-red-50 disabled:opacity-50">{disconnecting ? 'Disconnecting…' : 'Disconnect'}</button>}</div></div>
+      {canChangeConnections && hasConnections && confirmingDisconnect && (
+        <div
+          role="alertdialog"
+          aria-labelledby="composio-disconnect-confirm-title"
+          aria-describedby="composio-disconnect-confirm-detail"
+          data-testid="composio-disconnect-confirm"
+          className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-950"
+          onKeyDown={(event) => {
+            if (event.key === 'Escape' && !busy && !disconnecting) {
+              event.preventDefault();
+              closeDisconnectConfirm();
+            }
+          }}
+        >
+          <p id="composio-disconnect-confirm-title" className="font-semibold">
+            Disconnect {selectedToolkitLabel}?
+          </p>
+          <p id="composio-disconnect-confirm-detail" className="mt-1">
+            {disconnectConfirmDetail}
+          </p>
+          <div className="mt-2 flex flex-wrap gap-2">
+            <button
+              type="button"
+              data-testid="composio-disconnect-confirm-button"
+              disabled={busy || disconnecting}
+              onClick={() => void disconnect(selectedToolkit)}
+              className="rounded-lg border border-red-300 bg-red-50 px-4 py-2 text-xs font-semibold text-red-700 hover:bg-red-100 disabled:opacity-50"
+            >
+              {disconnecting ? 'Disconnecting…' : 'Confirm disconnect'}
+            </button>
+            <button
+              ref={cancelDisconnectRef}
+              type="button"
+              data-testid="composio-disconnect-cancel"
+              disabled={busy || disconnecting}
+              onClick={closeDisconnectConfirm}
+              className="rounded-lg border border-line-strong bg-surface px-4 py-2 text-xs font-medium text-text hover:bg-surface-2 disabled:opacity-50"
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
       {accounts.filter((a) => a.status.toUpperCase() === 'ACTIVE').map((account) => <span key={account.id} className="mr-2 inline-flex rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[11px] text-emerald-800">{toolkits.find((item) => item.id === account.toolkit)?.label ?? account.toolkit}{account.displayName ? ` · ${account.displayName}` : ''}</span>)}
+      {cloudflareCleanupFailed && <p role="alert" data-testid="composio-cloudflare-cleanup-warning" className="rounded-md border border-[#fecaca] bg-[#fef2f2] p-3 text-xs text-[#991b1b]">The old Cloudflare connection could not be removed. Click Reconnect account and enter the Cloudflare token again to replace it.</p>}
+      {cloudflareTokenCheck && !cloudflareTokenCheck.ok && <p role="alert" data-testid="composio-cloudflare-token-check" className="rounded-md border border-[#fde68a] bg-[#fffbeb] p-3 text-xs text-[#92400e]">{describeCloudflareTokenCheckWarning(cloudflareTokenCheck, 'Reconnect account')}</p>}
+      {configured && activeConnected && <ComposioToolsBrowser key={`${selectedToolkit}:${toolsRefreshKey}`} toolkit={selectedToolkit} label={selectedToolkitLabel} />}
+      {configured && !activeConnected && selectedToolkitConfigured && <p className="text-[11px] text-muted">Connect {selectedToolkitLabel} to see its available tools.</p>}
       {activeConnected && !project && <p className="border-t border-line pt-4 text-xs text-muted">Select a project to use AI-suggested actions.</p>}
-      {activeConnected && project && <form onSubmit={(event) => void suggest(event)} className="space-y-2 border-t border-line pt-4"><label htmlFor="composio-task" className="text-xs font-semibold text-text">What should the AI do with this connected service?</label><div className="flex flex-col gap-2 sm:flex-row"><input id="composio-task" maxLength={2000} value={task} onChange={(event) => setTask(event.target.value)} className="min-w-0 flex-1 rounded-lg border border-line-strong px-3 py-2 text-xs" placeholder="Describe a task" /><button disabled={busy || !task.trim() || !aiConfigured} className="rounded-lg bg-ink px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">{busy ? 'Working…' : 'Suggest action'}</button></div></form>}
-      {suggestion && <div className="space-y-3 rounded-lg border border-violet-200 bg-violet-50 p-4"><div><p className="text-xs font-semibold text-violet-950">Suggested: {suggestion.toolName}</p><p className="mt-1 text-xs text-violet-900">{suggestion.explanation}</p></div><pre className="max-h-48 overflow-auto rounded bg-white p-3 text-[11px]">{JSON.stringify(suggestion.arguments, null, 2)}</pre><label className="flex items-start gap-2 text-xs"><input type="checkbox" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} /><span>I reviewed these arguments and authorize this service action.</span></label><button type="button" disabled={!confirmed || busy} onClick={() => void execute()} className="rounded-lg bg-violet-700 px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">Confirm and run action</button></div>}
+      {activeConnected && project && <form onSubmit={(event) => void suggest(event)} className="space-y-2 border-t border-line pt-4"><label htmlFor="composio-task" className="text-xs font-semibold text-text">What should the AI do with this connected service?</label><div className="flex flex-col gap-2 sm:flex-row"><input id="composio-task" maxLength={2000} value={task} onChange={(event) => setTask(event.target.value)} className="min-w-0 flex-1 rounded-lg border border-line-strong px-3 py-2 text-xs" placeholder="Describe a task" /><button disabled={busy || disconnecting || !task.trim() || !aiConfigured} className="rounded-lg bg-ink px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">{busy ? 'Working…' : 'Suggest action'}</button></div></form>}
+      {suggestion && <div className="space-y-3 rounded-lg border border-violet-200 bg-violet-50 p-4"><div><p className="text-xs font-semibold text-violet-950">Suggested: {suggestion.toolName}</p><p className="mt-1 text-xs text-violet-900">{suggestion.explanation}</p></div><pre className="max-h-48 overflow-auto rounded bg-white p-3 text-[11px]">{JSON.stringify(suggestion.arguments, null, 2)}</pre><label className="flex items-start gap-2 text-xs"><input type="checkbox" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} /><span>I reviewed these arguments and authorize this service action.</span></label><button type="button" disabled={!confirmed || busy || disconnecting} onClick={() => void execute()} className="rounded-lg bg-violet-700 px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">Confirm and run action</button></div>}
       {message && <p role="status" className="rounded-md bg-surface-2 p-3 text-xs">{message}</p>}
+      {actionResult && actionResult.projectId === project?.id && <div role="status" data-testid="composio-action-result" className="space-y-1.5 rounded-lg border border-line bg-surface-2 p-3"><p className="text-xs font-semibold text-text">Result from {actionResult.toolName}{actionResult.summary ? ` · ${actionResult.summary}` : ''}</p><pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words rounded bg-white p-3 text-[11px] text-text">{actionResult.text}</pre></div>}
     </section>
   );
 }
 
-export function IntegrationsView({ project }: { project?: BuildProject }) {
-  return <div className="mx-auto max-w-4xl space-y-6"><header><p className="eyebrow">Connected services</p><h1 className="mt-2 text-[28px] font-semibold">Integrations</h1><p className="mt-1.5 text-sm text-muted">Connect service accounts and review AI-proposed actions before they run.</p></header><ComposioIntegrationPanel project={project} /></div>;
+/**
+ * Shows the result of the Composio Cloudflare connect flow once, then removes
+ * the result flags from the URL. It renders on the Deployment tab with or
+ * without an active project.
+ */
+export function CloudflareConnectNoticeBanner() {
+  const [notice, setNotice] = useState<CloudflareConnectNotice | null>(null);
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      const result = cloudflareConnectNoticeFromSearch(window.location.search);
+      if (!result) return;
+      setNotice(result);
+      const params = new URLSearchParams(window.location.search);
+      params.delete(CLOUDFLARE_CONNECT_RESULT_PARAM);
+      params.delete(CLOUDFLARE_CLEANUP_RESULT_PARAM);
+      const query = params.toString();
+      window.history.replaceState(
+        null,
+        '',
+        `${window.location.pathname}${query ? `?${query}` : ''}${window.location.hash}`
+      );
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, []);
+  if (!notice) return null;
+  const copy = describeCloudflareConnectNotice(notice);
+  return (
+    <div
+      data-testid="cloudflare-connect-notice"
+      role={notice.outcome === 'failed' ? 'alert' : 'status'}
+      className={`p-4 rounded-lg border text-xs ${
+        notice.outcome === 'failed'
+          ? 'bg-[#fef2f2] border-[#fecaca] text-[#991b1b]'
+          : 'bg-[#ecfdf5] border-[#a7f3d0] text-[#065f46]'
+      }`}
+    >
+      <p className="font-semibold">{copy.title}</p>
+      <p className="mt-0.5">{copy.detail}</p>
+    </div>
+  );
+}
+
+type FixGithubFeedbackHandler = (
+  feedback: string
+) => Promise<{ ok: boolean; checkpointVersion?: number; error?: string } | void>;
+
+export function IntegrationsView({
+  project,
+  role,
+  onFixGithubFeedback,
+}: {
+  project?: BuildProject;
+  role?: 'owner' | 'admin' | 'member' | 'viewer';
+  onFixGithubFeedback?: FixGithubFeedbackHandler;
+}) {
+  return (
+    <div className="mx-auto max-w-4xl space-y-6">
+      <header>
+        <p className="eyebrow">Connected services</p>
+        <h1 className="mt-2 text-[28px] font-semibold">Integrations</h1>
+        <p className="mt-1.5 text-sm text-muted">
+          Connect service accounts and review AI-proposed actions before they run.
+        </p>
+      </header>
+      <GitHubPanel
+        project={project}
+        role={role}
+        returnTo="integrations"
+        onFixGithubFeedback={onFixGithubFeedback}
+      />
+      <ComposioIntegrationPanel project={project} role={role} />
+    </div>
+  );
 }
 
 interface DeploymentSettingsViewProps {
   project: BuildProject;
   role?: 'owner' | 'admin' | 'member' | 'viewer';
+  /** Platform owner accounts may use the platform Cloudflare target. */
+  isAdmin?: boolean;
   /** Reads the workspace again after a server-side repair, so the panel shows it. */
   onReloadProjects?: () => Promise<void>;
+  onFixGithubFeedback?: FixGithubFeedbackHandler;
   onTriggerProductionDeploy: (params: {
     provider: 'Cloudflare Workers';
     userAuthorized: boolean;
     gitRepoUrl: string;
+    target?: 'platform' | 'composio';
+    cloudflareAccountId?: string;
   }) => Promise<{ deployed: boolean; message: string }> | void;
 }
 
@@ -553,10 +887,29 @@ function PublishedPreviewsPanel({
 export function DeploymentSettingsView({
   project,
   role,
+  isAdmin = false,
   onTriggerProductionDeploy,
   onReloadProjects,
+  onFixGithubFeedback,
 }: DeploymentSettingsViewProps) {
+  const [deployTarget, setDeployTarget] = useState<'platform' | 'composio'>(
+    isAdmin ? 'platform' : 'composio'
+  );
+  const [selectedCloudflareAccountId, setSelectedCloudflareAccountId] = useState('');
+  const [composioConnectMessage, setComposioConnectMessage] = useState('');
+  const [connectingCloudflare, setConnectingCloudflare] = useState(false);
   const [previewRefreshKey, setPreviewRefreshKey] = useState(0);
+  const [releaseRefreshKey, setReleaseRefreshKey] = useState(0);
+  const [releaseActive, setReleaseActive] = useState({
+    projectId: '',
+    active: false,
+  });
+  const handleActiveReleaseChange = React.useCallback(
+    (active: boolean) => {
+      setReleaseActive({ projectId: project.id, active });
+    },
+    [project.id]
+  );
   // Every outside check keeps its own copy of a settled publish. A row whose note
   // or verify time no longer matches that copy is marked here and rebuilt on click.
   const [damagedIds, setDamagedIds] = useState<string[]>([]);
@@ -606,18 +959,87 @@ export function DeploymentSettingsView({
     }
   };
   const provider = 'Cloudflare Workers' as const;
-  const [gitRepoUrl, setGitRepoUrl] = useState(
-    `https://github.com/organization/${project.id}.git`
-  );
+  const [gitRepo, setGitRepo] = useState({ projectId: project.id, url: '' });
+  const gitRepoUrl = gitRepo.projectId === project.id ? gitRepo.url : '';
+  const handleRepoLinkChange = React.useCallback((url: string) => {
+    setGitRepo({ projectId: project.id, url });
+  }, [project.id]);
   const [userAuthorized, setUserAuthorized] = useState(false);
   const [deployMessage, setDeployMessage] = useState('');
+  const [deployTone, setDeployTone] = useState<'info' | 'error'>('info');
   const [isDeploying, setIsDeploying] = useState(false);
+  const [clientApproval, setClientApproval] = useState<{
+    buildKey: string;
+    approved: boolean;
+  }>({ buildKey: '', approved: false });
+  const reviewBuildKey = React.useMemo(() => reviewUiBuildKey(project), [project]);
+  const clientApproved =
+    clientApproval.buildKey === reviewBuildKey && clientApproval.approved;
+  const handleClientApprovalChange = React.useCallback(
+    (approved: boolean) => {
+      setClientApproval({ buildKey: reviewBuildKey, approved });
+    },
+    [reviewBuildKey]
+  );
   const [showEmbeddedPreview, setShowEmbeddedPreview] = useState(true);
   const serverDeployStatus = useServerDeployStatus();
+  const deployStatusLoading = serverDeployStatus === undefined;
+  const deployStatusFailed = serverDeployStatus === null;
 
   const activeProviderConfigured = Boolean(
     serverDeployStatus?.cloudflareConfigured
   );
+  const composio = serverDeployStatus?.composio;
+  const effectiveTarget: 'platform' | 'composio' = isAdmin ? deployTarget : 'composio';
+  const composioAccounts = composio?.accounts ?? [];
+  const selectedCloudflareAccount =
+    composioAccounts.find((account) => account.id === selectedCloudflareAccountId) ??
+    composioAccounts[0];
+  const selectedTokenCheck = selectedCloudflareAccount?.tokenCheck;
+  const cloudflareConnect = resolveCloudflareConnectControl(
+    composio,
+    selectedCloudflareAccount
+  );
+  const composioNeedsAction = cloudflareConnect.actionNeeded;
+  const composioConnectionLabel = composioNeedsAction
+    ? 'Connected, action needed'
+    : serverStatusLabel(
+        serverDeployStatus,
+        composio?.connected,
+        'Connected',
+        'Not Connected'
+      );
+  const composioReady = Boolean(
+    composio?.connected &&
+      selectedCloudflareAccount &&
+      selectedTokenCheck?.ok !== false
+  );
+  const handleConnectCloudflare = async () => {
+    if (connectingCloudflare) return;
+    setConnectingCloudflare(true);
+    setComposioConnectMessage('');
+    try {
+      const response = await fetch('/api/composio', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'connect', toolkit: 'cloudflare' }),
+      });
+      const data = (await response.json().catch(() => null)) as
+        | { redirectUrl?: string; error?: string }
+        | null;
+      if (!response.ok || !data?.redirectUrl) {
+        throw new Error(data?.error || 'Could not start the Cloudflare connection.');
+      }
+      window.location.assign(data.redirectUrl);
+    } catch (error) {
+      setConnectingCloudflare(false);
+      setComposioConnectMessage(
+        error instanceof Error
+          ? error.message
+          : 'Could not start the Cloudflare connection.'
+      );
+    }
+  };
 
   // The persisted deployment ledger owns the verification result, so remounting
   // the view cannot contradict it. Only a real token-verify outcome counts,
@@ -631,7 +1053,13 @@ export function DeploymentSettingsView({
   const totalChecks = ranChecks.length;
   const notRunChecks = project.checks.length - totalChecks;
   const allChecksPass = totalChecks > 0 && passedChecks === totalChecks;
-  const verificationGate = evaluateVerificationGate(project.checks);
+  // Preview publish only needs the fast checks; the promotion notice still
+  // waits for the real full-stack check.
+  const previewGate = evaluatePreviewGate(project.checks);
+  const verificationGate = evaluateVerificationGate(project.checks, {
+    files: project.files,
+    sandbox: project.sandboxVerification,
+  });
   const notRunNote =
     notRunChecks > 0 ? ` · ${notRunChecks} did not run in this environment` : '';
   const verificationSummary = allChecksPass
@@ -682,6 +1110,7 @@ export function DeploymentSettingsView({
     a.download = `${project.id}-source-bundle.json`;
     a.click();
     URL.revokeObjectURL(url);
+    setDeployTone('info');
     setDeployMessage(
       `Exported complete ${project.files.length}-file source bundle for ${project.name}.`
     );
@@ -689,8 +1118,16 @@ export function DeploymentSettingsView({
 
   const handleProductionDeployRequest = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!verificationGate.open) {
-      setDeployMessage(verificationGate.reason);
+    if (!previewGate.open) {
+      setDeployTone('error');
+      setDeployMessage(previewGate.reason);
+      return;
+    }
+    if (!clientApproved) {
+      setDeployTone('error');
+      setDeployMessage(
+        'Publishing waits for client approval. Create a review link in section 3 and wait for the client to approve this exact build.'
+      );
       return;
     }
     setIsDeploying(true);
@@ -699,14 +1136,20 @@ export function DeploymentSettingsView({
         provider,
         userAuthorized,
         gitRepoUrl,
+        target: effectiveTarget,
+        cloudflareAccountId:
+          effectiveTarget === 'composio' ? selectedCloudflareAccount?.id : undefined,
       });
       if (outcome && typeof outcome === 'object' && 'message' in outcome) {
         setDeployMessage(outcome.message);
+        setDeployTone(outcome.deployed ? 'info' : 'error');
       } else if (!userAuthorized) {
+        setDeployTone('error');
         setDeployMessage(
           'Production deployment blocked: You must check the explicit user authorization confirmation gate first.'
         );
       } else {
+        setDeployTone('info');
         setDeployMessage(
           `Production deployment evaluated for ${provider}.`
         );
@@ -719,6 +1162,15 @@ export function DeploymentSettingsView({
   };
 
   const envExampleFile = project.files.find((f) => f.path === '.env.example');
+  const hasPublishedApp =
+    (releaseActive.projectId === project.id && releaseActive.active) ||
+    project.deployments.some((deployment) => {
+      if (!deployment.url) return false;
+      if (deployment.environment === 'preview') {
+        return deployment.status === 'deployed' || deployment.status === 'pending';
+      }
+      return deployment.environment === 'production' && deployment.status === 'deployed';
+    });
 
   return (
     <div className="space-y-6">
@@ -741,10 +1193,17 @@ export function DeploymentSettingsView({
         </button>
       </div>
 
+      <CloudflareConnectNoticeBanner />
+
       {deployMessage && (
         <div
           data-testid="deploy-status-banner"
-          className="p-4 rounded-lg bg-blue-50 border border-blue-200 text-xs font-medium text-blue-900"
+          role={deployTone === 'error' ? 'alert' : 'status'}
+          className={`p-4 rounded-lg border text-xs font-medium ${
+            deployTone === 'error'
+              ? 'bg-[#fef2f2] border-[#fecaca] text-[#991b1b]'
+              : 'bg-blue-50 border-blue-200 text-blue-900'
+          }`}
         >
           {deployMessage}
         </div>
@@ -799,28 +1258,24 @@ export function DeploymentSettingsView({
           </div>
 
           <div>
-            <label
-              htmlFor="git-export-url"
-              className="block text-xs font-semibold text-text mb-1"
-            >
-              Standalone Git Repository Remote Target
-            </label>
-            <div className="flex gap-2">
-              <input
-                id="git-export-url"
-                type="text"
-                value={gitRepoUrl}
-                onChange={(e) => setGitRepoUrl(e.target.value)}
-                className="flex-1 rounded-lg border border-line-strong px-3 py-2 font-mono text-xs text-text"
-              />
-              <button
-                type="button"
-                onClick={handleDownloadSourceBundle}
-                className="px-3.5 py-2 rounded-lg bg-ink text-white text-xs font-medium hover:bg-ink-2 whitespace-nowrap shrink-0"
+            <span className="block text-xs font-semibold text-text mb-1">
+              GitHub repository
+            </span>
+            {gitRepoUrl ? (
+              <a
+                href={gitRepoUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="block break-all font-mono text-[11px] text-accent underline"
               >
-                Export Git Bundle
-              </button>
-            </div>
+                {gitRepoUrl}
+              </a>
+            ) : (
+              <p className="text-xs text-muted">
+                Link a repository in the GitHub section below to push code or open a
+                pull request.
+              </p>
+            )}
           </div>
 
           <div>
@@ -843,7 +1298,9 @@ export function DeploymentSettingsView({
                   2. Cloudflare Workers Production Gate
                 </h2>
                 <p className="text-xs text-muted mt-0.5">
-                  Publishes the OpenNext Worker <code>{serverDeployStatus?.workerName || PLATFORM_CONFIG.deployWorkerName}</code> using the server-side <code>CLOUDFLARE_API_TOKEN</code>. No other hosting provider is wired up.
+                  Publishes the verified build as a Cloudflare Worker. Platform owner accounts use the
+                  server-side Cloudflare credentials; every other member publishes through their own
+                  connected Cloudflare account with Composio.
                 </p>
               </div>
               {(serverDeployStatus || tokenDeployment) && (
@@ -862,68 +1319,218 @@ export function DeploymentSettingsView({
               )}
             </div>
 
-            <div className="rounded-lg border border-line-strong px-3 py-2.5 text-xs bg-surface">
+            <div className="rounded-lg border border-line-strong px-3 py-2.5 text-xs bg-surface space-y-2">
               <span className="block text-[11px] font-semibold text-muted uppercase tracking-wide">
                 Target Production Hosting Provider
               </span>
-              <span className="mt-1 flex items-center gap-2 font-medium text-text">
+              <span className="flex items-center gap-2 font-medium text-text">
                 <span className="inline-block w-2 h-2 rounded-full bg-[#f6821f]" />
-                Cloudflare Workers · {serverDeployStatus?.workerName || PLATFORM_CONFIG.deployWorkerName} (OpenNext)
+                Cloudflare Workers · OpenNext-compatible Worker build
               </span>
+              {isAdmin && (
+                <div className="grid grid-cols-2 gap-1.5 rounded-control border border-line bg-surface-2 p-1">
+                  <button
+                    type="button"
+                    onClick={() => setDeployTarget('platform')}
+                    aria-pressed={effectiveTarget === 'platform'}
+                    className={`rounded-[6px] px-2 py-1.5 text-[11px] font-semibold transition-colors ${
+                      effectiveTarget === 'platform'
+                        ? 'bg-surface text-text shadow-sm'
+                        : 'text-muted hover:text-text'
+                    }`}
+                  >
+                    Platform owner account
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDeployTarget('composio')}
+                    aria-pressed={effectiveTarget === 'composio'}
+                    className={`rounded-[6px] px-2 py-1.5 text-[11px] font-semibold transition-colors ${
+                      effectiveTarget === 'composio'
+                        ? 'bg-surface text-text shadow-sm'
+                        : 'text-muted hover:text-text'
+                    }`}
+                  >
+                    My Cloudflare (Composio)
+                  </button>
+                </div>
+              )}
             </div>
 
-            <div className="p-3.5 rounded-lg bg-[#f8fafc] border border-[#e2e8f0] text-xs space-y-1.5">
-              <div className="font-semibold text-[#0f172a]">
-                Server-Side Environment Variable Status
+            {effectiveTarget === 'platform' ? (
+              <div className="p-3.5 rounded-lg bg-[#f8fafc] border border-[#e2e8f0] text-xs space-y-1.5">
+                <div className="font-semibold text-[#0f172a]">
+                  Platform owner deployment credentials
+                </div>
+                <div className="font-mono text-[11px] text-[#334155] space-y-0.5">
+                  <div>
+                    • CLOUDFLARE_API_TOKEN:{' '}
+                    <strong
+                      className={serverStatusTone(
+                        serverDeployStatus,
+                        serverDeployStatus?.cloudflareConfigured
+                      )}
+                    >
+                      {serverStatusLabel(
+                        serverDeployStatus,
+                        serverDeployStatus?.cloudflareConfigured,
+                        'Configured on Server (not proof of validity)'
+                      )}
+                    </strong>
+                  </div>
+                  <div>
+                    • CLOUDFLARE_ACCOUNT_ID:{' '}
+                    <strong
+                      className={serverStatusTone(
+                        serverDeployStatus,
+                        Boolean(serverDeployStatus?.cloudflareAccountId)
+                      )}
+                    >
+                      {serverStatusLabel(
+                        serverDeployStatus,
+                        Boolean(serverDeployStatus?.cloudflareAccountId),
+                        'Configured on Server'
+                      )}
+                    </strong>
+                  </div>
+                  <div>
+                    • OLLAMA_API_KEY:{' '}
+                    <strong
+                      className={serverStatusTone(
+                        serverDeployStatus,
+                        serverDeployStatus?.ollamaConfigured
+                      )}
+                    >
+                      {serverStatusLabel(
+                        serverDeployStatus,
+                        serverDeployStatus?.ollamaConfigured,
+                        'Configured on Server'
+                      )}
+                    </strong>
+                  </div>
+                </div>
+                <p data-testid="cloudflare-token-detail" className="text-[11px] text-[#475569]">
+                  {deployStatusLoading
+                    ? 'Checking the server deployment settings and Cloudflare token…'
+                    : deployStatusFailed
+                      ? 'Could not read the server deployment settings. Reload the page to try again.'
+                      : tokenBadge.detail}
+                </p>
               </div>
-              <div className="font-mono text-[11px] text-[#334155] space-y-0.5">
-                <div>
-                  • CLOUDFLARE_API_TOKEN:{' '}
-                  <strong
-                    className={
-                      serverDeployStatus?.cloudflareConfigured
-                        ? 'text-[#065f46]'
-                        : 'text-[#92400e]'
-                    }
-                  >
-                    {serverDeployStatus?.cloudflareConfigured
-                      ? 'Configured on Server (not proof of validity)'
-                      : 'Not Detected'}
-                  </strong>
+            ) : (
+              <div className="p-3.5 rounded-lg bg-[#f8fafc] border border-[#e2e8f0] text-xs space-y-2">
+                <div className="font-semibold text-[#0f172a]">
+                  Your Cloudflare account via Composio
                 </div>
-                <div>
-                  • CLOUDFLARE_ACCOUNT_ID:{' '}
-                  <strong
-                    className={
-                      serverDeployStatus?.cloudflareAccountId
-                        ? 'text-[#065f46]'
-                        : 'text-[#92400e]'
-                    }
-                  >
-                    {serverDeployStatus?.cloudflareAccountId
-                      ? 'Configured on Server'
-                      : 'Not Detected'}
-                  </strong>
+                <div className="font-mono text-[11px] text-[#334155] space-y-0.5">
+                  <div>
+                    • COMPOSIO_API_KEY:{' '}
+                    <strong className={serverStatusTone(serverDeployStatus, composio?.configured)}>
+                      {serverStatusLabel(
+                        serverDeployStatus,
+                        composio?.configured,
+                        'Configured on Server'
+                      )}
+                    </strong>
+                  </div>
+                  <div>
+                    • Cloudflare connection:{' '}
+                    <strong
+                      className={serverStatusTone(
+                        serverDeployStatus,
+                        Boolean(composio?.connected && !composioNeedsAction)
+                      )}
+                    >
+                      {composioConnectionLabel}
+                    </strong>
+                  </div>
+                  <div>
+                    • Cloudflare auth config:{' '}
+                    <strong
+                      className={serverStatusTone(
+                        serverDeployStatus,
+                        composio?.cloudflareAuthConfigured
+                      )}
+                    >
+                      {serverStatusLabel(
+                        serverDeployStatus,
+                        composio?.cloudflareAuthConfigured,
+                        'Configured on Server'
+                      )}
+                    </strong>
+                  </div>
                 </div>
-                <div>
-                  • OLLAMA_API_KEY:{' '}
-                  <strong
-                    className={
-                      serverDeployStatus?.ollamaConfigured
-                        ? 'text-[#065f46]'
-                        : 'text-[#92400e]'
-                    }
+                {composio?.connected && composioAccounts.length > 0 && (
+                  <label className="block text-[11px] font-semibold text-[#334155]">
+                    Cloudflare account
+                    <select
+                      value={selectedCloudflareAccount?.id ?? ''}
+                      onChange={(event) => setSelectedCloudflareAccountId(event.target.value)}
+                      className="mt-1 block w-full rounded-lg border border-line-strong bg-surface px-3 py-2 text-xs font-normal text-text"
+                    >
+                      {composioAccounts.map((account) => (
+                        <option key={account.id} value={account.id}>
+                          {account.name} ({account.id})
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+                {selectedTokenCheck?.ok === false ? (
+                  <p
+                    role="alert"
+                    data-testid="cloudflare-token-check"
+                    className="rounded-md border border-[#fde68a] bg-[#fffbeb] p-3 text-[11px] font-medium text-[#92400e]"
                   >
-                    {serverDeployStatus?.ollamaConfigured
-                      ? 'Configured on Server'
-                      : 'Not Detected'}
-                  </strong>
-                </div>
+                    {selectedTokenCheck.tokenRejected
+                      ? selectedTokenCheck.detail
+                      : describeCloudflareTokenCheckWarning(selectedTokenCheck)}
+                  </p>
+                ) : (
+                  <p className="text-[11px] text-[#475569]">
+                    {selectedTokenCheck?.ok === true
+                      ? 'Connected Cloudflare account is ready.'
+                      : composio?.detail ||
+                        (deployStatusFailed
+                          ? 'Could not read the server deployment settings. Reload the page to try again.'
+                          : 'Checking your connected Cloudflare account through Composio…')}
+                  </p>
+                )}
+                {cloudflareConnect.visible && (
+                  <div className="space-y-2">
+                    <div className="flex flex-col gap-2.5 sm:flex-row sm:items-start">
+                      <button
+                        type="button"
+                        onClick={() => void handleConnectCloudflare()}
+                        disabled={connectingCloudflare || cloudflareConnect.disabled}
+                        aria-busy={connectingCloudflare}
+                        className="shrink-0 self-start rounded-lg bg-violet-700 px-3 py-2 text-[11px] font-semibold text-white disabled:opacity-50"
+                      >
+                        {connectingCloudflare
+                          ? 'Opening Composio…'
+                          : cloudflareConnect.label}
+                      </button>
+                      <CloudflareTokenGuide />
+                    </div>
+                    {(!composio?.configured || !composio?.cloudflareAuthConfigured) && (
+                      <span className="block text-[11px] text-amber-800">
+                        Server setup required: add COMPOSIO_API_KEY and
+                        COMPOSIO_AUTH_CONFIG_CLOUDFLARE.
+                      </span>
+                    )}
+                  </div>
+                )}
+                {composioConnectMessage && (
+                  <p role="status" className="text-[11px] text-[#92400e]">
+                    {composioConnectMessage}
+                  </p>
+                )}
+                <p className="text-[11px] text-[#475569]">
+                  The Worker deploys to your own Cloudflare account. Production releases and
+                  custom domains stay on the platform Cloudflare account.
+                </p>
               </div>
-              <p data-testid="cloudflare-token-detail" className="text-[11px] text-[#475569]">
-                {tokenBadge.detail}
-              </p>
-            </div>
+            )}
 
             <div
               data-testid="deploy-gate-notice"
@@ -951,6 +1558,26 @@ export function DeploymentSettingsView({
                 )}
             </div>
 
+            <div
+              data-testid="client-review-gate"
+              className={`p-3 rounded-lg border text-xs ${
+                clientApproved
+                  ? 'bg-[#ecfdf5] border-[#a7f3d0] text-[#065f46]'
+                  : 'bg-[#fffbeb] border-[#fde68a] text-[#92400e]'
+              }`}
+            >
+              <div className="font-semibold">
+                {clientApproved
+                  ? 'Client approval received'
+                  : 'Waiting for client approval'}
+              </div>
+              <div className="mt-0.5">
+                {clientApproved
+                  ? 'A client approved this exact build. Publishing can continue after the verification and authorization checks.'
+                  : 'Create a client review link in section 3 and wait for the client to approve this exact build. Publishing stays blocked until then.'}
+              </div>
+            </div>
+
             <label className="flex items-start gap-2.5 text-xs text-text cursor-pointer">
               <input
                 type="checkbox"
@@ -962,19 +1589,42 @@ export function DeploymentSettingsView({
                 <strong>Explicit Production Approval:</strong> I authorize promoting checkpoint{' '}
                 <code className="font-mono">v{project.checkpointVersion}</code> of{' '}
                 <strong>{project.name}</strong> to{' '}
-                <strong>{provider}</strong> using server-side provider credentials.
+                <strong>{provider}</strong> using{' '}
+                {effectiveTarget === 'composio'
+                  ? 'your connected Cloudflare account through Composio'
+                  : 'the platform owner Cloudflare credentials'}.
               </span>
             </label>
 
             <button
               type="submit"
-              disabled={isDeploying || !verificationGate.open}
+              disabled={
+                isDeploying ||
+                !previewGate.open ||
+                !clientApproved ||
+                (effectiveTarget === 'composio' && !composioReady)
+              }
               className="w-full py-2.5 px-4 rounded-lg bg-ink text-white text-xs font-semibold hover:bg-ink-2 disabled:opacity-50 transition-colors"
             >
               {isDeploying
                 ? `Promoting to ${provider}...`
-                : `Deploy Checkpoint v${project.checkpointVersion} via ${provider}`}
+                : !clientApproved
+                  ? 'Waiting for client approval'
+                  : effectiveTarget === 'composio' && deployStatusLoading
+                    ? 'Checking Cloudflare connection…'
+                    : effectiveTarget === 'composio' && deployStatusFailed
+                      ? 'Cloudflare status unavailable'
+                      : effectiveTarget === 'composio' && !composioReady
+                        ? cloudflareConnect.reconnect
+                          ? 'Reconnect Cloudflare to deploy'
+                          : 'Connect Cloudflare to deploy'
+                        : `Deploy Checkpoint v${project.checkpointVersion} via ${provider}`}
             </button>
+            <p className="text-[11px] text-muted">
+              {clientApproved
+                ? 'Client approval is recorded for this exact build.'
+                : 'Publishing waits for client approval of this exact build.'}
+            </p>
           </form>
 
           {/* Deployment Records Ledger */}
@@ -1050,6 +1700,52 @@ export function DeploymentSettingsView({
         </div>
       </div>
 
+      <ClientReviewPanel
+        key={reviewBuildKey}
+        projectId={project.id}
+        checkpointVersion={project.checkpointVersion}
+        role={role}
+        onApprovalChange={handleClientApprovalChange}
+      />
+
+      <ProductionReleasePanel
+        key={`${project.id}:${reviewBuildKey}`}
+        projectId={project.id}
+        projectName={project.name}
+        checkpointVersion={project.checkpointVersion}
+        role={role}
+        approvalSignal={`${reviewBuildKey}:${clientApproved ? 'approved' : 'waiting'}`}
+        onReloadProjects={onReloadProjects}
+        onReleaseChanged={() => setReleaseRefreshKey((key) => key + 1)}
+        onActiveReleaseChange={handleActiveReleaseChange}
+      />
+
+      <CustomDomainPanel
+        key={`${project.id}:${project.deployments.length}:${releaseRefreshKey}`}
+        projectId={project.id}
+        projectName={project.name}
+        published={hasPublishedApp}
+        role={role}
+      />
+
+      <AppSettingsPanel
+        key={project.id}
+        projectId={project.id}
+        projectName={project.name}
+        role={role}
+        hasApiRoutes={project.files.some((file) =>
+          /^(?:src\/)?app\/api\/(?:.*\/)?route\.(?:tsx?|jsx?|mjs)$/.test(file.path)
+        )}
+      />
+
+      <GitHubPanel
+        project={project}
+        role={role}
+        returnTo="deployment"
+        onRepoLinkChange={handleRepoLinkChange}
+        onFixGithubFeedback={onFixGithubFeedback}
+      />
+
       <PublishedPreviewsPanel role={role} refreshKey={previewRefreshKey} />
 
       {/* Embedded Live Interactive Preview Sandbox inside Deployment Settings */}
@@ -1082,7 +1778,9 @@ interface AccountSettingsViewProps {
     email: string;
     workspaceName: string;
     role?: 'owner' | 'admin' | 'member' | 'viewer';
+    workspaceId?: string;
   };
+  onUserChanged?: (user: AuthUser) => void;
 }
 
 interface AuditRow {
@@ -1092,10 +1790,33 @@ interface AuditRow {
   createdAt: string;
 }
 
+function describeAuditDetail(row: AuditRow): string {
+  if (row.action !== 'composio.action.refused' && row.action !== 'composio.action.failed') {
+    return row.detail;
+  }
+  try {
+    const detail = JSON.parse(row.detail) as {
+      projectId?: unknown;
+      toolkit?: unknown;
+      toolSlug?: unknown;
+      reason?: unknown;
+    };
+    const toolkit = typeof detail.toolkit === 'string' && detail.toolkit.trim() ? detail.toolkit.trim() : 'service';
+    const toolSlug = typeof detail.toolSlug === 'string' && detail.toolSlug.trim() ? detail.toolSlug.trim() : '';
+    const projectId = typeof detail.projectId === 'string' && detail.projectId.trim() ? detail.projectId.trim() : '';
+    const reason = typeof detail.reason === 'string' && detail.reason.trim() ? detail.reason.trim() : '';
+    const outcome = row.action === 'composio.action.refused' ? 'refused' : 'failed';
+    return `Composio ${toolkit} action${toolSlug ? ` ${toolSlug}` : ''} ${outcome}${projectId ? ` for project ${projectId}` : ''}${reason ? `: ${reason}` : '.'}`;
+  } catch {
+    return row.detail;
+  }
+}
+
 export function AccountSettingsView({
   projects,
   agents,
   account,
+  onUserChanged,
 }: AccountSettingsViewProps) {
   const [auditRows, setAuditRows] = useState<AuditRow[]>([]);
   const [auditState, setAuditState] = useState<'loading' | 'ready' | 'error'>(
@@ -1292,53 +2013,14 @@ export function AccountSettingsView({
       ? 'text-emerald-700'
       : 'text-amber-700';
 
-  const pricingTiers = [
-    {
-      id: 'starter' as const,
-      name: 'Starter Build Plan',
-      audience: 'For solo builders & rapid MVP validation',
-      price: '$29 / month',
-      limits: [
-        '30 Quick Builds (<180s) per month',
-        'Up to 8 concurrent agent slots',
-        'Full source code export & preview sandbox',
-        'Zero charge for failed or unverified builds',
-      ],
-    },
-    {
-      id: 'pro-team' as const,
-      name: 'Pro Engineering Team',
-      audience: 'For early-stage teams shipping production web apps',
-      price: '$99 / month',
-      limits: [
-        '150 Builds per month (Quick + Standard + Advanced)',
-        'All 16 specialized agents & custom Ollama model routing',
-        '90-day persistent checkpoint memory & auto-repair',
-        'Zero charge for failed or unverified builds',
-      ],
-    },
-    {
-      id: 'enterprise' as const,
-      name: 'Enterprise Swarm',
-      audience: 'For scaling operations requiring dedicated concurrency',
-      price: '$290 / month',
-      limits: [
-        '500 Builds per month + metered pay-per-use credits',
-        '16 simultaneous agent slots & 365-day audit retention',
-        'Custom self-hosted deployment pipelines & RBAC',
-        'Zero charge for failed or unverified builds',
-      ],
-    },
-  ];
-
   return (
     <div className="space-y-8">
       <div className="border-b border-line pb-5">
         <p className="text-xs font-medium text-muted">
-          Phase 9 Final Product Readiness · Launch Audit & Deferred Billing Architecture
+          Phase 9 Final Product Readiness · Launch Audit
         </p>
         <h1 className="text-2xl font-bold tracking-tight text-text mt-1">
-          Final Product Readiness Report & Billing Architecture
+          Final Product Readiness Report
         </h1>
       </div>
 
@@ -1361,12 +2043,12 @@ export function AccountSettingsView({
             {readinessChecklist.map((row, idx) => (
               <li
                 key={idx}
-                className="py-2.5 flex items-center justify-between gap-4"
+                className="py-2.5 flex flex-wrap items-center justify-between gap-x-4 gap-y-1"
               >
-                <span className="text-text">{row.item}</span>
+                <span className="text-text min-w-0 break-words">{row.item}</span>
                 <span
                   data-testid={`readiness-status-${idx}`}
-                  className={`font-mono font-semibold shrink-0 ${
+                  className={`ml-auto font-mono font-semibold min-w-0 break-words text-right ${
                     row.tone === 'bad'
                       ? 'text-red-700'
                       : row.tone === 'pending'
@@ -1427,59 +2109,13 @@ export function AccountSettingsView({
         </div>
       </div>
 
-      {/* Deferred Billing & Usage Metering Architecture */}
-      <div className="surface p-6 space-y-6">
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pb-4 border-b border-line">
-          <div>
-            <h2 className="text-base font-semibold text-text">
-              Paid subscription plans
-            </h2>
-            <p className="text-xs text-muted mt-0.5">
-              Creating an account is free. There is no free subscription plan. Paid checkout is not available yet, so these plans and their listed allowances are not active, cannot currently be purchased, and are not being billed.
-            </p>
-          </div>
-          <span className="px-3 py-1.5 rounded bg-amber-50 border border-amber-200 font-mono text-xs text-amber-900 shrink-0">
-            Checkout unavailable
-          </span>
-        </div>
+      <BillingPanel role={account?.role} />
 
-        <p className="rounded-lg border border-blue-200 bg-blue-50 p-4 text-sm text-blue-950">
-          <strong>Founding 100 offer (planned):</strong> The first 100 customers who subscribe to any paid plan after checkout launches will receive one app build at no charge. It applies to every paid tier, not just one plan. Account signup alone does not reserve a place or grant the free build; eligibility and redemption will be confirmed when the offer launches.
-        </p>
+      <AccountSecurityPanel />
 
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-          {pricingTiers.map((tier) => {
-            return (
-              <div
-                key={tier.id}
-                className="p-5 rounded-lg border border-line bg-surface flex flex-col justify-between"
-              >
-                <div>
-                  <div className="text-xs font-medium text-muted">
-                    {tier.audience}
-                  </div>
-                  <h3 className="text-base font-bold text-text mt-1">
-                    {tier.name}
-                  </h3>
-                  <div className="text-xl font-bold font-mono text-text mt-2 tabular-nums">
-                    {tier.price}
-                  </div>
-                  <p className="mt-1 text-[11px] font-medium text-amber-800">Planned price · not currently purchasable</p>
-                  <ul className="mt-4 space-y-2 text-xs text-text">
-                    {tier.limits.map((lim, i) => (
-                      <li key={i}>• {lim}</li>
-                    ))}
-                  </ul>
-                </div>
+      {account && <TeamPanel account={account} onUserChanged={onUserChanged} />}
 
-                <p className="mt-5 w-full rounded-lg border border-line bg-surface-2 px-3 py-2 text-center text-xs text-muted">
-                  Paid checkout is not available yet
-                </p>
-              </div>
-            );
-          })}
-        </div>
-      </div>
+      <AccountDeletionPanel account={account} />
 
       <div className="surface p-6 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-line pb-3">
@@ -1519,7 +2155,7 @@ export function AccountSettingsView({
                 key={row.id}
                 className="py-2.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1"
               >
-                <span className="text-text">{row.detail}</span>
+                <span className="text-text">{describeAuditDetail(row)}</span>
                 <span className="font-mono text-muted shrink-0">
                   {row.action} · {new Date(row.createdAt).toLocaleString()}
                 </span>

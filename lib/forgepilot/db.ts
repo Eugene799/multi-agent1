@@ -9,7 +9,7 @@ import { createInitialProjects } from './engine';
 
 export const LEGACY_WORKSPACE_ID = 'ws-default';
 const DEFAULT_RETENTION_DAYS = 90;
-const SCHEMA_VERSION = 6;
+const SCHEMA_VERSION = 30;
 
 export interface Db {
   all<T = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<T[]>;
@@ -32,6 +32,9 @@ const globalForDb = globalThis as unknown as {
   __forgepilotPgReady?: boolean;
   __forgepilotReady?: Promise<void> | null;
   __forgepilotInitializing?: boolean;
+  // Set by non-request handlers (such as Email Workers), where the usual
+  // request-scoped Cloudflare env is not available.
+  __forgepilotDatabaseUrl?: string;
 };
 
 declare global {
@@ -79,12 +82,19 @@ export const DATABASE_NOT_CONFIGURED_MESSAGE =
 
 export async function getDatabaseUrl(): Promise<string | undefined> {
   if (process.env.DATABASE_URL) return process.env.DATABASE_URL;
+  if (globalForDb.__forgepilotDatabaseUrl) return globalForDb.__forgepilotDatabaseUrl;
   try {
     const context = await getCloudflareContext({ async: true });
     return context.env.DATABASE_URL;
   } catch {
     return undefined;
   }
+}
+
+/** Gives a handler without an HTTP request (for example an Email Worker) the
+ * database binding from its env object. */
+export function setRuntimeDatabaseUrl(url: string | undefined): void {
+  globalForDb.__forgepilotDatabaseUrl = url?.trim() || undefined;
 }
 
 export async function isPostgres(): Promise<boolean> {
@@ -100,7 +110,14 @@ export async function databaseKind(): Promise<
   return isWorkersRuntime() ? 'unconfigured' : 'sqlite';
 }
 
-const SQLITE_MIGRATIONS: Array<{ version: number; sql: string }> = [
+interface SqliteMigration {
+  version: number;
+  sql: string;
+  /** Columns added only when absent, so a replayed migration stays safe. */
+  addColumns?: Array<{ table: string; column: string; definition: string }>;
+}
+
+const SQLITE_MIGRATIONS: SqliteMigration[] = [
   {
     version: 1,
     sql: `
@@ -262,6 +279,578 @@ const SQLITE_MIGRATIONS: Array<{ version: number; sql: string }> = [
         ON checkpoint_snapshots (workspace_id, project_id, checkpoint_version DESC);
     `,
   },
+  {
+    version: 7,
+    sql: `
+      CREATE TABLE IF NOT EXISTS github_connections (
+        workspace_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        github_user_id TEXT NOT NULL,
+        github_login TEXT NOT NULL,
+        token_encrypted TEXT NOT NULL,
+        refresh_encrypted TEXT,
+        token_expires_at TEXT,
+        scopes TEXT NOT NULL DEFAULT '',
+        connected_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (workspace_id, user_id)
+      );
+      CREATE TABLE IF NOT EXISTS github_repo_links (
+        workspace_id TEXT NOT NULL,
+        project_id TEXT NOT NULL,
+        repo_id TEXT NOT NULL,
+        owner TEXT NOT NULL,
+        name TEXT NOT NULL,
+        default_branch TEXT NOT NULL,
+        html_url TEXT NOT NULL,
+        private INTEGER NOT NULL DEFAULT 0,
+        linked_by TEXT NOT NULL,
+        linked_at TEXT NOT NULL,
+        branch_name TEXT,
+        last_commit_sha TEXT,
+        last_commit_url TEXT,
+        last_pr_url TEXT,
+        last_pr_number INTEGER,
+        last_pushed_at TEXT,
+        pushed_paths TEXT NOT NULL DEFAULT '[]',
+        PRIMARY KEY (workspace_id, project_id)
+      );
+    `,
+  },
+  {
+    version: 8,
+    sql: `
+      CREATE TABLE IF NOT EXISTS password_reset_tokens (
+        token_hash TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        expires_at INTEGER NOT NULL,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS password_reset_tokens_user_idx
+        ON password_reset_tokens (user_id);
+      CREATE INDEX IF NOT EXISTS password_reset_tokens_expires_idx
+        ON password_reset_tokens (expires_at);
+    `,
+  },
+  {
+    version: 9,
+    sql: `
+      ALTER TABLE users ADD COLUMN email_verified_at TEXT;
+      UPDATE users SET email_verified_at = created_at WHERE email_verified_at IS NULL;
+      CREATE TABLE IF NOT EXISTS email_verification_tokens (
+        token_hash TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        expires_at INTEGER NOT NULL,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS email_verification_tokens_user_idx
+        ON email_verification_tokens (user_id);
+      CREATE INDEX IF NOT EXISTS email_verification_tokens_expires_idx
+        ON email_verification_tokens (expires_at);
+    `,
+  },
+  {
+    version: 10,
+    sql: `
+      CREATE TABLE IF NOT EXISTS account_email_limits (
+        key TEXT PRIMARY KEY,
+        window_started_at INTEGER NOT NULL,
+        window_count INTEGER NOT NULL,
+        last_request_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS account_email_limits_last_idx
+        ON account_email_limits (last_request_at);
+    `,
+  },
+  {
+    version: 11,
+    sql: `
+      CREATE TABLE IF NOT EXISTS email_delivery_events (
+        event_id TEXT NOT NULL,
+        event_type TEXT NOT NULL,
+        email_id TEXT,
+        recipient TEXT NOT NULL,
+        resend_created_at TEXT,
+        received_at TEXT NOT NULL,
+        bounce_type TEXT,
+        bounce_subtype TEXT,
+        bounce_message TEXT,
+        payload TEXT NOT NULL,
+        PRIMARY KEY (event_id, recipient)
+      );
+      CREATE INDEX IF NOT EXISTS email_delivery_events_recipient_idx
+        ON email_delivery_events (recipient);
+      CREATE INDEX IF NOT EXISTS email_delivery_events_email_idx
+        ON email_delivery_events (email_id);
+      CREATE TABLE IF NOT EXISTS email_suppressions (
+        email TEXT PRIMARY KEY,
+        reason TEXT NOT NULL,
+        email_id TEXT,
+        event_id TEXT,
+        detail TEXT,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS email_suppressions_created_idx
+        ON email_suppressions (created_at);
+    `,
+  },
+  {
+    version: 12,
+    sql: `
+      CREATE TABLE IF NOT EXISTS dmarc_reports (
+        id TEXT PRIMARY KEY,
+        report_id TEXT NOT NULL,
+        org_name TEXT NOT NULL,
+        org_email TEXT,
+        domain TEXT NOT NULL,
+        date_begin INTEGER NOT NULL,
+        date_end INTEGER NOT NULL,
+        received_at TEXT NOT NULL,
+        source TEXT NOT NULL,
+        subject TEXT,
+        from_address TEXT,
+        message_id TEXT,
+        raw_sha256 TEXT NOT NULL UNIQUE,
+        total_count INTEGER NOT NULL,
+        pass_count INTEGER NOT NULL,
+        fail_count INTEGER NOT NULL,
+        policy_p TEXT,
+        policy_sp TEXT,
+        records_json TEXT NOT NULL,
+        raw_xml TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS dmarc_reports_date_end_idx
+        ON dmarc_reports (date_end DESC);
+      CREATE INDEX IF NOT EXISTS dmarc_reports_received_idx
+        ON dmarc_reports (received_at DESC);
+    `,
+  },
+  {
+    version: 13,
+    sql: `
+      CREATE TABLE IF NOT EXISTS workspace_billing (
+        workspace_id TEXT PRIMARY KEY,
+        plan TEXT NOT NULL DEFAULT 'free',
+        status TEXT NOT NULL DEFAULT 'inactive',
+        stripe_customer_id TEXT,
+        stripe_subscription_id TEXT,
+        stripe_price_id TEXT,
+        current_period_end TEXT,
+        cancel_at_period_end INTEGER NOT NULL DEFAULT 0,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS workspace_billing_customer_idx
+        ON workspace_billing (stripe_customer_id);
+      CREATE INDEX IF NOT EXISTS workspace_billing_subscription_idx
+        ON workspace_billing (stripe_subscription_id);
+      CREATE TABLE IF NOT EXISTS billing_events (
+        event_id TEXT PRIMARY KEY,
+        event_type TEXT NOT NULL,
+        processed_at TEXT NOT NULL
+      );
+    `,
+  },
+  {
+    // Stripe event time of the newest applied billing change. Late or
+    // out-of-order deliveries older than this cannot change the plan state.
+    version: 14,
+    sql: `
+      ALTER TABLE workspace_billing ADD COLUMN last_event_created INTEGER;
+    `,
+  },
+  {
+    // Accounts: active workspace for people who belong to more than one,
+    // two-step sign-in with single-use recovery codes, and team invites.
+    version: 15,
+    sql: `
+      ALTER TABLE users ADD COLUMN active_workspace_id TEXT;
+      ALTER TABLE users ADD COLUMN two_factor_secret TEXT;
+      ALTER TABLE users ADD COLUMN two_factor_pending_secret TEXT;
+      ALTER TABLE users ADD COLUMN two_factor_enabled_at TEXT;
+      ALTER TABLE users ADD COLUMN two_factor_last_used_step INTEGER;
+      CREATE TABLE IF NOT EXISTS two_factor_recovery_codes (
+        code_hash TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        created_at TEXT NOT NULL,
+        used_at TEXT
+      );
+      CREATE INDEX IF NOT EXISTS two_factor_recovery_codes_user_idx
+        ON two_factor_recovery_codes (user_id);
+      CREATE TABLE IF NOT EXISTS two_factor_challenges (
+        token_hash TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        expires_at INTEGER NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS two_factor_challenges_user_idx
+        ON two_factor_challenges (user_id);
+      CREATE INDEX IF NOT EXISTS two_factor_challenges_expires_idx
+        ON two_factor_challenges (expires_at);
+      CREATE TABLE IF NOT EXISTS team_invites (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        email TEXT NOT NULL,
+        role TEXT NOT NULL CHECK (role IN ('admin', 'member', 'viewer')),
+        token_hash TEXT NOT NULL UNIQUE,
+        invited_by TEXT NOT NULL,
+        expires_at INTEGER NOT NULL,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS team_invites_workspace_idx
+        ON team_invites (workspace_id);
+      CREATE INDEX IF NOT EXISTS team_invites_email_idx
+        ON team_invites (email);
+      CREATE INDEX IF NOT EXISTS team_invites_expires_idx
+        ON team_invites (expires_at);
+    `,
+  },
+  {
+    // Stripe mode that stored each subscription: 1 for live, 0 for test. A
+    // test-card plan never becomes active on a live key, and older rows with
+    // no mode stay off the live site.
+    version: 16,
+    sql: `
+      ALTER TABLE workspace_billing ADD COLUMN stripe_livemode INTEGER;
+    `,
+  },
+  {
+    // Build credits: a monthly plan allowance plus credit packs bought one at
+    // a time. Rows are kept per Stripe mode, so test-card credits never become
+    // spendable on a live key.
+    version: 17,
+    sql: `
+      CREATE TABLE IF NOT EXISTS workspace_credits (
+        workspace_id TEXT NOT NULL,
+        stripe_livemode INTEGER NOT NULL,
+        plan_credits INTEGER NOT NULL DEFAULT 0,
+        pack_credits INTEGER NOT NULL DEFAULT 0,
+        period_end TEXT,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (workspace_id, stripe_livemode)
+      );
+      CREATE TABLE IF NOT EXISTS credit_purchases (
+        session_id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        pack_id TEXT NOT NULL,
+        credits INTEGER NOT NULL,
+        stripe_livemode INTEGER NOT NULL,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS credit_purchases_workspace_idx
+        ON credit_purchases (workspace_id);
+      -- Give paid workspaces that already exist their current monthly
+      -- allowance once, so nobody starts this version with zero credits.
+      INSERT INTO workspace_credits
+        (workspace_id, stripe_livemode, plan_credits, pack_credits, period_end, updated_at)
+      SELECT workspace_id, stripe_livemode,
+        CASE plan
+          WHEN 'basic' THEN 5
+          WHEN 'plus' THEN 15
+          WHEN 'starter' THEN 29
+          WHEN 'pro' THEN 99
+          ELSE 0
+        END,
+        0, current_period_end, updated_at
+      FROM workspace_billing
+      WHERE stripe_livemode IS NOT NULL
+        AND plan IN ('basic', 'plus', 'starter', 'pro')
+        AND status IN ('active', 'trialing', 'past_due');
+    `,
+  },
+  {
+    // Refund and dispute tracking for credit packs: the Stripe PaymentIntent
+    // links a refunded or disputed charge to its purchase, refunded and
+    // disputed amounts size the revoked credits, and revoked_credits records
+    // how many credits were actually taken from the balance.
+    version: 18,
+    sql: `
+      ALTER TABLE credit_purchases ADD COLUMN payment_intent_id TEXT;
+      ALTER TABLE credit_purchases ADD COLUMN amount_paid_cents INTEGER;
+      ALTER TABLE credit_purchases ADD COLUMN refunded_amount INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE credit_purchases ADD COLUMN revoked_credits INTEGER NOT NULL DEFAULT 0;
+      CREATE INDEX IF NOT EXISTS credit_purchases_payment_intent_idx
+        ON credit_purchases (payment_intent_id, stripe_livemode);
+      CREATE TABLE IF NOT EXISTS credit_pack_disputes (
+        dispute_id TEXT PRIMARY KEY,
+        session_id TEXT NOT NULL,
+        amount INTEGER NOT NULL DEFAULT 0,
+        held INTEGER NOT NULL DEFAULT 1,
+        closed INTEGER NOT NULL DEFAULT 0,
+        last_event_created INTEGER,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS credit_pack_disputes_session_idx
+        ON credit_pack_disputes (session_id);
+    `,
+  },
+  {
+    // Each paid plan now gives one build credit for each dollar of its monthly
+    // price. Replace the old monthly allowance for active paid workspaces once
+    // so the stored balance matches the plan catalog right away. Pack credits
+    // are left alone.
+    version: 19,
+    sql: `
+      UPDATE workspace_credits
+      SET plan_credits = (
+        SELECT CASE wb.plan
+          WHEN 'basic' THEN 5
+          WHEN 'plus' THEN 15
+          WHEN 'starter' THEN 29
+          WHEN 'pro' THEN 99
+          ELSE 0
+        END
+        FROM workspace_billing wb
+        WHERE wb.workspace_id = workspace_credits.workspace_id
+          AND wb.stripe_livemode = workspace_credits.stripe_livemode
+      )
+      WHERE EXISTS (
+        SELECT 1 FROM workspace_billing wb
+        WHERE wb.workspace_id = workspace_credits.workspace_id
+          AND wb.stripe_livemode = workspace_credits.stripe_livemode
+          AND wb.plan IN ('basic', 'plus', 'starter', 'pro')
+          AND wb.status IN ('active', 'trialing', 'past_due')
+      );
+    `,
+  },
+  {
+    // Fixed-window counters for password and two-step sign-in attempts, keyed
+    // by hashes of the address, account id and client IP.
+    version: 20,
+    sql: `
+      CREATE TABLE IF NOT EXISTS login_rate_limits (
+        key TEXT PRIMARY KEY,
+        window_started_at INTEGER NOT NULL,
+        window_count INTEGER NOT NULL,
+        last_request_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS login_rate_limits_last_idx
+        ON login_rate_limits (last_request_at);
+    `,
+  },
+  {
+    // The unverified-account cleanup reads the oldest unverified accounts by
+    // creation time. A partial index keeps that read small.
+    version: 21,
+    sql: `
+      CREATE INDEX IF NOT EXISTS users_unverified_created_idx
+        ON users (created_at) WHERE email_verified_at IS NULL;
+    `,
+  },
+  {
+    // Client review links freeze one shared checkpoint so a reviewer always
+    // sees the build that was sent. Only the token hash is stored. Comments
+    // belong to one link and go when the link is deleted.
+    version: 22,
+    sql: `
+      CREATE TABLE IF NOT EXISTS project_review_links (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        project_id TEXT NOT NULL,
+        token_hash TEXT NOT NULL UNIQUE,
+        checkpoint_version INTEGER NOT NULL,
+        build_key TEXT NOT NULL,
+        snapshot_data TEXT NOT NULL,
+        created_by TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        revoked_at TEXT,
+        approved_at TEXT,
+        approved_by_name TEXT,
+        approval_note TEXT
+      );
+      CREATE INDEX IF NOT EXISTS project_review_links_project_idx
+        ON project_review_links (workspace_id, project_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS project_review_links_approval_idx
+        ON project_review_links (workspace_id, project_id, build_key);
+      CREATE TABLE IF NOT EXISTS project_review_comments (
+        id TEXT PRIMARY KEY,
+        link_id TEXT NOT NULL REFERENCES project_review_links(id) ON DELETE CASCADE,
+        author_name TEXT NOT NULL,
+        body TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS project_review_comments_link_idx
+        ON project_review_comments (link_id, created_at ASC, id ASC);
+    `,
+  },
+  {
+    // A custom web address keeps its Cloudflare zone and Worker domain ids so
+    // status checks and disconnects reach the same resources later. A hostname
+    // can belong to only one app across the whole platform.
+    version: 23,
+    sql: `
+      CREATE TABLE IF NOT EXISTS project_domains (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        project_id TEXT NOT NULL,
+        hostname TEXT NOT NULL UNIQUE,
+        zone_id TEXT NOT NULL,
+        zone_name TEXT NOT NULL,
+        zone_status TEXT NOT NULL DEFAULT 'pending',
+        name_servers TEXT NOT NULL DEFAULT '[]',
+        worker_name TEXT NOT NULL,
+        cloudflare_domain_id TEXT,
+        certificate_id TEXT,
+        status TEXT NOT NULL DEFAULT 'pending_dns',
+        https_status TEXT NOT NULL DEFAULT 'pending',
+        last_error TEXT,
+        created_by TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        last_checked_at TEXT,
+        verified_at TEXT
+      );
+      CREATE INDEX IF NOT EXISTS project_domains_project_idx
+        ON project_domains (workspace_id, project_id, created_at ASC);
+    `,
+  },
+  {
+    // A zone added by this feature belongs to the workspace that added it, so
+    // another workspace cannot attach its own app to a subdomain of that zone.
+    // Zones in the Cloudflare account without this record stay reserved.
+    version: 24,
+    sql: `
+      CREATE TABLE IF NOT EXISTS domain_zones (
+        zone_id TEXT PRIMARY KEY,
+        zone_name TEXT NOT NULL UNIQUE,
+        workspace_id TEXT NOT NULL,
+        zone_status TEXT NOT NULL DEFAULT 'pending',
+        name_servers TEXT NOT NULL DEFAULT '[]',
+        created_by TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS domain_zones_workspace_idx
+        ON domain_zones (workspace_id);
+    `,
+  },
+  {
+    // Each release keeps the exact Worker module uploaded to production, so a
+    // rollback can restore an earlier approved build without rebuilding it.
+    // One row is active at a time; custom web addresses stay on the stable
+    // production Worker and follow the active row.
+    version: 25,
+    sql: `
+      CREATE TABLE IF NOT EXISTS project_releases (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        project_id TEXT NOT NULL,
+        checkpoint_version INTEGER NOT NULL,
+        build_key TEXT NOT NULL,
+        worker_name TEXT NOT NULL,
+        worker_url TEXT NOT NULL,
+        worker_module TEXT NOT NULL,
+        worker_metadata TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'active',
+        is_active INTEGER NOT NULL DEFAULT 0,
+        created_by TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        activated_at TEXT NOT NULL,
+        superseded_at TEXT,
+        notes TEXT NOT NULL DEFAULT ''
+      );
+      CREATE INDEX IF NOT EXISTS project_releases_project_idx
+        ON project_releases (workspace_id, project_id, created_at DESC, id DESC);
+      CREATE INDEX IF NOT EXISTS project_releases_active_idx
+        ON project_releases (workspace_id, project_id, is_active);
+    `,
+  },
+  {
+    // CNAME custom web addresses keep the user's DNS: Cloudflare for SaaS holds
+    // the custom hostname on the platform SaaS zone, and a Worker route sends
+    // that hostname to the app. Name-server rows keep the existing zone fields.
+    version: 26,
+    sql: '',
+    addColumns: [
+      {
+        table: 'project_domains',
+        column: 'connection_mode',
+        definition: "TEXT NOT NULL DEFAULT 'nameservers'",
+      },
+      { table: 'project_domains', column: 'custom_hostname_id', definition: 'TEXT' },
+      { table: 'project_domains', column: 'saas_zone_id', definition: 'TEXT' },
+      { table: 'project_domains', column: 'saas_route_id', definition: 'TEXT' },
+      { table: 'project_domains', column: 'cname_target', definition: 'TEXT' },
+    ],
+  },
+  {
+    // Live checks for published custom web addresses. Each active address
+    // keeps its last DNS, HTTPS and uptime result; health_alerted lists the
+    // broken checks already mailed so one break sends one alert.
+    version: 27,
+    sql: '',
+    addColumns: [
+      { table: 'project_domains', column: 'health_status', definition: 'TEXT' },
+      { table: 'project_domains', column: 'health_dns', definition: 'TEXT' },
+      { table: 'project_domains', column: 'health_https', definition: 'TEXT' },
+      { table: 'project_domains', column: 'health_uptime', definition: 'TEXT' },
+      { table: 'project_domains', column: 'health_detail', definition: 'TEXT' },
+      { table: 'project_domains', column: 'health_checked_at', definition: 'TEXT' },
+      {
+        table: 'project_domains',
+        column: 'health_alerted',
+        definition: "TEXT NOT NULL DEFAULT '[]'",
+      },
+    ],
+  },
+  {
+    // Per-app settings and secret keys for generated apps. Values are
+    // encrypted with AES-256-GCM before storage; published API routes load
+    // them through the platform route and browser assets never include them.
+    version: 28,
+    sql: `
+      CREATE TABLE IF NOT EXISTS project_app_settings (
+        workspace_id TEXT NOT NULL,
+        project_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        kind TEXT NOT NULL DEFAULT 'setting',
+        value_encrypted TEXT NOT NULL,
+        created_by TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (workspace_id, project_id, name)
+      );
+      CREATE INDEX IF NOT EXISTS project_app_settings_runtime_idx
+        ON project_app_settings (project_id, name);
+    `,
+  },
+  {
+    // One row for each spent Composio action approval. The nonce primary key
+    // makes a repeated or parallel execute fail the insert, so one approval
+    // can never run its action twice.
+    version: 29,
+    sql: `
+      CREATE TABLE IF NOT EXISTS composio_approval_uses (
+        nonce TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        expires_at INTEGER NOT NULL,
+        used_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS composio_approval_uses_expires_idx
+        ON composio_approval_uses (expires_at);
+    `,
+  },
+  {
+    // The first 100 subscribers claim one different app each. A building row
+    // holds its slot and app while the build runs; ready rows point at the
+    // saved project.
+    version: 30,
+    sql: `
+      CREATE TABLE IF NOT EXISTS founding_claims (
+        slot INTEGER PRIMARY KEY CHECK (slot BETWEEN 1 AND 100),
+        app_id TEXT NOT NULL UNIQUE,
+        user_id TEXT NOT NULL UNIQUE,
+        workspace_id TEXT NOT NULL UNIQUE,
+        status TEXT NOT NULL,
+        project_id TEXT,
+        claimed_at TEXT NOT NULL,
+        completed_at TEXT
+      );
+      CREATE INDEX IF NOT EXISTS founding_claims_workspace_idx
+        ON founding_claims (workspace_id);
+    `,
+  },
 ];
 
 const POSTGRES_SCHEMA = `
@@ -300,8 +889,12 @@ const POSTGRES_SCHEMA = `
     email TEXT NOT NULL UNIQUE,
     name TEXT,
     password_hash TEXT NOT NULL,
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    email_verified_at TEXT
   );
+  ALTER TABLE users ADD COLUMN IF NOT EXISTS email_verified_at TEXT;
+  CREATE INDEX IF NOT EXISTS users_unverified_created_idx
+    ON users (created_at) WHERE email_verified_at IS NULL;
   CREATE TABLE IF NOT EXISTS sessions (
     token_hash TEXT PRIMARY KEY,
     user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -309,6 +902,95 @@ const POSTGRES_SCHEMA = `
     created_at TEXT NOT NULL
   );
   CREATE INDEX IF NOT EXISTS sessions_user_idx ON sessions (user_id);
+  CREATE TABLE IF NOT EXISTS password_reset_tokens (
+    token_hash TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    expires_at BIGINT NOT NULL,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS password_reset_tokens_user_idx
+    ON password_reset_tokens (user_id);
+  CREATE INDEX IF NOT EXISTS password_reset_tokens_expires_idx
+    ON password_reset_tokens (expires_at);
+  CREATE TABLE IF NOT EXISTS email_verification_tokens (
+    token_hash TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    expires_at BIGINT NOT NULL,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS email_verification_tokens_user_idx
+    ON email_verification_tokens (user_id);
+  CREATE INDEX IF NOT EXISTS email_verification_tokens_expires_idx
+    ON email_verification_tokens (expires_at);
+  CREATE TABLE IF NOT EXISTS account_email_limits (
+    key TEXT PRIMARY KEY,
+    window_started_at BIGINT NOT NULL,
+    window_count INTEGER NOT NULL,
+    last_request_at BIGINT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS account_email_limits_last_idx
+    ON account_email_limits (last_request_at);
+  CREATE TABLE IF NOT EXISTS login_rate_limits (
+    key TEXT PRIMARY KEY,
+    window_started_at BIGINT NOT NULL,
+    window_count INTEGER NOT NULL,
+    last_request_at BIGINT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS login_rate_limits_last_idx
+    ON login_rate_limits (last_request_at);
+  CREATE TABLE IF NOT EXISTS email_delivery_events (
+    event_id TEXT NOT NULL,
+    event_type TEXT NOT NULL,
+    email_id TEXT,
+    recipient TEXT NOT NULL,
+    resend_created_at TEXT,
+    received_at TEXT NOT NULL,
+    bounce_type TEXT,
+    bounce_subtype TEXT,
+    bounce_message TEXT,
+    payload TEXT NOT NULL,
+    PRIMARY KEY (event_id, recipient)
+  );
+  CREATE INDEX IF NOT EXISTS email_delivery_events_recipient_idx
+    ON email_delivery_events (recipient);
+  CREATE INDEX IF NOT EXISTS email_delivery_events_email_idx
+    ON email_delivery_events (email_id);
+  CREATE TABLE IF NOT EXISTS email_suppressions (
+    email TEXT PRIMARY KEY,
+    reason TEXT NOT NULL,
+    email_id TEXT,
+    event_id TEXT,
+    detail TEXT,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS email_suppressions_created_idx
+    ON email_suppressions (created_at);
+  CREATE TABLE IF NOT EXISTS dmarc_reports (
+    id TEXT PRIMARY KEY,
+    report_id TEXT NOT NULL,
+    org_name TEXT NOT NULL,
+    org_email TEXT,
+    domain TEXT NOT NULL,
+    date_begin BIGINT NOT NULL,
+    date_end BIGINT NOT NULL,
+    received_at TEXT NOT NULL,
+    source TEXT NOT NULL,
+    subject TEXT,
+    from_address TEXT,
+    message_id TEXT,
+    raw_sha256 TEXT NOT NULL UNIQUE,
+    total_count INTEGER NOT NULL,
+    pass_count INTEGER NOT NULL,
+    fail_count INTEGER NOT NULL,
+    policy_p TEXT,
+    policy_sp TEXT,
+    records_json TEXT NOT NULL,
+    raw_xml TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS dmarc_reports_date_end_idx
+    ON dmarc_reports (date_end DESC);
+  CREATE INDEX IF NOT EXISTS dmarc_reports_received_idx
+    ON dmarc_reports (received_at DESC);
   CREATE TABLE IF NOT EXISTS workspaces (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
@@ -351,9 +1033,311 @@ const POSTGRES_SCHEMA = `
   );
   CREATE INDEX IF NOT EXISTS checkpoint_snapshots_project_idx
     ON checkpoint_snapshots (workspace_id, project_id, checkpoint_version DESC);
+  CREATE TABLE IF NOT EXISTS project_review_links (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    project_id TEXT NOT NULL,
+    token_hash TEXT NOT NULL UNIQUE,
+    checkpoint_version INTEGER NOT NULL,
+    build_key TEXT NOT NULL,
+    snapshot_data TEXT NOT NULL,
+    created_by TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    revoked_at TEXT,
+    approved_at TEXT,
+    approved_by_name TEXT,
+    approval_note TEXT
+  );
+  CREATE INDEX IF NOT EXISTS project_review_links_project_idx
+    ON project_review_links (workspace_id, project_id, created_at DESC);
+  CREATE INDEX IF NOT EXISTS project_review_links_approval_idx
+    ON project_review_links (workspace_id, project_id, build_key);
+  CREATE TABLE IF NOT EXISTS project_review_comments (
+    id TEXT PRIMARY KEY,
+    link_id TEXT NOT NULL REFERENCES project_review_links(id) ON DELETE CASCADE,
+    author_name TEXT NOT NULL,
+    body TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS project_review_comments_link_idx
+    ON project_review_comments (link_id, created_at ASC, id ASC);
+  CREATE TABLE IF NOT EXISTS project_domains (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    project_id TEXT NOT NULL,
+    hostname TEXT NOT NULL UNIQUE,
+    zone_id TEXT NOT NULL,
+    zone_name TEXT NOT NULL,
+    zone_status TEXT NOT NULL DEFAULT 'pending',
+    name_servers TEXT NOT NULL DEFAULT '[]',
+    worker_name TEXT NOT NULL,
+    cloudflare_domain_id TEXT,
+    certificate_id TEXT,
+    status TEXT NOT NULL DEFAULT 'pending_dns',
+    https_status TEXT NOT NULL DEFAULT 'pending',
+    last_error TEXT,
+    created_by TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    last_checked_at TEXT,
+    verified_at TEXT,
+    connection_mode TEXT NOT NULL DEFAULT 'nameservers',
+    custom_hostname_id TEXT,
+    saas_zone_id TEXT,
+    saas_route_id TEXT,
+    cname_target TEXT,
+    health_status TEXT,
+    health_dns TEXT,
+    health_https TEXT,
+    health_uptime TEXT,
+    health_detail TEXT,
+    health_checked_at TEXT,
+    health_alerted TEXT NOT NULL DEFAULT '[]'
+  );
+  CREATE INDEX IF NOT EXISTS project_domains_project_idx
+    ON project_domains (workspace_id, project_id, created_at ASC);
+  ALTER TABLE project_domains ADD COLUMN IF NOT EXISTS connection_mode TEXT NOT NULL DEFAULT 'nameservers';
+  ALTER TABLE project_domains ADD COLUMN IF NOT EXISTS custom_hostname_id TEXT;
+  ALTER TABLE project_domains ADD COLUMN IF NOT EXISTS saas_zone_id TEXT;
+  ALTER TABLE project_domains ADD COLUMN IF NOT EXISTS saas_route_id TEXT;
+  ALTER TABLE project_domains ADD COLUMN IF NOT EXISTS cname_target TEXT;
+  ALTER TABLE project_domains ADD COLUMN IF NOT EXISTS health_status TEXT;
+  ALTER TABLE project_domains ADD COLUMN IF NOT EXISTS health_dns TEXT;
+  ALTER TABLE project_domains ADD COLUMN IF NOT EXISTS health_https TEXT;
+  ALTER TABLE project_domains ADD COLUMN IF NOT EXISTS health_uptime TEXT;
+  ALTER TABLE project_domains ADD COLUMN IF NOT EXISTS health_detail TEXT;
+  ALTER TABLE project_domains ADD COLUMN IF NOT EXISTS health_checked_at TEXT;
+  ALTER TABLE project_domains ADD COLUMN IF NOT EXISTS health_alerted TEXT NOT NULL DEFAULT '[]';
+  CREATE TABLE IF NOT EXISTS domain_zones (
+    zone_id TEXT PRIMARY KEY,
+    zone_name TEXT NOT NULL UNIQUE,
+    workspace_id TEXT NOT NULL,
+    zone_status TEXT NOT NULL DEFAULT 'pending',
+    name_servers TEXT NOT NULL DEFAULT '[]',
+    created_by TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS domain_zones_workspace_idx
+    ON domain_zones (workspace_id);
+  CREATE TABLE IF NOT EXISTS project_releases (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    project_id TEXT NOT NULL,
+    checkpoint_version INTEGER NOT NULL,
+    build_key TEXT NOT NULL,
+    worker_name TEXT NOT NULL,
+    worker_url TEXT NOT NULL,
+    worker_module TEXT NOT NULL,
+    worker_metadata TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'active',
+    is_active INTEGER NOT NULL DEFAULT 0,
+    created_by TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    activated_at TEXT NOT NULL,
+    superseded_at TEXT,
+    notes TEXT NOT NULL DEFAULT ''
+  );
+  CREATE INDEX IF NOT EXISTS project_releases_project_idx
+    ON project_releases (workspace_id, project_id, created_at DESC, id DESC);
+  CREATE INDEX IF NOT EXISTS project_releases_active_idx
+    ON project_releases (workspace_id, project_id, is_active);
+  CREATE TABLE IF NOT EXISTS project_app_settings (
+    workspace_id TEXT NOT NULL,
+    project_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'setting',
+    value_encrypted TEXT NOT NULL,
+    created_by TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (workspace_id, project_id, name)
+  );
+  CREATE INDEX IF NOT EXISTS project_app_settings_runtime_idx
+    ON project_app_settings (project_id, name);
+  CREATE TABLE IF NOT EXISTS github_connections (
+    workspace_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    github_user_id TEXT NOT NULL,
+    github_login TEXT NOT NULL,
+    token_encrypted TEXT NOT NULL,
+    refresh_encrypted TEXT,
+    token_expires_at TEXT,
+    scopes TEXT NOT NULL DEFAULT '',
+    connected_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (workspace_id, user_id)
+  );
+  CREATE TABLE IF NOT EXISTS github_repo_links (
+    workspace_id TEXT NOT NULL,
+    project_id TEXT NOT NULL,
+    repo_id TEXT NOT NULL,
+    owner TEXT NOT NULL,
+    name TEXT NOT NULL,
+    default_branch TEXT NOT NULL,
+    html_url TEXT NOT NULL,
+    private INTEGER NOT NULL DEFAULT 0,
+    linked_by TEXT NOT NULL,
+    linked_at TEXT NOT NULL,
+    branch_name TEXT,
+    last_commit_sha TEXT,
+    last_commit_url TEXT,
+    last_pr_url TEXT,
+    last_pr_number INTEGER,
+    last_pushed_at TEXT,
+    pushed_paths TEXT NOT NULL DEFAULT '[]',
+    PRIMARY KEY (workspace_id, project_id)
+  );
+  CREATE TABLE IF NOT EXISTS workspace_billing (
+    workspace_id TEXT PRIMARY KEY,
+    plan TEXT NOT NULL DEFAULT 'free',
+    status TEXT NOT NULL DEFAULT 'inactive',
+    stripe_customer_id TEXT,
+    stripe_subscription_id TEXT,
+    stripe_price_id TEXT,
+    current_period_end TEXT,
+    cancel_at_period_end INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL,
+    last_event_created BIGINT,
+    stripe_livemode INTEGER
+  );
+  -- Tables created before event ordering was tracked get the column here.
+  ALTER TABLE workspace_billing ADD COLUMN IF NOT EXISTS last_event_created BIGINT;
+  -- Tables created before Stripe mode was tracked get the column here.
+  ALTER TABLE workspace_billing ADD COLUMN IF NOT EXISTS stripe_livemode INTEGER;
+  CREATE INDEX IF NOT EXISTS workspace_billing_customer_idx
+    ON workspace_billing (stripe_customer_id);
+  CREATE INDEX IF NOT EXISTS workspace_billing_subscription_idx
+    ON workspace_billing (stripe_subscription_id);
+  CREATE TABLE IF NOT EXISTS billing_events (
+    event_id TEXT PRIMARY KEY,
+    event_type TEXT NOT NULL,
+    processed_at TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS workspace_credits (
+    workspace_id TEXT NOT NULL,
+    stripe_livemode INTEGER NOT NULL,
+    plan_credits INTEGER NOT NULL DEFAULT 0,
+    pack_credits INTEGER NOT NULL DEFAULT 0,
+    period_end TEXT,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (workspace_id, stripe_livemode)
+  );
+  CREATE TABLE IF NOT EXISTS credit_purchases (
+    session_id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    pack_id TEXT NOT NULL,
+    credits INTEGER NOT NULL,
+    stripe_livemode INTEGER NOT NULL,
+    created_at TEXT NOT NULL,
+    payment_intent_id TEXT,
+    amount_paid_cents INTEGER,
+    refunded_amount INTEGER NOT NULL DEFAULT 0,
+    revoked_credits INTEGER NOT NULL DEFAULT 0
+  );
+  -- Tables created before refund tracking get the columns and index here.
+  ALTER TABLE credit_purchases ADD COLUMN IF NOT EXISTS payment_intent_id TEXT;
+  ALTER TABLE credit_purchases ADD COLUMN IF NOT EXISTS amount_paid_cents INTEGER;
+  ALTER TABLE credit_purchases ADD COLUMN IF NOT EXISTS refunded_amount INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE credit_purchases ADD COLUMN IF NOT EXISTS revoked_credits INTEGER NOT NULL DEFAULT 0;
+  CREATE INDEX IF NOT EXISTS credit_purchases_workspace_idx
+    ON credit_purchases (workspace_id);
+  CREATE INDEX IF NOT EXISTS credit_purchases_payment_intent_idx
+    ON credit_purchases (payment_intent_id, stripe_livemode);
+  CREATE TABLE IF NOT EXISTS credit_pack_disputes (
+    dispute_id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    amount INTEGER NOT NULL DEFAULT 0,
+    held INTEGER NOT NULL DEFAULT 1,
+    closed INTEGER NOT NULL DEFAULT 0,
+    last_event_created INTEGER,
+    updated_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS credit_pack_disputes_session_idx
+    ON credit_pack_disputes (session_id);
+  -- Give paid workspaces that already exist their current monthly allowance
+  -- once, so nobody starts this version with zero credits. A row that exists
+  -- (including one with spent credits) is left alone.
+  INSERT INTO workspace_credits
+    (workspace_id, stripe_livemode, plan_credits, pack_credits, period_end, updated_at)
+  SELECT workspace_id, stripe_livemode,
+    CASE plan
+      WHEN 'basic' THEN 5
+      WHEN 'plus' THEN 15
+      WHEN 'starter' THEN 29
+      WHEN 'pro' THEN 99
+      ELSE 0
+    END,
+    0, current_period_end, updated_at
+  FROM workspace_billing
+  WHERE stripe_livemode IS NOT NULL
+    AND plan IN ('basic', 'plus', 'starter', 'pro')
+    AND status IN ('active', 'trialing', 'past_due')
+  ON CONFLICT (workspace_id, stripe_livemode) DO NOTHING;
   -- An older table carried a url and a reason that nothing read.
   ALTER TABLE preview_checks DROP COLUMN IF EXISTS url;
   ALTER TABLE preview_checks DROP COLUMN IF EXISTS reason;
+  ALTER TABLE users ADD COLUMN IF NOT EXISTS active_workspace_id TEXT;
+  ALTER TABLE users ADD COLUMN IF NOT EXISTS two_factor_secret TEXT;
+  ALTER TABLE users ADD COLUMN IF NOT EXISTS two_factor_pending_secret TEXT;
+  ALTER TABLE users ADD COLUMN IF NOT EXISTS two_factor_enabled_at TEXT;
+  ALTER TABLE users ADD COLUMN IF NOT EXISTS two_factor_last_used_step BIGINT;
+  CREATE TABLE IF NOT EXISTS two_factor_recovery_codes (
+    code_hash TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_at TEXT NOT NULL,
+    used_at TEXT
+  );
+  CREATE INDEX IF NOT EXISTS two_factor_recovery_codes_user_idx
+    ON two_factor_recovery_codes (user_id);
+  CREATE TABLE IF NOT EXISTS two_factor_challenges (
+    token_hash TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    expires_at BIGINT NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS two_factor_challenges_user_idx
+    ON two_factor_challenges (user_id);
+  CREATE INDEX IF NOT EXISTS two_factor_challenges_expires_idx
+    ON two_factor_challenges (expires_at);
+  CREATE TABLE IF NOT EXISTS composio_approval_uses (
+    nonce TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    expires_at BIGINT NOT NULL,
+    used_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS composio_approval_uses_expires_idx
+    ON composio_approval_uses (expires_at);
+  CREATE TABLE IF NOT EXISTS team_invites (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    email TEXT NOT NULL,
+    role TEXT NOT NULL CHECK (role IN ('admin', 'member', 'viewer')),
+    token_hash TEXT NOT NULL UNIQUE,
+    invited_by TEXT NOT NULL,
+    expires_at BIGINT NOT NULL,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS team_invites_workspace_idx
+    ON team_invites (workspace_id);
+  CREATE INDEX IF NOT EXISTS team_invites_email_idx
+    ON team_invites (email);
+  CREATE INDEX IF NOT EXISTS team_invites_expires_idx
+    ON team_invites (expires_at);
+  CREATE TABLE IF NOT EXISTS founding_claims (
+    slot INTEGER PRIMARY KEY CHECK (slot BETWEEN 1 AND 100),
+    app_id TEXT NOT NULL UNIQUE,
+    user_id TEXT NOT NULL UNIQUE,
+    workspace_id TEXT NOT NULL UNIQUE,
+    status TEXT NOT NULL,
+    project_id TEXT,
+    claimed_at TEXT NOT NULL,
+    completed_at TEXT
+  );
+  CREATE INDEX IF NOT EXISTS founding_claims_workspace_idx
+    ON founding_claims (workspace_id);
 `;
 
 function resolveDatabasePath(): string {
@@ -398,6 +1382,17 @@ function sqliteRun(db: SqliteDatabase, sql: string, params: unknown[]) {
   db.prepare(sql).run(...(params as never[]));
 }
 
+function sqliteHasColumn(
+  db: SqliteDatabase,
+  table: string,
+  column: string
+): boolean {
+  const columns = db.prepare(`PRAGMA table_info(${table});`).all() as Array<{
+    name?: string;
+  }>;
+  return columns.some((item) => item.name === column);
+}
+
 function migrateSqlite(db: SqliteDatabase) {
   db.exec('PRAGMA journal_mode = WAL;');
   db.exec('PRAGMA foreign_keys = ON;');
@@ -410,6 +1405,12 @@ function migrateSqlite(db: SqliteDatabase) {
     db.exec('BEGIN;');
     try {
       db.exec(migration.sql);
+      for (const column of migration.addColumns ?? []) {
+        if (sqliteHasColumn(db, column.table, column.column)) continue;
+        db.exec(
+          `ALTER TABLE ${column.table} ADD COLUMN ${column.column} ${column.definition};`
+        );
+      }
       db.exec(`PRAGMA user_version = ${migration.version};`);
       db.exec('COMMIT;');
     } catch (error) {
@@ -558,12 +1559,58 @@ async function initPostgres(): Promise<void> {
   if (globalForDb.__forgepilotPgReady) return;
 
   await withPostgresClient(async (client) => {
-    await client.query(POSTGRES_SCHEMA);
-    await client.query(
-      `INSERT INTO meta (key, value) VALUES ('schema_version', $1)
-       ON CONFLICT (key) DO UPDATE SET value = excluded.value`,
-      [String(SCHEMA_VERSION)]
-    );
+    await client.query('BEGIN');
+    try {
+      await client.query(
+        'CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)'
+      );
+      await client.query(
+        `INSERT INTO meta (key, value) VALUES ('schema_version', '0')
+         ON CONFLICT (key) DO NOTHING`
+      );
+      const versionRows = await client.query<{ value: string }>(
+        "SELECT value FROM meta WHERE key = 'schema_version' FOR UPDATE"
+      );
+      const previousVersion = Number(versionRows.rows[0]?.value ?? 0);
+
+      await client.query(POSTGRES_SCHEMA);
+      // Existing accounts keep access when email verification is added. Only
+      // accounts created after this upgrade start without a verified address.
+      // The locked version row runs the backfill once across Worker isolates.
+      if (previousVersion < 9) {
+        await client.query(
+          'UPDATE users SET email_verified_at = created_at WHERE email_verified_at IS NULL'
+        );
+      }
+      // Existing active paid workspaces move to the new plan allowance once
+      // (one credit for each dollar of the monthly price).
+      if (previousVersion < 19) {
+        await client.query(`
+          UPDATE workspace_credits wc
+          SET plan_credits = CASE wb.plan
+            WHEN 'basic' THEN 5
+            WHEN 'plus' THEN 15
+            WHEN 'starter' THEN 29
+            WHEN 'pro' THEN 99
+            ELSE 0
+          END
+          FROM workspace_billing wb
+          WHERE wb.workspace_id = wc.workspace_id
+            AND wb.stripe_livemode = wc.stripe_livemode
+            AND wb.plan IN ('basic', 'plus', 'starter', 'pro')
+            AND wb.status IN ('active', 'trialing', 'past_due')
+        `);
+      }
+      await client.query(
+        `INSERT INTO meta (key, value) VALUES ('schema_version', $1)
+         ON CONFLICT (key) DO UPDATE SET value = excluded.value`,
+        [String(SCHEMA_VERSION)]
+      );
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => undefined);
+      throw error;
+    }
   });
 
   globalForDb.__forgepilotInitializing = true;

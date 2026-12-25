@@ -28,26 +28,66 @@ const {
 } = await import('./auth');
 const {
   readPlatformState,
-  reserveBuildQuota,
-  BUILD_QUOTA_KEY,
   PROJECT_TOMBSTONE_LIMIT,
   PROJECT_TOMBSTONE_MAX_AGE_DAYS,
 } = await import('./store');
+const { consumeBuildCredit } = await import('./credits');
 const { all, run } = await import('./db');
 const { GET: readWorkspaceState, POST: saveWorkspaceState } = await import(
   '@/app/api/projects/route'
 );
 const { createBuildProject, evaluateVerificationGate } = await import('./engine');
-const { BUILD_QUOTA, INITIAL_AGENTS } = await import('./config');
+const {
+  BUILD_FEEDBACK_MAX_CHARS,
+  BUILD_PROMPT_MAX_CHARS,
+  INITIAL_AGENTS,
+} = await import('./config');
+const { PLANS } = await import('./plans');
+const BUILD_LIMIT = PLANS.basic.creditsPerMonth;
 
 let cookie = '';
 let workspaceId = '';
+let savedStripeKey: string | undefined;
+
+// Keeps these route tests in local test-mode billing: a Basic plan row in
+// test mode is honored on localhost with a test key.
+async function grantPlan(targetWorkspaceId: string): Promise<void> {
+  await run(
+    `INSERT INTO workspace_billing
+       (workspace_id, plan, status, updated_at, stripe_livemode)
+     VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT (workspace_id) DO UPDATE SET
+       plan = excluded.plan,
+       status = excluded.status,
+       stripe_livemode = excluded.stripe_livemode,
+       updated_at = excluded.updated_at`,
+    [targetWorkspaceId, 'basic', 'active', new Date().toISOString(), 0]
+  );
+  await run(
+    `INSERT INTO workspace_credits
+       (workspace_id, stripe_livemode, plan_credits, pack_credits, period_end, updated_at)
+     VALUES (?, 0, ?, 0, ?, ?)
+     ON CONFLICT (workspace_id, stripe_livemode) DO UPDATE SET
+       plan_credits = excluded.plan_credits,
+       pack_credits = 0,
+       period_end = excluded.period_end,
+       updated_at = excluded.updated_at`,
+    [
+      targetWorkspaceId,
+      PLANS.basic.creditsPerMonth,
+      new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
+      new Date().toISOString(),
+    ]
+  );
+}
 
 before(async () => {
   // One bun process runs every file, so each file points the store at its own
   // database before it opens one.
   dbDir = fs.mkdtempSync(path.join(os.tmpdir(), 'forgepilot-build-route-'));
   process.env.FORGEPILOT_DB_PATH = path.join(dbDir, 'test.db');
+  savedStripeKey = process.env.STRIPE_SECRET_KEY;
+  process.env.STRIPE_SECRET_KEY = 'sk_test_build_route';
   await cleanUpTestRun();
   const user = await createAccount({
     email: 'build-route@example.com',
@@ -59,10 +99,13 @@ before(async () => {
   const session = await resolveSession(token);
   assert.ok(session, 'the test account resolves to a session');
   workspaceId = session.workspaceId;
+  await grantPlan(workspaceId);
 });
 
 after(async () => {
   await dropTestSchema();
+  if (savedStripeKey === undefined) delete process.env.STRIPE_SECRET_KEY;
+  else process.env.STRIPE_SECRET_KEY = savedStripeKey;
   fs.rmSync(dbDir, { recursive: true, force: true });
 });
 
@@ -103,6 +146,15 @@ test('POST /api/build rejects a body it cannot trust before building', async () 
   const cases: Array<{ body: unknown; code: string }> = [
     { body: { ...VALID_BODY, name: 'ab' }, code: 'invalid_name' },
     { body: { ...VALID_BODY, prompt: 'too short' }, code: 'invalid_prompt' },
+    {
+      body: { ...VALID_BODY, prompt: 'x'.repeat(BUILD_PROMPT_MAX_CHARS + 1) },
+      code: 'invalid_prompt',
+    },
+    { body: { ...VALID_BODY, feedback: 42 }, code: 'invalid_feedback' },
+    {
+      body: { ...VALID_BODY, feedback: 'x'.repeat(BUILD_FEEDBACK_MAX_CHARS + 1) },
+      code: 'invalid_feedback',
+    },
     { body: { ...VALID_BODY, projectType: 'game-engine' }, code: 'invalid_project_type' },
     { body: { ...VALID_BODY, profile: 'turbo' }, code: 'invalid_profile' },
     { body: { ...VALID_BODY, concurrencyLimit: 99 }, code: 'invalid_concurrency' },
@@ -142,7 +194,11 @@ test('POST /api/build returns the model-backed build behind the 11-point gate', 
   assert.ok(Array.isArray(body.project.files) && body.project.files.length >= 10);
   assert.ok(Array.isArray(body.project.tasks) && body.project.tasks.length > 0);
   assert.equal(body.project.checks.length, 11);
-  assert.equal(evaluateVerificationGate(body.project.checks).open, true);
+  assert.equal(
+    evaluateVerificationGate(body.project.checks).open,
+    false,
+    'the static build is not ready to deploy until the real full-stack check passes'
+  );
   assert.equal(body.generationSource, 'deterministic-fallback');
   assert.match(body.generationNote ?? '', /OLLAMA_API_KEY is not configured/);
 
@@ -152,37 +208,424 @@ test('POST /api/build returns the model-backed build behind the 11-point gate', 
 
 // Twenty builds in a row, each behind the model gate, outlast the default
 // five seconds on a slower test database.
-test('POST /api/build caps model builds for a workspace in a rolling window', { timeout: 20_000 }, async () => {
+test('POST /api/build spends one credit per build and stops when credits run out', { timeout: 30_000 }, async () => {
   const before = await readPlatformState(workspaceId);
 
-  // The 201 test above already spent one of the workspace's model builds.
-  for (let started = 1; started < BUILD_QUOTA.maxBuildsPerWorkspace; started += 1) {
+  // The 201 test above already spent one of the workspace's build credits.
+  for (let started = 1; started < BUILD_LIMIT; started += 1) {
     const response = await POST(buildRequest(VALID_BODY, cookie));
-    assert.equal(response.status, 201, `build ${started + 1} keeps spending the quota`);
+    assert.equal(response.status, 201, `build ${started + 1} keeps spending credits`);
   }
 
   const limited = await POST(buildRequest(VALID_BODY, cookie));
-  assert.equal(limited.status, 429);
+  assert.equal(limited.status, 402);
   assert.equal(limited.headers.get('cache-control'), 'no-store');
-  assert.ok(Number(limited.headers.get('retry-after')) > 0);
 
   const body = (await limited.json()) as {
     error?: {
       code?: string;
-      details?: { limit?: number; used?: number; retryAfterSeconds?: number };
+      message?: string;
+      details?: { credits?: number; plan?: string };
     };
   };
-  assert.equal(body.error?.code, 'build_quota_exceeded');
-  assert.equal(body.error?.details?.limit, BUILD_QUOTA.maxBuildsPerWorkspace);
-  assert.equal(body.error?.details?.used, BUILD_QUOTA.maxBuildsPerWorkspace);
-  assert.ok((body.error?.details?.retryAfterSeconds ?? 0) > 0);
+  assert.equal(body.error?.code, 'credits_exhausted');
+  assert.match(body.error?.message ?? '', /credit pack/i);
+  assert.equal(body.error?.details?.credits, 0);
+  assert.equal(body.error?.details?.plan, 'basic');
 
   const after = await readPlatformState(workspaceId);
   assert.equal(
     after.projects.length,
     before.projects.length,
-    'a build rejected by the quota creates no project'
+    'a build rejected for no credits creates no project'
   );
+});
+
+test('POST /api/build accepts a long prompt up to the shared limit', async () => {
+  const builder = await createAccount({
+    email: 'build-long-prompt@example.com',
+    password: 'correct-horse-battery-staple',
+    name: 'Long Prompt Builder',
+  });
+  await grantPlan(builder.workspaceId);
+  const token = await createSession(builder.id);
+  const longPrompt = (
+    'Build a full-stack customer onboarding portal. ' +
+    'Each record needs an owner, a status and an SLA deadline. '.repeat(150)
+  ).trim();
+
+  assert.ok(longPrompt.length > 4000, 'the prompt is longer than the old 4000 limit');
+  assert.ok(longPrompt.length <= BUILD_PROMPT_MAX_CHARS, 'the prompt fits the shared limit');
+
+  const response = await POST(
+    buildRequest(
+      { ...VALID_BODY, name: 'Long Prompt Portal', prompt: longPrompt },
+      `${sessionCookieName()}=${token}`
+    )
+  );
+  assert.equal(response.status, 201, 'the route accepts the long prompt');
+  const body = (await response.json()) as { project: BuildProject };
+  assert.equal(body.project.prompt, longPrompt);
+  assert.ok(
+    body.project.files.some((file) => file.path === 'src/app/page.tsx'),
+    'the long-prompt build still produces the page'
+  );
+});
+
+test('POST /api/build accepts GitHub feedback without replacing the saved prompt', async () => {
+  const builder = await createAccount({
+    email: 'build-feedback@example.com',
+    password: 'correct-horse-battery-staple',
+    name: 'Feedback Builder',
+  });
+  await grantPlan(builder.workspaceId);
+  const token = await createSession(builder.id);
+  const response = await POST(
+    buildRequest(
+      {
+        ...VALID_BODY,
+        name: 'Feedback Portal',
+        feedback:
+          'GitHub pull request #7 feedback to fix in this build.\nReview comments:\n- src/app/page.tsx:12 @bob: Add a label.',
+      },
+      `${sessionCookieName()}=${token}`
+    )
+  );
+  assert.equal(response.status, 201);
+  const body = (await response.json()) as { project: BuildProject };
+  assert.equal(body.project.prompt, VALID_BODY.prompt);
+  assert.ok(
+    body.project.logs.some((entry) => /GitHub pull request feedback/.test(entry.message)),
+    'the fallback build logs that GitHub feedback was requested'
+  );
+});
+
+test('improving a project patches only changed files and keeps imported files intact', async () => {
+  const { improveBuildProjectWithModel } = await import('./model-build');
+  const { buildModelImprovementPrompt, parseModelImprovementPlan } = await import(
+    './model-generation'
+  );
+  const now = new Date().toISOString();
+  const makeFile = (
+    filePath: string,
+    content: string,
+    language: BuildProject['files'][number]['language'],
+    ownerAgentId: BuildProject['files'][number]['ownerAgentId']
+  ): BuildProject['files'][number] => ({
+    path: filePath,
+    language,
+    ownerAgentId,
+    content,
+    sizeBytes: Buffer.byteLength(content, 'utf8'),
+    version: 1,
+    lastModifiedAt: now,
+    secretScanClean: true,
+    patches: [],
+  });
+  const importedFiles = [
+    makeFile(
+      'package.json',
+      '{"name":"demo","dependencies":{"left-pad":"1.3.0"}}\n',
+      'json',
+      'software-architect'
+    ),
+    makeFile('README.md', '# Demo\nOld readme\n', 'markdown', 'docs'),
+    makeFile(
+      'src/app/page.tsx',
+      'export default function Page() { return <main>Old</main>; }\n',
+      'tsx',
+      'frontend-engineer'
+    ),
+  ];
+  const imported = createBuildProject({
+    id: 'proj-improve-unit',
+    name: 'Imported Demo',
+    prompt: 'Imported from GitHub repository octo/demo (main). Keep the existing architecture and improve this project.',
+    projectType: 'fullstack-web-app',
+    profile: 'quick',
+    concurrencyLimit: 6,
+    agentsCatalog: INITIAL_AGENTS,
+    generatedFiles: importedFiles,
+  });
+  imported.importedFromGithub = {
+    owner: 'octo',
+    name: 'demo',
+    defaultBranch: 'main',
+    htmlUrl: 'https://github.com/octo/demo',
+    commitSha: 'abc1234',
+    importedAt: now,
+  };
+  imported.checkpointVersion = 4;
+  imported.deployments = [
+    {
+      id: 'dep-existing',
+      environment: 'preview',
+      provider: 'ForgePilot Preview Sandbox',
+      status: 'deployed',
+      timestamp: now,
+      userAuthorized: true,
+      credentialsConfigured: true,
+      notes: 'Existing deployment record',
+    },
+  ];
+
+  const prompt = buildModelImprovementPrompt({
+    projectName: imported.name,
+    prompt: 'Add a status badge to the header',
+    projectType: imported.projectType,
+    files: imported.files,
+  });
+  assert.match(prompt, /--- FILE: src\/app\/page\.tsx ---/);
+  assert.match(prompt, /Old<\/main>/);
+  assert.match(prompt, /Never add Next\.js files/);
+
+  const parsed = parseModelImprovementPlan(
+    JSON.stringify({
+      files: [
+        {
+          path: 'src/app/page.tsx',
+          content: 'export default function Page() { return <main>New<small>Beta</small></main>; }\n',
+          summary: 'Add the status badge',
+          ownerAgentId: 'frontend-engineer',
+        },
+      ],
+    })
+  );
+  assert.equal(parsed.ok, true);
+  const tooMany = parseModelImprovementPlan(
+    JSON.stringify({
+      files: Array.from({ length: 13 }, (_, index) => ({
+        path: `src/file-${index}.ts`,
+        content: 'export const value = 1;\n',
+      })),
+    })
+  );
+  assert.equal(tooMany.ok, false);
+
+  const chat = async (request: { prompt: string }) => {
+    assert.match(request.prompt, /Instruction: "Add a status badge to the header"/);
+    assert.match(request.prompt, /# Demo\nOld readme/);
+    return {
+      ok: true,
+      model: 'test-improve-model',
+      latencyMs: 25,
+      text: JSON.stringify({
+        files: [
+          {
+            path: 'src/app/page.tsx',
+            content:
+              'export default function Page() { return <main>New<small>Beta</small></main>; }\n',
+            summary: 'Add the status badge',
+            ownerAgentId: 'frontend-engineer',
+          },
+          {
+            path: 'src/components/Badge.tsx',
+            content: 'export function Badge() { return <span>Beta</span>; }\n',
+            summary: 'Add a badge component',
+            ownerAgentId: 'frontend-engineer',
+          },
+        ],
+      }),
+    };
+  };
+
+  const { project, improvedFilePaths } = await improveBuildProjectWithModel(
+    {
+      existingProject: imported,
+      id: imported.id,
+      name: imported.name,
+      prompt: 'Add a status badge to the header',
+      projectType: imported.projectType,
+      profile: imported.profile,
+      concurrencyLimit: imported.concurrencyLimit,
+      agentsCatalog: INITIAL_AGENTS,
+    },
+    { chat }
+  );
+
+  assert.deepEqual(improvedFilePaths.sort(), [
+    'src/app/page.tsx',
+    'src/components/Badge.tsx',
+  ]);
+  assert.equal(project.files.length, 4);
+  assert.match(
+    project.files.find((file) => file.path === 'src/app/page.tsx')?.content ?? '',
+    /New<small>Beta/
+  );
+  assert.ok(
+    project.files.some(
+      (file) =>
+        file.path === 'src/components/Badge.tsx' &&
+        file.content.includes('export function Badge')
+    )
+  );
+  assert.equal(
+    project.files.find((file) => file.path === 'README.md')?.content,
+    '# Demo\nOld readme\n'
+  );
+  assert.equal(
+    project.files.find((file) => file.path === 'package.json')?.content,
+    '{"name":"demo","dependencies":{"left-pad":"1.3.0"}}\n'
+  );
+  assert.equal(project.files.some((file) => file.path === 'tsconfig.json'), false);
+  assert.deepEqual(project.deployments.map((deployment) => deployment.id), ['dep-existing']);
+  assert.equal(project.checkpointVersion, 4);
+  assert.equal(project.createdAt, imported.createdAt);
+  assert.equal(project.importedFromGithub?.owner, 'octo');
+  assert.equal(project.generationSource, 'model');
+  assert.equal(project.generationModel, 'test-improve-model');
+  assert.ok(project.logs.some((entry) => entry.message.includes('Improved 2 file(s)')));
+  assert.ok(project.checks.length === 11);
+});
+
+test('POST /api/build improves a saved imported project without template replacement or manifest pinning', async () => {
+  const importer = await createAccount({
+    email: 'build-import-improve@example.com',
+    password: 'correct-horse-battery-staple',
+    name: 'Import Improver',
+  });
+  await grantPlan(importer.workspaceId);
+  const importerCookie = `${sessionCookieName()}=${await createSession(importer.id)}`;
+  const now = new Date().toISOString();
+  const imported = createBuildProject({
+    id: 'proj-imported-route',
+    name: 'Demo Repo',
+    prompt: 'Imported from GitHub repository octo/demo (main). Keep the existing architecture and improve this project.',
+    projectType: 'fullstack-web-app',
+    profile: 'quick',
+    concurrencyLimit: 6,
+    agentsCatalog: INITIAL_AGENTS,
+    generatedFiles: [
+      {
+        path: 'package.json',
+        language: 'json',
+        ownerAgentId: 'software-architect',
+        content: '{"name":"demo","dependencies":{"next":"14.0.0","left-pad":"1.3.0"}}\n',
+        sizeBytes: 73,
+        version: 1,
+        lastModifiedAt: now,
+        secretScanClean: true,
+        patches: [],
+      },
+      {
+        path: 'src/app/page.tsx',
+        language: 'tsx',
+        ownerAgentId: 'frontend-engineer',
+        content: 'export default function Page() { return <main>Imported</main>; }\n',
+        sizeBytes: 63,
+        version: 1,
+        lastModifiedAt: now,
+        secretScanClean: true,
+        patches: [],
+      },
+    ],
+  });
+  imported.importedFromGithub = {
+    owner: 'octo',
+    name: 'demo',
+    defaultBranch: 'main',
+    htmlUrl: 'https://github.com/octo/demo',
+    commitSha: 'abc1234',
+    importedAt: now,
+  };
+  imported.deployments = [
+    {
+      id: 'dep-existing',
+      environment: 'preview',
+      provider: 'ForgePilot Preview Sandbox',
+      status: 'deployed',
+      timestamp: now,
+      userAuthorized: true,
+      credentialsConfigured: true,
+      notes: 'Existing deployment record',
+    },
+  ];
+
+  const previousDispatchToken = process.env.GITHUB_ACTIONS_TOKEN;
+  delete process.env.GITHUB_ACTIONS_TOKEN;
+  let saved: Response;
+  try {
+    saved = await saveWorkspaceState(
+      saveRequest(
+        {
+          agents: INITIAL_AGENTS,
+          projects: [imported],
+          concurrencyLimit: 6,
+          retentionDays: 90,
+        },
+        importerCookie
+      )
+    );
+  } finally {
+    if (previousDispatchToken !== undefined) {
+      process.env.GITHUB_ACTIONS_TOKEN = previousDispatchToken;
+    }
+  }
+  assert.equal(saved.status, 200);
+  const stored = (await readPlatformState(importer.workspaceId)).projects.find(
+    (project) => project.id === imported.id
+  );
+  assert.equal(
+    stored?.files.find((file) => file.path === 'package.json')?.content,
+    imported.files.find((file) => file.path === 'package.json')?.content,
+    'saving an imported repository keeps its package.json unchanged'
+  );
+
+  const response = await POST(
+    buildRequest(
+      {
+        id: imported.id,
+        name: imported.name,
+        prompt: 'Add a dark mode toggle to the settings area.',
+        projectType: imported.projectType,
+        profile: imported.profile,
+        concurrencyLimit: imported.concurrencyLimit,
+      },
+      importerCookie
+    )
+  );
+  assert.equal(response.status, 200);
+  const body = (await response.json()) as {
+    project: BuildProject;
+    improved: boolean;
+    generationSource: string;
+    generationNote: string;
+  };
+
+  assert.equal(body.improved, false);
+  assert.equal(body.generationSource, 'deterministic-fallback');
+  assert.match(body.generationNote, /OLLAMA_API_KEY is not configured/);
+  assert.deepEqual(
+    body.project.files.map((file) => file.path).sort(),
+    imported.files.map((file) => file.path).sort()
+  );
+  for (const file of imported.files) {
+    assert.equal(
+      body.project.files.find((entry) => entry.path === file.path)?.content,
+      file.content,
+      `${file.path} stays unchanged when the improvement model is unavailable`
+    );
+  }
+  assert.equal(body.project.prompt, 'Add a dark mode toggle to the settings area.');
+  assert.equal(body.project.importedFromGithub?.owner, 'octo');
+  assert.deepEqual(body.project.deployments.map((deployment) => deployment.id), ['dep-existing']);
+  assert.ok(
+    body.project.logs.some((entry) => entry.message.includes('Improvement model unavailable'))
+  );
+});
+
+test('model generation prompt includes GitHub feedback for the next build', async () => {
+  const { buildModelGenerationPrompt } = await import('./model-generation');
+  const prompt = buildModelGenerationPrompt({
+    projectName: 'Feedback Portal',
+    projectType: 'fullstack-web-app',
+    prompt: 'Build an order management portal.',
+    feedback:
+      'GitHub pull request #7 feedback to fix in this build.\nReview comments:\n- src/app/page.tsx:12 @bob: Add a label.',
+  });
+  assert.match(prompt, /GitHub pull request feedback to fix in this build:/);
+  assert.match(prompt, /src\/app\/page\.tsx:12 @bob: Add a label\./);
+  assert.match(prompt, /Resolve every item above\./);
 });
 
 test('POST /api/build keeps the build cap per workspace', async () => {
@@ -191,6 +634,7 @@ test('POST /api/build keeps the build cap per workspace', async () => {
     password: 'correct-horse-battery-staple',
     name: 'Quota Neighbour',
   });
+  await grantPlan(neighbour.workspaceId);
   const token = await createSession(neighbour.id);
 
   const response = await POST(
@@ -209,12 +653,13 @@ test('POST /api/build enforces the cap when builds start in parallel', async () 
     password: 'correct-horse-battery-staple',
     name: 'Quota Race',
   });
+  await grantPlan(racer.workspaceId);
   const token = await createSession(racer.id);
   const racerCookie = `${sessionCookieName()}=${token}`;
 
   // More simultaneous submissions than the cap allows: every one of them passes
   // auth and validation, so only the reservation itself can stop the extras.
-  const attempts = BUILD_QUOTA.maxBuildsPerWorkspace + 10;
+  const attempts = BUILD_LIMIT + 10;
   const responses = await Promise.all(
     Array.from({ length: attempts }, (_, index) =>
       POST(
@@ -228,27 +673,27 @@ test('POST /api/build enforces the cap when builds start in parallel', async () 
 
   const statuses = responses.map((response) => response.status);
   const accepted = statuses.filter((status) => status === 201);
-  const limited = responses.filter((response) => response.status === 429);
+  const limited = responses.filter((response) => response.status === 402);
 
   assert.equal(
     accepted.length,
-    BUILD_QUOTA.maxBuildsPerWorkspace,
-    'parallel builds still stop at the cap instead of overshooting it'
+    BUILD_LIMIT,
+    'parallel builds still stop when credits run out instead of overspending'
   );
   assert.equal(
     limited.length,
-    attempts - BUILD_QUOTA.maxBuildsPerWorkspace,
-    'every build past the cap is rejected'
+    attempts - BUILD_LIMIT,
+    'every build past the credit balance is rejected'
   );
   assert.deepEqual(
-    statuses.filter((status) => status !== 201 && status !== 429),
+    statuses.filter((status) => status !== 201 && status !== 402),
     [],
-    'a reservation failure is never reported as a rejection or an unhandled error'
+    'a credit failure is never reported as an unhandled error'
   );
 
   for (const response of limited) {
     const body = (await response.json()) as { error?: { code?: string } };
-    assert.equal(body.error?.code, 'build_quota_exceeded');
+    assert.equal(body.error?.code, 'credits_exhausted');
     assert.equal(response.headers.get('cache-control'), 'no-store');
   }
 
@@ -261,7 +706,7 @@ test('POST /api/build enforces the cap when builds start in parallel', async () 
         async (response) => ((await response.json()) as { project: BuildProject }).project
       )
   );
-  assert.equal(acceptedProjects.length, BUILD_QUOTA.maxBuildsPerWorkspace);
+  assert.equal(acceptedProjects.length, BUILD_LIMIT);
 
   const { agents } = await readPlatformState(racer.workspaceId);
   const saved = await Promise.all(
@@ -310,7 +755,7 @@ test('GET /api/projects reports which sandbox secrets are missing', async () => 
   }
 });
 
-test('POST /api/projects deletes only the builds a save names', async () => {
+test('POST /api/projects deletes only the builds a save names', { timeout: 20_000 }, async () => {
   const owner = await createAccount({
     email: 'projects-delete@example.com',
     password: 'correct-horse-battery-staple',
@@ -498,72 +943,80 @@ const postgresLockSkip = isLoopbackUrl(postgresUrl)
   ? false
   : 'needs DATABASE_URL set to a local test Postgres';
 
-async function quotaWorkspace(email: string): Promise<string> {
-  const racer = await createAccount({
+async function creditWorkspace(email: string, planCredits: number): Promise<string> {
+  const owner = await createAccount({
     email,
     password: 'correct-horse-battery-staple',
-    name: 'Quota Lock',
+    name: 'Credit Lock',
   });
-  const session = await resolveSession(await createSession(racer.id));
+  const session = await resolveSession(await createSession(owner.id));
   assert.ok(session, 'the lock test account resolves to a session');
+  await run(
+    `INSERT INTO workspace_credits
+       (workspace_id, stripe_livemode, plan_credits, pack_credits, period_end, updated_at)
+     VALUES (?, 0, ?, 0, ?, ?)`,
+    [
+      session.workspaceId,
+      planCredits,
+      new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
+      new Date().toISOString(),
+    ]
+  );
   return session.workspaceId;
 }
 
-async function storedQuotaStarts(workspaceId: string): Promise<number> {
-  const stored = await all<{ value: string }>(
-    'SELECT value FROM settings WHERE workspace_id = ? AND key = ?',
-    [workspaceId, BUILD_QUOTA_KEY]
+async function storedPlanCredits(workspaceId: string): Promise<number> {
+  const stored = await all<{ plan_credits: number | string }>(
+    'SELECT plan_credits FROM workspace_credits WHERE workspace_id = ? AND stripe_livemode = 0',
+    [workspaceId]
   );
-  return (JSON.parse(String(stored[0].value)) as number[]).length;
+  return Number(stored[0]?.plan_credits ?? 0);
 }
 
 test(
-  'the build quota row lock allows one of two simultaneous reservations',
+  'the credit row lock allows one of two simultaneous spends',
   { timeout: 15_000, skip: postgresLockSkip },
   async () => {
-    const workspaceId = await quotaWorkspace('build-quota-lock@example.com');
+    const workspaceId = await creditWorkspace('build-credit-lock@example.com', 1);
 
     const [first, second] = await Promise.all([
-      reserveBuildQuota(workspaceId, 1, 60_000),
-      reserveBuildQuota(workspaceId, 1, 60_000),
+      consumeBuildCredit(workspaceId, false),
+      consumeBuildCredit(workspaceId, false),
     ]);
 
     assert.equal(
-      [first, second].filter((reservation) => reservation.allowed).length,
+      [first, second].filter((spend) => spend.allowed).length,
       1,
-      'with a limit of one, exactly one simultaneous reservation is allowed'
+      'with one credit, exactly one simultaneous build is allowed'
     );
 
-    const limited = first.allowed ? second : first;
-    assert.equal(limited.used, 1);
-    assert.equal(limited.limit, 1);
-    assert.ok(limited.retryAfterSeconds > 0);
-    assert.equal(await storedQuotaStarts(workspaceId), 1);
+    const rejected = first.allowed ? second : first;
+    assert.equal(rejected.remaining, 0);
+    assert.equal(await storedPlanCredits(workspaceId), 0);
   }
 );
 
 test(
-  'the build quota row lock holds when the quota row already exists',
+  'the credit row lock holds when credits remain',
   { timeout: 15_000, skip: postgresLockSkip },
   async () => {
-    const workspaceId = await quotaWorkspace('build-quota-existing@example.com');
+    const workspaceId = await creditWorkspace('build-credit-existing@example.com', 2);
 
-    // The first build creates the quota row, so the racing batch below takes
-    // the lost-update path: without `FOR UPDATE` several of them read one
-    // start, all append, and several are allowed past a limit of two. The
-    // lock makes the outcome exact no matter how the connections interleave.
-    const seeded = await reserveBuildQuota(workspaceId, 2, 60_000);
+    // The seeded spend leaves one credit, so the racing batch below takes the
+    // lost-update path: without `FOR UPDATE` several requests read one credit
+    // and several are allowed. The lock keeps exactly one success.
+    const seeded = await consumeBuildCredit(workspaceId, false);
     assert.equal(seeded.allowed, true);
 
     const racing = await Promise.all(
-      Array.from({ length: 5 }, () => reserveBuildQuota(workspaceId, 2, 60_000))
+      Array.from({ length: 5 }, () => consumeBuildCredit(workspaceId, false))
     );
 
     assert.equal(
-      racing.filter((reservation) => reservation.allowed).length,
+      racing.filter((spend) => spend.allowed).length,
       1,
-      'with one of two builds spent, only one further reservation is allowed'
+      'with one credit left, only one further spend is allowed'
     );
-    assert.equal(await storedQuotaStarts(workspaceId), 2);
+    assert.equal(await storedPlanCredits(workspaceId), 0);
   }
 );

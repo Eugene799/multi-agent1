@@ -154,7 +154,12 @@ test('the queue names the publishes that wait for a check', async () => {
   const response = await pendingQueue(getRequest());
   assert.equal(response.status, 200);
   const body = (await response.json()) as {
-    pending?: Array<{ projectId: string; deploymentId: string; url: string }>;
+    pending?: Array<{
+      projectId: string;
+      deploymentId: string;
+      url: string;
+      api?: { path: string; usesDatabase: boolean };
+    }>;
   };
   assert.deepEqual(body.pending, [
     {
@@ -163,6 +168,7 @@ test('the queue names the publishes that wait for a check', async () => {
       url: 'https://preview.example.workers.dev',
       queuedAt: '2026-12-11T10:00:00.000Z',
       workspaceId: LEGACY_WORKSPACE_ID,
+      api: { path: '/api/items', usesDatabase: true },
     },
   ]);
 });
@@ -353,6 +359,39 @@ test('a check from outside settles the publish in the ledger', async () => {
   const stored = state.projects.find((entry) => entry.id === 'proj-preview-check');
   assert.equal(stored?.deployments?.[0]?.status, 'deployed');
   assert.match(stored?.deployments?.[0]?.notes ?? '', /Outside check from GitHub Actions/);
+});
+
+test('a post-publish API check is saved on the deployment record', async () => {
+  await saveProject(pendingRecord({ id: 'dep-api' }));
+
+  const response = await saveCheck(
+    postRequest({
+      projectId: 'proj-preview-check',
+      deploymentId: 'dep-api',
+      evidence: evidence({
+        api: {
+          route: '/api/items',
+          usesDatabase: true,
+          status: 200,
+          contentType: 'application/json; charset=utf-8',
+          jsonValid: true,
+        },
+      }),
+    })
+  );
+
+  assert.equal(response.status, 200);
+  const body = (await response.json()) as { status?: string; notes?: string };
+  assert.equal(body.status, 'deployed');
+  assert.match(body.notes ?? '', /database query succeeded/);
+  const state = await readPlatformState(LEGACY_WORKSPACE_ID);
+  const stored = state.projects
+    .find((entry) => entry.id === 'proj-preview-check')
+    ?.deployments?.find((entry) => entry.id === 'dep-api');
+  assert.equal(stored?.postPublishCheck?.route, '/api/items');
+  assert.equal(stored?.postPublishCheck?.usesDatabase, true);
+  assert.equal(stored?.postPublishCheck?.ok, true);
+  assert.equal(stored?.postPublishCheck?.status, 200);
 });
 
 test('a check that found a dead page records a failure', async () => {

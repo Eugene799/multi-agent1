@@ -45,6 +45,30 @@ const FAIL_BUILD = {
   durationMs: 9000,
   output: 'Failed to compile.\n\nModule not found: Can\'t resolve \'pg\'\n> Build failed because of webpack errors\n',
 };
+const FULL_STACK_PASS = {
+  migrations: {
+    ok: true,
+    durationMs: 25,
+    output: '1 SQL migration file(s) applied to Postgres schema fp_verify_proj; 1 table(s) present.',
+  },
+  api: {
+    ok: true,
+    durationMs: 420,
+    output: 'next start answered GET / with HTTP 200. Called GET /api/items against Postgres: HTTP 200.',
+  },
+};
+const FULL_STACK_FAIL = {
+  migrations: {
+    ok: false,
+    durationMs: 10,
+    output: 'PostgreSQL migration check failed: relation already exists',
+  },
+  api: {
+    ok: false,
+    durationMs: 0,
+    output: 'The app was not started because the PostgreSQL migration check failed.',
+  },
+};
 
 test('tsc output is read line by line with the code and the place', () => {
   const issues = parseTscOutput(FAIL_TSC.output);
@@ -75,6 +99,43 @@ test('a clean run reports both rows as passed with the real durations', () => {
   assert.equal(build?.durationMs, 45_000);
   assert.match(build?.details ?? '', /next build finished/);
   assert.equal(build?.diagnostics, undefined);
+
+  const rows = sandboxCheckRows({ tsc: PASS, build: { ok: true, durationMs: 100, output: '' } });
+  const api = rows.find((row) => row.id === 'api-endpoint-checks');
+  const database = rows.find((row) => row.id === 'database-schema-checks');
+  assert.equal(api?.status, 'not-run', 'no full-stack result means the API row did not run');
+  assert.equal(database?.status, 'not-run');
+});
+
+test('a full-stack run reports the API and database rows with real durations', () => {
+  const rows = sandboxCheckRows({
+    tsc: PASS,
+    build: { ok: true, durationMs: 45_000, output: 'Compiled successfully' },
+    fullStack: FULL_STACK_PASS,
+  });
+  const api = rows.find((row) => row.id === 'api-endpoint-checks');
+  const database = rows.find((row) => row.id === 'database-schema-checks');
+
+  assert.equal(api?.status, 'passed');
+  assert.equal(api?.durationMs, 420);
+  assert.match(api?.details ?? '', /GET \/api\/items against Postgres: HTTP 200/);
+  assert.equal(database?.status, 'passed');
+  assert.equal(database?.durationMs, 25);
+  assert.match(database?.details ?? '', /1 SQL migration file\(s\) applied/);
+});
+
+test('a failed full-stack run fails both rows and keeps the cause', () => {
+  const rows = sandboxCheckRows({
+    tsc: PASS,
+    build: { ok: true, durationMs: 45_000, output: 'Compiled successfully' },
+    fullStack: FULL_STACK_FAIL,
+  });
+  const api = rows.find((row) => row.id === 'api-endpoint-checks');
+  const database = rows.find((row) => row.id === 'database-schema-checks');
+
+  assert.equal(api?.status, 'failed');
+  assert.equal(database?.status, 'failed');
+  assert.match(database?.diagnostics ?? '', /relation already exists/);
 });
 
 test('a failed run keeps the tool words in the row diagnostics', () => {
@@ -271,12 +332,16 @@ test('the sandbox rows replace the old rows and leave the rest alone', () => {
   const rows = sandboxCheckRows({ tsc: FAIL_TSC, build: FAIL_BUILD });
   const merged = mergeSandboxRows(old, rows);
 
-  assert.equal(merged.length, 3);
+  assert.equal(merged.length, 5);
   assert.equal(merged[0]?.status, 'not-run');
   assert.equal(merged[1]?.status, 'failed');
   assert.match(merged[1]?.name ?? '', /tsc --noEmit/);
   assert.equal(merged[2]?.id, 'production-build');
   assert.equal(merged[2]?.status, 'failed');
+  assert.equal(merged[3]?.id, 'api-endpoint-checks');
+  assert.equal(merged[4]?.id, 'database-schema-checks');
+  assert.equal(merged[3]?.status, 'not-run');
+  assert.equal(merged[4]?.status, 'not-run');
 });
 
 test('a failed sandbox run blocks the gate through the same rows', () => {
@@ -287,23 +352,72 @@ test('a failed sandbox run blocks the gate through the same rows', () => {
   assert.equal(gate.open, false);
   assert.deepEqual(
     gate.blockingChecks.map((check) => check.id),
-    ['typescript-validation', 'production-build']
+    ['typescript-validation', 'production-build', 'api-endpoint-checks', 'database-schema-checks']
   );
   assert.match(gate.reason, /tsc --noEmit/);
   assert.match(gate.reason, /Production Bundle Compilation/);
 });
 
-test('a clean sandbox run leaves the gate open on the checks that ran', () => {
+test('a clean sandbox run opens the gate only with the full-stack rows passing', () => {
   const pipelineRows = runVerificationPipeline([PAGE]);
+  const withoutFullStack = mergeSandboxRows(
+    pipelineRows,
+    sandboxCheckRows({
+      tsc: PASS,
+      build: { ok: true, durationMs: 30_000, output: 'Compiled successfully' },
+    })
+  );
+  const blocked = evaluateVerificationGate(withoutFullStack);
+  assert.equal(blocked.open, false);
+  assert.equal(blocked.fullStackMissing, true);
+  assert.match(blocked.reason, /real full-stack check has not passed/);
+
   const rows = sandboxCheckRows({
     tsc: PASS,
     build: { ok: true, durationMs: 30_000, output: 'Compiled successfully' },
+    fullStack: FULL_STACK_PASS,
   });
   const gate = evaluateVerificationGate(mergeSandboxRows(pipelineRows, rows));
 
   assert.equal(gate.open, true);
-  assert.equal(gate.passed, 3);
-  assert.equal(gate.notRun, 8);
+  assert.equal(gate.passed, 5);
+  assert.equal(gate.notRun, 6);
+});
+
+test('a full-stack failure closes the gate and names the API and database rows', () => {
+  const pipelineRows = runVerificationPipeline([PAGE]);
+  const rows = sandboxCheckRows({
+    tsc: PASS,
+    build: { ok: true, durationMs: 30_000, output: 'Compiled successfully' },
+    fullStack: FULL_STACK_FAIL,
+  });
+  const gate = evaluateVerificationGate(mergeSandboxRows(pipelineRows, rows));
+
+  assert.equal(gate.open, false);
+  assert.deepEqual(
+    gate.blockingChecks.map((check) => check.id),
+    ['api-endpoint-checks', 'database-schema-checks']
+  );
+  assert.match(gate.reason, /real full-stack check has not passed/);
+});
+
+test('a full-stack result for older files is not fresh enough for the gate', () => {
+  const pipelineRows = runVerificationPipeline([PAGE]);
+  const rows = sandboxCheckRows({
+    tsc: PASS,
+    build: { ok: true, durationMs: 30_000, output: 'Compiled successfully' },
+    fullStack: FULL_STACK_PASS,
+  });
+  const checks = mergeSandboxRows(pipelineRows, rows);
+  const sandbox = { ranAt: new Date(0).toISOString(), fingerprint: filesFingerprint([PAGE]), rows };
+  const fresh = evaluateVerificationGate(checks, { files: [PAGE], sandbox });
+  assert.equal(fresh.open, true);
+
+  const edited = [{ ...PAGE, content: `${PAGE.content}\n// edited\n` }];
+  const stale = evaluateVerificationGate(checks, { files: edited, sandbox });
+  assert.equal(stale.open, false);
+  assert.equal(stale.fullStackStale, true);
+  assert.match(stale.reason, /ran on older files/);
 });
 
 function projectWith(files: GeneratedProjectFile[]): BuildProject {
@@ -338,7 +452,7 @@ test('a re-run of the checks keeps the saved sandbox rows', () => {
     sandboxCheckRows({ tsc: FAIL_TSC, build: FAIL_BUILD })
   );
 
-  assert.ok(verified.sandboxVerification?.rows.length === 2);
+  assert.ok(verified.sandboxVerification?.rows.length === 4);
 
   const rerun = runVerificationPipeline(
     verified.files,

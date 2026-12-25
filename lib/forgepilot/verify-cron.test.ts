@@ -306,17 +306,43 @@ test('one failed outside check stays quiet', async () => {
   assert.deepEqual(sent, [], 'a single failure is a flake and says nothing');
 });
 
-test('an unanswered read of the outside check does not change the dispatch result', async () => {
+test('an unreadable outside check reaches the mail notifier', async () => {
   globalThis.fetch = (async () => new Response(null, { status: 204 })) as unknown as typeof fetch;
 
+  const sent: Array<{ status: unknown; reason: string | null }> = [];
+  await runScheduledVerifyDispatch(
+    { GITHUB_ACTIONS_TOKEN: 'ghp_cron_value', FORGEPILOT_GITHUB_REPO: 'owner/repo' },
+    '*/15 * * * *',
+    recorder().record,
+    undefined,
+    undefined,
+    async (read) => {
+      sent.push({ status: read.status, reason: read.reason });
+    },
+    async () => ({
+      status: null,
+      reason: 'No GITHUB_ACTIONS_TOKEN is set, so the last outside check was not read.',
+      streak: 0,
+    })
+  );
+
+  assert.equal(sent.length, 1, 'a read with no token, an error or a timeout reaches a person');
+  assert.equal(sent[0]?.status, null);
+  assert.match(sent[0]?.reason ?? '', /No GITHUB_ACTIONS_TOKEN/);
+});
+
+test('a read that throws still reaches the mail notifier and keeps the dispatch result', async () => {
+  globalThis.fetch = (async () => new Response(null, { status: 204 })) as unknown as typeof fetch;
+
+  const sent: Array<{ status: unknown; reason: string | null }> = [];
   const result = await runScheduledVerifyDispatch(
     { GITHUB_ACTIONS_TOKEN: 'ghp_cron_value', FORGEPILOT_GITHUB_REPO: 'owner/repo' },
     '*/15 * * * *',
     recorder().record,
     undefined,
     undefined,
-    async () => {
-      throw new Error('the notifier is not called for a read that failed');
+    async (read) => {
+      sent.push({ status: read.status, reason: read.reason });
     },
     async () => {
       throw new Error('GitHub is down');
@@ -324,4 +350,7 @@ test('an unanswered read of the outside check does not change the dispatch resul
   );
 
   assert.equal(result.outcome, 'sent');
+  assert.equal(sent.length, 1, 'a read that cannot finish is mailed, not swallowed');
+  assert.equal(sent[0]?.status, null);
+  assert.match(sent[0]?.reason ?? '', /GitHub is down/);
 });

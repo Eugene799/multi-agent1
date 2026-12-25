@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 
 import { logError } from '@/lib/forgepilot/logger';
-import { sandboxMatchesFiles } from '@/lib/forgepilot/sandbox-verify';
+import { projectNeedsSandboxRun } from '@/lib/forgepilot/sandbox-verify';
 import { readPlatformState } from '@/lib/forgepilot/store';
 import { verifyAuth, verifyLimit, verifyWorkspace } from '@/lib/forgepilot/verify-api';
 
@@ -30,12 +30,7 @@ export async function GET(request: Request) {
     // A build with no files has nothing to run, so it never waits in the queue.
     const empty = state.projects.filter((project) => project.files.length === 0).length;
     const waiting = state.projects
-      .filter((project) => project.files.length > 0)
-      .filter(
-        (project) =>
-          !project.sandboxVerification ||
-          !sandboxMatchesFiles(project.files, project.sandboxVerification)
-      )
+      .filter(projectNeedsSandboxRun)
       // Newest first, so the builds someone just saved are the first to run.
       .sort((left, right) =>
         (right.updatedAt ?? right.createdAt).localeCompare(left.updatedAt ?? left.createdAt)

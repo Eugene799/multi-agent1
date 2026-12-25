@@ -215,6 +215,24 @@ test('transitions, easing and underline offsets compile', () => {
   assert.ok(css.includes('.focus\\:transition-colors:focus { transition-property:'));
 });
 
+test('project CSS styles custom classes and keeps unknown classes as gaps', () => {
+  const { css, gaps } = compilePreviewStyles(
+    ['container', 'form', 'item', 'missing'],
+    [
+      '@import "tailwindcss";\n' +
+        '.container { max-width: 48rem; }\n' +
+        '@media (min-width: 640px) { .form { display: flex; } }\n' +
+        '.item:hover { color: red; }\n',
+    ]
+  );
+
+  assert.deepEqual(gaps, ['missing']);
+  assert.match(css, /\.container \{ max-width: 48rem; \}/);
+  assert.match(css, /@media \(min-width: 640px\) \{ \.form \{ display: flex; \} \}/);
+  assert.match(css, /\.item:hover \{ color: red; \}/);
+  assert.equal(css.includes('@import "tailwindcss"'), false);
+});
+
 test('what the compiler cannot express is reported, not dropped', () => {
   const { css, gaps } = compilePreviewStyles([
     'animate-pulse',

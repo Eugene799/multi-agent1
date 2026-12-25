@@ -1,4 +1,5 @@
 import { Client } from 'pg';
+import { scopedVerificationDatabaseUrl } from './full-stack-check';
 import {
   databaseKind,
   getDatabaseUrl,
@@ -24,14 +25,6 @@ export function isLoopbackUrl(url: string | undefined): boolean {
   } catch {
     return false;
   }
-}
-
-function scopedUrl(url: string, schema: string): string {
-  // libpq passes options to the server as startup switches, so every client
-  // the app opens resolves its tables inside the run's schema.
-  const parsed = new URL(url);
-  parsed.searchParams.set('options', `-c search_path=${schema}`);
-  return parsed.toString();
 }
 
 function adminUrl(url: string): string {
@@ -93,7 +86,7 @@ export async function cleanUpTestRun(): Promise<void> {
       await client.query(`DROP SCHEMA IF EXISTS ${testSchema} CASCADE`);
       await client.query(`CREATE SCHEMA ${testSchema}`);
     });
-    process.env.DATABASE_URL = scopedUrl(url, testSchema);
+    process.env.DATABASE_URL = scopedVerificationDatabaseUrl(url, testSchema);
   }
   await resetStoreForTests();
 }

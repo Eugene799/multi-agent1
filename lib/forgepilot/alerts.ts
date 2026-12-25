@@ -1,12 +1,18 @@
 import { logError, logInfo, logWarn } from './logger';
 
 /**
- * One alert email. Three things are worth an email: a build that failed, a
- * publish that no outside check answered, and an outside check that failed
- * twice in a row. All are rare, so one mail each is enough and nothing here
- * sends on a normal build.
+ * One alert email. Five things are worth an email: a build that failed, a
+ * publish that no outside check answered, an outside check that failed twice in
+ * a row, an outside check that could not be read at all, and a published
+ * custom domain whose DNS, HTTPS or uptime check broke. All are rare, so one
+ * mail each is enough and nothing here sends on a normal build.
  */
-export type AlertKind = 'build_failed' | 'preview_overdue' | 'outside_check_failed';
+export type AlertKind =
+  | 'build_failed'
+  | 'preview_overdue'
+  | 'outside_check_failed'
+  | 'outside_check_unreadable'
+  | 'domain_unhealthy';
 
 export interface AlertMessage {
   kind: AlertKind;
@@ -127,6 +133,84 @@ export function outsideCheckFailedAlert(
   };
 }
 
+/** The check that settles a publish gave no answer at all. */
+export interface OutsideCheckUnreadable {
+  reason: string;
+}
+
+export function outsideCheckUnreadableAlert(
+  notice: OutsideCheckUnreadable,
+  at: string
+): AlertMessage {
+  return {
+    kind: 'outside_check_unreadable',
+    subject: 'Outside check could not be read',
+    text: [
+      `The check that settles a publish could not be read at ${at}.`,
+      `Reason: ${notice.reason}`,
+      '',
+      'A dead token or a GitHub outage stays silent until this is fixed. A publish may have no result.',
+    ].join('\n'),
+  };
+}
+
+export type DomainHealthComponent = 'dns' | 'https' | 'uptime';
+
+export const DOMAIN_HEALTH_COMPONENT_LABELS: Record<DomainHealthComponent, string> = {
+  dns: 'DNS',
+  https: 'HTTPS',
+  uptime: 'Uptime',
+};
+
+export interface DomainHealthAlertIssue {
+  component: DomainHealthComponent;
+  detail: string;
+}
+
+export interface DomainHealthAlertNotice {
+  hostname: string;
+  projectId: string;
+  workspaceId: string;
+  checkedAt: string;
+  issues: DomainHealthAlertIssue[];
+}
+
+/** A published custom domain whose DNS, HTTPS or uptime check broke. */
+export function domainHealthAlert(
+  notices: DomainHealthAlertNotice[],
+  at: string
+): AlertMessage {
+  const count = notices.length;
+  const first = notices[0];
+  const firstParts = first
+    ? first.issues.map((issue) => DOMAIN_HEALTH_COMPONENT_LABELS[issue.component]).join(', ')
+    : '';
+  const subject =
+    count === 1
+      ? `Custom domain problem: ${first?.hostname ?? 'published address'}${firstParts ? ` (${firstParts})` : ''}`
+      : `${count} custom domains have problems`;
+  const lines = [
+    count === 1
+      ? `1 published custom domain has a DNS, HTTPS or uptime problem at ${at}.`
+      : `${count} published custom domains have DNS, HTTPS or uptime problems at ${at}.`,
+    '',
+  ];
+  for (const notice of notices) {
+    lines.push(
+      `${notice.hostname} (project ${notice.projectId}, workspace ${notice.workspaceId}) checked at ${notice.checkedAt}:`
+    );
+    for (const issue of notice.issues) {
+      lines.push(`- ${DOMAIN_HEALTH_COMPONENT_LABELS[issue.component]}: ${issue.detail}`);
+    }
+    lines.push('');
+  }
+  lines.push(
+    'Open the Deployment page for the app to see its custom web addresses.',
+    'The check runs every 15 minutes. This alert repeats only when another check breaks or a fixed check breaks again.'
+  );
+  return { kind: 'domain_unhealthy', subject, text: lines.join('\n') };
+}
+
 /**
  * The cron runs every 15 minutes, so a broken sweep would send four mails an
  * hour for the same wait. One mail per six hours is enough to wake someone.
@@ -145,12 +229,13 @@ export function alertIsDue(
 }
 
 export type AlertOutcome = 'sent' | 'skipped' | 'failed';
-
 export interface AlertResult {
   outcome: AlertOutcome;
   id?: string;
   reason?: string;
 }
+
+export type AlertSuppressionCheck = (email: string) => Promise<boolean>;
 
 function sentId(body: string): string | undefined {
   try {
@@ -170,12 +255,30 @@ export async function sendAlert(
   message: AlertMessage,
   config: AlertConfig = alertConfig(),
   send: typeof fetch = fetch,
-  timeoutMs: number = ALERT_TIMEOUT_MS
+  timeoutMs: number = ALERT_TIMEOUT_MS,
+  isSuppressed?: AlertSuppressionCheck
 ): Promise<AlertResult> {
   if (!config.apiKey || !config.to) {
     const reason = 'RESEND_API_KEY or ALERT_EMAIL_TO is not set';
     logWarn('alert.skipped', { kind: message.kind, reason });
     return { outcome: 'skipped', reason };
+  }
+
+  if (isSuppressed) {
+    let blocked = false;
+    try {
+      blocked = await isSuppressed(config.to);
+    } catch (error) {
+      logWarn('alert.suppression_check_failed', {
+        kind: message.kind,
+        reason: error instanceof Error ? error.message : String(error),
+      });
+    }
+    if (blocked) {
+      const reason = 'the alert recipient is blocked after a bounce or complaint';
+      logWarn('alert.skipped', { kind: message.kind, reason });
+      return { outcome: 'skipped', reason };
+    }
   }
 
   // The signal stops a real fetch. The race stops a sender that ignores the

@@ -2,22 +2,11 @@ import { NextResponse } from 'next/server';
 
 import { readSessionCookie, resolveSession } from '@/lib/forgepilot/auth';
 import { logError } from '@/lib/forgepilot/logger';
-import {
-  compilePreviewApp,
-  describeRuntimeClasses,
-  describeStyleGaps,
-} from '@/lib/forgepilot/preview-build';
-import {
-  bundlePreviewDocument,
-  type PreviewDocument,
-  type PreviewFailure,
-} from '@/lib/forgepilot/preview-frame';
+import { type PreviewFailure } from '@/lib/forgepilot/preview-frame';
+import { preparePreviewDocument } from '@/lib/forgepilot/preview-document';
 import { getProjectById } from '@/lib/forgepilot/store';
 
 export const dynamic = 'force-dynamic';
-
-/** A document longer than this is refused rather than sent to the browser. */
-const MAX_DOCUMENT_LENGTH = 2 * 1024 * 1024;
 
 function failure(status: number, code: string, message: string) {
   const body: PreviewFailure = { error: { code, message } };
@@ -51,28 +40,12 @@ export async function GET(request: Request) {
       return failure(404, 'not_found', 'This workspace has no such build.');
     }
 
-    const built = compilePreviewApp(project);
-    if (!built.ok) {
-      return failure(422, 'preview_build_failed', built.error);
+    const prepared = preparePreviewDocument(project);
+    if (!prepared.ok) {
+      return failure(prepared.status, prepared.code, prepared.message);
     }
 
-    const document = bundlePreviewDocument(built.app);
-    if (document.length > MAX_DOCUMENT_LENGTH) {
-      return failure(
-        413,
-        'preview_too_large',
-        `This build's preview document is larger than ${MAX_DOCUMENT_LENGTH / (1024 * 1024)} MB, so it is not loaded into the frame.`
-      );
-    }
-
-    const body: PreviewDocument = {
-      document,
-      // Built here so the panel never imports the compiler into its bundle.
-      styleNote: `${describeStyleGaps(built.app.styleGaps)}${describeRuntimeClasses(
-        built.app.runtimeClassNames
-      )}`.trim(),
-    };
-    return NextResponse.json(body, {
+    return NextResponse.json(prepared.preview, {
       headers: { 'Cache-Control': 'private, no-store' },
     });
   } catch (error) {

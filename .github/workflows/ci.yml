@@ -37,9 +37,12 @@ jobs:
 
     env:
       # FORGEPILOT_TEST_DATABASE_URL keeps the tests on Postgres instead of
-      # their isolated temp SQLite database.
+      # their isolated temp SQLite database. FOUNDING_RECORDS_TEST_DATABASE_URL
+      # opts the records test into its own schema on that same service, so
+      # this job still skips no test.
       DATABASE_URL: postgresql://forgepilot:forgepilot@localhost:5432/forgepilot
       FORGEPILOT_TEST_DATABASE_URL: '1'
+      FOUNDING_RECORDS_TEST_DATABASE_URL: postgresql://forgepilot:forgepilot@localhost:5432/forgepilot
 
     steps:
       - uses: actions/checkout@v4
@@ -107,17 +110,98 @@ jobs:
       - name: Build
         run: bun run build
 
+  records-postgres:
+    name: Records against Postgres
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    # The generated records route against a real Postgres. The service is
+    # disposable: it starts empty for this job, and the test creates and drops
+    # its own schema, so the database keeps no test tables when the job ends.
+    services:
+      postgres:
+        image: postgres:19.0
+        env:
+          POSTGRES_USER: forgepilot
+          POSTGRES_PASSWORD: forgepilot
+          POSTGRES_DB: forgepilot
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U forgepilot -d forgepilot"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      # The records test opts in through its own variable. DATABASE_URL and
+      # FORGEPILOT_TEST_DATABASE_URL stay empty so this job only runs the
+      # records test and never switches the main suite to this database.
+      DATABASE_URL: ''
+      FORGEPILOT_TEST_DATABASE_URL: ''
+      FOUNDING_RECORDS_TEST_DATABASE_URL: postgresql://forgepilot:forgepilot@localhost:5432/forgepilot
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+
+      # setup-bun only caches its executable, so the packages Bun downloads
+      # are cached here, keyed by the lockfile.
+      - name: Cache Bun install
+        uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: ${{ runner.os }}-bun-${{ hashFiles('bun.lock') }}
+          restore-keys: ${{ runner.os }}-bun-
+
+      - run: bun install --frozen-lockfile
+
+      # Fails when the test skipped, so a Postgres service that never became
+      # reachable cannot pass this job by silently skipping the records test.
+      - name: Run the PostgreSQL records test
+        shell: bash
+        run: |
+          status=0
+          bun test lib/forgepilot/founding-records-postgres.test.ts 2>&1 | tee records-postgres.log || status=$?
+          pass=$(sed -nE 's/^ *([0-9]+) pass$/\1/p' records-postgres.log | tail -1)
+          skip=$(sed -nE 's/^ *([0-9]+) skip$/\1/p' records-postgres.log | tail -1)
+          fail=$(sed -nE 's/^ *([0-9]+) fail$/\1/p' records-postgres.log | tail -1)
+          if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            {
+              echo "### Records against Postgres"
+              echo
+              echo "| Pass | Skip | Fail |"
+              echo "| ---: | ---: | ---: |"
+              echo "| ${pass:-?} | ${skip:-0} | ${fail:-?} |"
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if grep -q '(skip)' records-postgres.log; then
+            echo '::error::the records test skipped; the PostgreSQL service was not used'
+            exit 1
+          fi
+          if [ "$status" -ne 0 ]; then
+            exit "$status"
+          fi
+          if [ "${pass:-0}" -lt 1 ] || [ "${fail:-0}" -ne 0 ]; then
+            echo '::error::the PostgreSQL records test did not pass'
+            exit 1
+          fi
+
   sqlite-suite:
     name: Suite on SQLite
     runs-on: ubuntu-latest
     timeout-minutes: 20
 
     # No DATABASE_URL and no Postgres service: this covers the default SQLite
-    # store, and the two Postgres-only tests skip as designed. Empty values
-    # keep a repository-level setting from leaking into the job.
+    # store, and the Postgres-only tests skip as designed. Empty values keep
+    # repository-level settings from leaking into the job.
     env:
       DATABASE_URL: ''
       FORGEPILOT_TEST_DATABASE_URL: ''
+      FOUNDING_RECORDS_TEST_DATABASE_URL: ''
 
     steps:
       - uses: actions/checkout@v4

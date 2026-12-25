@@ -1,17 +1,30 @@
 import { NextResponse } from 'next/server';
 
 import {
+  BUILD_FEEDBACK_MAX_CHARS,
   BUILD_PROFILES,
-  BUILD_QUOTA,
+  BUILD_PROMPT_MAX_CHARS,
   INITIAL_AGENTS,
   PLATFORM_CONFIG,
   PROJECT_TYPE_CATALOG,
 } from '@/lib/forgepilot/config';
 import { buildFailedAlert, sendAlert } from '@/lib/forgepilot/alerts';
 import { canWrite, readSessionCookie, resolveSession } from '@/lib/forgepilot/auth';
+import {
+  getEffectivePlan,
+  isTestStripeKey,
+  loadBillingConfig,
+  testBillingBlockedForRequest,
+} from '@/lib/forgepilot/billing';
+import { consumeBuildCredit } from '@/lib/forgepilot/credits';
+import { isEmailSuppressed } from '@/lib/forgepilot/email-delivery';
 import { logError, logWarn } from '@/lib/forgepilot/logger';
-import { createBuildProjectWithModel } from '@/lib/forgepilot/model-build';
-import { reserveBuildQuota } from '@/lib/forgepilot/store';
+import { isWorkspacePlatformAdmin } from '@/lib/forgepilot/platform-admin';
+import {
+  createBuildProjectWithModel,
+  improveBuildProjectWithModel,
+} from '@/lib/forgepilot/model-build';
+import { getProjectById } from '@/lib/forgepilot/store';
 import type { AgentDefinition, BuildProfileId, ProjectType } from '@/lib/forgepilot/types';
 
 export const dynamic = 'force-dynamic';
@@ -21,6 +34,7 @@ const ACCEPTED_FIELDS = [
   'id',
   'name',
   'prompt',
+  'feedback',
   'projectType',
   'profile',
   'concurrencyLimit',
@@ -109,8 +123,23 @@ export async function POST(request: Request) {
   }
 
   const prompt = typeof rawBody.prompt === 'string' ? rawBody.prompt.trim() : '';
-  if (prompt.length < 12 || prompt.length > 4000) {
-    return invalid('invalid_prompt', '"prompt" must be 12-4000 characters.');
+  if (prompt.length < 12 || prompt.length > BUILD_PROMPT_MAX_CHARS) {
+    return invalid(
+      'invalid_prompt',
+      `"prompt" must be 12-${BUILD_PROMPT_MAX_CHARS} characters.`
+    );
+  }
+
+  const feedbackRaw = rawBody.feedback;
+  if (feedbackRaw !== undefined && typeof feedbackRaw !== 'string') {
+    return invalid('invalid_feedback', '"feedback" must be a string.');
+  }
+  const feedback = typeof feedbackRaw === 'string' ? feedbackRaw.trim() : '';
+  if (feedback.length > BUILD_FEEDBACK_MAX_CHARS) {
+    return invalid(
+      'invalid_feedback',
+      `"feedback" must be at most ${BUILD_FEEDBACK_MAX_CHARS} characters.`
+    );
   }
 
   const projectType = rawBody.projectType;
@@ -150,17 +179,39 @@ export async function POST(request: Request) {
     );
   }
 
-  // Cap the model calls one workspace can spend in a rolling window, before
-  // any request reaches the model provider.
-  let quota: Awaited<ReturnType<typeof reserveBuildQuota>>;
+  // A saved project with this id is improved in place: the model patches only
+  // the files it changes and the rest of the imported or existing project is
+  // kept. A new build uses a fresh id that is not saved yet.
+  let existingProject = null;
+  if (requestedId.length > 0) {
+    try {
+      existingProject = await getProjectById(id, user.workspaceId);
+    } catch (error) {
+      logError('build.project_lookup_failed', error, {
+        workspaceId: user.workspaceId,
+        userId: user.id,
+      });
+      return NextResponse.json(
+        {
+          error: {
+            code: 'build_unavailable',
+            message: 'Could not load the project to improve. Please retry.',
+          },
+        },
+        { status: 503 }
+      );
+    }
+  }
+
+  // Platform owner workspaces have complimentary access: no plan or credit
+  // check and no credit is spent. Every other workspace needs an active plan
+  // and one credit for each model-backed build.
+  let complimentaryWorkspace: boolean;
   try {
-    quota = await reserveBuildQuota(
-      user.workspaceId,
-      BUILD_QUOTA.maxBuildsPerWorkspace,
-      BUILD_QUOTA.windowMs
-    );
+    const { env } = await loadBillingConfig();
+    complimentaryWorkspace = await isWorkspacePlatformAdmin(user.workspaceId, env);
   } catch (error) {
-    logError('build.quota_failed', error, {
+    logError('build.admin_access_check_failed', error, {
       workspaceId: user.workspaceId,
       userId: user.id,
     });
@@ -168,49 +219,109 @@ export async function POST(request: Request) {
       {
         error: {
           code: 'build_unavailable',
-          message: 'Could not check this workspace build quota. Please retry.',
+          message: 'Could not check this workspace access. Please retry.',
         },
       },
       { status: 503 }
     );
   }
 
-  if (!quota.allowed) {
-    const windowMinutes = Math.round(BUILD_QUOTA.windowMs / 60_000);
-    logWarn('build.quota_exceeded', {
-      workspaceId: user.workspaceId,
-      userId: user.id,
-      used: quota.used,
-      limit: quota.limit,
-    });
-    return NextResponse.json(
-      {
-        error: {
-          code: 'build_quota_exceeded',
-          message: `This workspace has started ${quota.used} model-backed builds in the last ${windowMinutes} minutes (limit ${quota.limit}). Try again in ${quota.retryAfterSeconds}s.`,
-          details: {
-            limit: quota.limit,
-            used: quota.used,
-            windowMinutes,
-            retryAfterSeconds: quota.retryAfterSeconds,
+  if (!complimentaryWorkspace) {
+    let testModeBlocked = false;
+    try {
+      const { config, env } = await loadBillingConfig();
+      testModeBlocked = testBillingBlockedForRequest(config, request.url);
+      const plan = await getEffectivePlan(user.workspaceId, { config, testModeBlocked, env });
+      if (plan === 'free') {
+        logWarn('build.plan_required', {
+          workspaceId: user.workspaceId,
+          userId: user.id,
+          testModeBlocked,
+        });
+        return NextResponse.json(
+          {
+            error: {
+              code: 'plan_required',
+              message: testModeBlocked
+                ? 'Paid plans are off while the live site uses a Stripe test key. Set a live Stripe key before starting builds.'
+                : 'This workspace has no active plan. Choose a plan in Settings to start builds.',
+              details: { credits: 0 },
+            },
+          },
+          { status: 402, headers: { 'Cache-Control': 'no-store' } }
+        );
+      }
+      const credit = await consumeBuildCredit(
+        user.workspaceId,
+        !isTestStripeKey(config.secretKey)
+      );
+      if (!credit.allowed) {
+        logWarn('build.credits_exhausted', {
+          workspaceId: user.workspaceId,
+          userId: user.id,
+          plan,
+        });
+        return NextResponse.json(
+          {
+            error: {
+              code: 'credits_exhausted',
+              message:
+                'This workspace has no build credits left. Buy a credit pack in Settings to keep building.',
+              details: { credits: 0, plan },
+            },
+          },
+          { status: 402, headers: { 'Cache-Control': 'no-store' } }
+        );
+      }
+    } catch (error) {
+      logError('build.credits_failed', error, {
+        workspaceId: user.workspaceId,
+        userId: user.id,
+      });
+      return NextResponse.json(
+        {
+          error: {
+            code: 'build_unavailable',
+            message: 'Could not check this workspace build credits. Please retry.',
           },
         },
-      },
-      {
-        status: 429,
-        headers: {
-          'Cache-Control': 'no-store',
-          'Retry-After': String(quota.retryAfterSeconds),
-        },
-      }
-    );
+        { status: 503 }
+      );
+    }
   }
 
   try {
+    if (existingProject) {
+      const { project, improvedFilePaths } = await improveBuildProjectWithModel({
+        existingProject,
+        id,
+        name,
+        prompt,
+        feedback: feedback || undefined,
+        projectType: projectType as ProjectType,
+        profile: profile as BuildProfileId,
+        concurrencyLimit,
+        agentsCatalog,
+      });
+
+      return NextResponse.json(
+        {
+          project,
+          improved: improvedFilePaths.length > 0,
+          improvedFilePaths,
+          generationSource: project.generationSource ?? 'deterministic-fallback',
+          generationModel: project.generationModel ?? null,
+          generationNote: project.generationNote ?? null,
+        },
+        { status: 200, headers: { 'Cache-Control': 'no-store' } }
+      );
+    }
+
     const project = await createBuildProjectWithModel({
       id,
       name,
       prompt,
+      feedback: feedback || undefined,
       projectType: projectType as ProjectType,
       profile: profile as BuildProfileId,
       concurrencyLimit,
@@ -220,6 +331,7 @@ export async function POST(request: Request) {
     return NextResponse.json(
       {
         project,
+        improved: true,
         generationSource: project.generationSource ?? 'deterministic-fallback',
         generationModel: project.generationModel ?? null,
         generationNote: project.generationNote ?? null,
@@ -237,7 +349,11 @@ export async function POST(request: Request) {
         workspaceId: user.workspaceId,
         reason: error instanceof Error ? error.message : String(error),
         at: new Date().toISOString(),
-      })
+      }),
+      undefined,
+      fetch,
+      undefined,
+      isEmailSuppressed
     );
     return NextResponse.json(
       { error: { code: 'build_failed', message: 'Could not build the project. Please retry.' } },

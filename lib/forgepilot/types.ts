@@ -77,22 +77,28 @@ export type ProjectType =
 
 export type BuildProfileId = 'quick' | 'standard' | 'advanced';
 
-export type NavigationTabId =
-  | 'dashboard'
-  | 'analytics'
-  | 'integrations'
-  | 'software-factory'
-  | 'advanced-labs'
-  | 'new-project'
-  | 'workspace'
-  | 'agents'
-  | 'models'
-  | 'history'
-  | 'files'
-  | 'tests'
-  | 'deployment'
-  | 'operations'
-  | 'account';
+export const NAVIGATION_TAB_IDS = [
+  'dashboard',
+  'analytics',
+  'integrations',
+  'software-factory',
+  'founding-100',
+  'advanced-labs',
+  'new-project',
+  'workspace',
+  'agents',
+  'models',
+  'history',
+  'files',
+  'tests',
+  'deployment',
+  'operations',
+  'dmarc',
+  'account',
+  'admin',
+] as const;
+
+export type NavigationTabId = (typeof NAVIGATION_TAB_IDS)[number];
 
 export interface AgentDefinition {
   id: AgentId;
@@ -183,6 +189,8 @@ export interface GeneratedProjectFile {
   version: number;
   lastModifiedAt: string;
   secretScanClean: boolean;
+  /** Git file mode preserved for imported files and pushes. */
+  gitMode?: '100644' | '100755';
   patches: FilePatchRecord[];
 }
 
@@ -223,6 +231,29 @@ export interface RepairAttemptRecord {
   durationMs: number;
 }
 
+export interface PostPublishCheck {
+  route: string;
+  usesDatabase: boolean;
+  ok: boolean;
+  status: number | null;
+  checkedAt: string;
+  detail: string;
+}
+
+export interface DatabaseChanges {
+  schema: string;
+  /** Migration files applied by this publish; they remain in the schema. */
+  applied: string[];
+  /** Migration files already applied before this attempt; they remain too. */
+  alreadyApplied: string[];
+  /** Migration file that failed before completing, when one did. */
+  failedMigration?: string;
+  /** True when a retry keeps the schema and skips applied migrations. */
+  retrySafe: boolean;
+  /** Plain sentence about what remains and what a retry does. */
+  detail: string;
+}
+
 export interface DeploymentRecord {
   id: string;
   environment: 'preview' | 'production';
@@ -241,6 +272,10 @@ export interface DeploymentRecord {
   userAuthorized: boolean;
   credentialsConfigured: boolean;
   notes: string;
+  /** Result of the post-publish API route check, when one ran. */
+  postPublishCheck?: PostPublishCheck;
+  /** Database schema and migration state left by this publish, when it ran. */
+  databaseChanges?: DatabaseChanges;
 }
 
 export interface BuildLogEntry {
@@ -292,6 +327,19 @@ export interface BuildProject {
   generationSource?: 'model' | 'deterministic-fallback';
   generationModel?: string;
   generationNote?: string;
+  /** Set when the project came from an imported GitHub repository. */
+  importedFromGithub?: {
+    owner: string;
+    name: string;
+    defaultBranch: string;
+    htmlUrl: string;
+    commitSha?: string;
+    importedAt: string;
+  };
+  /** Keeps an imported project's package.json as it is on later saves. */
+  preservePackageManifest?: boolean;
+  /** Import notes shown in the workspace, such as skipped paths or limits. */
+  importWarnings?: string[];
 }
 
 export interface SandboxVerification {
