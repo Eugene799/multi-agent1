@@ -22,28 +22,36 @@ const jetbrainsMono = localFont({
 
 const APP_URL = process.env.APP_URL || 'http://localhost:3000';
 
+const TITLE = 'ForgePilot — From one prompt to a live product';
+const DESCRIPTION =
+  'ForgePilot is an AI software factory. It plans, builds, tests and deploys your app with a team of 55 AI agents. You stay in control at every gate.';
+const OG_IMAGE = {
+  url: '/og-image.png',
+  width: 1200,
+  height: 630,
+  alt: 'ForgePilot — From one prompt to a live product.',
+};
+
 export const metadata: Metadata = {
   metadataBase: new URL(APP_URL),
   title: {
-    default: 'ForgePilot — AI Software Factory',
+    default: TITLE,
     template: '%s · ForgePilot',
   },
-  description:
-    'ForgePilot plans, generates and verifies production code with a multi-agent build pipeline: DAG orchestration, verification gates, automatic repair, and deployment tracking.',
+  description: DESCRIPTION,
   openGraph: {
-    title: 'ForgePilot — AI Software Factory',
-    description:
-      'Multi-agent build pipelines with DAG task orchestration, verification gates, automatic repair and deployment tracking.',
+    title: TITLE,
+    description: DESCRIPTION,
     type: 'website',
     siteName: 'ForgePilot',
+    images: [OG_IMAGE],
   },
   twitter: {
-    card: 'summary',
-    title: 'ForgePilot — AI Software Factory',
-    description:
-      'Multi-agent build pipelines with DAG task orchestration, verification gates, automatic repair and deployment tracking.',
+    card: 'summary_large_image',
+    title: TITLE,
+    description: DESCRIPTION,
+    images: [OG_IMAGE],
   },
-  robots: {index: false, follow: false},
 };
 
 export const viewport: Viewport = {

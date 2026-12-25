@@ -1071,7 +1071,15 @@ export default function ForgePilotPlatformPage({
           );
           setStateLoaded(false);
         }}
-        initialMode={verifyToken ? 'verify' : resetToken ? 'reset' : 'signin'}
+        initialMode={
+          verifyToken
+            ? 'verify'
+            : resetToken
+              ? 'reset'
+              : verifiedDone || resetDone || accountDeletedNotice
+                ? 'signin'
+                : 'signup'
+        }
         resetToken={resetToken}
         verifyToken={verifyToken}
         inviteToken={pendingInviteToken}
