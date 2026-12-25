@@ -183,7 +183,7 @@ export function AuthScreen({ onSignedIn }: { onSignedIn: (user: AuthUser) => voi
 
           <p className="mt-4 text-xs leading-relaxed text-muted">
             {mode === 'signup'
-              ? 'Each account gets its own workspace: builds, agent settings and history stay private to it.'
+              ? 'Creating an account is free and does not start a subscription. ForgePilot has no free subscription plan; paid plans and checkout are not available yet. Each account gets its own private workspace.'
               : 'Sessions stay signed in for 30 days on this device.'}
           </p>
         </div>

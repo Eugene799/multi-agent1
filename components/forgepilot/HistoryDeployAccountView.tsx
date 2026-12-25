@@ -300,7 +300,13 @@ function ComposioIntegrationPanel({ project }: { project?: BuildProject }) {
   const [setupRequirements, setSetupRequirements] = useState<ComposioSetupRequirements>({});
   const [configured, setConfigured] = useState(false);
   const [aiConfigured, setAiConfigured] = useState(false);
-  const [selectedToolkit, setSelectedToolkit] = useState<ComposioToolkitId>('github');
+  const [selectedToolkit, setSelectedToolkit] = useState<ComposioToolkitId>(() => {
+    if (typeof window === 'undefined') return 'github';
+    const toolkit = new URLSearchParams(window.location.search).get('toolkit');
+    return COMPOSIO_TOOLKIT_IDS.includes(toolkit as ComposioToolkitId)
+      ? toolkit as ComposioToolkitId
+      : 'github';
+  });
   const [task, setTask] = useState('Create a pull request for the current project');
   const [suggestion, setSuggestion] = useState<ComposioSuggestion | null>(null);
   const [confirmed, setConfirmed] = useState(false);
@@ -318,15 +324,14 @@ function ComposioIntegrationPanel({ project }: { project?: BuildProject }) {
     const callbackParams = new URLSearchParams(window.location.search);
     const callbackToolkit = callbackParams.get('toolkit');
     const hasReturnedFromConnect = callbackParams.get('composio') === 'connected';
-    if (COMPOSIO_TOOLKIT_IDS.includes(callbackToolkit as ComposioToolkitId)) {
-      setSelectedToolkit(callbackToolkit as ComposioToolkitId);
-    }
-    if (hasReturnedFromConnect) setMessage('Checking the Composio connection status…');
     void fetch('/api/composio', { cache: 'no-store' })
       .then(async (response) => {
         const data = await response.json() as { configured?: boolean; aiConfigured?: boolean; toolkits?: ComposioToolkitInfo[]; setupRequirements?: ComposioSetupRequirements; accounts?: ComposioAccountInfo[]; error?: string };
         if (!response.ok) throw new Error(data.error ?? 'Could not load Composio services.');
         if (!active) return;
+        if (COMPOSIO_TOOLKIT_IDS.includes(callbackToolkit as ComposioToolkitId)) {
+          setSelectedToolkit(callbackToolkit as ComposioToolkitId);
+        }
         setConfigured(Boolean(data.configured));
         setAiConfigured(Boolean(data.aiConfigured));
         setToolkits(data.toolkits ?? []);
@@ -1092,9 +1097,6 @@ export function AccountSettingsView({
   agents,
   account,
 }: AccountSettingsViewProps) {
-  const [selectedTier, setSelectedTier] = useState<
-    'starter' | 'pro-team' | 'enterprise'
-  >('pro-team');
   const [auditRows, setAuditRows] = useState<AuditRow[]>([]);
   const [auditState, setAuditState] = useState<'loading' | 'ready' | 'error'>(
     'loading'
@@ -1430,28 +1432,27 @@ export function AccountSettingsView({
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pb-4 border-b border-line">
           <div>
             <h2 className="text-base font-semibold text-text">
-              Deferred Billing & Metered Usage Architecture (Payment Activation Deferred)
+              Paid subscription plans
             </h2>
             <p className="text-xs text-muted mt-0.5">
-              Billing Policy: Users are never charged for failed or unverified operations. Payment collection remains inactive until explicit launch sign-off.
+              Creating an account is free. There is no free subscription plan. Paid checkout is not available yet, so these plans and their listed allowances are not active, cannot currently be purchased, and are not being billed.
             </p>
           </div>
-          <span className="px-3 py-1.5 rounded bg-surface-2 border border-line font-mono text-xs text-text shrink-0">
-            Billing Status: Standby (No Active Charges)
+          <span className="px-3 py-1.5 rounded bg-amber-50 border border-amber-200 font-mono text-xs text-amber-900 shrink-0">
+            Checkout unavailable
           </span>
         </div>
 
+        <p className="rounded-lg border border-blue-200 bg-blue-50 p-4 text-sm text-blue-950">
+          <strong>Founding 100 offer (planned):</strong> The first 100 customers who subscribe to any paid plan after checkout launches will receive one app build at no charge. It applies to every paid tier, not just one plan. Account signup alone does not reserve a place or grant the free build; eligibility and redemption will be confirmed when the offer launches.
+        </p>
+
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           {pricingTiers.map((tier) => {
-            const active = selectedTier === tier.id;
             return (
               <div
                 key={tier.id}
-                className={`p-5 rounded-lg border flex flex-col justify-between ${
-                  active
-                    ? 'border-blue-600 bg-blue-50/30'
-                    : 'border-line bg-surface'
-                }`}
+                className="p-5 rounded-lg border border-line bg-surface flex flex-col justify-between"
               >
                 <div>
                   <div className="text-xs font-medium text-muted">
@@ -1463,6 +1464,7 @@ export function AccountSettingsView({
                   <div className="text-xl font-bold font-mono text-text mt-2 tabular-nums">
                     {tier.price}
                   </div>
+                  <p className="mt-1 text-[11px] font-medium text-amber-800">Planned price · not currently purchasable</p>
                   <ul className="mt-4 space-y-2 text-xs text-text">
                     {tier.limits.map((lim, i) => (
                       <li key={i}>• {lim}</li>
@@ -1470,17 +1472,9 @@ export function AccountSettingsView({
                   </ul>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => setSelectedTier(tier.id)}
-                  className={`mt-5 w-full py-2 px-3 rounded-lg text-xs font-semibold transition-colors ${
-                    active
-                      ? 'bg-blue-600 text-white'
-                      : 'bg-surface-2 text-text hover:bg-slate-200'
-                  }`}
-                >
-                  {active ? 'Selected Plan Architecture' : 'Select Plan Tier'}
-                </button>
+                <p className="mt-5 w-full rounded-lg border border-line bg-surface-2 px-3 py-2 text-center text-xs text-muted">
+                  Paid checkout is not available yet
+                </p>
               </div>
             );
           })}
