@@ -120,8 +120,23 @@ export function getComposioToolkits(env: ComposioEnv = process.env) {
   return Object.entries(COMPOSIO_TOOLKITS).map(([id, definition]) => ({
     id: id as ComposioToolkit,
     label: definition.label,
-    configured: Boolean(resolveComposioApiKey(env) && resolveComposioAuthConfig(id, env) && hasValidAppUrl(env)),
+    configured: getComposioSetupRequirements(id, env).length === 0,
   }));
+}
+
+/** Returns setting names only; never expose server-side credential values to the client. */
+export function getComposioSetupRequirements(
+  toolkit: string,
+  env: ComposioEnv = process.env
+): string[] {
+  if (!isComposioToolkit(toolkit)) return [];
+  const missing: string[] = [];
+  if (!resolveComposioApiKey(env)) missing.push('COMPOSIO_API_KEY');
+  if (!hasValidAppUrl(env)) missing.push('APP_URL (public HTTPS URL)');
+  if (!resolveComposioAuthConfig(toolkit, env)) {
+    missing.push(COMPOSIO_TOOLKITS[toolkit].authConfigEnv);
+  }
+  return missing;
 }
 
 function apiHeaders(apiKey: string): HeadersInit {

@@ -9,6 +9,7 @@ import {
   createComposioConnectLink,
   executeComposioTool,
   getComposioEnvironment,
+  getComposioSetupRequirements,
   verifyComposioApprovalToken,
   getComposioTools,
   getComposioToolkits,
@@ -65,7 +66,15 @@ export async function GET(request: Request) {
   const ollamaKey = context.env.OLLAMA_API_KEY?.trim() ?? '';
   const aiConfigured = Boolean(ollamaKey && ollamaKey !== 'MY_OLLAMA_API_KEY');
   if (!context.apiKey) {
-    return NextResponse.json({ configured: false, aiConfigured, toolkits: getComposioToolkits(context.env), accounts: [] }, { headers: { 'Cache-Control': 'no-store' } });
+    return NextResponse.json({
+      configured: false,
+      aiConfigured,
+      toolkits: getComposioToolkits(context.env),
+      setupRequirements: Object.fromEntries(
+        Object.keys(COMPOSIO_TOOLKITS).map((toolkit) => [toolkit, getComposioSetupRequirements(toolkit, context.env)])
+      ),
+      accounts: [],
+    }, { headers: { 'Cache-Control': 'no-store' } });
   }
   try {
     const accounts = await listComposioConnectedAccounts({ apiKey: context.apiKey, userId: context.composioUserId! });
@@ -74,6 +83,9 @@ export async function GET(request: Request) {
       configured: true,
       aiConfigured,
       toolkits: getComposioToolkits(context.env),
+      setupRequirements: Object.fromEntries(
+        Object.keys(COMPOSIO_TOOLKITS).map((toolkit) => [toolkit, getComposioSetupRequirements(toolkit, context.env)])
+      ),
       accounts: accounts.filter((account) => supported.has(account.toolkit)),
     }, { headers: { 'Cache-Control': 'no-store' } });
   } catch {
@@ -118,7 +130,10 @@ export async function POST(request: Request) {
         return errorResponse('APP_URL must be a valid public URL.', 503);
       }
       if (baseUrl.protocol !== 'https:' && baseUrl.hostname !== 'localhost') return errorResponse('APP_URL must use HTTPS.', 503);
-      const callbackUrl = new URL('/?tab=integrations&composio=connected', baseUrl.origin).toString();
+      const callbackUrl = new URL(
+        `/?tab=integrations&composio=connected&toolkit=${encodeURIComponent(toolkit)}`,
+        baseUrl.origin
+      ).toString();
       const link = await createComposioConnectLink({
         apiKey: context.apiKey,
         userId,

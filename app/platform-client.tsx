@@ -59,6 +59,11 @@ import {
 } from '@/components/forgepilot/StateViews';
 
 const PENDING_SAVE_KEY = 'forgepilot:pending-save';
+const NAVIGATION_TAB_IDS: NavigationTabId[] = [
+  'dashboard', 'analytics', 'integrations', 'software-factory', 'advanced-labs',
+  'new-project', 'workspace', 'agents', 'models', 'history', 'files', 'tests',
+  'deployment', 'operations', 'account',
+];
 
 type PendingSave = { email: string; body: string };
 
@@ -133,6 +138,14 @@ export default function ForgePilotPlatformPage() {
   useEffect(() => {
     projectsRef.current = projects;
   }, [projects]);
+
+  // Composio redirects back with tab=integrations after account authorization.
+  useEffect(() => {
+    const requestedTab = new URLSearchParams(window.location.search).get('tab');
+    if (NAVIGATION_TAB_IDS.includes(requestedTab as NavigationTabId)) {
+      setActiveTab(requestedTab as NavigationTabId);
+    }
+  }, []);
 
   const activeProject =
     projects.find((p) => p.id === activeProjectId) || projects[0];

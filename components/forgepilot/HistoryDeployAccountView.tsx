@@ -288,13 +288,16 @@ export function BuildHistoryView({
 }
 
 type ComposioToolkitId = 'github' | 'vercel' | 'netlify' | 'render' | 'slack' | 'linear' | 'googledrive';
+const COMPOSIO_TOOLKIT_IDS: ComposioToolkitId[] = ['github', 'vercel', 'netlify', 'render', 'slack', 'linear', 'googledrive'];
 interface ComposioToolkitInfo { id: ComposioToolkitId; label: string; configured: boolean }
 interface ComposioAccountInfo { id: string; toolkit: string; status: string; displayName: string | null }
 interface ComposioSuggestion { toolSlug: string; toolName: string; arguments: Record<string, unknown>; explanation: string; approvalToken: string }
+type ComposioSetupRequirements = Partial<Record<ComposioToolkitId, string[]>>;
 
 function ComposioIntegrationPanel({ project }: { project?: BuildProject }) {
   const [toolkits, setToolkits] = useState<ComposioToolkitInfo[]>([]);
   const [accounts, setAccounts] = useState<ComposioAccountInfo[]>([]);
+  const [setupRequirements, setSetupRequirements] = useState<ComposioSetupRequirements>({});
   const [configured, setConfigured] = useState(false);
   const [aiConfigured, setAiConfigured] = useState(false);
   const [selectedToolkit, setSelectedToolkit] = useState<ComposioToolkitId>('github');
@@ -305,21 +308,42 @@ function ComposioIntegrationPanel({ project }: { project?: BuildProject }) {
   const [busy, setBusy] = useState(false);
   const refresh = async () => {
     const response = await fetch('/api/composio', { cache: 'no-store' });
-    const data = await response.json() as { configured?: boolean; aiConfigured?: boolean; toolkits?: ComposioToolkitInfo[]; accounts?: ComposioAccountInfo[]; error?: string };
+    const data = await response.json() as { configured?: boolean; aiConfigured?: boolean; toolkits?: ComposioToolkitInfo[]; setupRequirements?: ComposioSetupRequirements; accounts?: ComposioAccountInfo[]; error?: string };
     if (!response.ok) throw new Error(data.error ?? 'Could not load Composio services.');
     setConfigured(Boolean(data.configured)); setAiConfigured(Boolean(data.aiConfigured)); setToolkits(data.toolkits ?? []); setAccounts(data.accounts ?? []);
+    setSetupRequirements(data.setupRequirements ?? {});
   };
   useEffect(() => {
     let active = true;
+    const callbackParams = new URLSearchParams(window.location.search);
+    const callbackToolkit = callbackParams.get('toolkit');
+    const hasReturnedFromConnect = callbackParams.get('composio') === 'connected';
+    if (COMPOSIO_TOOLKIT_IDS.includes(callbackToolkit as ComposioToolkitId)) {
+      setSelectedToolkit(callbackToolkit as ComposioToolkitId);
+    }
+    if (hasReturnedFromConnect) setMessage('Checking the Composio connection status…');
     void fetch('/api/composio', { cache: 'no-store' })
       .then(async (response) => {
-        const data = await response.json() as { configured?: boolean; aiConfigured?: boolean; toolkits?: ComposioToolkitInfo[]; accounts?: ComposioAccountInfo[]; error?: string };
+        const data = await response.json() as { configured?: boolean; aiConfigured?: boolean; toolkits?: ComposioToolkitInfo[]; setupRequirements?: ComposioSetupRequirements; accounts?: ComposioAccountInfo[]; error?: string };
         if (!response.ok) throw new Error(data.error ?? 'Could not load Composio services.');
         if (!active) return;
         setConfigured(Boolean(data.configured));
         setAiConfigured(Boolean(data.aiConfigured));
         setToolkits(data.toolkits ?? []);
-        setAccounts(data.accounts ?? []);
+        const loadedAccounts = data.accounts ?? [];
+        setAccounts(loadedAccounts);
+        setSetupRequirements(data.setupRequirements ?? {});
+        if (hasReturnedFromConnect) {
+          const requestedToolkit = COMPOSIO_TOOLKIT_IDS.includes(callbackToolkit as ComposioToolkitId)
+            ? callbackToolkit as ComposioToolkitId
+            : 'github';
+          const account = loadedAccounts.find((item) =>
+            item.toolkit === requestedToolkit && item.status.toUpperCase() === 'ACTIVE'
+          );
+          setMessage(account
+            ? `${data.toolkits?.find((item) => item.id === requestedToolkit)?.label ?? 'Service'} connected successfully.`
+            : 'Authorization returned to ForgePilot. The service is still connecting; use Refresh to check again.');
+        }
       })
       .catch((error: unknown) => {
         if (active) setMessage(error instanceof Error ? error.message : 'Could not load Composio services.');
@@ -327,6 +351,7 @@ function ComposioIntegrationPanel({ project }: { project?: BuildProject }) {
     return () => { active = false; };
   }, []);
   const activeConnected = accounts.some((account) => account.toolkit === selectedToolkit && account.status.toUpperCase() === 'ACTIVE');
+  const missingSetup = setupRequirements[selectedToolkit] ?? [];
   const callApi = async (payload: Record<string, unknown>) => {
     const response = await fetch('/api/composio', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
     const data = await response.json() as { error?: string; redirectUrl?: string; suggestion?: ComposioSuggestion };
@@ -358,6 +383,7 @@ function ComposioIntegrationPanel({ project }: { project?: BuildProject }) {
       {!configured && <p className="rounded-md bg-amber-50 p-3 text-xs text-amber-900">Composio is not configured on the server.</p>}
       {configured && !aiConfigured && <p className="rounded-md bg-amber-50 p-3 text-xs text-amber-900">Account connections are available, but AI suggestions need the server-side OLLAMA_API_KEY.</p>}
       <div className="grid gap-3 sm:grid-cols-[1fr_auto]"><label className="text-xs font-medium text-text">Connected service<select value={selectedToolkit} onChange={(event) => { setSelectedToolkit(event.target.value as ComposioToolkitId); setSuggestion(null); setConfirmed(false); }} className="mt-1 block w-full rounded-lg border border-line-strong bg-surface px-3 py-2 text-sm">{toolkits.map((item) => <option key={item.id} value={item.id}>{item.label}{accounts.some((a) => a.toolkit === item.id && a.status.toUpperCase() === 'ACTIVE') ? ' · connected' : ''}{!item.configured ? ' · setup required' : ''}</option>)}</select></label><button type="button" disabled={busy || !configured || !toolkits.find((item) => item.id === selectedToolkit)?.configured} onClick={() => void connect()} className="self-end rounded-lg bg-violet-700 px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">{activeConnected ? 'Reconnect account' : 'Connect account'}</button></div>
+      {missingSetup.length > 0 && <p role="status" className="rounded-md bg-amber-50 p-3 text-xs text-amber-900">Connect account is disabled until the server is configured with: {missingSetup.join(', ')}.</p>}
       {accounts.filter((a) => a.status.toUpperCase() === 'ACTIVE').map((account) => <span key={account.id} className="mr-2 inline-flex rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[11px] text-emerald-800">{toolkits.find((item) => item.id === account.toolkit)?.label ?? account.toolkit}{account.displayName ? ` · ${account.displayName}` : ''}</span>)}
       {activeConnected && !project && <p className="border-t border-line pt-4 text-xs text-muted">Select a project to use AI-suggested actions.</p>}
       {activeConnected && project && <form onSubmit={(event) => void suggest(event)} className="space-y-2 border-t border-line pt-4"><label htmlFor="composio-task" className="text-xs font-semibold text-text">What should the AI do with this connected service?</label><div className="flex flex-col gap-2 sm:flex-row"><input id="composio-task" maxLength={2000} value={task} onChange={(event) => setTask(event.target.value)} className="min-w-0 flex-1 rounded-lg border border-line-strong px-3 py-2 text-xs" placeholder="Describe a task" /><button disabled={busy || !task.trim() || !aiConfigured} className="rounded-lg bg-ink px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">{busy ? 'Working…' : 'Suggest action'}</button></div></form>}

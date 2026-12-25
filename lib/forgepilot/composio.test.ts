@@ -9,6 +9,7 @@ import {
   executeComposioTool,
   getComposioTools,
   getComposioToolkits,
+  getComposioSetupRequirements,
   isComposioToolkit,
   resolveComposioApiKey,
   resolveComposioAuthConfig,
@@ -33,6 +34,16 @@ test('only supported toolkits and non-placeholder server credentials resolve', (
     COMPOSIO_AUTH_CONFIG_GITHUB: 'ac_github',
     APP_URL: 'https://app.example',
   })[0].configured, true);
+  assert.deepEqual(getComposioSetupRequirements('github', {
+    COMPOSIO_API_KEY: 'server-secret',
+    COMPOSIO_AUTH_CONFIG_GITHUB: 'ac_github',
+    APP_URL: 'https://app.example',
+  }), []);
+  assert.deepEqual(getComposioSetupRequirements('github', {}), [
+    'COMPOSIO_API_KEY',
+    'APP_URL (public HTTPS URL)',
+    'COMPOSIO_AUTH_CONFIG_GITHUB',
+  ]);
   assert.equal(getComposioToolkits({
     COMPOSIO_API_KEY: 'server-secret',
     COMPOSIO_AUTH_CONFIG_GITHUB: 'ac_github',
