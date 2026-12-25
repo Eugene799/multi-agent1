@@ -154,6 +154,7 @@ Copy `.env.example` to `.env.local` and configure your server-side credentials (
 
 | Variable | Default / Target | Purpose |
 | :--- | :--- | :--- |
+| `APP_URL` | `http://localhost:3000` | Public site URL. Production must set it to `https://network-x-ai.win`. Shared links then show the full share image URL (`https://network-x-ai.win/og-image.png`) instead of a localhost link |
 | `OLLAMA_API_KEY` | *(Server-side secret)* | Bearer token for Ollama Cloud (`https://ollama.com/api/chat` & `/api/tags`) |
 | `OLLAMA_BASE_URL` | `https://ollama.com` | Ollama Cloud API host |
 | `OLLAMA_DEFAULT_MODEL` | `glm-5.3-flash` | Default model for low-latency agent routing |
