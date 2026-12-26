@@ -112,7 +112,7 @@ after(async () => {
 const VALID_BODY = {
   name: 'Build Route Portal',
   prompt: 'Build an order management portal with a PostgreSQL schema and items API.',
-  projectType: 'fullstack-web-app',
+  projectType: 'marketing-website',
   profile: 'quick',
   concurrencyLimit: 6,
 };
@@ -172,6 +172,17 @@ test('POST /api/build rejects a body it cannot trust before building', async () 
     const body = (await response.json()) as { error?: { code?: string } };
     assert.equal(body.error?.code, testCase.code);
   }
+});
+
+test('POST /api/build refuses a full-stack template fallback when AI generation is unavailable', async () => {
+  const response = await POST(
+    buildRequest({ ...VALID_BODY, projectType: 'fullstack-web-app' }, cookie)
+  );
+  assert.equal(response.status, 503);
+  assert.equal(response.headers.get('cache-control'), 'no-store');
+  const body = (await response.json()) as { error?: { code?: string; message?: string } };
+  assert.equal(body.error?.code, 'fullstack_generation_unavailable');
+  assert.match(body.error?.message ?? '', /OLLAMA_API_KEY is not configured/);
 });
 
 test('POST /api/build returns the model-backed build behind the 11-point gate', async () => {

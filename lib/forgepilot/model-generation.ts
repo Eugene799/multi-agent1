@@ -151,16 +151,28 @@ export function buildModelGenerationPrompt(input: ModelGenerationInput): string 
     '',
     'Rules:',
     `- Between ${MODEL_GENERATION_MIN_FILES} and ${MODEL_GENERATION_FILE_LIMIT} files for a runnable Next.js 15 App Router project.`,
-    '- Include package.json, .env.example (variable names with empty values only), README.md, src/app/page.tsx, src/app/api/items/route.ts and a database schema file.',
+    ...(input.projectType === 'fullstack-web-app'
+      ? [
+          '- Include package.json with dev and build scripts, .env.example (variable names with empty values only), README.md, src/app/page.tsx, at least one src/app/api/**/route.ts handler, and at least one SQL migration under src/db/migrations/. The migration must create the tables used by the API.',
+          '- This is a working product, not just a codebase: build the requested product features, connect the page to its API, persist data through PostgreSQL, and make the migration match the API data model. Choose route and table names to fit the specification; do not substitute a generic items app.',
+          '- Include real setup instructions in README.md, including DATABASE_URL, migration application, npm install, npm run dev, and npm run build.',
+        ]
+      : ['- Include the files and setup required by the requested project type; do not add a database unless the specification needs one.']),
     '- Every "content" is the complete file body, never a description, diff, or placeholder comment.',
     '- "path" is relative, uses forward slashes, and never starts with "/" or contains "..".',
     '- Use these file types only: .ts, .tsx, .js, .jsx, .mjs, .json, .css, .sql, .md, .yml, .yaml, plus .env.example. Never return images or binary files.',
-    `- "ownerAgentId" is one of: ${MODEL_OWNER_AGENTS.join(', ')}.`,
+    `- "ownerAgentId" is one of: ${MODEL_OWNER_AGENTS.join(', ')}. Assign files to the department that implements them: frontend-engineer owns the page, backend-engineer owns API handlers, database-engineer owns SQL migrations, testing-agent owns real tests, devops-agent owns package/config setup, and security-agent owns authentication or access-control files. Do not assign the whole project to one department.`,
     '- Never include real secrets or API keys; read them from process.env instead.',
-    '- src/app/page.tsx is the screen a reviewer sees first. Start it with "use client", keep data in useState, and load it with fetch("/api/items") in useEffect.',
-    '- src/app/api/items/route.ts is the data API behind that page. Read and write PostgreSQL through pg using process.env.DATABASE_URL, with parameterized queries and a table created by a .sql migration file in the plan (for example src/db/migrations/0001_init.sql). Never store data in module-level arrays.',
+    ...(input.projectType === 'fullstack-web-app'
+      ? [
+          '- src/app/page.tsx is the screen a reviewer sees first. Start it with "use client", keep data in useState, and load the requested product data from the matching API route with fetch in useEffect.',
+          '- API route handlers read and write PostgreSQL through pg using process.env.DATABASE_URL, with parameterized queries and tables created by .sql migration files. Never store persistent data in module-level arrays.'
+        ]
+      : []),
     '- If the plan has src/middleware.ts, export its config as a plain object and never add `as const` or `satisfies` to it. Write `export const config = { matcher: ["/api/:path*"] };`. Next.js fails the build when middleware config carries a type assertion.',
-    '- Put every table the API uses in a .sql migration file; the publish step runs those files before the build goes live.',
+    ...(input.projectType === 'fullstack-web-app'
+      ? ['- Put every table the API uses in a .sql migration file; the publish step runs those files before the build goes live.']
+      : []),
     '- src/app/page.tsx renders real content before that fetch answers. Write two or three sample records as a plain array inside page.tsx and seed useState with it. Never import the sample from another file: the preview frame bundles the page and its relative imports only, so a sample that lives elsewhere breaks the preview. Let the fetch replace the sample. The preview frame has no API server, so a page that starts empty stays empty.',
     '- Style with Tailwind utility classes only (Tailwind 4). A bare class such as className="card" renders unstyled in the preview.',
     '- Write the full class name in the markup for each state, e.g. className="bg-emerald-500/20 text-emerald-300" on the status pill itself. Never pick a class from a map or a template string: the preview compiler reads only the class names it finds written in the file, so a class chosen at runtime renders unstyled.',

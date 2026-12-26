@@ -1291,7 +1291,12 @@ const MODEL_GENERATED_REPLY = JSON.stringify({
     {
       path: 'package.json',
       content: JSON.stringify(
-        { name: 'model-generated-portal', private: true, scripts: { dev: 'next dev' } },
+        {
+          name: 'model-generated-portal',
+          private: true,
+          scripts: { dev: 'next dev', build: 'next build' },
+          dependencies: { pg: '^8.14.0' },
+        },
         null,
         2
       ),
@@ -1307,23 +1312,28 @@ const MODEL_GENERATED_REPLY = JSON.stringify({
     {
       path: 'src/app/page.tsx',
       content:
-        'export default function ModelGeneratedPage() {\n  return <main>Model generated page</main>;\n}\n',
+        '"use client";\nimport { useEffect, useState } from "react";\nexport default function ModelGeneratedPage() {\n  const [items, setItems] = useState<{ id: number; name: string }[]>([]);\n  useEffect(() => { void fetch("/api/items").then((response) => response.json()).then((data: { items: { id: number; name: string }[] }) => setItems(data.items)); }, []);\n  return <main>{items.map((item) => <p key={item.id}>{item.name}</p>)}</main>;\n}\n',
       summary: 'Model-proposed primary page',
+      ownerAgentId: 'frontend-engineer',
     },
     {
       path: 'src/app/api/items/route.ts',
-      content: 'export async function GET() {\n  return Response.json({ items: [] });\n}\n',
-      summary: 'Model-proposed API handler',
+      content:
+        'import { Pool } from "pg";\nconst pool = new Pool({ connectionString: process.env.DATABASE_URL });\nexport async function GET() { const result = await pool.query("SELECT id, name FROM items ORDER BY id"); return Response.json({ items: result.rows }); }\nexport async function POST(request: Request) { const body = await request.json() as { name?: string }; const result = await pool.query("INSERT INTO items (name) VALUES ($1) RETURNING id, name", [body.name]); return Response.json({ item: result.rows[0] }, { status: 201 }); }\n',
+      summary: 'Model-proposed PostgreSQL API handler',
+      ownerAgentId: 'backend-engineer',
     },
     {
-      path: 'src/db/schema.ts',
-      content: 'export const items = { table: "items" };\n',
-      summary: 'Model-proposed schema',
+      path: 'src/db/migrations/0001_items.sql',
+      content: 'CREATE TABLE items (id BIGSERIAL PRIMARY KEY, name TEXT NOT NULL);\n',
+      summary: 'Create the persisted items table',
+      ownerAgentId: 'database-engineer',
     },
     {
       path: 'README.md',
-      content: '# Model Generated Portal\n\nGenerated from the model file plan.\n',
-      summary: 'Model-proposed README',
+      content: '# Model Generated Portal\n\nSet DATABASE_URL, apply src/db/migrations/0001_items.sql, then run npm install, npm run dev, or npm run build.\n',
+      summary: 'Documented setup and database commands',
+      ownerAgentId: 'docs',
     },
   ],
 });
@@ -2259,7 +2269,7 @@ test('Model generation: the prompt asks for a page the preview frame can run', a
   // The preview frame provides React only, so a page that imports a database
   // client or runs as a server component cannot be rendered there.
   assert.match(sentPrompt, /use client/);
-  assert.match(sentPrompt, /fetch\("\/api\/items"\)/);
+  assert.match(sentPrompt, /matching API route with fetch in useEffect/);
   assert.match(sentPrompt, /may import only react and react-dom/);
   assert.match(sentPrompt, /Tailwind utility classes/);
   assert.match(sentPrompt, /min-h-screen bg-slate-950/);
