@@ -33,10 +33,8 @@ import type {
   NavigationTabId,
   ProjectType,
 } from '@/lib/forgepilot/types';
-import type { FullStackE2EExecutionResult } from '@/lib/forgepilot/e2e-runner';
 import {
   ArrowRight,
-  ArrowUpRight,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -51,8 +49,6 @@ import {
   Plus,
   RefreshCw,
   ShieldCheck,
-  Sparkles,
-  Terminal,
   X,
   Zap,
 } from 'lucide-react';
@@ -154,7 +150,6 @@ interface DashboardProps {
   onSelectProject: (projectId: string, navigateTo?: NavigationTabId) => void;
   onNavigate: (tab: NavigationTabId) => void;
   onRunBenchmarks: () => void;
-  onAdoptE2EProject?: (project: BuildProject) => void;
   onUpdateProjectsBatch?: (projects: BuildProject[]) => void;
 }
 
@@ -170,16 +165,12 @@ export function DashboardView({
   onSelectProject,
   onNavigate,
   onRunBenchmarks,
-  onAdoptE2EProject,
   onUpdateProjectsBatch,
 }: DashboardProps) {
   const [projectFilter, setProjectFilter] = useState<ProjectFilter>('all');
   const [isQuickTasksOpen, setIsQuickTasksOpen] = useState(false);
   const [quickTaskReport, setQuickTaskReport] =
     useState<BatchQuickTaskExecutionSummary | null>(null);
-  const [isRunningE2E, setIsRunningE2E] = useState(false);
-  const [e2eResult, setE2eResult] = useState<FullStackE2EExecutionResult | null>(null);
-  const [e2eError, setE2eError] = useState<string | null>(null);
   const quickTasksRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -249,30 +240,6 @@ export function DashboardView({
     setIsQuickTasksOpen(false);
   };
 
-  const handleRunFullStackE2E = async () => {
-    setIsRunningE2E(true);
-    setE2eError(null);
-    try {
-      const res = await fetch('/api/e2e-build', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({}),
-      });
-      if (!res.ok) {
-        const errBody = await res.json().catch(() => ({}));
-        throw new Error(errBody.error || `The build service responded with HTTP ${res.status}.`);
-      }
-      const data: FullStackE2EExecutionResult = await res.json();
-      setE2eResult(data);
-      if (onAdoptE2EProject && data.project) {
-        onAdoptE2EProject(data.project);
-      }
-    } catch (err) {
-      setE2eError(err instanceof Error ? err.message : 'Full-stack E2E execution failed.');
-    } finally {
-      setIsRunningE2E(false);
-    }
-  };
 
   return (
     <div className="space-y-6">
@@ -345,25 +312,6 @@ export function DashboardView({
                   <button
                     type="button"
                     role="menuitem"
-                    data-testid="quick-task-run-e2e"
-                    disabled={isRunningE2E}
-                    onClick={() => {
-                      setIsQuickTasksOpen(false);
-                      handleRunFullStackE2E();
-                    }}
-                    className="flex w-full items-start gap-3 rounded-control p-2.5 text-left transition-colors hover:bg-canvas disabled:opacity-50"
-                  >
-                    <Terminal className="mt-0.5 h-4 w-4 shrink-0 text-accent" />
-                    <span>
-                      <span className="block text-[13px] font-medium">Run full-stack E2E</span>
-                      <span className="mt-0.5 block text-xs leading-snug text-muted">
-                        Five-stage synthesis, verification and auto-repair.
-                      </span>
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitem"
                     data-testid="quick-task-run-benchmarks"
                     onClick={() => {
                       onRunBenchmarks();
@@ -384,20 +332,7 @@ export function DashboardView({
             )}
           </div>
 
-          <button
-            type="button"
-            data-testid="run-fullstack-e2e"
-            onClick={handleRunFullStackE2E}
-            disabled={isRunningE2E}
-            className="btn-primary"
-          >
-            {isRunningE2E ? (
-              <Loader2 className="h-4 w-4 animate-spin" />
-            ) : (
-              <Sparkles className="h-4 w-4" />
-            )}
-            {isRunningE2E ? 'Running E2E…' : 'Run E2E build'}
-          </button>
+
         </div>
       </header>
 
@@ -430,72 +365,6 @@ export function DashboardView({
             <X className="h-4 w-4" />
           </button>
         </div>
-      )}
-
-      {e2eError && (
-        <div role="alert" className="flex items-start gap-3 rounded-card border border-danger/25 bg-danger-soft p-4">
-          <CircleAlert className="mt-0.5 h-4 w-4 shrink-0 text-danger" />
-          <div>
-            <p className="text-[13px] font-medium text-danger">E2E build failed</p>
-            <p className="mt-0.5 text-xs leading-relaxed text-danger/80">{e2eError}</p>
-          </div>
-        </div>
-      )}
-
-      {e2eResult && (
-        <section
-          data-testid="e2e-result-card"
-          className="surface overflow-hidden fade-rise"
-          aria-label="Latest full-stack E2E result"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line px-5 py-4">
-            <div className="min-w-0">
-              <p className="eyebrow">Latest E2E build</p>
-              <p className="mt-1 truncate text-[14px] font-medium">{e2eResult.projectName}</p>
-            </div>
-            <div className="flex items-center gap-4">
-              <div className="text-right">
-                <p className="font-mono text-xl font-semibold tabular-nums">
-                  {e2eResult.qualityScore.overallScore}
-                  <span className="text-xs font-normal text-muted">/100</span>
-                </p>
-                <p className="text-[11px] text-muted">Quality · {e2eResult.qualityScore.grade}</p>
-              </div>
-              <button
-                type="button"
-                onClick={() => onSelectProject(e2eResult.project.id, 'workspace')}
-                className="btn-secondary"
-              >
-                Open build
-                <ArrowUpRight className="h-4 w-4" />
-              </button>
-            </div>
-          </div>
-          <ul className="grid gap-px bg-line sm:grid-cols-2 lg:grid-cols-5">
-            {e2eResult.stages.map((stage) => (
-              <li key={stage.stageId} className="bg-surface p-4">
-                <div className="flex items-center gap-2">
-                  <span
-                    className={`inline-flex h-5 w-5 items-center justify-center rounded-full ${
-                      stage.status === 'awaiting-authorization'
-                        ? 'bg-warn-soft text-warn'
-                        : 'bg-success-soft text-success'
-                    }`}
-                  >
-                    <Check className="h-3 w-3" strokeWidth={3} />
-                  </span>
-                  <span className="font-mono text-[10px] uppercase tracking-[0.1em] text-muted">
-                    Stage {stage.stageNumber}
-                  </span>
-                </div>
-                <p className="mt-2 line-clamp-2 text-xs font-medium leading-snug">{stage.title}</p>
-                <p className="mt-1 font-mono text-[11px] tabular-nums text-muted">
-                  {(stage.durationMs / 1000).toFixed(1)}s
-                </p>
-              </li>
-            ))}
-          </ul>
-        </section>
       )}
 
       {/* KPI band */}

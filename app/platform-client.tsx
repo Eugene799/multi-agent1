@@ -1288,15 +1288,6 @@ export default function ForgePilotPlatformPage({
               onRunBenchmarks={() =>
                 setBenchmarkRuns(runFastBuildBenchmarkSuite(agents))
               }
-              onAdoptE2EProject={(builtProject) => {
-                const nextProjects = [
-                  builtProject,
-                  ...projects.filter((p) => p.id !== builtProject.id),
-                ];
-                setProjects(nextProjects);
-                setActiveProjectId(builtProject.id);
-                persistPlatformState({ projects: nextProjects });
-              }}
               onUpdateProjectsBatch={(updatedProjects) => {
                 setProjects(updatedProjects);
                 persistPlatformState({ projects: updatedProjects });
