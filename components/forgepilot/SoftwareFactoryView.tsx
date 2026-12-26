@@ -20,8 +20,6 @@ import {
   ModelCompetitionEntry,
   PRODUCT_FACTORY_BLUEPRINTS,
   ProductFactoryBlueprint,
-  runSelfDirectedProjectBuilder,
-  SelfDirectedBuildResult,
   SIXTY_SOFTWARE_FACTORY_FEATURES,
   SOFTWARE_FACTORY_MODULES,
   SoftwareFactoryModuleId,
