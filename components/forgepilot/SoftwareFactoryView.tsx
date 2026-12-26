@@ -13,7 +13,6 @@ import type {
 import {
   calculateBuildQualityScore,
   DynamicSwarmAgentInstance,
-  evaluateModelCompetitionArena,
   FactoryFeatureItem,
   FLAGSHIP_SELF_DIRECTED_PROMPT,
   IMPLEMENTATION_PRIORITIES,
@@ -56,15 +55,11 @@ interface SoftwareFactoryViewProps {
     profile: BuildProfileId;
     concurrencyLimit: number;
     navigateToWorkspace?: boolean;
-  }) => void | Promise<void>;
-  onAdoptSelfDirectedProject: (
-    builtProject: BuildProject,
-    navigateToWorkspace?: boolean
-  ) => void;
+  }) => Promise<boolean>;
   onRunTargetedAgentTask: (
     agent: AgentDefinition,
     customDirective?: string
-  ) => void;
+  ) => Promise<{ success: boolean; response?: string; error?: string }>;
   onNavigate: (tab: NavigationTabId) => void;
 }
 
@@ -170,13 +165,8 @@ export function SoftwareFactoryView({
   const [competitionTaskPrompt, setCompetitionTaskPrompt] = useState<string>(
     'Write an idempotent appointment slot reservation transaction with UTC timezone normalization and conflict recovery.'
   );
-  const [competitionResults, setCompetitionResults] = useState<
-    ModelCompetitionEntry[]
-  >(() =>
-    evaluateModelCompetitionArena(
-      'Write an idempotent appointment slot reservation transaction with UTC timezone normalization and conflict recovery.'
-    )
-  );
+  const [competitionResults, setCompetitionResults] = useState<ModelCompetitionEntry[]>([]);
+  const [competitionError, setCompetitionError] = useState<string | null>(null);
   const [isRunningLiveOllamaCompetition, setIsRunningLiveOllamaCompetition] =
     useState<boolean>(false);
 
@@ -307,39 +297,31 @@ export function SoftwareFactoryView({
     ]);
   };
 
-  const handleExecuteFeatureAction = (feature: FactoryFeatureItem) => {
-    // Route specific features to dedicated views or execute targeted agent task
-    if (feature.number === 3) {
-      onNavigate('files');
-    } else if (feature.number === 4) {
-      onNavigate('tests');
-    } else if (feature.number === 5) {
-      onNavigate('history');
-    } else if (feature.number === 30 || feature.number === 38) {
-      onNavigate('deployment');
-    }
+  const handleExecuteFeatureAction = async (feature: FactoryFeatureItem) => {
+    if (feature.number === 3) onNavigate('files');
+    else if (feature.number === 4) onNavigate('tests');
+    else if (feature.number === 5) onNavigate('history');
+    else if (feature.number === 30 || feature.number === 38) onNavigate('deployment');
 
-    const leadAgent =
-      agents.find((a) => a.id === feature.leadAgentId) || agents[0];
-    onRunTargetedAgentTask(
+    const leadAgent = agents.find((agent) => agent.id === feature.leadAgentId) || agents[0];
+    if (!leadAgent) return;
+    const result = await onRunTargetedAgentTask(
       leadAgent,
-      `Execute Feature #${feature.number} (${feature.title}): ${feature.deliverableSummary}`
+      `Assess Feature #${feature.number} (${feature.title}) for project "${activeProject.name}". Report concrete existing support, missing work, and recommended next changes. Do not claim files were changed.`
     );
-
-    const mod = SOFTWARE_FACTORY_MODULES.find((m) => m.id === feature.moduleId);
-    setExecutionLedger((prev) => [
-      {
-        id: `exec-feat-${feature.number}-${Date.now()}`,
-        timestamp: new Date().toISOString(),
-        featureNumber: feature.number,
-        featureTitle: feature.title,
-        moduleCode: mod?.code ?? '01',
-        priority: feature.priority,
-        agentName: leadAgent.name,
-        outcome: `Executed "${feature.actionLabel}" -> ${feature.deliverableSummary} on "${activeProject.name}".`,
-      },
-      ...prev,
-    ]);
+    const mod = SOFTWARE_FACTORY_MODULES.find((module) => module.id === feature.moduleId);
+    setExecutionLedger((previous) => [{
+      id: `exec-feat-${feature.number}-${Date.now()}`,
+      timestamp: new Date().toISOString(),
+      featureNumber: feature.number,
+      featureTitle: feature.title,
+      moduleCode: mod?.code ?? '01',
+      priority: feature.priority,
+      agentName: leadAgent.name,
+      outcome: result.success
+        ? `Agent response (not an implementation): ${result.response ?? 'No response text.'}`
+        : `Agent request failed: ${result.error ?? 'Unknown error.'}`,
+    }, ...previous]);
   };
 
   const handleSpawnSwarm = async () => {
@@ -426,6 +408,8 @@ export function SoftwareFactoryView({
 
   const handleRunLiveModelCompetition = async () => {
     setIsRunningLiveOllamaCompetition(true);
+    setCompetitionError(null);
+    setCompetitionResults([]);
     try {
       const modelsToCompete = [
         'kimi-k2.7-code',
@@ -438,48 +422,28 @@ export function SoftwareFactoryView({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           models: modelsToCompete,
-          prompt: `Respond with a concise 1-sentence coding solution summary for: ${competitionTaskPrompt}`,
+          prompt: competitionTaskPrompt,
         }),
       });
-      if (res.ok) {
-        const data = await res.json();
-        if (Array.isArray(data.results) && data.results.length > 0) {
-          const results: OllamaConnectionTestResult[] = data.results;
-          let bestIdx = 0;
-          let bestMetric = -1;
-          const mapped: ModelCompetitionEntry[] = results.map((r, idx) => {
-            const score = r.connected
-              ? Math.min(99, Math.max(88, 98 - Math.round(r.latencyMs / 900)))
-              : 75;
-            if (score > bestMetric) {
-              bestMetric = score;
-              bestIdx = idx;
-            }
-            return {
-              modelId: r.modelTested,
-              latencyMs: r.latencyMs,
-              qualityScore: score,
-              testPassRate: r.connected ? '11/11 (100%)' : 'Fallback',
-              tokenCount: r.usage?.totalTokens ?? 160,
-              outputSnippet: r.responsePreview,
-              isWinner: false,
-            };
-          });
-          if (mapped[bestIdx]) {
-            mapped[bestIdx].isWinner = true;
-          }
-          setCompetitionResults(mapped);
-          setIsRunningLiveOllamaCompetition(false);
-          return;
-        }
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error?.message ?? `Model comparison failed (${res.status}).`);
       }
-    } catch {
-      // Fallback to deterministic evaluation
+      const results: OllamaConnectionTestResult[] = data.results ?? [];
+      if (!results.length) throw new Error('The provider returned no model results.');
+      setCompetitionResults(results.map((result) => ({
+        modelId: result.modelTested,
+        latencyMs: result.latencyMs,
+        tokenCount: result.usage?.totalTokens ?? 0,
+        outputSnippet: result.responsePreview,
+        connected: result.connected,
+        errorReason: result.errorReason,
+      })));
+    } catch (error) {
+      setCompetitionError(error instanceof Error ? error.message : 'Model comparison failed.');
+    } finally {
+      setIsRunningLiveOllamaCompetition(false);
     }
-    setCompetitionResults(
-      evaluateModelCompetitionArena(competitionTaskPrompt)
-    );
-    setIsRunningLiveOllamaCompetition(false);
   };
 
   return (
@@ -1053,42 +1017,33 @@ export function SoftwareFactoryView({
               className="w-full rounded-lg border border-line-strong px-3 py-1.5 text-xs text-text"
             />
 
-            <div className="overflow-x-auto border border-line rounded-lg">
-              <table className="w-full text-left border-collapse text-xs">
-                <thead>
-                  <tr className="bg-surface-2 border-b border-line text-muted">
-                    <th className="py-2 px-2.5 font-semibold">Model</th>
-                    <th className="py-2 px-2.5 font-semibold text-right">Latency</th>
-                    <th className="py-2 px-2.5 font-semibold text-right">Quality</th>
-                    <th className="py-2 px-2.5 font-semibold text-right">Result</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-200">
-                  {competitionResults.map((entry) => (
-                    <tr key={entry.modelId}>
-                      <td className="py-2 px-2.5 font-mono font-semibold text-text">
-                        {entry.modelId}
-                      </td>
-                      <td className="py-2 px-2.5 text-right font-mono text-muted tabular-nums">
-                        {entry.latencyMs}ms
-                      </td>
-                      <td className="py-2 px-2.5 text-right font-mono text-text tabular-nums">
-                        {entry.qualityScore}/100
-                      </td>
-                      <td className="py-2 px-2.5 text-right font-mono">
-                        {entry.isWinner ? (
-                          <span className="text-emerald-700 font-bold">
-                            Selected Winner
-                          </span>
-                        ) : (
-                          <span className="text-muted">Candidate</span>
-                        )}
-                      </td>
+            {competitionError && <p role="alert" className="text-xs text-red-700">{competitionError}</p>}
+            {competitionResults.length > 0 && (
+              <div className="overflow-x-auto border border-line rounded-lg">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="bg-surface-2 border-b border-line text-muted">
+                      <th className="py-2 px-2.5 font-semibold">Model</th>
+                      <th className="py-2 px-2.5 font-semibold text-right">Latency</th>
+                      <th className="py-2 px-2.5 font-semibold text-right">Tokens</th>
+                      <th className="py-2 px-2.5 font-semibold">Actual response</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200">
+                    {competitionResults.map((entry) => (
+                      <tr key={entry.modelId}>
+                        <td className="py-2 px-2.5 font-mono font-semibold text-text">{entry.modelId}</td>
+                        <td className="py-2 px-2.5 text-right font-mono text-muted tabular-nums">{entry.latencyMs}ms</td>
+                        <td className="py-2 px-2.5 text-right font-mono text-muted tabular-nums">{entry.tokenCount || '—'}</td>
+                        <td className={entry.connected ? 'py-2 px-2.5 text-text' : 'py-2 px-2.5 text-red-700'}>
+                          {entry.connected ? entry.outputSnippet || 'Connected; empty response.' : entry.errorReason || 'Model unavailable.'}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
 
           {/* Feature #60: Build Quality Score 6-Pillar Breakdown */}

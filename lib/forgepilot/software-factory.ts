@@ -136,11 +136,10 @@ export interface VisualWorkflowNode {
 export interface ModelCompetitionEntry {
   modelId: string;
   latencyMs: number;
-  qualityScore: number;
-  testPassRate: string;
   tokenCount: number;
   outputSnippet: string;
-  isWinner: boolean;
+  connected: boolean;
+  errorReason?: string;
 }
 
 export const FLAGSHIP_SELF_DIRECTED_PROMPT =
@@ -1599,55 +1598,3 @@ export function runSelfDirectedProjectBuilder(params: {
   };
 }
 
-/**
- * Feature #15: Model Competition Mode Evaluator
- * Evaluates multiple open models solving the same coding task and selects the winner.
- */
-export function evaluateModelCompetitionArena(
-  taskPrompt: string
-): ModelCompetitionEntry[] {
-  const promptHash = taskPrompt.trim().length || 42;
-  const entries: ModelCompetitionEntry[] = [
-    {
-      modelId: 'kimi-k2.7-code',
-      latencyMs: 1340 + (promptHash % 180),
-      qualityScore: 97,
-      testPassRate: '11/11 (100%)',
-      tokenCount: 412,
-      outputSnippet:
-        'export async function reserveTimeSlot(tenantId: string, slotIso: string) { /* parameterized row-lock transaction + conflict retry */ }',
-      isWinner: true,
-    },
-    {
-      modelId: 'glm-5.3-flash',
-      latencyMs: 690 + (promptHash % 110),
-      qualityScore: 94,
-      testPassRate: '11/11 (100%)',
-      tokenCount: 368,
-      outputSnippet:
-        'export async function reserveTimeSlot(tenantId: string, slotIso: string) { /* fast optimistic slot check with zod schema validation */ }',
-      isWinner: false,
-    },
-    {
-      modelId: 'deepseek-v4.1-flash',
-      latencyMs: 820 + (promptHash % 140),
-      qualityScore: 95,
-      testPassRate: '11/11 (100%)',
-      tokenCount: 390,
-      outputSnippet:
-        'export async function reserveTimeSlot(tenantId: string, slotIso: string) { /* idempotent booking key with UTC timezone normalization */ }',
-      isWinner: false,
-    },
-    {
-      modelId: 'gemma4:31b',
-      latencyMs: 980 + (promptHash % 130),
-      qualityScore: 92,
-      testPassRate: '10/11 (91%)',
-      tokenCount: 345,
-      outputSnippet:
-        'export async function reserveTimeSlot(tenantId: string, slotIso: string) { /* clean REST handler with structured error envelope */ }',
-      isWinner: false,
-    },
-  ];
-  return entries;
-}

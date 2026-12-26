@@ -532,8 +532,8 @@ export default function ForgePilotPlatformPage({
       concurrencyLimit: number;
     },
     options?: { openWorkspace?: boolean }
-  ) => {
-    if (isCreatingProjectRef.current) return;
+  ): Promise<boolean> => {
+    if (isCreatingProjectRef.current) return false;
     isCreatingProjectRef.current = true;
     setIsCreatingProject(true);
     setBuildError(null);
@@ -543,7 +543,11 @@ export default function ForgePilotPlatformPage({
       built = (
         await buildProjectOnServer({
           id: `proj-${Date.now().toString(36)}`,
-          ...params,
+          name: params.name,
+          prompt: params.prompt,
+          projectType: params.projectType,
+          profile: params.profile,
+          concurrencyLimit: params.concurrencyLimit,
         })
       ).project;
     } catch (error) {
@@ -556,7 +560,7 @@ export default function ForgePilotPlatformPage({
       isCreatingProjectRef.current = false;
       setIsCreatingProject(false);
     }
-    if (!built) return;
+    if (!built) return false;
 
     // Another build or a cancel can finish while this project is generated,
     // so prepend onto the latest list rather than the captured one.
@@ -569,6 +573,7 @@ export default function ForgePilotPlatformPage({
     if (options?.openWorkspace) {
       handleNavigate('workspace');
     }
+    return true;
   };
 
   const handleCreateProject = (params: {
