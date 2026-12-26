@@ -1177,10 +1177,10 @@ export function DeploymentSettingsView({
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 border-b border-line pb-5">
         <div>
           <p className="text-xs font-medium text-muted">
-            Phase 7 Project Delivery · Preview-First Workflow &amp; Cloudflare Workers Deployment
+            Review, publish, and manage this project
           </p>
           <h1 className="text-2xl font-bold tracking-tight text-text mt-1">
-            Preview Sandbox, Source Code Export &amp; Cloudflare Workers Deployment
+            Deployment
           </h1>
         </div>
         <button
@@ -1189,7 +1189,7 @@ export function DeploymentSettingsView({
           className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold text-white bg-blue-600 rounded-lg hover:bg-blue-700 transition-colors whitespace-nowrap shrink-0"
         >
           <Download className="w-3.5 h-3.5" />
-          Download Complete Source Bundle ({project.files.length} Files)
+          Download source ({project.files.length} files)
         </button>
       </div>
 
@@ -1214,7 +1214,7 @@ export function DeploymentSettingsView({
         <div className="surface p-6 space-y-4">
           <div className="border-b border-line pb-3">
             <h2 className="text-base font-semibold text-text">
-              1. Preview Deployment &amp; Git Repository Export
+              1. Preview your project
             </h2>
             <p className="text-xs text-muted mt-0.5">
               Generated source code is always preserved regardless of external hosting status
@@ -1232,7 +1232,7 @@ export function DeploymentSettingsView({
               <div
                 className={`font-semibold ${allChecksPass ? 'text-[#064e3b]' : 'text-[#92400e]'}`}
               >
-                Preview Environment Active (Preview-First Workflow)
+                {allChecksPass ? 'Preview is ready' : 'Preview needs attention'}
               </div>
               <div
                 className={`font-mono break-words ${allChecksPass ? 'text-[#065f46]' : 'text-[#92400e]'}`}
@@ -1295,12 +1295,10 @@ export function DeploymentSettingsView({
             <div className="border-b border-line pb-3 flex items-center justify-between gap-2">
               <div>
                 <h2 className="text-base font-semibold text-text">
-                  2. Cloudflare Workers Production Gate
+                  2. Publish to Cloudflare
                 </h2>
                 <p className="text-xs text-muted mt-0.5">
-                  Publishes the verified build as a Cloudflare Worker. Platform owner accounts use the
-                  server-side Cloudflare credentials; every other member publishes through their own
-                  connected Cloudflare account with Composio.
+                  Publish the verified build to Cloudflare using the connected account shown below.
                 </p>
               </div>
               {(serverDeployStatus || tokenDeployment) && (
@@ -1321,7 +1319,7 @@ export function DeploymentSettingsView({
 
             <div className="rounded-lg border border-line-strong px-3 py-2.5 text-xs bg-surface space-y-2">
               <span className="block text-[11px] font-semibold text-muted uppercase tracking-wide">
-                Target Production Hosting Provider
+                Hosting destination
               </span>
               <span className="flex items-center gap-2 font-medium text-text">
                 <span className="inline-block w-2 h-2 rounded-full bg-[#f6821f]" />
@@ -1586,9 +1584,8 @@ export function DeploymentSettingsView({
                 className="mt-0.5 rounded border-line-strong accent-blue-600"
               />
               <span>
-                <strong>Explicit Production Approval:</strong> I authorize promoting checkpoint{' '}
-                <code className="font-mono">v{project.checkpointVersion}</code> of{' '}
-                <strong>{project.name}</strong> to{' '}
+                I approve publishing <strong>{project.name}</strong>, version{' '}
+                <code className="font-mono">v{project.checkpointVersion}</code>, to{' '}
                 <strong>{provider}</strong> using{' '}
                 {effectiveTarget === 'composio'
                   ? 'your connected Cloudflare account through Composio'
@@ -1630,7 +1627,7 @@ export function DeploymentSettingsView({
           {/* Deployment Records Ledger */}
           <div className="mt-5 pt-4 border-t border-line">
             <h3 className="text-xs font-semibold text-text mb-2">
-              Deployment Status Records
+              Recent deployments
             </h3>
             <div className="space-y-2">
               {project.deployments.map((dep) => {
