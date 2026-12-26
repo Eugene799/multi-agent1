@@ -2,8 +2,8 @@
  * Full-stack E2E run note — see scripts/full-stack-e2e.md.
  *
  * Drives the built app over HTTP: health, auth, workspace state, audit, the
- * deploy promotion gate, the Ollama contract and the five-stage
- * /api/e2e-build pipeline. Runs against a scratch SQLite database, never
+ * deploy promotion gate, the Ollama contract, and authenticated swarm input
+ * validation. Runs against a scratch SQLite database, never
  * production Postgres.
  *
  * 1. npx next build
@@ -367,37 +367,13 @@ async function main() {
     check('ollama POST returns a typed connection result', chat.status === 200 && typeof chatBody?.connected === 'boolean' && typeof chatBody?.modelTested === 'string', `status ${chat.status} body ${chat.text.slice(0, 160)}`);
   }
 
-  // 11. Full-stack E2E build pipeline
+  // 11. Agent swarm API validation (no inference calls during integration checks)
   {
-    const build = await call('/api/e2e-build', {
-      method: 'POST',
-      body: {
-        projectName: 'Full Stack E2E Verification Run',
-        prompt: 'Verify the multi-agent full-stack factory end to end.',
-        profile: 'quick',
-      },
-      timeoutMs: 240000,
-    });
-    const body = build.json as {
-      stages?: Array<{ status?: string }>;
-      project?: { checks?: Array<{ status?: string }>; files?: unknown[]; status?: string };
-      liveOllamaTurns?: unknown[];
-      qualityScore?: { overallScore?: number };
-      dagGraph?: { criticalPathDurationMs?: number; nodes?: unknown[] };
-    } | null;
-    const stages = body?.stages || [];
-    const checks = body?.project?.checks || [];
-    check('e2e-build returns five stages', build.status === 200 && stages.length === 5, `status ${build.status} stages ${stages.length}`);
-    check('e2e-build repaired the injected fault and finished with all checks passing', checks.length > 0 && checks.every((c) => c.status === 'passed' || c.status === 'repaired' || c.status === 'not-run') && body?.project?.status === 'completed', `checks ${JSON.stringify(checks.map((c) => c.status))}`);
-    check(
-      'e2e-build produced DAG, files, quality and live-model turns',
-      (body?.project?.files?.length ?? 0) > 0 &&
-        typeof body?.qualityScore?.overallScore === 'number' &&
-        (body?.liveOllamaTurns?.length ?? 0) === 4 &&
-        typeof body?.dagGraph?.criticalPathDurationMs === 'number' &&
-        (body?.dagGraph?.nodes?.length ?? 0) > 0,
-      `files ${body?.project?.files?.length} quality ${body?.qualityScore?.overallScore} turns ${body?.liveOllamaTurns?.length} critical ${body?.dagGraph?.criticalPathDurationMs} nodes ${body?.dagGraph?.nodes?.length}`
-    );
+    const unauthenticated = await call('/api/agent-swarm', { method: 'POST', body: { objective: 'Review API reliability' } });
+    check('agent swarm requires authentication', unauthenticated.status === 401, `status ${unauthenticated.status}`);
+
+    const invalidObjective = await call('/api/agent-swarm', { method: 'POST', cookie, body: { objective: '   ' } });
+    check('agent swarm rejects an empty objective', invalidObjective.status === 400, `status ${invalidObjective.status}`);
   }
 
   // 12. Login / logout

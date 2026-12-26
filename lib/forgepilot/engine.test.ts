@@ -481,7 +481,6 @@ test('AI Software Factory: 60 features, 8 product modules, P0-P3 priority tiers,
     runSelfDirectedProjectBuilder,
     SIXTY_SOFTWARE_FACTORY_FEATURES,
     SOFTWARE_FACTORY_MODULES,
-    spawnDynamicAgentSwarm,
   } = await import('./software-factory');
 
   // 1. Verify all 60 numbered features 1..60 exist with no gaps or duplicates
@@ -546,8 +545,6 @@ test('AI Software Factory: 60 features, 8 product modules, P0-P3 priority tiers,
   // 6. Verify Build Quality Score (#60), Dynamic Agent Swarm (#1), and Model Competition Mode (#15)
   const score = calculateBuildQualityScore(authorizedBuild.generatedProject);
   assert.ok(score.completeness >= 80 && score.security >= 85);
-  const swarm = spawnDynamicAgentSwarm('Test ephemeral swarm');
-  assert.equal(swarm.length, 4);
   const arena = evaluateModelCompetitionArena('Test model competition');
   assert.equal(arena.filter((e) => e.isWinner).length, 1);
 });
@@ -596,36 +593,6 @@ test('01 Command Center Summary Card: calculateCommandCenterSummary computes tot
   assert.equal(trends[9].rollingSuccessRate, 100);
 });
 
-test('Full-Stack E2E Build Runner: executeFullStackE2EBuild runs all 5 stages (Auto Router, Wave 1-4 Ollama synthesis, File Ownership Merge, Fault Injection + Auto-Repair, and Build Quality Score)', async () => {
-  const { executeFullStackE2EBuild } = await import('./e2e-runner');
-  const e2e = await executeFullStackE2EBuild({
-    skipLiveNetworkForUnitTests: true,
-  });
-
-  assert.equal(e2e.stages.length, 5, 'Should execute all 5 full-stack E2E stages');
-  assert.equal(e2e.liveOllamaTurns.length, 4, 'Should execute 4 wave model turns');
-  assert.ok(e2e.autoRouterDecision.lead.length > 0);
-  assert.ok(
-    e2e.project.files.some((f) => f.path === 'docs/ollama-e2e-synthesis.json'),
-    'Should generate docs/ollama-e2e-synthesis.json artifact'
-  );
-  assert.equal(
-    e2e.project.checks.every(
-      (c) =>
-        c.status === 'passed' ||
-        c.status === 'repaired' ||
-        c.status === 'not-run'
-    ),
-    true,
-    'Every check that runs must pass or be repaired after Stage 4 auto-repair'
-  );
-  assert.ok(
-    e2e.project.repairs.length >= 1,
-    'Stage 4 controlled fault injection must be repaired by review-repair-agent'
-  );
-  assert.ok(e2e.qualityScore.overallScore >= 85);
-});
-
 test('Dashboard Quick Tasks Batch Operations: runAllPendingBuildsBatch and auditAllProjectsBatch execute pending builds and audit all projects', async () => {
   const {
     auditAllProjectsBatch,
@@ -671,7 +638,7 @@ test('Dashboard Quick Tasks Batch Operations: runAllPendingBuildsBatch and audit
   assert.equal(auditResult.report.checksPassedCount, 8);
 });
 
-test('5 Advanced Autonomous Engineering Suites & 55-Agent Platform Census: verifies Red-Team/Chaos, 3-Model Consensus/Frontier, Visual ER/Reverse-Eng, Time-Travel/Checkpoint Diff, and Server4Agent Self-Healing/A-B Optimizer', async () => {
+test('5 Advanced Autonomous Engineering Suites & 51-Agent Platform Census: verifies Red-Team/Chaos, 3-Model Consensus/Frontier, Visual ER/Reverse-Eng, Time-Travel/Checkpoint Diff, and Server4Agent Self-Healing/A-B Optimizer', async () => {
   const {
     addTableOrColumnToErSchema,
     applyConsensusMergedPatch,
@@ -691,15 +658,15 @@ test('5 Advanced Autonomous Engineering Suites & 55-Agent Platform Census: verif
     simulateServer4AgentTelemetryAndSelfHeal,
   } = await import('./advanced-labs');
 
-  // 0. Verify Platform Agent Census (16 Core + 24 Domain Specialists + 10 Autonomous Lab Agents = 50 Named + 1 Auto Router + 4 Ephemeral Swarm = 55 Grand Total)
+  // 0. Verify Platform Agent Census (50 named agents + 1 router; swarm calls are transient)
   const census = calculatePlatformAgentCensus(INITIAL_AGENTS);
   assert.equal(census.coreOrchestrationCount, 16);
   assert.equal(census.domainSpecialistCount, 24);
   assert.equal(census.advancedLabSpecialistCount, 10);
   assert.equal(census.namedPersistentRosterTotal, 50);
   assert.equal(census.metaRouterCount, 1);
-  assert.equal(census.ephemeralSwarmCapacity, 4);
-  assert.equal(census.grandTotalPlatformAgents, 55);
+  assert.equal(census.ephemeralSwarmCapacity, 0);
+  assert.equal(census.grandTotalPlatformAgents, 51);
 
   let project = createBuildProject({
     id: 'proj-adv-labs-test',

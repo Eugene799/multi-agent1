@@ -1,4 +1,4 @@
-# ForgePilot — Standalone AI Software Factory & 55-Agent Engineering Platform
+# ForgePilot — Standalone AI Software Factory & 51-Agent Engineering Platform
 
 ForgePilot is an independent, standalone multi-agent AI Software Factory built with **Next.js 15 (App Router)**, **React 19**, **TypeScript**, **Tailwind CSS v4**, **Recharts**, **D3.js Force-Directed DAG Visualization**, and the official **Ollama Cloud SDK (`ollama` -> `https://ollama.com`)**.
 
@@ -6,9 +6,9 @@ From a single natural-language prompt, OpenAPI specification, or factory bluepri
 
 ---
 
-## 1. Platform Agent Census: 55 Total Platform Agents
+## 1. Platform Agent Census: 51 Platform Agents
 
-ForgePilot coordinates **50 Named Persistent Engineering Agents**, **1 `auto` Meta-Router**, and **4 Dynamic Ephemeral Swarm Sub-Agent Slots** (**55 Total Agents**):
+ForgePilot coordinates **50 Named Persistent Engineering Agents** and **1 `auto` Meta-Router**. The on-demand swarm uses transient model calls and does not add persistent agents.
 
 ### Tier 1 · Core 16 DAG Orchestration Agents (`#1–#16`)
 Execute across the 5-wave Directed Acyclic Graph (DAG) build pipeline with deterministic file ownership locks:
@@ -69,9 +69,9 @@ Power the 5 Advanced Autonomous Engineering Suites:
 49. `self-healing-agent` — Server4Agent MCP Self-Healing Agent (`kimi-k2.7-code`)
 50. `ab-experiment-optimizer` — Autonomous A/B Conversion Optimizer (`gemma4:31b`)
 
-### Tier 4 & 5 · Meta-Router (`+1`) & Dynamic Ephemeral Swarm (`+4`)
+### Tier 4 · Meta-Router (`+1`) & On-Demand Swarm
 - **Auto Meta-Router (`auto`)**: Picks 1 lead engineer + up to 3 supporting engineers; enforces the rule that Frontend leads design whenever a job involves a screen.
-- **Dynamic Agent Swarm (`#1`)**: Spawns 4 temporary task-scoped sub-agents (`swarm-1..4`), coordinates dependencies, and terminates them on completion.
+- **Agent swarm**: Runs three authenticated specialist model calls in parallel and synthesizes their actual findings. These transient calls are not persistent platform agents.
 
 ---
 
@@ -115,14 +115,14 @@ Power the 5 Advanced Autonomous Engineering Suites:
 ├── app/
 │   ├── api/
 │   │   ├── deploy/route.ts       # Cloudflare Workers production gate (token verify + handoff)
-│   │   ├── e2e-build/route.ts    # 5-stage Full-Stack E2E multi-model build runner endpoint
+│   │   ├── agent-swarm/route.ts  # Authenticated parallel specialist calls and synthesis
 │   │   ├── ollama/route.ts       # Server-side Ollama Cloud SDK adapter & multi-model benchmark API
 │   │   └── projects/route.ts     # Durable project, checkpoint, and 50-agent state persistence API
 │   ├── globals.css               # Tailwind CSS v4 global stylesheet
 │   ├── layout.tsx                # Root application layout & metadata
 │   └── page.tsx                  # Primary 12-screen ForgePilot platform shell
 ├── components/forgepilot/
-│   ├── AdvancedEngineeringLabsView.tsx # View 12: 55-Agent Census + 5 Advanced Autonomous Engineering Suites
+│   ├── AdvancedEngineeringLabsView.tsx # View 12: 51-Agent Census + 5 Advanced Autonomous Engineering Suites
 │   ├── AgentsAndModelsView.tsx         # Views 4 & 5: Agent Control Center, Auto Router & Ollama Cloud Settings
 │   ├── BuildWorkspaceView.tsx          # View 3: Live DAG execution workspace & preview toggle
 │   ├── DagForceDirectedGraph.tsx       # Interactive D3.js Force-Directed DAG Task Graph & Node Inspector
@@ -133,13 +133,11 @@ Power the 5 Advanced Autonomous Engineering Suites:
 │   ├── PreviewFrame.tsx                # Cross-site sandboxed iframe that runs the generated app
 │   └── SoftwareFactoryView.tsx         # View 11: 60 Features, 8 Modules, 8 Factories & 11-Stage Self-Directed Builder
 ├── lib/forgepilot/
-│   ├── advanced-labs.ts          # Pure logic for 55-Agent Census & all 5 Advanced Engineering Suites
+│   ├── advanced-labs.ts          # Pure logic for 51-Agent Census & all 5 Advanced Engineering Suites
 │   ├── config.ts                 # 50 Named Persistent Agents (#1–#50), Auto Router, and Ollama Cloud model catalog
-│   ├── e2e-runner.ts             # 5-stage Full-Stack E2E orchestrator (Auto Router -> Ollama Waves 1–4 -> Repair -> Score)
 │   ├── engine.ts                 # Core DAG planner, file ownership merge, 11-gate verification, Quick Tasks batch runner
 │   ├── engine.test.ts            # 15-suite Node.js unit & integration test harness (node:test)
 │   ├── ollama-client.ts          # Official Ollama Cloud SDK wrapper (https://ollama.com)
-│   ├── run-e2e-build.ts          # CLI runner for Full-Stack E2E verification
 │   ├── software-factory.ts       # 60 Software Factory features, 8 domain factories, 11-stage Self-Directed Builder
 │   ├── test-ollama.ts            # CLI multi-model connectivity & benchmark tester
 │   └── types.ts                  # Strict TypeScript interfaces across all modules
@@ -212,13 +210,10 @@ npm install
 # 2. Run the 15-suite unit & architectural test harness
 npx --yes tsx --test lib/forgepilot/engine.test.ts
 
-# 3. Execute a live 5-stage Full-Stack E2E Build via CLI
-npx --yes tsx lib/forgepilot/run-e2e-build.ts
-
-# 4. Run ESLint verification
+# 3. Run ESLint verification
 npm run lint
 
-# 5. Build production bundle (next build, then the Workers bundle via postbuild)
+# 4. Build production bundle (next build, then the Workers bundle via postbuild)
 npm run build
 
 # Build only the Cloudflare Worker output (.open-next/worker.js)

@@ -2,7 +2,7 @@
 
 `scripts/full-stack-e2e.ts` drives the built app over HTTP and checks the whole
 stack: health, auth, workspace state, audit, the deploy promotion gate, the
-Ollama contract and the five-stage `/api/e2e-build` pipeline.
+Ollama contract, and authenticated agent-swarm request validation.
 
 ## Run it
 

@@ -347,11 +347,7 @@ export function SoftwareFactoryView({
     setSwarmRunning(true);
     setSwarmError(null);
     setSwarmSynthesis(null);
-    setSwarmInstances([
-      { id: 'database', title: 'Database specialist', parentSpecialistId: 'database-engineer', assignedModel: 'kimi-k2.7-code', taskScope: 'Data model, consistency, transactions, migrations', dependencyTaskIds: [], status: 'running', durationMs: 0 },
-      { id: 'backend', title: 'Backend specialist', parentSpecialistId: 'backend-engineer', assignedModel: 'glm-5.3-flash', taskScope: 'API behavior, security, reliability', dependencyTaskIds: [], status: 'running', durationMs: 0 },
-      { id: 'quality', title: 'Quality and accessibility specialist', parentSpecialistId: 'accessibility', assignedModel: 'deepseek-v4.1-flash', taskScope: 'Testing, accessibility, edge cases', dependencyTaskIds: [], status: 'running', durationMs: 0 },
-    ]);
+    setSwarmInstances([]);
 
     try {
       const response = await fetch('/api/agent-swarm', {

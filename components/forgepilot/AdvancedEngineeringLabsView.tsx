@@ -81,7 +81,7 @@ export function AdvancedEngineeringLabsView({
   );
   const [actionBanner, setActionBanner] = useState<string | null>(null);
 
-  // 0. Platform Agent Census (50 Named + 1 Auto Router + 4 Ephemeral Swarm = 55 Total)
+  // 0. Platform Agent Census (50 named agents + 1 router; swarm calls are transient)
   const census = useMemo(() => calculatePlatformAgentCensus(agents), [agents]);
 
   // Suite 1 state: Red-Team & Chaos
@@ -186,7 +186,7 @@ export function AdvancedEngineeringLabsView({
             <div className="inline-flex items-center gap-2 text-xs font-mono text-emerald-400">
               <Sparkles className="w-3.5 h-3.5" />
               <span>
-                12. Advanced Autonomous Engineering Labs · 5 Enterprise Suites · 55 Total Platform Agents
+                12. Advanced Autonomous Engineering Labs · 5 Enterprise Suites · 51 Platform Agents
               </span>
             </div>
             <h1 className="text-2xl font-bold tracking-tight text-white mt-1">
@@ -289,7 +289,7 @@ export function AdvancedEngineeringLabsView({
               +{census.metaRouterCount + census.ephemeralSwarmCapacity}
             </div>
             <div className="text-[11px] text-subtle mt-0.5">
-              1 Auto Router + 4 Ephemeral Swarm
+              1 Auto Router · swarm workers run on demand
             </div>
           </div>
 

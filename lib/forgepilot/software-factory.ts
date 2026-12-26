@@ -1600,62 +1600,6 @@ export function runSelfDirectedProjectBuilder(params: {
 }
 
 /**
- * Feature #1: Dynamic Agent Swarm Spawner
- * Creates temporary specialist agents for a complex task, coordinates dependencies,
- * and marks them terminated cleanly once finished.
- */
-export function spawnDynamicAgentSwarm(
-  taskObjective: string
-): DynamicSwarmAgentInstance[] {
-  const cleanObjective =
-    taskObjective.trim() ||
-    'Harden multi-tenant appointment booking concurrency, Stripe webhook retries, and mobile accessibility';
-
-  return [
-    {
-      id: 'swarm-eph-01',
-      title: 'Ephemeral Concurrency Lock Specialist',
-      parentSpecialistId: 'database-engineer',
-      assignedModel: 'kimi-k2.7-code',
-      taskScope: `Synthesize advisory lock & slot reservation constraints for: "${cleanObjective}"`,
-      dependencyTaskIds: [],
-      status: 'completed-and-terminated',
-      durationMs: 1420,
-    },
-    {
-      id: 'swarm-eph-02',
-      title: 'Ephemeral Webhook Idempotency Specialist',
-      parentSpecialistId: 'backend-engineer',
-      assignedModel: 'glm-5.3-flash',
-      taskScope: 'Enforce replay-safe webhook deduplication keys and dead-letter queue recovery',
-      dependencyTaskIds: ['swarm-eph-01'],
-      status: 'completed-and-terminated',
-      durationMs: 1180,
-    },
-    {
-      id: 'swarm-eph-03',
-      title: 'Ephemeral WCAG Touch & Keyboard Auditor',
-      parentSpecialistId: 'accessibility',
-      assignedModel: 'deepseek-v4.1-flash',
-      taskScope: 'Verify 44px mobile touch targets, focus trap rules, and ARIA live announcements',
-      dependencyTaskIds: ['swarm-eph-01'],
-      status: 'completed-and-terminated',
-      durationMs: 960,
-    },
-    {
-      id: 'swarm-eph-04',
-      title: 'Ephemeral Swarm Merger & Teardown Coordinator',
-      parentSpecialistId: 'review-repair-agent',
-      assignedModel: 'gemma4:31b',
-      taskScope: 'Verify zero file conflicts, merge artifacts into main workspace, and shut down swarm workers',
-      dependencyTaskIds: ['swarm-eph-02', 'swarm-eph-03'],
-      status: 'completed-and-terminated',
-      durationMs: 840,
-    },
-  ];
-}
-
-/**
  * Feature #15: Model Competition Mode Evaluator
  * Evaluates multiple open models solving the same coding task and selects the winner.
  */
