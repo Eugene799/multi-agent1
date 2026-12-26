@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   AUTO_ROUTER_CONFIG,
+  BUILD_PROFILES,
   PLATFORM_CONFIG,
   DEDUPLICATED_EXISTING_ROSTER_MAP,
   INITIAL_AGENTS,
@@ -27,21 +28,41 @@ import {
   computeFileDiffSummary,
   containsHardcodedSecret,
   createBuildProject,
-  dispatchAutoRoutedTeam,
   executeAutomaticRepair,
   evaluateVerificationGate,
-  executeTargetedAgentTask,
   generateProjectFileTree,
   materializeProjectFiles,
   repairModelBuildFiles,
   resolveRosterAgentId,
   routeJobWithAutoRouter,
   runFastBuildBenchmarkSuite,
+  SPECIALIST_BUILD_KEYWORDS,
   runVerificationPipeline,
   selectAgentGroupForBuild,
 } from './engine';
+import {
+  dispatchAutoRoutedTeamWithModel,
+  executeTargetedAgentTaskWithModel,
+} from './agent-execution';
 import { createBuildProjectWithModel } from './model-build';
 import { errorSummary, logError, logWarn } from './logger';
+
+async function fakeTaskChat(input: { model?: string }) {
+  return {
+    connected: true,
+    configured: true,
+    host: 'https://ollama.com',
+    model: input.model ?? 'glm-5.3-flash',
+    statusCode: 200,
+    latencyMs: 17,
+    reply: JSON.stringify({
+      summary: 'Verified the requested scope against the supplied project context.',
+      files: [],
+    }),
+    usage: { promptTokens: 12, completionTokens: 8, totalTokens: 20 },
+    timestamp: new Date().toISOString(),
+  };
+}
 
 // Project settings inject DATABASE_URL into every command. Tests keep their
 // isolated temp SQLite database unless they explicitly opt into Postgres.
@@ -94,6 +115,68 @@ test('Phase 3: selectAgentGroupForBuild selects lean agent subset for Quick Buil
     'Enterprise multi-tenant SaaS'
   );
   assert.equal(advancedAgents.length, 16);
+});
+
+test('all 50 catalog agents are selectable, routed, and present in the build task graph', () => {
+  const catalogAgents = INITIAL_AGENTS;
+  assert.equal(catalogAgents.length, 50);
+
+  for (const agent of catalogAgents) {
+    const prompt = SPECIALIST_BUILD_KEYWORDS[agent.id]?.[0] ?? agent.name;
+    const selected = selectAgentGroupForBuild('fullstack-web-app', 'advanced', prompt);
+    assert.ok(selected.includes(agent.id), `${agent.id} should be selected for "${prompt}"`);
+
+    const tasks = buildTaskGraph(
+      'Catalog Audit',
+      prompt,
+      'fullstack-web-app',
+      'advanced',
+      INITIAL_AGENTS,
+      selected
+    );
+    const task = tasks.find((item) => item.agentId === agent.id);
+    assert.ok(task, `${agent.id} should receive a build task`);
+    if (agent.id !== 'product-planner' && agent.id !== 'research-agent') {
+      assert.ok(task.dependencies.length > 0, `${agent.id} task should have dependencies`);
+    }
+    assert.equal(task.status, 'completed');
+
+    if (SPECIALIST_BUILD_KEYWORDS[agent.id]) {
+      const decision = routeJobWithAutoRouter(prompt);
+      assert.equal(
+        decision.lead,
+        agent.id,
+        `${agent.id} should lead its matching Auto Router prompt`
+      );
+    }
+  }
+
+  for (const profile of ['quick', 'standard', 'advanced'] as const) {
+    const selected = selectAgentGroupForBuild(
+      'fullstack-web-app',
+      profile,
+      'fullstack vertical slice'
+    );
+    assert.ok(selected.length <= BUILD_PROFILES[profile].maxAgents);
+    assert.equal(new Set(selected).size, selected.length);
+  }
+});
+
+test('Auto Router matches keywords at word boundaries and does not misroute substrings', () => {
+  assert.equal(routeJobWithAutoRouter('QA flaky e2e test pyramid').lead, 'qa');
+  assert.equal(routeJobWithAutoRouter('Create a quick script').lead, 'backend');
+  assert.equal(
+    routeJobWithAutoRouter('Design an ER diagram schema migration workbench').lead,
+    'schema-architect-agent'
+  );
+  assert.equal(
+    routeJobWithAutoRouter('Reverse engineer a legacy repository and produce an OpenAPI blueprint').lead,
+    'reverse-engineer-agent'
+  );
+  assert.equal(
+    routeJobWithAutoRouter('Run a multi-model consensus judge quorum').lead,
+    'consensus-judge-agent'
+  );
 });
 
 test('Phase 3: buildTaskGraph constructs valid DAG waves where dependent tasks wait for prerequisites', () => {
@@ -262,7 +345,7 @@ test('Phase 6: runVerificationPipeline and executeAutomaticRepair detect control
   );
 });
 
-test('Session Telemetry & Follow-Up Features: calculateAgentSessionStats and executeTargetedAgentTask increment agent task counts', () => {
+test('Session Telemetry & Follow-Up Features: calculateAgentSessionStats and executeTargetedAgentTaskWithModel increment agent task counts', async () => {
   const project = createBuildProject({
     id: 'proj-telemetry-test',
     name: 'Telemetry Verification App',
@@ -278,11 +361,15 @@ test('Session Telemetry & Follow-Up Features: calculateAgentSessionStats and exe
   assert.ok(beforeCount >= 2, 'Frontend engineer processes initial DAG task and file generation patch');
 
   const frontendAgent = INITIAL_AGENTS.find((a) => a.id === 'frontend-engineer')!;
-  const afterRunProject = executeTargetedAgentTask(
+  const outcome = await executeTargetedAgentTaskWithModel(
     project,
     frontendAgent,
-    'Add keyboard shortcut accessibility handler'
+    'Add keyboard shortcut accessibility handler',
+    { chat: fakeTaskChat }
   );
+  assert.equal(outcome.ok, true);
+  if (!outcome.ok) return;
+  const afterRunProject = outcome.project;
   const afterStats = calculateAgentSessionStats(afterRunProject, INITIAL_AGENTS);
   assert.equal(
     afterStats['frontend-engineer'].tasksProcessed,
@@ -296,7 +383,7 @@ test('Session Telemetry & Follow-Up Features: calculateAgentSessionStats and exe
   assert.equal(diff.removedLines, 1);
 });
 
-test('Specialist Roster Deduplication & Auto Router: adds only the 24 agents not already present and routes jobs with Auto rules', () => {
+test('Specialist Roster Deduplication & Auto Router: adds only the 24 agents not already present and routes jobs with Auto rules', async () => {
   assert.equal(INITIAL_AGENTS.length, 50, '16 core + 24 domain specialists + 10 advanced autonomous lab agents = 50 total named agents');
   const newlyAdded = INITIAL_AGENTS.filter((a) => a.isNewlyAddedSpecialist);
   assert.equal(newlyAdded.length, 24, 'Exactly 24 net-new domain specialist agents added');
@@ -356,17 +443,20 @@ test('Specialist Roster Deduplication & Auto Router: adds only the 24 agents not
     concurrencyLimit: 6,
     agentsCatalog: INITIAL_AGENTS,
   });
-  const afterAutoDispatch = dispatchAutoRoutedTeam(
+  const autoOutcome = await dispatchAutoRoutedTeamWithModel(
     project,
     web3Decision,
     'Build Solidity vault with wallet screen',
-    INITIAL_AGENTS
+    INITIAL_AGENTS,
+    { chat: fakeTaskChat }
   );
-  const stats = calculateAgentSessionStats(afterAutoDispatch, INITIAL_AGENTS);
+  assert.equal(autoOutcome.ok, true);
+  if (!autoOutcome.ok) return;
+  const stats = calculateAgentSessionStats(autoOutcome.project, INITIAL_AGENTS);
   assert.equal(stats['web3'].tasksProcessed, 1, 'Web3 specialist counter incremented after Auto dispatch');
 });
 
-test('D3 Force-Directed DAG Graph Builder: buildDagForceGraphData computes nodes, directed dependency edges, critical path, and parallelism factor', () => {
+test('D3 Force-Directed DAG Graph Builder: buildDagForceGraphData computes nodes, directed dependency edges, critical path, and parallelism factor', async () => {
   const project = createBuildProject({
     id: 'proj-dag-test',
     name: 'DAG Force Graph Verification',
@@ -401,12 +491,15 @@ test('D3 Force-Directed DAG Graph Builder: buildDagForceGraphData computes nodes
 
   // Verify on-demand dispatched task links cleanly into the DAG
   const web3Agent = INITIAL_AGENTS.find((a) => a.id === 'web3')!;
-  const afterDispatch = executeTargetedAgentTask(
+  const dispatchOutcome = await executeTargetedAgentTaskWithModel(
     project,
     web3Agent,
-    'Audit smart contract escrow invariants'
+    'Audit smart contract escrow invariants',
+    { chat: fakeTaskChat }
   );
-  const expandedGraph = buildDagForceGraphData(afterDispatch.tasks, INITIAL_AGENTS);
+  assert.equal(dispatchOutcome.ok, true);
+  if (!dispatchOutcome.ok) return;
+  const expandedGraph = buildDagForceGraphData(dispatchOutcome.project.tasks, INITIAL_AGENTS);
   assert.equal(expandedGraph.nodes.length, project.tasks.length + 1);
   const web3Node = expandedGraph.nodes.find((n) => n.agentId === 'web3');
   assert.ok(web3Node, 'Newly dispatched specialist task appears as a node in the DAG');

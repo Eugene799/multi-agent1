@@ -9,9 +9,7 @@ import {
 } from '@/lib/forgepilot/config';
 import {
   applyControlledFilePatch,
-  dispatchAutoRoutedTeam,
   executeAutomaticRepair,
-  executeTargetedAgentTask,
   runFastBuildBenchmarkSuite,
   runVerificationPipeline,
 } from '@/lib/forgepilot/engine';
@@ -808,40 +806,110 @@ export default function ForgePilotPlatformPage({
     persistPlatformState({ agents: nextAgents });
   };
 
+  const runServerAgentTask = async (payload: {
+    mode: 'targeted' | 'auto';
+    agentId?: AgentId;
+    directive?: string;
+    agentPrompt?: string;
+    jobDescription?: string;
+  }): Promise<{ ok: boolean; notice?: string; error?: string }> => {
+    if (!activeProject) {
+      return { ok: false, error: 'Create or open a project before running an agent task.' };
+    }
+    try {
+      const response = await fetch('/api/agents/execute', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...payload, project: activeProject }),
+      });
+      const data = (await response.json().catch(() => null)) as
+        | {
+            project?: BuildProject;
+            error?: { message?: string };
+            execution?: {
+              agentId: AgentId;
+              model: string;
+              latencyMs: number;
+              totalTokens: number;
+              changedPaths: string[];
+            };
+            executions?: Array<{
+              agentId: AgentId;
+              model: string;
+              latencyMs: number;
+              totalTokens: number;
+              changedPaths: string[];
+            }>;
+          }
+        | null;
+
+      if (!response.ok || !data?.project) {
+        return {
+          ok: false,
+          error:
+            data?.error?.message ??
+            `Agent execution failed with HTTP ${response.status}. No project changes were applied.`,
+        };
+      }
+
+      const updatedProject = data.project;
+      commitProjects((current) =>
+        current.map((project) =>
+          project.id === updatedProject.id ? updatedProject : project
+        )
+      );
+
+      if (data.execution) {
+        const execution = data.execution;
+        return {
+          ok: true,
+          notice: `${execution.agentId} completed with ${execution.model} (${(
+            execution.latencyMs / 1000
+          ).toFixed(1)}s, ${execution.totalTokens} tokens, ${
+            execution.changedPaths.length
+          } file(s) updated).`,
+        };
+      }
+
+      const executions = data.executions ?? [];
+      return {
+        ok: true,
+        notice: `Auto Router executed ${executions
+          .map((execution) => execution.agentId)
+          .join(' → ')} with ${executions[0]?.model ?? 'the configured model'} (${
+          executions.reduce((sum, execution) => sum + execution.changedPaths.length, 0)
+        } file(s) updated).`,
+      };
+    } catch (error) {
+      return {
+        ok: false,
+        error:
+          error instanceof Error
+            ? `Could not reach /api/agents/execute: ${error.message}`
+            : 'Could not reach /api/agents/execute.',
+      };
+    }
+  };
+
   const handleRunTargetedAgentTask = (
     agent: AgentDefinition,
     customDirective?: string
-  ) => {
-    if (!activeProject) return;
-    const updatedProject = executeTargetedAgentTask(
-      activeProject,
-      agent,
-      customDirective
-    );
-    const nextProjects = projects.map((p) =>
-      p.id === activeProject.id ? updatedProject : p
-    );
-    setProjects(nextProjects);
-    persistPlatformState({ projects: nextProjects });
-  };
+  ) =>
+    runServerAgentTask({
+      mode: 'targeted',
+      agentId: agent.id,
+      directive: customDirective,
+      agentPrompt: agent.systemPrompt,
+    });
 
   const handleDispatchAutoRoutedTeam = (
-    decision: AutoRouterDecision,
+    _decision: AutoRouterDecision,
     jobDescription: string
-  ) => {
-    if (!activeProject) return;
-    const updatedProject = dispatchAutoRoutedTeam(
-      activeProject,
-      decision,
+  ) =>
+    runServerAgentTask({
+      mode: 'auto',
       jobDescription,
-      agents
-    );
-    const nextProjects = projects.map((p) =>
-      p.id === activeProject.id ? updatedProject : p
-    );
-    setProjects(nextProjects);
-    persistPlatformState({ projects: nextProjects });
-  };
+    });
 
   const handleApplyFilePatch = (params: {
     filePath: string;

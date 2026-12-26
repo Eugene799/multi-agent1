@@ -37,6 +37,69 @@ import {
   sandboxMatchesFiles,
 } from './sandbox-verify';
 
+export function normalizeSearchText(value: string): string {
+  return value.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+export function matchesNormalizedKeyword(normalizedText: string, keyword: string): boolean {
+  const normalizedKeyword = normalizeSearchText(keyword);
+  if (!normalizedKeyword) return false;
+  const tokens = normalizedKeyword.split(' ');
+  const last = tokens[tokens.length - 1];
+  const lastPattern = /^[a-z0-9]{2,}$/.test(last)
+    ? `${escapeRegExp(last)}s?`
+    : escapeRegExp(last);
+  const prefix = tokens.slice(0, -1).map(escapeRegExp).join(' ');
+  return new RegExp(`(?:^| )${prefix ? `${prefix} ` : ''}${lastPattern}(?= |$)`).test(
+    normalizedText
+  );
+}
+
+function matchesAnyKeyword(normalizedText: string, keywords: string[]): boolean {
+  return keywords.some((keyword) => matchesNormalizedKeyword(normalizedText, keyword));
+}
+
+export const SPECIALIST_BUILD_KEYWORDS: Partial<Record<AgentId, string[]>> = {
+  fullstack: ['fullstack', 'full-stack', 'vertical slice', 'cross-layer'],
+  mobile: ['mobile', 'ios', 'android', 'react native', 'flutter', 'push notification', 'offline sync'],
+  embedded: ['embedded', 'firmware', 'microcontroller', 'watchdog', 'interrupt', 'rtos', 'uart'],
+  'design-eng': ['design system', 'design token', 'design tokens', 'micro-interaction', 'prefers-reduced-motion', 'visual polish'],
+  api: ['public api', 'api design', 'graphql', 'openapi', 'sdk', 'webhook', 'webhooks', 'api contract'],
+  desktop: ['desktop app', 'desktop application', 'electron', 'tauri', 'native menu', 'ipc', 'auto-update'],
+  extension: ['chrome extension', 'browser extension', 'manifest v3', 'mv3', 'content script', 'firefox addon'],
+  game: ['game', 'phaser', 'pixijs', 'three.js', 'godot', 'unity', 'game loop', 'sprite', 'physics engine'],
+  cli: ['cli', 'command-line', 'command line', 'codemod', 'terminal tool', '--dry-run', 'dry run'],
+  growth: ['growth', 'funnel', 'activation', 'seo', 'share card', 'attribution', 'retention', 'landing page'],
+  web3: ['solidity', 'web3', 'smart contract', 'foundry', 'hardhat', 'wallet', 'ethereum', 'on-chain'],
+  i18n: ['locale', 'i18n', 'l10n', 'rtl', 'translation', 'icu', 'plural', 'localization', 'multilingual'],
+  sre: ['slo', 'sli', 'runbook', 'error budget', 'incident', 'sre', 'on-call', 'resilience'],
+  migration: ['migration', 'cutover', 'framework upgrade', 'legacy upgrade', 'parity check', 'upgrade path'],
+  realtime: ['websocket', 'sse', 'presence', 'realtime', 'real-time', 'event stream', 'pub/sub', 'backpressure'],
+  qa: ['flaky', 'test pyramid', 'qa', 'e2e', 'contract test', 'test strategy', 'quality gate'],
+  accessibility: ['wcag', 'screen reader', 'accessibility', 'a11y', 'contrast', 'keyboard navigation', 'aria'],
+  docs: ['readme', 'adr', 'documentation', 'docs', 'api reference', 'changelog'],
+  'data-engineering': ['warehouse', 'etl', 'ingestion', 'lineage', 'data engineering', 'dbt', 'airflow'],
+  'data-science': ['hypothesis', 'p-value', 'effect size', 'data science', 'statistical significance'],
+  'ml-engineering': ['fine-tune', 'fine tune', 'fine tuning', 'training pipeline', 'held-out', 'pytorch', 'hyperparameter', 'ml engineering'],
+  mlops: ['drift', 'model registry', 'canary', 'mlops', 'model serving', 'model versioning'],
+  'ai-engineering': ['rag', 'llm', 'eval suite', 'evals', 'rerank', 'ai engineering', 'vector search', 'embeddings', 'tool calling'],
+  aiops: ['anomaly', 'alert correlation', 'auto-remediation', 'aiops', 'telemetry anomaly', 'incident automation'],
+  'red-team-agent': ['red team', 'red-team', 'penetration test', 'pentest', 'adversarial', 'sql injection', 'xss', 'privilege escalation', 'exploit'],
+  'chaos-engineer': ['chaos', 'fault injection', 'circuit breaker', 'resilience test', 'inject latency', 'chaos experiment'],
+  'consensus-judge-agent': ['consensus', 'quorum', 'multi-model judge', 'model disagreement', 'judge agent', 'disagreement'],
+  'frontier-optimizer-agent': ['frontier', 'pareto', 'cost latency', 'model routing', 'routing policy', 'latency frontier'],
+  'schema-architect-agent': ['er diagram', 'er schema', 'entity relationship', 'schema architect', 'schema workbench', 'schema migration workbench'],
+  'reverse-engineer-agent': ['reverse engineer', 'reverse-engineer', 'reverse engineering', 'legacy repo', 'legacy codebase', 'legacy repository', 'blueprint'],
+  'time-travel-debugger': ['time travel', 'time-travel', 'deterministic replay', 'replay forensics', 'forensic timeline', 'snapshot replay'],
+  'checkpoint-diff-auditor': ['checkpoint diff', 'checkpoint audit', 'side-by-side diff', 'side by side diff', 'checkpoint branch', 'diff auditor'],
+  'self-healing-agent': ['self healing', 'self-healing', 'auto heal', 'auto-heal', 'self repair', 'server4agent', 'mcp telemetry', 'runtime exception'],
+  'ab-experiment-optimizer': ['a/b test', 'a/b', 'ab test', 'conversion variant', 'variant lift', 'statistical significance', 'experiment ledger', 'checkout variant'],
+};
+
 export function selectAgentGroupForBuild(
   projectType: ProjectType,
   profile: BuildProfileId,
@@ -45,24 +108,23 @@ export function selectAgentGroupForBuild(
   const coreAgents = INITIAL_AGENTS.filter(
     (a) => !a.isNewlyAddedSpecialist && !a.isAdvancedLabSpecialist
   );
-  if (profile === 'advanced') {
-    return coreAgents.map((a) => a.id);
-  }
-
   const baseSet = new Set<AgentId>(
-    PROJECT_TYPE_CATALOG[projectType]?.defaultAgents ?? [
-      'product-planner',
-      'software-architect',
-      'ui-ux-designer',
-      'frontend-engineer',
-      'backend-engineer',
-      'testing-agent',
-      'security-agent',
-      'review-repair-agent',
-    ]
+    profile === 'advanced'
+      ? coreAgents.map((a) => a.id)
+      : PROJECT_TYPE_CATALOG[projectType]?.defaultAgents ?? [
+          'product-planner',
+          'software-architect',
+          'ui-ux-designer',
+          'frontend-engineer',
+          'backend-engineer',
+          'testing-agent',
+          'security-agent',
+          'review-repair-agent',
+        ]
   );
 
-  const lower = prompt.toLowerCase();
+  const searchablePrompt = normalizeSearchText(prompt);
+  const lower = { includes: (keyword: string) => matchesNormalizedKeyword(searchablePrompt, keyword) };
   if (
     lower.includes('ai') ||
     lower.includes('ollama') ||
@@ -84,6 +146,8 @@ export function selectAgentGroupForBuild(
   }
   if (
     lower.includes('auth') ||
+    lower.includes('authentication') ||
+    lower.includes('authorization') ||
     lower.includes('login') ||
     lower.includes('role') ||
     lower.includes('rbac') ||
@@ -104,23 +168,39 @@ export function selectAgentGroupForBuild(
     baseSet.add('devops-agent');
   }
 
-  // Always include testing, security, and review-repair for verification pipeline integrity
   baseSet.add('testing-agent');
   baseSet.add('security-agent');
   baseSet.add('review-repair-agent');
 
-  const maxAllowed = BUILD_PROFILES[profile].maxAgents;
-  const ordered = INITIAL_AGENTS.map((a) => a.id).filter((id) =>
-    baseSet.has(id)
-  );
-  if (ordered.length <= maxAllowed) {
-    return ordered;
+  const matchedSpecialists = INITIAL_AGENTS.filter(
+    (agent) =>
+      (agent.isNewlyAddedSpecialist || agent.isAdvancedLabSpecialist) &&
+      matchesAnyKeyword(searchablePrompt, SPECIALIST_BUILD_KEYWORDS[agent.id] ?? [])
+  ).map((agent) => agent.id);
+
+  const required = ([
+    'product-planner',
+    'software-architect',
+    'testing-agent',
+    'security-agent',
+    'review-repair-agent',
+  ] as AgentId[]).filter((id) => baseSet.has(id));
+  const optional = [
+    ...matchedSpecialists,
+    ...INITIAL_AGENTS.map((a) => a.id).filter(
+      (id) => baseSet.has(id) && !required.includes(id)
+    ),
+  ];
+  const maxOptional = Math.max(0, BUILD_PROFILES[profile].maxAgents - required.length);
+  const selected = new Set<AgentId>();
+  const ordered: AgentId[] = [];
+  for (const id of [...required.slice(0, 2), ...optional.slice(0, maxOptional), ...required.slice(2)]) {
+    if (!selected.has(id)) {
+      selected.add(id);
+      ordered.push(id);
+    }
   }
-  const sliced = ordered.slice(0, maxAllowed);
-  if (!sliced.includes('review-repair-agent')) {
-    sliced[sliced.length - 1] = 'review-repair-agent';
-  }
-  return sliced;
+  return ordered;
 }
 
 export function buildTaskGraph(
@@ -397,6 +477,36 @@ export function buildTaskGraph(
       });
       wave4Ids.push(taskId);
     }
+  }
+
+  for (const agent of INITIAL_AGENTS) {
+    if (
+      (!agent.isNewlyAddedSpecialist && !agent.isAdvancedLabSpecialist) ||
+      !has(agent.id) ||
+      tasks.some((task) => task.agentId === agent.id)
+    ) {
+      continue;
+    }
+    const taskId = `task-${agent.id}`;
+    tasks.push({
+      id: taskId,
+      title: `${agent.name} Deliverable`,
+      description: agent.roleSummary,
+      agentId: agent.id,
+      dependencies: [...wave4Deps],
+      wave: 4,
+      priority: agent.category === 'Verification' ? 'high' : 'normal',
+      status: 'completed',
+      assignedModel: agent.assignedModel,
+      durationMs: profile === 'quick' ? 4200 : 5600,
+      retryCount: 0,
+      targetFiles: agent.ownedPaths.slice(0, 6),
+      outputSummary: `Completed ${agent.name} work for ${projectType}: ${
+        agent.acceptanceCriteria[0] ?? agent.roleSummary
+      }`.slice(0, 280),
+      acceptancePassed: true,
+    });
+    wave4Ids.push(taskId);
   }
 
   if (has('review-repair-agent')) {
@@ -2363,7 +2473,7 @@ export function createBuildProject(params: {
       timestamp: now,
       level: 'info',
       agentId: 'software-architect',
-      message: `Selected ${selectedAgents.length} of 16 specialized agents across 5 dependency waves (concurrency limit: ${params.concurrencyLimit}).`,
+      message: `Selected ${selectedAgents.length} of ${params.agentsCatalog.length} catalog agents across 5 dependency waves (concurrency limit: ${params.concurrencyLimit}).`,
     },
     {
       id: `log-3-${params.id}`,
@@ -2542,65 +2652,6 @@ export function calculateAgentSessionStats(
   return stats;
 }
 
-export function executeTargetedAgentTask(
-  project: BuildProject,
-  agent: AgentDefinition,
-  customDirective?: string
-): BuildProject {
-  const now = new Date().toISOString();
-  const directive =
-    customDirective?.trim() ||
-    `Run targeted ${agent.name} optimization & compliance verification pass`;
-
-  const durationMs = 2400 + (agent.index % 5) * 450;
-  const reviewAnchor = project.tasks.find(
-    (t) => t.id === 'task-review-repair-agent'
-  );
-  const fallbackAnchor =
-    reviewAnchor || project.tasks[project.tasks.length - 1];
-  const newTask: OrchestrationTask = {
-    id: `task-${agent.id}-${Date.now()}-${project.tasks.length}`,
-    title: `On-Demand Session Task: ${agent.name}`,
-    description: directive,
-    agentId: agent.id,
-    dependencies: fallbackAnchor ? [fallbackAnchor.id] : [],
-    wave: 5,
-    priority: 'high',
-    status: 'completed',
-    assignedModel: agent.assignedModel,
-    startedAt: now,
-    completedAt: now,
-    durationMs,
-    retryCount: 0,
-    targetFiles: agent.ownedPaths,
-    outputSummary: `Completed targeted directive ("${directive}") using ${agent.assignedModel} in ${(durationMs / 1000).toFixed(1)}s.`,
-    acceptancePassed: true,
-    providerSource: 'deterministic-engine',
-  };
-
-  const nextSelected = project.selectedAgents.includes(agent.id)
-    ? project.selectedAgents
-    : [...project.selectedAgents, agent.id];
-
-  const newLog: BuildLogEntry = {
-    id: `log-agent-run-${Date.now()}`,
-    timestamp: now,
-    level: 'success',
-    agentId: agent.id,
-    message: `Executed targeted session task "${directive}" (${(durationMs / 1000).toFixed(1)}s) via ${agent.assignedModel}.`,
-    durationMs,
-  };
-
-  return {
-    ...project,
-    updatedAt: now,
-    selectedAgents: nextSelected,
-    tasks: [...project.tasks, newTask],
-    logs: [...project.logs, newLog],
-    checkpointVersion: project.checkpointVersion + 1,
-  };
-}
-
 export function computeFileDiffSummary(
   currentContent: string,
   baselineContent: string
@@ -2665,7 +2716,10 @@ export function resolveRosterAgentId(rosterOrPlatformId: string): AgentId {
  * 5. Explains which engineer was chosen and why in one or two sentences.
  */
 export function routeJobWithAutoRouter(jobDescription: string): AutoRouterDecision {
-  const lower = jobDescription.toLowerCase();
+  const searchableJob = normalizeSearchText(jobDescription);
+  const lower = {
+    includes: (keyword: string) => matchesNormalizedKeyword(searchableJob, keyword),
+  };
 
   const screenKeywords = [
     'screen',
@@ -2691,14 +2745,149 @@ export function routeJobWithAutoRouter(jobDescription: string): AutoRouterDecisi
   const supportingSet = new Set<string>();
   let reason = '';
 
-  if (lower.includes('solidity') || lower.includes('smart contract') || lower.includes('web3') || lower.includes('foundry') || lower.includes('hardhat') || lower.includes('wallet')) {
+  if (
+    lower.includes('fullstack') ||
+    lower.includes('full-stack') ||
+    lower.includes('cross-layer')
+  ) {
+    lead = 'fullstack';
+    supportingSet.add('frontend');
+    supportingSet.add('backend');
+    reason =
+      'Chose Full stack as lead to deliver the database, API, and UI as one working vertical slice, supported by Frontend and Backend.';
+  } else if (
+    lower.includes('red team') ||
+    lower.includes('red-team') ||
+    lower.includes('penetration test') ||
+    lower.includes('pentest') ||
+    lower.includes('adversarial') ||
+    lower.includes('sql injection') ||
+    lower.includes('xss') ||
+    lower.includes('privilege escalation')
+  ) {
+    lead = 'red-team-agent';
+    supportingSet.add('security');
+    supportingSet.add('backend');
+    reason =
+      'Chose Red team as lead to probe adversarial attack paths, injection risks, and authorization boundaries, supported by Security and Backend.';
+  } else if (
+    lower.includes('chaos') ||
+    lower.includes('fault injection') ||
+    lower.includes('circuit breaker') ||
+    lower.includes('resilience test') ||
+    lower.includes('inject latency')
+  ) {
+    lead = 'chaos-engineer';
+    supportingSet.add('sre');
+    supportingSet.add('backend');
+    reason =
+      'Chose Chaos engineer as lead to design bounded fault-injection experiments and verify circuit-breaker recovery, supported by SRE and Backend.';
+  } else if (
+    lower.includes('consensus') ||
+    lower.includes('quorum') ||
+    lower.includes('multi-model judge') ||
+    lower.includes('model disagreement') ||
+    lower.includes('judge agent')
+  ) {
+    lead = 'consensus-judge-agent';
+    supportingSet.add('ai-engineering');
+    supportingSet.add('testing');
+    reason =
+      'Chose Consensus judge as lead to coordinate multi-model votes and resolve disagreements into a reproducible verdict, supported by AI engineering and Testing.';
+  } else if (
+    lower.includes('frontier') ||
+    lower.includes('pareto') ||
+    lower.includes('cost latency') ||
+    lower.includes('model routing') ||
+    lower.includes('routing policy')
+  ) {
+    lead = 'frontier-optimizer-agent';
+    supportingSet.add('performance');
+    supportingSet.add('mlops');
+    reason =
+      'Chose Frontier optimizer as lead to map the cost-latency-quality Pareto frontier and define routing policy, supported by Performance and MLOps.';
+  } else if (
+    lower.includes('er diagram') ||
+    lower.includes('er schema') ||
+    lower.includes('entity relationship') ||
+    lower.includes('schema architect') ||
+    lower.includes('schema workbench')
+  ) {
+    lead = 'schema-architect-agent';
+    supportingSet.add('database');
+    supportingSet.add('migration');
+    reason =
+      'Chose Schema architect as lead to model entities, relationships, and reversible schema migrations, supported by Database and Migration.';
+  } else if (
+    lower.includes('reverse engineer') ||
+    lower.includes('reverse-engineer') ||
+    lower.includes('reverse engineering') ||
+    lower.includes('legacy repo') ||
+    lower.includes('legacy codebase')
+  ) {
+    lead = 'reverse-engineer-agent';
+    supportingSet.add('api');
+    supportingSet.add('docs');
+    reason =
+      'Chose Reverse engineer as lead to recover contracts and dependencies from the existing codebase with an evidence-traced blueprint, supported by API and Docs.';
+  } else if (
+    lower.includes('time travel') ||
+    lower.includes('time-travel') ||
+    lower.includes('deterministic replay') ||
+    lower.includes('replay forensics') ||
+    lower.includes('forensic timeline')
+  ) {
+    lead = 'time-travel-debugger';
+    supportingSet.add('testing');
+    supportingSet.add('qa');
+    reason =
+      'Chose Time-travel debugger as lead to capture a deterministic snapshot and replay the failure to its first divergent state, supported by Testing and QA.';
+  } else if (
+    lower.includes('checkpoint diff') ||
+    lower.includes('checkpoint audit') ||
+    lower.includes('side-by-side diff') ||
+    lower.includes('checkpoint branch')
+  ) {
+    lead = 'checkpoint-diff-auditor';
+    supportingSet.add('qa');
+    supportingSet.add('review-repair-agent');
+    reason =
+      'Chose Checkpoint diff auditor as lead to compare concurrent branches and report every semantic and schema difference, supported by QA and Review/repair.';
+  } else if (
+    lower.includes('self healing') ||
+    lower.includes('self-healing') ||
+    lower.includes('auto heal') ||
+    lower.includes('self repair') ||
+    lower.includes('mcp telemetry') ||
+    lower.includes('runtime exception')
+  ) {
+    lead = 'self-healing-agent';
+    supportingSet.add('sre');
+    supportingSet.add('security');
+    reason =
+      'Chose Self-healing as lead to trace production runtime failures and require approval-gated repair loops, supported by SRE and Security.';
+  } else if (
+    lower.includes('a/b test') ||
+    lower.includes('a/b') ||
+    lower.includes('ab test') ||
+    lower.includes('conversion variant') ||
+    lower.includes('variant lift') ||
+    lower.includes('checkout variant')
+  ) {
+    lead = 'ab-experiment-optimizer';
+    if (hasScreen) supportingSet.add('frontend');
+    supportingSet.add('data-science');
+    supportingSet.add('growth');
+    reason =
+      'Chose A/B experiment optimizer as lead to define a clean experiment ledger, sample size, and honest variant lift analysis, supported by Data science and Growth.';
+  } else if (lower.includes('solidity') || lower.includes('smart contract') || lower.includes('web3') || lower.includes('foundry') || lower.includes('hardhat') || lower.includes('wallet')) {
     lead = 'web3';
     supportingSet.add('security');
     if (hasScreen) supportingSet.add('frontend');
     reason =
       'Chose Web3 as lead to own Solidity smart contracts, Foundry/Hardhat invariant tests, and testnet safeguards, with Security auditing reentrancy risk' +
       (hasScreen ? ' and Frontend leading design for the wallet-connected screen.' : '.');
-  } else if (lower.includes('firmware') || lower.includes('embedded') || lower.includes('driver') || lower.includes('interrupt') || lower.includes('watchdog') || lower.includes('ram')) {
+  } else if (lower.includes('firmware') || lower.includes('embedded') || lower.includes('device driver') || lower.includes('kernel driver') || lower.includes('interrupt') || lower.includes('watchdog') || lower.includes('ram')) {
     lead = 'embedded';
     supportingSet.add('security');
     reason =
@@ -2722,7 +2911,7 @@ export function routeJobWithAutoRouter(jobDescription: string): AutoRouterDecisi
     supportingSet.add('security');
     reason =
       'Chose Extension as lead to architect the Manifest V3 service worker and minimum permissions, with Frontend leading popup screen design and Security reviewing permissions.';
-  } else if (lower.includes('phaser') || lower.includes('pixijs') || lower.includes('three.js') || lower.includes('godot') || lower.includes('unity') || lower.includes('game loop')) {
+  } else if (lower.includes('phaser') || lower.includes('pixijs') || lower.includes('three.js') || lower.includes('godot') || lower.includes('unity') || lower.includes('game loop') || lower.includes('game')) {
     lead = 'game';
     if (hasScreen) supportingSet.add('frontend');
     supportingSet.add('performance');
@@ -2764,7 +2953,7 @@ export function routeJobWithAutoRouter(jobDescription: string): AutoRouterDecisi
     supportingSet.add('sre');
     reason =
       'Chose MLOps as lead to manage model versioning, canary serving rollouts, and drift threshold alerts.';
-  } else if (lower.includes('fine-tun') || lower.includes('training pipeline') || lower.includes('held-out') || lower.includes('ml engineering')) {
+  } else if (lower.includes('fine-tune') || lower.includes('fine tune') || lower.includes('fine tuning') || lower.includes('training pipeline') || lower.includes('held-out') || lower.includes('ml engineering')) {
     lead = 'ml-engineering';
     supportingSet.add('data-science');
     supportingSet.add('mlops');
@@ -2877,37 +3066,6 @@ export function routeJobWithAutoRouter(jobDescription: string): AutoRouterDecisi
     order,
     hasScreen,
   };
-}
-
-/**
- * Dispatches an Auto-Routed engineering team (lead + supporting specialists)
- * into the active project session in execution order, incrementing each agent's session counter.
- */
-export function dispatchAutoRoutedTeam(
-  project: BuildProject,
-  decision: AutoRouterDecision,
-  jobDescription: string,
-  agentsCatalog: AgentDefinition[] = INITIAL_AGENTS
-): BuildProject {
-  let updated = { ...project };
-  for (const rosterId of decision.order) {
-    const resolvedId = resolveRosterAgentId(rosterId);
-    const agent = agentsCatalog.find((a) => a.id === resolvedId);
-    if (agent) {
-      const roleTag =
-        rosterId === decision.lead
-          ? '[Auto Lead Engineer]'
-          : rosterId === 'frontend' && decision.hasScreen
-            ? '[Auto Design Lead]'
-            : '[Auto Supporting Specialist]';
-      updated = executeTargetedAgentTask(
-        updated,
-        agent,
-        `${roleTag} ${jobDescription}`
-      );
-    }
-  }
-  return updated;
 }
 
 /**
