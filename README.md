@@ -70,8 +70,10 @@ Power the 5 Advanced Autonomous Engineering Suites:
 50. `ab-experiment-optimizer` — Autonomous A/B Conversion Optimizer (`gemma4:31b`)
 
 ### Tier 4 · Meta-Router (`+1`) & On-Demand Swarm
-- **Auto Meta-Router (`auto`)**: Picks 1 lead engineer + up to 3 supporting engineers; enforces the rule that Frontend leads design whenever a job involves a screen.
+- **Auto Meta-Router (`auto`)**: Picks 1 lead engineer + up to 3 supporting engineers; enforces the rule that Frontend leads design whenever a job involves a screen. Dispatching the selected team runs one live Ollama Cloud call per specialist and reports the number of successful calls.
+- **Targeted agent tasks**: The Agent Control Center runs a selected catalog agent against its assigned model through `POST /api/agents/run`. Successful replies and provider failures are recorded in project task history. Replies are findings only; they do not directly edit project files.
 - **Agent swarm**: Runs four authenticated specialist model calls in parallel (database, backend, accessibility, and testing) and synthesizes their actual findings.
+- **Execution limits**: Live agent runs require a signed-in account with workspace write access and a configured Ollama Cloud connection. Security, red-team, and chaos-engineering specialists are excluded from live targeted execution.
 
 ---
 
@@ -116,6 +118,7 @@ Power the 5 Advanced Autonomous Engineering Suites:
 │   ├── api/
 │   │   ├── deploy/route.ts       # Cloudflare Workers production gate (token verify + handoff)
 │   │   ├── agent-swarm/route.ts  # Authenticated parallel specialist calls and synthesis
+│   │   ├── agents/run/route.ts   # Authenticated live targeted-agent execution
 │   │   ├── ollama/route.ts       # Server-side Ollama Cloud SDK adapter & multi-model benchmark API
 │   │   └── projects/route.ts     # Durable project, checkpoint, and 50-agent state persistence API
 │   ├── globals.css               # Tailwind CSS v4 global stylesheet
