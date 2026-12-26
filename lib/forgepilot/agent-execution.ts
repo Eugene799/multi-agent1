@@ -27,6 +27,7 @@ const MAX_TASK_FILES = 8;
 const MAX_TASK_FILE_CHARS = 40_000;
 const MAX_TASK_TOTAL_CHARS = 80_000;
 const MAX_AUTO_ROUTED_AGENTS = 4;
+export const AGENT_EXECUTION_OLLAMA_TIMEOUT_MS = 120_000;
 
 export type AgentModelChatFn = (input: OllamaCloudChatInput) => Promise<OllamaCloudChatOutput>;
 
@@ -282,7 +283,9 @@ export async function executeTargetedAgentTaskWithModel(
     'Execute deep verification and module boundary optimization for your owned area.';
   const prompt = buildAgentTaskPrompt({ project, agent, directive });
   const requestedModel = agentModel(options);
-  const chat: AgentModelChatFn = options.chat ?? ((input) => chatWithOllamaCloud(input));
+  const chat: AgentModelChatFn =
+    options.chat ??
+    ((input) => chatWithOllamaCloud(input, { timeoutMs: AGENT_EXECUTION_OLLAMA_TIMEOUT_MS }));
 
   let output: OllamaCloudChatOutput;
   try {
