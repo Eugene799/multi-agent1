@@ -9,8 +9,8 @@ import {
 } from '@/lib/forgepilot/config';
 import {
   applyControlledFilePatch,
-  dispatchAutoRoutedTeam,
   executeAutomaticRepair,
+  resolveRosterAgentId,
   executeTargetedAgentTask,
   runFastBuildBenchmarkSuite,
   runVerificationPipeline,
@@ -815,39 +815,73 @@ export default function ForgePilotPlatformPage({
     persistPlatformState({ agents: nextAgents });
   };
 
-  const handleRunTargetedAgentTask = (
+  const handleRunTargetedAgentTask = async (
     agent: AgentDefinition,
     customDirective?: string
-  ) => {
-    if (!activeProject) return;
-    const updatedProject = executeTargetedAgentTask(
-      activeProject,
-      agent,
-      customDirective
-    );
-    const nextProjects = projects.map((p) =>
-      p.id === activeProject.id ? updatedProject : p
-    );
-    setProjects(nextProjects);
-    persistPlatformState({ projects: nextProjects });
+  ): Promise<{ success: boolean; response?: string; error?: string }> => {
+    if (!activeProject) return { success: false, error: 'Select a project first.' };
+    const project = activeProject;
+    let result: { success: boolean; response?: string; error?: string };
+    const startedAt = Date.now();
+    try {
+      const response = await fetch('/api/agents/run', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          agentId: agent.id,
+          model: agent.assignedModel,
+          systemPrompt: agent.systemPrompt,
+          directive: customDirective?.trim() || `Review the project as ${agent.name}.`,
+          projectName: project.name,
+          projectPrompt: project.prompt,
+        }),
+      });
+      const payload = (await response.json()) as {
+        success?: boolean;
+        response?: string;
+        error?: string;
+        message?: string;
+      };
+      result = {
+        success: response.ok && payload.success === true,
+        response: payload.response,
+        error: payload.error ?? payload.message ?? (!response.ok ? `Agent request failed (${response.status}).` : undefined),
+      };
+    } catch (error) {
+      result = {
+        success: false,
+        error: error instanceof Error ? error.message : 'Agent request failed.',
+      };
+    }
+    commitProjects((current) => current.map((entry) =>
+      entry.id === project.id
+        ? executeTargetedAgentTask(entry, agent, customDirective, {
+            ...result,
+            response: result.response ?? '',
+            model: agent.assignedModel,
+            durationMs: Date.now() - startedAt,
+          })
+        : entry
+    ));
+    return result;
   };
 
-  const handleDispatchAutoRoutedTeam = (
+  const handleDispatchAutoRoutedTeam = async (
     decision: AutoRouterDecision,
     jobDescription: string
-  ) => {
-    if (!activeProject) return;
-    const updatedProject = dispatchAutoRoutedTeam(
-      activeProject,
-      decision,
-      jobDescription,
-      agents
-    );
-    const nextProjects = projects.map((p) =>
-      p.id === activeProject.id ? updatedProject : p
-    );
-    setProjects(nextProjects);
-    persistPlatformState({ projects: nextProjects });
+  ): Promise<{ succeeded: number; total: number }> => {
+    const project = activeProject;
+    if (!project) return { succeeded: 0, total: 0 };
+    const specialists = [...new Set(decision.order)]
+      .map((rosterId) => agents.find((agent) => agent.id === resolveRosterAgentId(rosterId)))
+      .filter((agent): agent is AgentDefinition => Boolean(agent));
+    const outcomes = await Promise.all(specialists.map((agent) =>
+      handleRunTargetedAgentTask(agent, `[Auto Router: ${agent.id}] ${jobDescription}`)
+    ));
+    return {
+      succeeded: outcomes.filter((outcome) => outcome.success).length,
+      total: outcomes.length,
+    };
   };
 
   const handleApplyFilePatch = (params: {

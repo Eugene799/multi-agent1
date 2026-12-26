@@ -48,11 +48,11 @@ interface AgentControlCenterProps {
   onRunTargetedAgentTask: (
     agent: AgentDefinition,
     customDirective?: string
-  ) => void;
+  ) => Promise<{ success: boolean; response?: string; error?: string }>;
   onDispatchAutoRoutedTeam?: (
     decision: AutoRouterDecision,
     jobDescription: string
-  ) => void;
+  ) => Promise<{ succeeded: number; total: number }>;
 }
 
 export function AgentControlCenterView({
@@ -90,12 +90,14 @@ export function AgentControlCenterView({
     'Execute deep verification & module boundary optimization pass'
   );
   const [taskRunNotice, setTaskRunNotice] = useState('');
+  const [isRunningAgentTask, setIsRunningAgentTask] = useState(false);
 
   // Auto Router ('auto') interactive state
   const [autoJobPrompt, setAutoJobPrompt] = useState(
     'Build a Solidity smart contract vault with Foundry invariant tests and a wallet-connected dashboard screen'
   );
   const [autoDispatchNotice, setAutoDispatchNotice] = useState('');
+  const [isDispatchingAutoRouter, setIsDispatchingAutoRouter] = useState(false);
   const autoDecision = routeJobWithAutoRouter(autoJobPrompt);
 
   const sessionStats = calculateAgentSessionStats(activeProject, agents);
@@ -131,32 +133,48 @@ export function AgentControlCenterView({
     setSaveFeedback(`Saved specification for ${selectedAgent.name}.`);
   };
 
-  const handleDispatchSessionTask = (e: React.FormEvent) => {
+  const handleDispatchSessionTask = async (e: React.FormEvent) => {
     e.preventDefault();
-    onRunTargetedAgentTask(selectedAgent, taskDirectiveDraft);
-    const updatedCount =
-      (sessionStats[selectedAgent.id]?.tasksProcessed ?? 0) + 1;
-    setTaskRunNotice(
-      `Dispatched task to ${selectedAgent.name} — session usage counter updated to ${updatedCount} tasks.`
-    );
+    setIsRunningAgentTask(true);
+    setTaskRunNotice(`Running ${selectedAgent.name} with ${selectedAgent.assignedModel}…`);
+    try {
+      const result = await onRunTargetedAgentTask(selectedAgent, taskDirectiveDraft);
+      setTaskRunNotice(
+        result.success
+          ? `${selectedAgent.name} returned: ${result.response ?? 'Task completed.'}`
+          : `${selectedAgent.name} failed: ${result.error ?? 'No model response.'}`
+      );
+    } catch (error) {
+      setTaskRunNotice(error instanceof Error ? error.message : 'Agent task failed.');
+    } finally {
+      setIsRunningAgentTask(false);
+    }
   };
 
-  const handleDispatchAutoRouter = (e: React.FormEvent) => {
+  const handleDispatchAutoRouter = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (onDispatchAutoRoutedTeam) {
-      onDispatchAutoRoutedTeam(autoDecision, autoJobPrompt);
-    } else {
-      for (const rosterId of autoDecision.order) {
-        const resolvedId = resolveRosterAgentId(rosterId);
-        const ag = agents.find((a) => a.id === resolvedId);
-        if (ag) {
-          onRunTargetedAgentTask(ag, `[Auto Routed: ${rosterId}] ${autoJobPrompt}`);
-        }
-      }
+    setIsDispatchingAutoRouter(true);
+    setAutoDispatchNotice(`Running ${autoDecision.order.length} specialist model calls…`);
+    try {
+      const result = onDispatchAutoRoutedTeam
+        ? await onDispatchAutoRoutedTeam(autoDecision, autoJobPrompt)
+        : await (async () => {
+            const specialists = autoDecision.order
+              .map((rosterId) => agents.find((agent) => agent.id === resolveRosterAgentId(rosterId)))
+              .filter((agent): agent is AgentDefinition => Boolean(agent));
+            const outcomes = await Promise.all(specialists.map((agent) =>
+              onRunTargetedAgentTask(agent, `[Auto Routed: ${agent.id}] ${autoJobPrompt}`)
+            ));
+            return { succeeded: outcomes.filter((outcome) => outcome.success).length, total: outcomes.length };
+          })();
+      setAutoDispatchNotice(
+        `Auto Router completed ${result.succeeded}/${result.total} live specialist calls (${autoDecision.order.join(' → ')}).`
+      );
+    } catch (error) {
+      setAutoDispatchNotice(error instanceof Error ? error.message : 'Auto Router dispatch failed.');
+    } finally {
+      setIsDispatchingAutoRouter(false);
     }
-    setAutoDispatchNotice(
-      `Auto Router dispatched ${autoDecision.order.join(' → ')} (${autoDecision.order.length} specialist tasks executed in session).`
-    );
   };
 
   const filteredAgents = agents.filter((a) => {
@@ -268,10 +286,11 @@ export function AgentControlCenterView({
                 />
                 <button
                   type="submit"
-                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700 transition-colors whitespace-nowrap shrink-0"
+                  disabled={isDispatchingAutoRouter}
+                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700 transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
                 >
                   <Play className="w-3.5 h-3.5" />
-                  Dispatch Auto-Routed Team
+                  {isDispatchingAutoRouter ? 'Running specialists…' : 'Dispatch Auto-Routed Team'}
                 </button>
               </div>
             </div>
@@ -713,13 +732,14 @@ export function AgentControlCenterView({
             />
             <button
               type="submit"
-              className="w-full inline-flex items-center justify-center gap-1.5 py-2 px-4 rounded-lg bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700 transition-colors"
+              disabled={isRunningAgentTask}
+              className="w-full inline-flex items-center justify-center gap-1.5 py-2 px-4 rounded-lg bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700 transition-colors disabled:opacity-50"
             >
               <Play className="w-3.5 h-3.5" />
-              Execute Task with {selectedAgent.name}
+              {isRunningAgentTask ? 'Running agent…' : `Execute Task with ${selectedAgent.name}`}
             </button>
             {taskRunNotice && (
-              <p className="text-xs font-medium text-emerald-700">
+              <p className={`text-xs font-medium ${taskRunNotice.includes(' failed:') || taskRunNotice.endsWith('failed.') ? 'text-red-700' : 'text-emerald-700'}`}>
                 {taskRunNotice}
               </p>
             )}

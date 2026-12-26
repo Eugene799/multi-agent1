@@ -291,6 +291,26 @@ test('Session Telemetry & Follow-Up Features: calculateAgentSessionStats and exe
     'Running targeted agent task increments session task usage counter by 1'
   );
 
+  const liveSuccess = executeTargetedAgentTask(project, frontendAgent, 'Review the page', {
+    success: true,
+    response: 'Found two actionable accessibility improvements.',
+    model: frontendAgent.assignedModel,
+    durationMs: 1250,
+  }).tasks.at(-1)!;
+  assert.equal(liveSuccess.status, 'completed');
+  assert.equal(liveSuccess.providerSource, 'ollama-cloud');
+  assert.equal(liveSuccess.outputSummary, 'Found two actionable accessibility improvements.');
+
+  const liveFailure = executeTargetedAgentTask(project, frontendAgent, 'Review the page', {
+    success: false,
+    response: '',
+    model: frontendAgent.assignedModel,
+    durationMs: 700,
+    error: 'Provider unavailable.',
+  }).tasks.at(-1)!;
+  assert.equal(liveFailure.status, 'failed');
+  assert.equal(liveFailure.acceptancePassed, false);
+
   const diff = computeFileDiffSummary('line1\nline2_modified', 'line1\nline2');
   assert.equal(diff.hasChangesFromBaseline, true);
   assert.equal(diff.addedLines, 1);

@@ -2545,14 +2545,15 @@ export function calculateAgentSessionStats(
 export function executeTargetedAgentTask(
   project: BuildProject,
   agent: AgentDefinition,
-  customDirective?: string
+  customDirective?: string,
+  result?: { success: boolean; response: string; model: string; durationMs: number; error?: string }
 ): BuildProject {
   const now = new Date().toISOString();
   const directive =
     customDirective?.trim() ||
     `Run targeted ${agent.name} optimization & compliance verification pass`;
 
-  const durationMs = 2400 + (agent.index % 5) * 450;
+  const durationMs = result?.durationMs ?? 2400 + (agent.index % 5) * 450;
   const reviewAnchor = project.tasks.find(
     (t) => t.id === 'task-review-repair-agent'
   );
@@ -2566,16 +2567,18 @@ export function executeTargetedAgentTask(
     dependencies: fallbackAnchor ? [fallbackAnchor.id] : [],
     wave: 5,
     priority: 'high',
-    status: 'completed',
-    assignedModel: agent.assignedModel,
+    status: result ? (result.success ? 'completed' : 'failed') : 'completed',
+    assignedModel: result?.model ?? agent.assignedModel,
     startedAt: now,
     completedAt: now,
     durationMs,
     retryCount: 0,
     targetFiles: agent.ownedPaths,
-    outputSummary: `Completed targeted directive ("${directive}") using ${agent.assignedModel} in ${(durationMs / 1000).toFixed(1)}s.`,
-    acceptancePassed: true,
-    providerSource: 'deterministic-engine',
+    outputSummary: result
+      ? (result.error ?? result.response).slice(0, 1000)
+      : `Completed targeted directive ("${directive}") using ${agent.assignedModel} in ${(durationMs / 1000).toFixed(1)}s.`,
+    acceptancePassed: result?.success ?? true,
+    providerSource: result ? 'ollama-cloud' : 'deterministic-engine',
   };
 
   const nextSelected = project.selectedAgents.includes(agent.id)
@@ -2585,9 +2588,13 @@ export function executeTargetedAgentTask(
   const newLog: BuildLogEntry = {
     id: `log-agent-run-${Date.now()}`,
     timestamp: now,
-    level: 'success',
+    level: result ? (result.success ? 'success' : 'error') : 'success',
     agentId: agent.id,
-    message: `Executed targeted session task "${directive}" (${(durationMs / 1000).toFixed(1)}s) via ${agent.assignedModel}.`,
+    message: result
+      ? result.error
+        ? `Targeted task failed via ${result.model}: ${result.error}`
+        : `Completed targeted task via ${result.model} in ${(durationMs / 1000).toFixed(1)}s.`
+      : `Executed targeted session task "${directive}" (${(durationMs / 1000).toFixed(1)}s) via ${agent.assignedModel}.`,
     durationMs,
   };
 
