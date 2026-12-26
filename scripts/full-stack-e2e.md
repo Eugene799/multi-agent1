@@ -14,11 +14,19 @@ temp directory, which is what `/api/health` reports as `sqliteScratch: true`):
 npx next build
 
 FORGEPILOT_DB_PATH=/tmp/full-stack-e2e.db DATABASE_URL= \
-  CLOUDFLARE_API_TOKEN= CF_API_TOKEN= npx next start -p 3311
+  CLOUDFLARE_API_TOKEN= CF_API_TOKEN= \
+  STRIPE_SECRET_KEY="$LOCAL_TEST_STRIPE_KEY" npx next start -p 3311
 
 FORGEPILOT_DB_PATH=/tmp/full-stack-e2e.db E2E_BASE=http://127.0.0.1:3311 \
   npx --yes bun@1.4.4 run scripts/full-stack-e2e.ts
 ```
+
+Put a local test-mode Stripe key in `LOCAL_TEST_STRIPE_KEY` for that shell only;
+never commit it. It enables local test-mode billing so the script can seed an
+active plan and credits in the scratch SQLite file after verifying the
+free-workspace gates. When the server has no `OLLAMA_API_KEY`, `/api/e2e-build`
+must fail with `503 model_unavailable` and refund the credit; with a real key it
+must finish all five stages and keep the one-credit charge.
 
 Stop the server afterwards (kill the process group if it was started with
 `setsid`). The script creates its own project through the engine and saves it
@@ -38,8 +46,13 @@ Before the signup write, the script stops unless `/api/health` reports
 
 - Saved failing checks plus a body that claims they passed → `409`
   `verification_checks_failed` with blocking checks.
-- Saved passing checks plus a body that claims failures → `200`
-  `blocked-missing-credentials` (the saved state wins).
+- Saved passing checks on a verified, paid workspace plus a body that claims
+  failures → `503 composio_not_configured` with a saved
+  `blocked-missing-credentials` record (the saved state wins). On a free
+  workspace the same request returns `402 plan_required`.
+- Signed-out `/api/e2e-build` and `/api/labs` → `401`; free-workspace
+  `/api/e2e-build` → `402 plan_required`; labs empty requests → `400
+  invalid_request`; labs ingest of private/loopback URLs → `400 invalid_url`.
 - Missing id → `400`, unknown id → `404`, unconfirmed authorization →
   `awaiting-authorization`.
 

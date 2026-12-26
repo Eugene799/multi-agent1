@@ -704,11 +704,11 @@ Describe an entire business or SaaS product in one prompt. This runs the real Ol
             </p>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2 lg:shrink-0">
             <button
               type="button"
               onClick={() => handleRunSelfDirectedPipeline(false)}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              className="inline-flex w-full sm:w-auto items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors whitespace-nowrap"
             >
               <Play className="w-3.5 h-3.5" />
               Run Self-Directed Project Builder
@@ -716,7 +716,7 @@ Describe an entire business or SaaS product in one prompt. This runs the real Ol
             <button
               type="button"
               onClick={() => handleRunSelfDirectedPipeline(true)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-text bg-surface-2 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              className="inline-flex w-full sm:w-auto items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-medium text-text bg-surface-2 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap"
             >
               Build & Open in DAG Workspace
             </button>
@@ -1064,8 +1064,8 @@ Describe an entire business or SaaS product in one prompt. This runs the real Ol
                     onClick={() => handleToggleWorkflowNodeApproval(node.id)}
                     className={`px-2.5 py-1 rounded text-xs font-medium whitespace-nowrap shrink-0 ${
                       node.status === 'passed'
-                        ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
-                        : 'bg-amber-50 text-amber-800 border border-amber-200'
+                        ? 'bg-success-soft text-success border border-line'
+                        : 'bg-warn-soft text-warn border border-line'
                     }`}
                   >
                     {node.status === 'passed'

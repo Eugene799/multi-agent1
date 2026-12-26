@@ -277,42 +277,42 @@ export function AdvancedEngineeringLabsView({
   return (
     <div className="space-y-8" data-testid="advanced-engineering-labs-view">
       <div className="bg-ink text-white border border-slate-800 rounded-xl p-6 space-y-4">
-        <div className="flex items-center gap-2 text-xs font-mono text-emerald-400">
+        <div className="flex items-center gap-2 text-xs font-mono text-white">
           <Sparkles className="w-4 h-4" /> Advanced Engineering Labs · live tools, no simulated scores
         </div>
         <h1 className="text-xl font-bold">Real security, resilience, consensus, schema and model tools</h1>
-        <p className="text-sm text-slate-300 max-w-3xl">
+        <p className="text-sm text-white max-w-3xl">
           Every result on this page comes from scanning your actual project files, parsing input you
           provide, or calling Ollama Cloud with your file as context. Metrics that require live
           production traffic say so instead of inventing numbers.
         </p>
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs" data-testid="platform-agent-census-grid">
           <div className="bg-ink-2 border border-slate-700 rounded-lg p-3">
-            <div className="text-slate-400">Named agents</div>
+            <div className="text-white">Named agents</div>
             <div className="text-lg font-bold text-white">{census.namedPersistentRosterTotal}</div>
           </div>
           <div className="bg-ink-2 border border-slate-700 rounded-lg p-3">
-            <div className="text-slate-400">Auto router</div>
+            <div className="text-white">Auto router</div>
             <div className="text-lg font-bold text-white">{census.metaRouterCount}</div>
           </div>
           <div className="bg-ink-2 border border-slate-700 rounded-lg p-3">
-            <div className="text-slate-400">Swarm capacity</div>
+            <div className="text-white">Swarm capacity</div>
             <div className="text-lg font-bold text-white">{census.ephemeralSwarmCapacity}</div>
           </div>
           <div className="bg-ink-2 border border-slate-700 rounded-lg p-3">
-            <div className="text-slate-400">Total roster</div>
+            <div className="text-white">Total roster</div>
             <div className="text-lg font-bold text-white">{census.grandTotalPlatformAgents}</div>
           </div>
         </div>
       </div>
 
       {banner && (
-        <div className="border border-emerald-300 bg-emerald-50 text-emerald-900 rounded-lg px-4 py-3 text-sm">
+        <div className="border border-line bg-success-soft text-success rounded-lg px-4 py-3 text-sm">
           {banner}
         </div>
       )}
       {error && (
-        <div className="border border-red-300 bg-red-50 text-red-900 rounded-lg px-4 py-3 text-sm">
+        <div className="border border-line bg-danger-soft text-danger rounded-lg px-4 py-3 text-sm">
           {error}
         </div>
       )}
@@ -326,8 +326,8 @@ export function AdvancedEngineeringLabsView({
             <span
               className={`text-xs font-mono px-2 py-1 rounded ${
                 security.vulnerableCount > 0
-                  ? 'bg-red-100 text-red-800'
-                  : 'bg-emerald-100 text-emerald-800'
+                  ? 'bg-danger-soft text-danger'
+                  : 'bg-success-soft text-success'
               }`}
             >
               {security.securityPostureScore}/100 · {security.blockedCount}/{security.probes.length} clean
@@ -384,8 +384,8 @@ export function AdvancedEngineeringLabsView({
                 <span
                   className={`font-mono text-[10px] px-2 py-0.5 rounded ${
                     check.found
-                      ? 'bg-emerald-100 text-emerald-800'
-                      : 'bg-amber-100 text-amber-800'
+                      ? 'bg-success-soft text-success'
+                      : 'bg-warn-soft text-warn'
                   }`}
                 >
                   {check.found ? 'found' : 'missing'}

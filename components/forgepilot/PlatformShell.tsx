@@ -415,7 +415,7 @@ export function PlatformShell({
               Retry save
             </button>
           ) : (
-            <span className="inline-flex items-center gap-1.5 text-[10px] text-white/75" role="status" aria-live="polite">
+            <span className="inline-flex items-center gap-1.5 text-[10px] text-white" role="status" aria-live="polite">
               <StatusDot status={saveStatus} />
               {saveStatus === 'saving' ? 'Saving' : saveStatus === 'connecting' ? 'Connecting' : 'Saved'}
             </span>
