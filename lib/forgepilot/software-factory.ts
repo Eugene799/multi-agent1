@@ -116,8 +116,10 @@ export interface DynamicSwarmAgentInstance {
   assignedModel: string;
   taskScope: string;
   dependencyTaskIds: string[];
-  status: 'spawned' | 'executing' | 'completed-and-terminated';
+  status: 'queued' | 'running' | 'completed' | 'failed';
   durationMs: number;
+  output?: string;
+  error?: string;
 }
 
 export interface VisualWorkflowNode {

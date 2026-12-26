@@ -26,7 +26,6 @@ import {
   SIXTY_SOFTWARE_FACTORY_FEATURES,
   SOFTWARE_FACTORY_MODULES,
   SoftwareFactoryModuleId,
-  spawnDynamicAgentSwarm,
   VisualWorkflowNode,
 } from '@/lib/forgepilot/software-factory';
 import { calculateCommandCenterSummary } from '@/lib/forgepilot/engine';
@@ -156,13 +155,10 @@ export function SoftwareFactoryView({
   const [swarmObjective, setSwarmObjective] = useState<string>(
     'Harden multi-tenant appointment booking concurrency, Stripe webhook retries, and mobile accessibility'
   );
-  const [swarmInstances, setSwarmInstances] = useState<
-    DynamicSwarmAgentInstance[]
-  >(() =>
-    spawnDynamicAgentSwarm(
-      'Harden multi-tenant appointment booking concurrency, Stripe webhook retries, and mobile accessibility'
-    )
-  );
+  const [swarmInstances, setSwarmInstances] = useState<DynamicSwarmAgentInstance[]>([]);
+  const [swarmRunning, setSwarmRunning] = useState(false);
+  const [swarmSynthesis, setSwarmSynthesis] = useState<string | null>(null);
+  const [swarmError, setSwarmError] = useState<string | null>(null);
   const [workflowNodes, setWorkflowNodes] = useState<VisualWorkflowNode[]>(
     INITIAL_WORKFLOW_NODES
   );
@@ -346,28 +342,60 @@ export function SoftwareFactoryView({
     ]);
   };
 
-  const handleSpawnSwarm = () => {
-    const spawned = spawnDynamicAgentSwarm(swarmObjective);
-    setSwarmInstances(spawned);
-    const archAgent =
-      agents.find((a) => a.id === 'software-architect') || agents[0];
-    onRunTargetedAgentTask(
-      archAgent,
-      `Dynamic Agent Swarm (#1): Coordinated ${spawned.length} ephemeral specialists for "${swarmObjective}"`
-    );
-    setExecutionLedger((prev) => [
-      {
+  const handleSpawnSwarm = async () => {
+    if (!swarmObjective.trim() || swarmRunning) return;
+    setSwarmRunning(true);
+    setSwarmError(null);
+    setSwarmSynthesis(null);
+    setSwarmInstances([
+      { id: 'database', title: 'Database specialist', parentSpecialistId: 'database-engineer', assignedModel: 'kimi-k2.7-code', taskScope: 'Data model, consistency, transactions, migrations', dependencyTaskIds: [], status: 'running', durationMs: 0 },
+      { id: 'backend', title: 'Backend specialist', parentSpecialistId: 'backend-engineer', assignedModel: 'glm-5.3-flash', taskScope: 'API behavior, security, reliability', dependencyTaskIds: [], status: 'running', durationMs: 0 },
+      { id: 'quality', title: 'Quality and accessibility specialist', parentSpecialistId: 'accessibility', assignedModel: 'deepseek-v4.1-flash', taskScope: 'Testing, accessibility, edge cases', dependencyTaskIds: [], status: 'running', durationMs: 0 },
+    ]);
+
+    try {
+      const response = await fetch('/api/agent-swarm', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ objective: swarmObjective.trim() }),
+      });
+      const result = await response.json() as {
+        specialists?: Array<{ id: string; title: string; agentId: AgentId; model: string; status: 'completed' | 'failed'; durationMs: number; output: string; error?: string }>;
+        synthesis?: { model: string; output: string } | null;
+        synthesisError?: string;
+        error?: { message?: string };
+      };
+      if (result.specialists) {
+        setSwarmInstances(result.specialists.map((item) => ({
+          id: item.id,
+          title: item.title,
+          parentSpecialistId: item.agentId,
+          assignedModel: item.model,
+          taskScope: item.output || item.error || 'No response.',
+          dependencyTaskIds: [],
+          status: item.status,
+          durationMs: item.durationMs,
+          output: item.output,
+          error: item.error,
+        })));
+      }
+      if (!response.ok) throw new Error(result.error?.message ?? result.synthesisError ?? 'One or more specialist calls failed.');
+      setSwarmSynthesis(result.synthesis?.output ?? null);
+      setExecutionLedger((prev) => [{
         id: `exec-swarm-${Date.now()}`,
         timestamp: new Date().toISOString(),
         featureNumber: 1,
         featureTitle: 'Dynamic Agent Swarm',
         moduleCode: '04',
         priority: 'P0',
-        agentName: 'Software Architect + 4 Ephemeral Specialists',
-        outcome: `Spawned 4 temporary specialists, resolved dependencies, merged changes, and shut down ephemeral workers.`,
-      },
-      ...prev,
-    ]);
+        agentName: 'Three specialists and swarm lead',
+        outcome: 'Completed real specialist model calls and synthesized their findings.',
+      }, ...prev]);
+    } catch (error) {
+      setSwarmError(error instanceof Error ? error.message : 'Swarm request failed.');
+    } finally {
+      setSwarmRunning(false);
+    }
   };
 
   const handleAddWorkflowNode = (e: React.FormEvent) => {
@@ -862,7 +890,7 @@ export function SoftwareFactoryView({
               htmlFor="swarm-objective-input"
               className="block text-xs font-semibold text-text"
             >
-              Dynamic Agent Swarm Task Objective (Spawns Temporary Specialists & Auto-Terminates)
+              Swarm objective (three parallel specialists plus synthesis)
             </label>
             <div className="flex gap-2">
               <input
@@ -875,30 +903,34 @@ export function SoftwareFactoryView({
               <button
                 type="button"
                 onClick={handleSpawnSwarm}
-                className="px-3.5 py-1.5 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                disabled={swarmRunning || !swarmObjective.trim()}
+                className="px-3.5 py-1.5 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap shrink-0"
               >
-                Spawn Ephemeral Swarm
+                {swarmRunning ? 'Running specialists…' : 'Run agent swarm'}
               </button>
             </div>
 
+            {swarmError && <p role="alert" className="text-xs text-red-700">{swarmError}</p>}
             <div className="divide-y divide-slate-200 border border-line rounded-lg">
               {swarmInstances.map((inst) => (
-                <div
-                  key={inst.id}
-                  className="p-2.5 text-xs flex items-center justify-between gap-3"
-                >
-                  <div className="min-w-0">
-                    <div className="font-semibold text-text truncate">
-                      {inst.title} · <span className="font-mono text-muted">{inst.assignedModel}</span>
-                    </div>
-                    <div className="text-muted truncate">{inst.taskScope}</div>
+                <div key={inst.id} className="p-2.5 text-xs space-y-1">
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="font-semibold text-text">{inst.title} · <span className="font-mono text-muted">{inst.assignedModel}</span></div>
+                    <span className={inst.status === 'failed' ? 'text-red-700' : inst.status === 'completed' ? 'text-emerald-700' : 'text-muted'}>
+                      {inst.status}{inst.durationMs ? ` · ${inst.durationMs}ms` : ''}
+                    </span>
                   </div>
-                  <span className="font-mono text-emerald-700 whitespace-nowrap shrink-0 tabular-nums">
-                    {inst.durationMs}ms · Terminated
-                  </span>
+                  {inst.output && <p className="whitespace-pre-wrap text-muted">{inst.output}</p>}
+                  {inst.error && <p className="text-red-700">{inst.error}</p>}
                 </div>
               ))}
             </div>
+            {swarmSynthesis && (
+              <section className="rounded-lg border border-line bg-slate-50 p-3" aria-label="Swarm synthesis">
+                <h3 className="mb-1 text-xs font-semibold text-text">Swarm synthesis</h3>
+                <p className="whitespace-pre-wrap text-xs text-muted">{swarmSynthesis}</p>
+              </section>
+            )}
           </div>
 
           {/* Visual Workflow Builder */}
