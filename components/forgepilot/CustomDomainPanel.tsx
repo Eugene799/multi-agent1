@@ -355,17 +355,15 @@ export function CustomDomainPanel({
     <section className="surface p-6 space-y-4" data-testid="custom-domain-panel">
       <div className="flex flex-col gap-3 border-b border-line pb-3 sm:flex-row sm:items-start sm:justify-between">
         <div>
-          <p className="eyebrow">Custom domain</p>
+          <p className="eyebrow">Your domain</p>
           <h2 className="mt-1 text-base font-semibold text-text">
-            5. Custom web address &amp; HTTPS
+            5. Connect a web address
           </h2>
           <p className="mt-0.5 max-w-2xl text-xs text-muted">
-            Connect a web address you own to {projectName}. Add one CNAME
-            record to keep your current name servers, email and other
-            websites, or move the domain to Cloudflare name servers.
-            ForgePilot connects the address to the published app and turns on
-            HTTPS. After the first production release, the address serves the
-            active release and follows rollbacks.
+            Connect a domain you own to {projectName}. Choose a CNAME record to
+            keep your current DNS and email, or switch the domain to Cloudflare
+            name servers. HTTPS is enabled automatically. After release, this
+            address follows the live version, including rollbacks.
           </p>
         </div>
         <button

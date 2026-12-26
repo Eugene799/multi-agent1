@@ -247,13 +247,13 @@ export function ClientReviewPanel({
     <section className="surface p-6 space-y-4" data-testid="client-review-panel">
       <div className="flex flex-col gap-3 border-b border-line pb-3 sm:flex-row sm:items-start sm:justify-between">
         <div>
-          <p className="eyebrow">Stakeholder sign-off</p>
+          <p className="eyebrow">Before publishing</p>
           <h2 className="mt-1 text-base font-semibold text-text">
-            3. Client review link
+            2. Get client approval
           </h2>
           <p className="mt-0.5 max-w-2xl text-xs text-muted">
-            Share a read-only preview of this exact build. The client can add
-            comments and approve it. Publishing waits for that approval.
+            Share a preview link so your client can review this version, leave
+            comments, and approve it before you publish.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">

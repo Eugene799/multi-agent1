@@ -278,14 +278,13 @@ export function ProductionReleasePanel({
     <section className="surface p-6 space-y-4" data-testid="production-release-panel">
       <div className="flex flex-col gap-3 border-b border-line pb-3 sm:flex-row sm:items-start sm:justify-between">
         <div>
-          <p className="eyebrow">Production releases</p>
+          <p className="eyebrow">Live app</p>
           <h2 className="mt-1 text-base font-semibold text-text">
-            4. Production releases &amp; one-click rollback
+            4. Release and rollback
           </h2>
           <p className="mt-0.5 max-w-2xl text-xs text-muted">
-            Release an approved build to its own production Worker for{' '}
-            {projectName}. Custom web addresses serve the active release. If a
-            release breaks, restore an earlier release in one click.
+            Publish an approved version of {projectName} to its live address. If
+            something goes wrong, restore one of the last 10 releases.
           </p>
         </div>
         <button
@@ -457,7 +456,7 @@ export function ProductionReleasePanel({
               <div className="mt-0.5">
                 {clientApproved
                   ? 'The client approved this exact build through an active review link.'
-                  : 'Create a client review link in section 3 and wait for the client to approve this exact build. A release stays blocked until then.'}
+                  : 'Create a client review link in step 2 and wait for the client to approve this exact build. A release stays blocked until then.'}
               </div>
             </div>
           </div>
@@ -490,13 +489,11 @@ export function ProductionReleasePanel({
                   className="mt-0.5 rounded border-line-strong accent-blue-600"
                 />
                 <span>
-                  <strong>Explicit Production Release Approval:</strong> I
-                  authorize releasing checkpoint{' '}
+                  I approve publishing <strong>{projectName}</strong>, version{' '}
                   <code className="font-mono">
                     v{data.currentBuild.checkpointVersion}
                   </code>{' '}
-                  of <strong>{projectName}</strong> to the production Worker for{' '}
-                  <strong>Cloudflare Workers</strong>.
+                  to the live app on <strong>Cloudflare Workers</strong>.
                 </span>
               </label>
               <button

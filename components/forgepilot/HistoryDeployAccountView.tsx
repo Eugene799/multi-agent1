@@ -814,12 +814,9 @@ function PublishedPreviewsPanel({
     <div className="surface p-5 space-y-3">
       <div className="flex items-center justify-between gap-2">
         <div>
-          <h2 className="text-sm font-bold text-text">Published Preview Workers</h2>
+          <h2 className="text-sm font-bold text-text">Preview deployments</h2>
           <p className="text-xs text-muted mt-0.5">
-            Each publish keeps its own Worker; deleting one removes its
-            workers.dev address. Styles cover the built-in generator&apos;s
-            Tailwind utilities; classes it does not define are named in the
-            publish record when the page writes them literally.
+            Each preview has its own address. Deleting a preview removes that address.
           </p>
         </div>
         <button
@@ -1126,7 +1123,7 @@ export function DeploymentSettingsView({
     if (!clientApproved) {
       setDeployTone('error');
       setDeployMessage(
-        'Publishing waits for client approval. Create a review link in section 3 and wait for the client to approve this exact build.'
+        'Publishing waits for client approval. Create a review link in step 2 and wait for the client to approve this exact build.'
       );
       return;
     }
@@ -1209,52 +1206,49 @@ export function DeploymentSettingsView({
         </div>
       )}
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-stretch">
-        {/* Left: Preview Sandbox & Source Export */}
-        <div className="surface p-6 space-y-4">
-          <div className="border-b border-line pb-3">
-            <h2 className="text-base font-semibold text-text">
-              1. Preview your project
-            </h2>
-            <p className="text-xs text-muted mt-0.5">
-              Generated source code is always preserved regardless of external hosting status
+      <section className="surface p-5 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-base font-semibold text-text">1. Preview your project</h2>
+            <p className="mt-0.5 text-xs text-muted">
+              Check the app before asking for approval or publishing.
+            </p>
+            <p data-testid="preview-verification-summary" className="mt-1 text-xs text-muted">
+              {verificationSummary}
             </p>
           </div>
-
-          <div
-            className={`p-4 rounded-lg border text-xs flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-3 ${
-              allChecksPass
-                ? 'bg-[#ecfdf5] border-[#a7f3d0]'
-                : 'bg-[#fffbeb] border-[#fde68a]'
-            }`}
-          >
-            <div className="space-y-1 min-w-0">
-              <div
-                className={`font-semibold ${allChecksPass ? 'text-[#064e3b]' : 'text-[#92400e]'}`}
-              >
-                {allChecksPass ? 'Preview is ready' : 'Preview needs attention'}
-              </div>
-              <div
-                className={`font-mono break-words ${allChecksPass ? 'text-[#065f46]' : 'text-[#92400e]'}`}
-              >
-                Runtime Mount: app://{project.id} (Checkpoint v{project.checkpointVersion})
-              </div>
-              <div
-                data-testid="preview-verification-summary"
-                className={allChecksPass ? 'text-[#047857]' : 'text-[#92400e]'}
-              >
-                {verificationSummary}
-              </div>
-            </div>
+          <div className="flex items-center gap-3">
+            <span className={`text-xs ${allChecksPass ? 'text-emerald-700' : 'text-amber-700'}`}>
+              {allChecksPass ? 'Checks passed' : 'Checks need attention'}
+            </span>
             <button
               type="button"
-              onClick={() => setShowEmbeddedPreview((v) => !v)}
-              className="px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold whitespace-nowrap shrink-0"
+              onClick={() => setShowEmbeddedPreview((visible) => !visible)}
+              className="px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold"
             >
-              {showEmbeddedPreview
-                ? 'Hide Live Preview Sandbox'
-                : 'Open Live Preview Sandbox'}
+              {showEmbeddedPreview ? 'Hide preview' : 'Open preview'}
             </button>
+          </div>
+        </div>
+        {showEmbeddedPreview && <InteractiveProjectPreview project={project} />}
+      </section>
+
+      <ClientReviewPanel
+        key={reviewBuildKey}
+        projectId={project.id}
+        checkpointVersion={project.checkpointVersion}
+        role={role}
+        onApprovalChange={handleClientApprovalChange}
+      />
+
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-stretch">
+        {/* Project resources */}
+        <div className="surface p-6 space-y-4">
+          <div className="border-b border-line pb-3">
+            <h2 className="text-base font-semibold text-text">Project resources</h2>
+            <p className="text-xs text-muted mt-0.5">
+              Repository and environment-variable reference for this project.
+            </p>
           </div>
 
           <div>
@@ -1280,7 +1274,7 @@ export function DeploymentSettingsView({
 
           <div>
             <span className="block text-xs font-semibold text-[#334155] mb-1">
-              Generated .env.example Template (Zero Hardcoded Secrets)
+              Environment variable template
             </span>
             <pre className="p-3 rounded-lg bg-[#020617] text-[#f1f5f9] font-mono text-xs overflow-x-auto">
               {envExampleFile?.content ||
@@ -1295,7 +1289,7 @@ export function DeploymentSettingsView({
             <div className="border-b border-line pb-3 flex items-center justify-between gap-2">
               <div>
                 <h2 className="text-base font-semibold text-text">
-                  2. Publish to Cloudflare
+                  3. Publish a preview
                 </h2>
                 <p className="text-xs text-muted mt-0.5">
                   Publish the verified build to Cloudflare using the connected account shown below.
@@ -1323,7 +1317,7 @@ export function DeploymentSettingsView({
               </span>
               <span className="flex items-center gap-2 font-medium text-text">
                 <span className="inline-block w-2 h-2 rounded-full bg-[#f6821f]" />
-                Cloudflare Workers · OpenNext-compatible Worker build
+                Cloudflare Workers
               </span>
               {isAdmin && (
                 <div className="grid grid-cols-2 gap-1.5 rounded-control border border-line bg-surface-2 p-1">
@@ -1337,7 +1331,7 @@ export function DeploymentSettingsView({
                         : 'text-muted hover:text-text'
                     }`}
                   >
-                    Platform owner account
+                    Platform account
                   </button>
                   <button
                     type="button"
@@ -1349,7 +1343,7 @@ export function DeploymentSettingsView({
                         : 'text-muted hover:text-text'
                     }`}
                   >
-                    My Cloudflare (Composio)
+                    My Cloudflare account
                   </button>
                 </div>
               )}
@@ -1524,8 +1518,8 @@ export function DeploymentSettingsView({
                   </p>
                 )}
                 <p className="text-[11px] text-[#475569]">
-                  The Worker deploys to your own Cloudflare account. Production releases and
-                  custom domains stay on the platform Cloudflare account.
+                  Preview builds use your Cloudflare account. Live releases and custom domains
+                  are managed by the platform.
                 </p>
               </div>
             )}
@@ -1540,8 +1534,8 @@ export function DeploymentSettingsView({
             >
               <div className="font-semibold">
                 {verificationGate.open
-                  ? 'Promotion Gate Open'
-                  : 'Promotion Gate Blocked'}
+                  ? 'Ready to publish'
+                  : 'Fix these checks before publishing'}
               </div>
               <div className="mt-0.5">{verificationGate.reason}</div>
               {!verificationGate.open &&
@@ -1572,7 +1566,7 @@ export function DeploymentSettingsView({
               <div className="mt-0.5">
                 {clientApproved
                   ? 'A client approved this exact build. Publishing can continue after the verification and authorization checks.'
-                  : 'Create a client review link in section 3 and wait for the client to approve this exact build. Publishing stays blocked until then.'}
+                  : 'Create a client review link in step 2 and wait for the client to approve this exact build. Publishing stays blocked until then.'}
               </div>
             </div>
 
@@ -1697,14 +1691,6 @@ export function DeploymentSettingsView({
         </div>
       </div>
 
-      <ClientReviewPanel
-        key={reviewBuildKey}
-        projectId={project.id}
-        checkpointVersion={project.checkpointVersion}
-        role={role}
-        onApprovalChange={handleClientApprovalChange}
-      />
-
       <ProductionReleasePanel
         key={`${project.id}:${reviewBuildKey}`}
         projectId={project.id}
@@ -1745,25 +1731,7 @@ export function DeploymentSettingsView({
 
       <PublishedPreviewsPanel role={role} refreshKey={previewRefreshKey} />
 
-      {/* Embedded Live Interactive Preview Sandbox inside Deployment Settings */}
-      {showEmbeddedPreview && (
-        <div className="space-y-2">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-sm font-bold text-text min-w-0">
-              Live Staged Preview Sandbox ({project.name} · Checkpoint v
-              {project.checkpointVersion})
-            </h2>
-            <span
-              className={`text-xs font-mono ${allChecksPass ? 'text-emerald-700' : 'text-amber-700'}`}
-            >
-              {allChecksPass
-                ? 'Ready for Stakeholder Sign-Off & Promotion'
-                : 'Verification Gate Needs Attention Before Promotion'}
-            </span>
-          </div>
-          <InteractiveProjectPreview project={project} />
-        </div>
-      )}
+
     </div>
   );
 }
