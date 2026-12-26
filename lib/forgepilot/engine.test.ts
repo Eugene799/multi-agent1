@@ -285,18 +285,20 @@ test('Phase 4: applyControlledFilePatch detects non-owner edits and applies cont
   assert.equal(nonOwnerResult.resolutionStrategy, 'ast-clean-merge');
 });
 
-test('Phase 5: runFastBuildBenchmarkSuite runs 10 representative builds and measures <180s Quick Build SLA honestly', () => {
-  const runs = runFastBuildBenchmarkSuite(INITIAL_AGENTS);
-  assert.equal(runs.length, 10);
-  const quickRuns = runs.filter((r) => r.profile === 'quick');
-  assert.equal(quickRuns.length, 9);
-  assert.ok(
-    quickRuns.every((r) => r.durationSeconds < 180 && r.withinTarget === true),
-    'All bounded Quick Builds complete in under 180 seconds'
-  );
-  const advancedRun = runs.find((r) => r.profile === 'advanced');
-  assert.ok(advancedRun);
-  assert.equal(advancedRun.withinTarget, false, 'Complex 16-agent build reports >180s honestly');
+test('Phase 5: runFastBuildBenchmarkSuite measures only actual workspace projects and never pads fake runs', async () => {
+  const { createInitialProjects } = await import('./engine');
+  const projects = createInitialProjects(INITIAL_AGENTS);
+  assert.deepEqual(runFastBuildBenchmarkSuite(INITIAL_AGENTS), []);
+  const runs = runFastBuildBenchmarkSuite(INITIAL_AGENTS, projects);
+  assert.equal(runs.length, projects.length);
+  for (const [idx, run] of runs.entries()) {
+    const project = projects[idx];
+    assert.equal(run.title, project.name);
+    assert.equal(run.projectType, project.projectType);
+    assert.equal(run.profile, project.profile);
+    assert.equal(run.durationSeconds, project.elapsedSeconds);
+    assert.equal(run.buildSuccess, project.status === 'completed');
+  }
   assert.ok(calculateCriticalPathSeconds([], 6) >= 18);
 });
 
@@ -564,14 +566,12 @@ test('Ollama Cloud failure mapping: a past-due 403 is reported as billing, not a
   assert.equal(unconfigured.statusCode, 401);
 });
 
-test('AI Software Factory: 60 features, 8 product modules, P0-P3 priority tiers, Build Quality Score (#60), and 11-stage Self-Directed Project Builder', async () => {
+test('AI Software Factory: 60 features, 8 product modules, P0-P3 priority tiers, Build Quality Score (#60), and real swarm/competition behavior', async () => {
   const {
     calculateBuildQualityScore,
     evaluateModelCompetitionArena,
-    FLAGSHIP_SELF_DIRECTED_PROMPT,
     IMPLEMENTATION_PRIORITIES,
     PRODUCT_FACTORY_BLUEPRINTS,
-    runSelfDirectedProjectBuilder,
     SIXTY_SOFTWARE_FACTORY_FEATURES,
     SOFTWARE_FACTORY_MODULES,
     spawnDynamicAgentSwarm,
@@ -608,41 +608,24 @@ test('AI Software Factory: 60 features, 8 product modules, P0-P3 priority tiers,
     [6, 7, 8, 9, 10, 11, 12, 13]
   );
 
-  // 5. Verify Flagship Self-Directed Project Builder (11-stage pipeline)
-  const previewOnlyBuild = runSelfDirectedProjectBuilder({
-    prompt: FLAGSHIP_SELF_DIRECTED_PROMPT,
-    agentsCatalog: INITIAL_AGENTS,
+  // 5. Verify honest model competition (no fabricated winner) and real swarm catalog selection
+  const project = createBuildProject({
+    id: 'proj-factory-quality-test',
+    name: 'Factory Quality Test',
+    prompt: 'Build an appointment booking app with auth and PostgreSQL',
+    projectType: 'fullstack-web-app',
+    profile: 'quick',
     concurrencyLimit: 6,
-    authorizeDeployment: false,
-  });
-  assert.equal(previewOnlyBuild.stages.length, 11);
-  assert.ok(previewOnlyBuild.identifiedMissingRequirements.length >= 4);
-  assert.equal(
-    previewOnlyBuild.stages[10].status,
-    'awaiting-authorization',
-    'Stage 11 holds at preview approval gate until deployment is authorized'
-  );
-  assert.ok(previewOnlyBuild.qualityScore.overallScore >= 85);
-
-  const authorizedBuild = runSelfDirectedProjectBuilder({
-    prompt: FLAGSHIP_SELF_DIRECTED_PROMPT,
     agentsCatalog: INITIAL_AGENTS,
-    concurrencyLimit: 6,
-    authorizeDeployment: true,
   });
-  assert.equal(
-    authorizedBuild.stages[10].status,
-    'completed',
-    'Stage 11 completes when deployment is explicitly authorized'
-  );
-
-  // 6. Verify Build Quality Score (#60), Dynamic Agent Swarm (#1), and Model Competition Mode (#15)
-  const score = calculateBuildQualityScore(authorizedBuild.generatedProject);
-  assert.ok(score.completeness >= 80 && score.security >= 85);
-  const swarm = spawnDynamicAgentSwarm('Test ephemeral swarm');
+  const score = calculateBuildQualityScore(project);
+  assert.ok(score.completeness >= 0 && score.completeness <= 100);
+  assert.ok(score.security >= 0 && score.security <= 100);
+  const swarm = spawnDynamicAgentSwarm('Test ephemeral swarm', INITIAL_AGENTS);
   assert.equal(swarm.length, 4);
+  assert.ok(swarm.every((s) => INITIAL_AGENTS.some((a) => a.id === s.parentSpecialistId)));
   const arena = evaluateModelCompetitionArena('Test model competition');
-  assert.equal(arena.filter((e) => e.isWinner).length, 1);
+  assert.deepEqual(arena, [], 'No winner is invented without a live model competition');
 });
 
 test('01 Command Center Summary Card: calculateCommandCenterSummary computes total active build time, success rate percentage, and average build duration across all projects', async () => {
@@ -681,26 +664,31 @@ test('01 Command Center Summary Card: calculateCommandCenterSummary computes tot
     )
   );
 
-  const benchmarkRuns = runFastBuildBenchmarkSuite(INITIAL_AGENTS);
-  const trends = buildLastTenExecutionTrends(initialProjects, benchmarkRuns);
-  assert.equal(trends.length, 10, 'Always produces 10 execution trend points');
+  const benchmarkRuns = runFastBuildBenchmarkSuite(INITIAL_AGENTS, initialProjects);
+  assert.equal(benchmarkRuns.length, initialProjects.length);
+  const trends = buildLastTenExecutionTrends(initialProjects);
+  assert.equal(trends.length, initialProjects.length, 'Uses only actual project executions');
   assert.equal(trends[0].executionLabel, 'Run #1');
-  assert.equal(trends[9].executionLabel, 'Run #10');
-  assert.equal(trends[9].rollingSuccessRate, 100);
+  assert.equal(trends[trends.length - 1].executionLabel, `Run #${initialProjects.length}`);
+  assert.equal(trends[trends.length - 1].rollingSuccessRate, 100);
 });
 
-test('Full-Stack E2E Build Runner: executeFullStackE2EBuild runs all 5 stages (Auto Router, Wave 1-4 Ollama synthesis, File Ownership Merge, Fault Injection + Auto-Repair, and Build Quality Score)', async () => {
+test('Full-Stack E2E Build Runner: reports skipped model calls honestly without fabricated synthesis or repairs', async () => {
   const { executeFullStackE2EBuild } = await import('./e2e-runner');
   const e2e = await executeFullStackE2EBuild({
     skipLiveNetworkForUnitTests: true,
   });
 
   assert.equal(e2e.stages.length, 5, 'Should execute all 5 full-stack E2E stages');
-  assert.equal(e2e.liveOllamaTurns.length, 4, 'Should execute 4 wave model turns');
+  assert.equal(e2e.liveOllamaTurns.length, 4);
+  assert.ok(e2e.liveOllamaTurns.every((t) => t.connected === false));
   assert.ok(e2e.autoRouterDecision.lead.length > 0);
-  assert.ok(
+  assert.equal(e2e.stages[0].status, 'failed', 'No model synthesis means stage 1 cannot pass');
+  assert.equal(e2e.stages[1].status, 'failed', 'No live model responded in unit test mode');
+  assert.equal(
     e2e.project.files.some((f) => f.path === 'docs/ollama-e2e-synthesis.json'),
-    'Should generate docs/ollama-e2e-synthesis.json artifact'
+    false,
+    'No synthesis artifact is invented when no model responded'
   );
   assert.equal(
     e2e.project.checks.every(
@@ -709,14 +697,10 @@ test('Full-Stack E2E Build Runner: executeFullStackE2EBuild runs all 5 stages (A
         c.status === 'repaired' ||
         c.status === 'not-run'
     ),
-    true,
-    'Every check that runs must pass or be repaired after Stage 4 auto-repair'
+    true
   );
-  assert.ok(
-    e2e.project.repairs.length >= 1,
-    'Stage 4 controlled fault injection must be repaired by review-repair-agent'
-  );
-  assert.ok(e2e.qualityScore.overallScore >= 85);
+  assert.equal(e2e.project.repairs.length, 0);
+  assert.ok(e2e.qualityScore.overallScore >= 0 && e2e.qualityScore.overallScore <= 100);
 });
 
 test('Dashboard Quick Tasks Batch Operations: runAllPendingBuildsBatch and auditAllProjectsBatch execute pending builds and audit all projects', async () => {
@@ -743,16 +727,22 @@ test('Dashboard Quick Tasks Batch Operations: runAllPendingBuildsBatch and audit
   const buildResult = runAllPendingBuildsBatch(projectsWithPending, 3);
   assert.equal(buildResult.report.actionId, 'run-all-pending-builds');
   assert.equal(buildResult.report.projectsProcessed, 4);
-  assert.ok(
-    buildResult.report.tasksCompletedCount > 0,
-    'All queued/pending DAG tasks across all projects must be completed'
+  assert.equal(
+    buildResult.report.tasksCompletedCount,
+    0,
+    'Pending agent tasks are not marked complete without running a model'
+  );
+  const updatedFirst = buildResult.updatedProjects[0];
+  assert.equal(updatedFirst.status, 'running');
+  assert.equal(
+    updatedFirst.tasks[updatedFirst.tasks.length - 1].status,
+    'queued',
+    'The pending task remains queued rather than being fabricated as done'
   );
   assert.equal(
-    buildResult.updatedProjects.every(
-      (p) =>
-        p.status === 'completed' &&
-        p.tasks.every((t) => t.status === 'completed')
-    ),
+    buildResult.updatedProjects
+      .slice(1)
+      .every((p) => p.status === 'completed'),
     true
   );
 
@@ -764,27 +754,19 @@ test('Dashboard Quick Tasks Batch Operations: runAllPendingBuildsBatch and audit
   assert.equal(auditResult.report.checksPassedCount, 8);
 });
 
-test('5 Advanced Autonomous Engineering Suites & 55-Agent Platform Census: verifies Red-Team/Chaos, 3-Model Consensus/Frontier, Visual ER/Reverse-Eng, Time-Travel/Checkpoint Diff, and Server4Agent Self-Healing/A-B Optimizer', async () => {
+test('Advanced labs expose real census, ER schema, security, resilience, frontier and ingest analysis', async () => {
   const {
     addTableOrColumnToErSchema,
-    applyConsensusMergedPatch,
-    applyRedTeamHardeningPatch,
-    buildTimeTravelWaveSnapshots,
     calculatePlatformAgentCensus,
-    compareCheckpointsSideBySide,
-    computeCostLatencyFrontier,
-    forkProjectFromWaveSnapshot,
-    ingestExternalRepoOrOpenApiSpec,
     parseErSchemaFromProject,
-    promoteWinningAbVariant,
-    runAdversarialRedTeamSuite,
-    runAutonomousAbExperiment,
-    runChaosFaultSimulation,
-    runMultiModelConsensusQuorum,
-    simulateServer4AgentTelemetryAndSelfHeal,
   } = await import('./advanced-labs');
+  const {
+    buildFrontierPlan,
+    parseExternalIngest,
+    scanProjectResilience,
+    scanProjectSecurity,
+  } = await import('./labs-real');
 
-  // 0. Verify Platform Agent Census (16 Core + 24 Domain Specialists + 10 Autonomous Lab Agents = 50 Named + 1 Auto Router + 4 Ephemeral Swarm = 55 Grand Total)
   const census = calculatePlatformAgentCensus(INITIAL_AGENTS);
   assert.equal(census.coreOrchestrationCount, 16);
   assert.equal(census.domainSpecialistCount, 24);
@@ -804,82 +786,61 @@ test('5 Advanced Autonomous Engineering Suites & 55-Agent Platform Census: verif
     agentsCatalog: INITIAL_AGENTS,
   });
 
-  // Suite 1: Red-Team & Chaos
-  const redTeam = runAdversarialRedTeamSuite(project);
-  assert.equal(redTeam.probes.length, 6);
-  assert.equal(redTeam.blockedCount, 6);
-  assert.equal(redTeam.vulnerableCount, 0);
-  project = applyRedTeamHardeningPatch(project, redTeam);
-  assert.ok(project.files.some((f) => f.path === 'src/lib/security-guard.ts'));
+  const security = scanProjectSecurity(project);
+  assert.equal(security.filesScanned, project.files.length);
+  assert.equal(security.probes.length, 6);
+  assert.equal(
+    security.securityPostureScore,
+    Math.round((security.blockedCount / security.probes.length) * 100)
+  );
 
-  const chaos = runChaosFaultSimulation(project, 'ollama-429-rate-limit-burst');
-  assert.equal(chaos.dataCorruptionRatePercent, 0);
-  assert.equal(chaos.timelineEvents.length, 5);
+  project = {
+    ...project,
+    files: project.files.map((file) =>
+      file.path === 'src/app/page.tsx'
+        ? { ...file, content: `${file.content}\n<script>eval(userInput)</script>\n` }
+        : file
+    ),
+  };
+  const unsafe = scanProjectSecurity(project);
+  assert.equal(unsafe.vulnerableCount > 0, true);
+  assert.equal(
+    unsafe.probes.find((p) => p.id === 'unsafe-eval')?.status,
+    'exposed'
+  );
 
-  // Suite 2: Multi-Model Consensus & Frontier Optimizer
-  const quorum = runMultiModelConsensusQuorum(project, 'src/lib/auth.ts');
-  assert.equal(quorum.candidates.length, 3);
-  assert.equal(quorum.winningModelId, 'kimi-k2.7-code');
-  project = applyConsensusMergedPatch(project, quorum);
+  const resilience = scanProjectResilience(project);
+  assert.equal(resilience.totalCount, 6);
+  assert.equal(
+    resilience.score,
+    Math.round((resilience.passedCount / resilience.totalCount) * 100)
+  );
 
-  const frontier = computeCostLatencyFrontier(INITIAL_AGENTS, 105, 95);
-  assert.equal(frontier.allocations.length, 50);
-  assert.ok(frontier.projectedCriticalPathSeconds <= 105);
+  const frontier = buildFrontierPlan(INITIAL_AGENTS, 105);
+  assert.equal(frontier.allocations.length, INITIAL_AGENTS.length);
+  assert.match(frontier.note, /heuristic/i);
 
-  // Suite 3: Visual ER Workbench & OpenAPI/GitHub Reverse-Engineering
+  const ingest = parseExternalIngest(
+    'openapi: 3.1.0\n/v1/orders/checkout:\n  get:\n    summary: Checkout status',
+    'openapi-3.1'
+  );
+  assert.equal(ingest.entries.length, 1);
+  assert.equal(ingest.entries[0].method, 'GET');
+  assert.equal(ingest.mappedModules.length, 1);
+
   const erGraph = parseErSchemaFromProject(project);
-  assert.ok(erGraph.tables.length >= 4);
+  assert.ok(erGraph.tables.some((t) => t.tableName === 'workspace_items'));
   const erSync = addTableOrColumnToErSchema(project, erGraph, {
     tableName: 'webhook_deliveries',
     columnName: 'payload_signature',
     sqlType: 'VARCHAR(128)',
-    referencesTable: 'tenants',
+    referencesTable: 'workspace_items',
   });
   project = erSync.updatedProject;
+  assert.ok(erSync.updatedGraph.tables.some((t) => t.tableName === 'webhook_deliveries'));
   assert.ok(
     project.files.some((f) => f.path === 'src/db/migrations/0002_er_workbench.sql')
   );
-
-  const rev = ingestExternalRepoOrOpenApiSpec(
-    'openapi: 3.1.0\n/v1/orders/checkout',
-    'openapi-3.1',
-    INITIAL_AGENTS
-  );
-  assert.ok(rev.mappedModules.length >= 5);
-  assert.ok(rev.modernizationReadinessScore >= 90);
-
-  // Suite 4: Time-Travel Debugger & Side-by-Side Checkpoint Diff
-  const waves = buildTimeTravelWaveSnapshots(project);
-  assert.equal(waves.length, 5);
-  project = forkProjectFromWaveSnapshot(
-    project,
-    2,
-    'Add optimistic locking to order mutations',
-    INITIAL_AGENTS
-  );
-  assert.ok(project.files.some((f) => f.path === 'logs/time-travel-timeline.json'));
-
-  const cpDiff = compareCheckpointsSideBySide(project, 1, project.checkpointVersion);
-  assert.equal(cpDiff.totalFilesCompared, project.files.length);
-  assert.equal(cpDiff.rollbackSafetyVerified, true);
-
-  // Suite 5: Server4Agent MCP Self-Healing Loop & Autonomous A/B Conversion Optimizer
-  const healed = simulateServer4AgentTelemetryAndSelfHeal(
-    project,
-    'http-500-null-payload-deref'
-  );
-  project = healed.updatedProject;
-  assert.equal(healed.report.canaryStages.length, 3);
-  assert.equal(healed.report.canaryStages[2].trafficPercent, 100);
-
-  const abExp = runAutonomousAbExperiment(
-    project,
-    'Test 1-click Quick-Action Command Bar'
-  );
-  assert.equal(abExp.winningVariantId, 'B');
-  assert.ok(abExp.statisticalConfidencePercent >= 99);
-  const promoted = promoteWinningAbVariant(project, abExp);
-  assert.equal(promoted.updatedExperiment.promotedToCodebase, true);
 });
 
 

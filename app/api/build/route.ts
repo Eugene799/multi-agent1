@@ -16,7 +16,7 @@ import {
   loadBillingConfig,
   testBillingBlockedForRequest,
 } from '@/lib/forgepilot/billing';
-import { consumeBuildCredit } from '@/lib/forgepilot/credits';
+import { consumeBuildCredit, refundBuildCredit } from '@/lib/forgepilot/credits';
 import { isEmailSuppressed } from '@/lib/forgepilot/email-delivery';
 import { logError, logWarn } from '@/lib/forgepilot/logger';
 import { isWorkspacePlatformAdmin } from '@/lib/forgepilot/platform-admin';
@@ -226,6 +226,21 @@ export async function POST(request: Request) {
     );
   }
 
+  let chargedCredit: { livemode: boolean; spentFrom: 'plan' | 'pack' } | null = null;
+  const refundChargedCredit = async () => {
+    if (!chargedCredit) return;
+    const charge = chargedCredit;
+    chargedCredit = null;
+    try {
+      await refundBuildCredit(user.workspaceId, charge.livemode, charge.spentFrom);
+    } catch (error) {
+      logError('build.credit_refund_failed', error, {
+        workspaceId: user.workspaceId,
+        userId: user.id,
+      });
+    }
+  };
+
   if (!complimentaryWorkspace) {
     let testModeBlocked = false;
     try {
@@ -251,10 +266,11 @@ export async function POST(request: Request) {
           { status: 402, headers: { 'Cache-Control': 'no-store' } }
         );
       }
-      const credit = await consumeBuildCredit(
-        user.workspaceId,
-        !isTestStripeKey(config.secretKey)
-      );
+      const livemode = !isTestStripeKey(config.secretKey);
+      const credit = await consumeBuildCredit(user.workspaceId, livemode);
+      if (credit.allowed) {
+        chargedCredit = { livemode, spentFrom: credit.spentFrom ?? 'plan' };
+      }
       if (!credit.allowed) {
         logWarn('build.credits_exhausted', {
           workspaceId: user.workspaceId,
@@ -339,6 +355,7 @@ export async function POST(request: Request) {
       { status: 201, headers: { 'Cache-Control': 'no-store' } }
     );
   } catch (error) {
+    await refundChargedCredit();
     logError('build.failed', error, { workspaceId: user.workspaceId, userId: user.id });
     // A failed build is rare and the person waits for it, so it is worth a
     // mail. With no mail key set this line does nothing but log.

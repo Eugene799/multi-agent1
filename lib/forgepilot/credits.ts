@@ -108,6 +108,7 @@ export async function setPlanCredits(
 export interface CreditConsumeResult {
   allowed: boolean;
   remaining: number;
+  spentFrom?: 'plan' | 'pack';
 }
 
 /**
@@ -127,14 +128,41 @@ export async function consumeBuildCredit(
     if (balance.totalCredits <= 0) {
       return { allowed: false, remaining: 0 };
     }
-    const planCredits = balance.planCredits > 0 ? balance.planCredits - 1 : balance.planCredits;
-    const packCredits = balance.planCredits > 0 ? balance.packCredits : balance.packCredits - 1;
+    const spentFrom = balance.planCredits > 0 ? 'plan' : 'pack';
+    const planCredits = spentFrom === 'plan' ? balance.planCredits - 1 : balance.planCredits;
+    const packCredits = spentFrom === 'pack' ? balance.packCredits - 1 : balance.packCredits;
     await tx.run(
       `UPDATE workspace_credits SET plan_credits = ?, pack_credits = ?, updated_at = ?
        WHERE workspace_id = ? AND stripe_livemode = ?`,
       [planCredits, packCredits, new Date().toISOString(), workspaceId, mode]
     );
-    return { allowed: true, remaining: planCredits + packCredits };
+    return { allowed: true, remaining: planCredits + packCredits, spentFrom };
+  });
+}
+
+/**
+ * Gives back one build credit when the model-backed build did not happen
+ * (for example when the model failed and only a deterministic fallback was
+ * produced). It restores the same bucket the credit was spent from.
+ */
+export async function refundBuildCredit(
+  workspaceId: string,
+  stripeLivemode: boolean,
+  spentFrom: 'plan' | 'pack' = 'plan'
+): Promise<CreditConsumeResult> {
+  const mode = stripeLivemode ? 1 : 0;
+  const lockClause = (await isPostgres()) ? ' FOR UPDATE' : '';
+  return transaction(async (tx) => {
+    const row = await lockCreditRow(tx, workspaceId, mode, lockClause);
+    const balance = toBalance(row);
+    const planCredits = spentFrom === 'plan' ? balance.planCredits + 1 : balance.planCredits;
+    const packCredits = spentFrom === 'pack' ? balance.packCredits + 1 : balance.packCredits;
+    await tx.run(
+      `UPDATE workspace_credits SET plan_credits = ?, pack_credits = ?, updated_at = ?
+       WHERE workspace_id = ? AND stripe_livemode = ?`,
+      [planCredits, packCredits, new Date().toISOString(), workspaceId, mode]
+    );
+    return { allowed: true, remaining: planCredits + packCredits, spentFrom };
   });
 }
 

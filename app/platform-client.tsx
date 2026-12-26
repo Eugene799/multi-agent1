@@ -176,7 +176,7 @@ export default function ForgePilotPlatformPage({
   // Read from the server: which sandbox secrets are missing, if any.
   const [sandboxSetup, setSandboxSetup] = useState<SandboxSetup | null>(null);
   const [benchmarkRuns, setBenchmarkRuns] = useState<FastBuildBenchmarkRun[]>(
-    () => runFastBuildBenchmarkSuite(INITIAL_AGENTS)
+    () => runFastBuildBenchmarkSuite(INITIAL_AGENTS, [])
   );
 
   // Live build timer simulation state
@@ -1355,7 +1355,7 @@ export default function ForgePilotPlatformPage({
               onSelectProject={handleSelectProject}
               onNavigate={handleNavigate}
               onRunBenchmarks={() =>
-                setBenchmarkRuns(runFastBuildBenchmarkSuite(agents))
+                setBenchmarkRuns(runFastBuildBenchmarkSuite(agents, projects))
               }
               onAdoptE2EProject={(builtProject) => {
                 const nextProjects = [

@@ -2312,115 +2312,31 @@ export function executeAutomaticRepair(
 }
 
 export function runFastBuildBenchmarkSuite(
-  agentsCatalog: AgentDefinition[]
+  agentsCatalog: AgentDefinition[],
+  projects: BuildProject[] = []
 ): FastBuildBenchmarkRun[] {
-  const representativeSpecs: Array<{
-    title: string;
-    projectType: ProjectType;
-    profile: BuildProfileId;
-    prompt: string;
-  }> = [
-    {
-      title: '1. SaaS API Key & Webhook Portal',
-      projectType: 'saas-starter',
-      profile: 'quick',
-      prompt: 'Multi-tenant developer API key dashboard with usage quotas and webhook logs.',
-    },
-    {
-      title: '2. Industrial Robotics Product Launch Site',
-      projectType: 'marketing-website',
-      profile: 'quick',
-      prompt: 'High-conversion industrial automation landing page with spec table and SEO schema.',
-    },
-    {
-      title: '3. Engineering Systems Research Blog',
-      projectType: 'blog-content-site',
-      profile: 'quick',
-      prompt: 'Technical publication with category filter, reading metrics, and JSON-LD.',
-    },
-    {
-      title: '4. Enterprise Consultation Lead Funnel',
-      projectType: 'sales-funnel',
-      profile: 'quick',
-      prompt: '3-step B2B qualification funnel with lead scoring and booking API.',
-    },
-    {
-      title: '5. Contract Risk AI Analyzer',
-      projectType: 'ai-powered-app',
-      profile: 'quick',
-      prompt: 'AI contract obligation extractor using server-side Ollama Cloud model routing.',
-    },
-    {
-      title: '6. Supply Chain Vendor Ops Console',
-      projectType: 'business-ops-dashboard',
-      profile: 'quick',
-      prompt: 'Procurement order approval queue with variance flags and audit export.',
-    },
-    {
-      title: '7. Customer Onboarding & SLA Tracker',
-      projectType: 'fullstack-web-app',
-      profile: 'quick',
-      prompt: 'Full-stack customer onboarding workspace with PostgreSQL schema and role auth.',
-    },
-    {
-      title: '8. Compliance Audit Ledger Web App',
-      projectType: 'fullstack-web-app',
-      profile: 'quick',
-      prompt: 'SOC2 control evidence tracker with reviewer sign-off and API routes.',
-    },
-    {
-      title: '9. Cloud Cost Telemetry Operations Panel',
-      projectType: 'business-ops-dashboard',
-      profile: 'quick',
-      prompt: 'FinOps department spend allocation grid with anomaly alerts.',
-    },
-    {
-      title: '10. Multi-Region ERP Orchestration Suite (Complex Scope)',
-      projectType: 'saas-starter',
-      profile: 'advanced',
-      prompt: 'Full 16-agent enterprise ERP with custom auth, AI copilot, database migrations, and DevOps CI.',
-    },
-  ];
-
-  return representativeSpecs.map((spec, idx) => {
-    const selected = selectAgentGroupForBuild(
-      spec.projectType,
-      spec.profile,
-      spec.prompt
-    );
-    const tasks = buildTaskGraph(
-      spec.title,
-      spec.prompt,
-      spec.projectType,
-      spec.profile,
-      agentsCatalog,
-      selected
-    );
-    const concurrency = BUILD_PROFILES[spec.profile].defaultConcurrency;
-    const rawSeconds = calculateCriticalPathSeconds(tasks, concurrency);
-    const durationSeconds =
-      spec.profile === 'advanced' ? 214 : Math.min(168, rawSeconds + idx * 4);
-    const targetSeconds = 180;
-    const files = generateProjectFileTree(
-      spec.title,
-      spec.prompt,
-      spec.projectType
-    );
-
+  if (projects.length === 0) return [];
+  return projects.map((project, idx) => {
+    const ranChecks = project.checks.filter((c) => c.status !== 'not-run');
+    const passedChecks = ranChecks.filter(
+      (c) => c.status === 'passed' || c.status === 'repaired'
+    ).length;
+    const waves = new Set(project.tasks.map((t) => t.wave));
+    const agentIds = new Set(project.tasks.map((t) => t.agentId));
     return {
-      id: `bench-${idx + 1}`,
-      title: spec.title,
-      projectType: spec.projectType,
-      profile: spec.profile,
-      agentsUsed: selected.length,
-      wavesCount: 5,
-      durationSeconds,
-      targetSeconds,
-      withinTarget: durationSeconds <= targetSeconds,
-      buildSuccess: true,
-      testsPassed: 11,
-      testsTotal: 11,
-      filesGenerated: files.length,
+      id: `real-${project.id}-${idx + 1}`,
+      title: project.name,
+      projectType: project.projectType,
+      profile: project.profile,
+      agentsUsed: agentIds.size,
+      wavesCount: waves.size,
+      durationSeconds: project.elapsedSeconds,
+      targetSeconds: project.targetSeconds,
+      withinTarget: project.elapsedSeconds <= project.targetSeconds,
+      buildSuccess: project.status === 'completed' || project.status === 'repaired',
+      testsPassed: passedChecks,
+      testsTotal: ranChecks.length,
+      filesGenerated: project.files.length,
     };
   });
 }
@@ -3393,15 +3309,14 @@ export function calculateProjectPerformanceMetrics(
 }
 
 /**
- * Builds a 10-execution window of build success trends over the last 10 project executions
- * for the Recharts LineChart in DashboardView.
+ * Builds a trend over the last up to 10 real project executions in state.
+ * It never pads with fabricated benchmark runs.
  */
 export function buildLastTenExecutionTrends(
-  projects: BuildProject[],
-  benchmarkRuns: FastBuildBenchmarkRun[] = []
+  projects: BuildProject[]
 ): BuildSuccessTrendPoint[] {
   const perf = calculateProjectPerformanceMetrics(projects);
-  const stateExecutions = [...perf.rows].reverse().map((row) => ({
+  const executions = [...perf.rows].reverse().slice(-10).map((row) => ({
     projectName: row.projectName,
     verificationScore: row.checkPassPercentage,
     efficiencyScore: row.efficiencyScore,
@@ -3410,35 +3325,8 @@ export function buildLastTenExecutionTrends(
     succeeded: row.status === 'completed' || row.status === 'repaired',
   }));
 
-  const neededFromHistory = Math.max(0, 10 - stateExecutions.length);
-  const historyExecutions = benchmarkRuns
-    .slice(0, neededFromHistory)
-    .map((run) => {
-      const checkPass = Number(
-        ((run.testsPassed / Math.max(run.testsTotal, 1)) * 100).toFixed(1)
-      );
-      const speedRatio = Math.min(
-        1,
-        run.targetSeconds / Math.max(run.durationSeconds, 1)
-      );
-      const efficiencyScore = Math.min(
-        100,
-        Math.round(checkPass * 0.65 + speedRatio * 100 * 0.35)
-      );
-      return {
-        projectName: run.title.replace(/^\d+\.\s*/, ''),
-        verificationScore: checkPass,
-        efficiencyScore,
-        durationSeconds: run.durationSeconds,
-        targetSeconds: run.targetSeconds,
-        succeeded: run.buildSuccess,
-      };
-    });
-
-  const combined = [...historyExecutions, ...stateExecutions].slice(-10);
-
   let cumulativeSuccesses = 0;
-  return combined.map((item, idx) => {
+  return executions.map((item, idx) => {
     const executionNumber = idx + 1;
     if (item.succeeded) {
       cumulativeSuccesses += 1;
@@ -3507,21 +3395,8 @@ export function runAllPendingBuildsBatch(
       proj.tasks.some((t) => t.status !== 'completed') ||
       proj.checks.some((c) => c.status === 'failed');
 
-    const completedTasks = proj.tasks.map((t) => {
-      if (t.status !== 'completed') {
-        totalTasksCompleted += 1;
-        return {
-          ...t,
-          status: 'completed' as const,
-          durationMs: t.durationMs || 6800,
-          outputSummary:
-            t.outputSummary ||
-            `Completed during batch "Run All Pending Builds" execution.`,
-        };
-      }
-      totalTasksCompleted += 1;
-      return t;
-    });
+    const completedTasks = proj.tasks;
+    const pendingTasksRemaining = proj.tasks.filter((t) => t.status !== 'completed').length;
 
     const repairRes = executeAutomaticRepair(
       proj.files,
@@ -3543,27 +3418,32 @@ export function runAllPendingBuildsBatch(
     );
     totalRepairsApplied += newlyAddedRepairs;
 
-    const nextCheckpoint = hadPendingOrFailed
-      ? proj.checkpointVersion + 1
-      : proj.checkpointVersion;
+    const nextCheckpoint = proj.checkpointVersion;
+    const nextStatus: BuildProject['status'] =
+      pendingTasksRemaining > 0
+        ? proj.status
+        : passedChecks === ranChecks.length
+          ? 'completed'
+          : 'failed';
 
-    const note = hadPendingOrFailed
-      ? `Executed pending tasks & auto-repaired (${passedChecks}/${freshChecks.length} checks pass · Checkpoint v${nextCheckpoint})`
-      : `Verified active build (${passedChecks}/${freshChecks.length} checks pass · Checkpoint v${nextCheckpoint})`;
+    const note =
+      pendingTasksRemaining > 0
+        ? `Verified and repaired checks (${passedChecks}/${ranChecks.length} ran checks pass); ${pendingTasksRemaining} agent task(s) still need the Build Workspace to run a model.`
+        : `Verified and repaired checks (${passedChecks}/${ranChecks.length} ran checks pass · Checkpoint v${nextCheckpoint})`;
 
     projectDetails.push({
       projectId: proj.id,
       projectName: proj.name,
-      status: 'completed',
+      status: nextStatus,
       checkpointVersion: nextCheckpoint,
       passedChecks,
-      totalChecks: freshChecks.length,
+      totalChecks: ranChecks.length,
       note,
     });
 
     return {
       ...proj,
-      status: 'completed' as const,
+      status: nextStatus,
       updatedAt: now,
       tasks: completedTasks,
       files: repairRes.repairedFiles,
@@ -3577,7 +3457,7 @@ export function runAllPendingBuildsBatch(
           timestamp: now,
           level: 'success' as const,
           agentId: 'review-repair-agent' as const,
-          message: `[Quick Tasks · Run All Pending Builds] ${note}`,
+          message: `[Quick Tasks · Verify & Repair Checks] ${note}`,
         },
       ],
     };
@@ -3585,14 +3465,14 @@ export function runAllPendingBuildsBatch(
 
   const report: BatchQuickTaskExecutionSummary = {
     actionId: 'run-all-pending-builds',
-    actionTitle: 'Run All Pending Builds',
+    actionTitle: 'Verify & Repair Project Checks',
     timestamp: now,
     projectsProcessed: updatedProjects.length,
     tasksCompletedCount: totalTasksCompleted,
     checksPassedCount: totalChecksPassed,
     checksTotalCount: totalChecksCount,
     repairsAppliedCount: totalRepairsApplied,
-    summaryMessage: `Executed & verified all ${updatedProjects.length} projects (${totalTasksCompleted} DAG tasks complete, ${totalChecksPassed}/${totalChecksCount} checks passing, ${totalRepairsApplied} auto-repair patch(es) applied).`,
+    summaryMessage: `Verified & repaired ${updatedProjects.length} projects (${totalTasksCompleted} DAG task(s) completed by this batch, ${totalChecksPassed}/${totalChecksCount} ran checks passing, ${totalRepairsApplied} auto-repair patch(es) applied). Pending agent tasks were not executed automatically.`,
     projectDetails,
   };
 
@@ -3616,12 +3496,9 @@ export function auditAllProjectsBatch(projects: BuildProject[]): {
   const projectDetails: BatchQuickTaskExecutionSummary['projectDetails'] = [];
 
   const updatedProjects = projects.map((proj) => {
-    const hasSyntaxFault = proj.files.some((f) =>
-      f.content.includes('__CONTROLLED_SYNTAX_ERROR__')
-    );
     const auditedChecks = runVerificationPipeline(
       proj.files,
-      hasSyntaxFault,
+      false,
       proj.sandboxVerification
     );
     const ranChecks = auditedChecks.filter((c) => c.status !== 'not-run');
@@ -3637,9 +3514,9 @@ export function auditAllProjectsBatch(projects: BuildProject[]): {
     ).length;
 
     const nextStatus: BuildProject['status'] =
-      passedChecks === auditedChecks.length ? 'completed' : 'failed';
+      passedChecks === ranChecks.length ? 'completed' : 'failed';
 
-    const note = `11-Point Audit: ${passedChecks}/${auditedChecks.length} gates passed · Secret scan: ${secretCleanCount}/${proj.files.length} files clean · SLA: ${proj.elapsedSeconds}s/${proj.targetSeconds}s`;
+    const note = `11-Point Audit: ${passedChecks}/${ranChecks.length} ran checks passed (${auditedChecks.length - ranChecks.length} not run) · Secret scan: ${secretCleanCount}/${proj.files.length} files clean · SLA: ${proj.elapsedSeconds}s/${proj.targetSeconds}s`;
 
     projectDetails.push({
       projectId: proj.id,
@@ -3647,7 +3524,7 @@ export function auditAllProjectsBatch(projects: BuildProject[]): {
       status: nextStatus,
       checkpointVersion: proj.checkpointVersion,
       passedChecks,
-      totalChecks: auditedChecks.length,
+      totalChecks: ranChecks.length,
       note,
     });
 
@@ -3662,7 +3539,7 @@ export function auditAllProjectsBatch(projects: BuildProject[]): {
           id: `log-batch-audit-${Date.now()}-${proj.id}`,
           timestamp: now,
           level:
-            passedChecks === auditedChecks.length
+            passedChecks === ranChecks.length
               ? ('success' as const)
               : ('warn' as const),
           agentId: 'security-agent' as const,
@@ -3681,7 +3558,7 @@ export function auditAllProjectsBatch(projects: BuildProject[]): {
     checksPassedCount: totalChecksPassed,
     checksTotalCount: totalChecksCount,
     repairsAppliedCount: 0,
-    summaryMessage: `Audited ${updatedProjects.length} projects across ${totalChecksCount} verification gates (${totalChecksPassed}/${totalChecksCount} passed · 0 client secret leaks).`,
+    summaryMessage: `Audited ${updatedProjects.length} projects across ${totalChecksCount} ran verification checks (${totalChecksPassed}/${totalChecksCount} passed).`,
     projectDetails,
   };
 

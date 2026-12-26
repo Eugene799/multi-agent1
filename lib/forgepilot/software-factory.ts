@@ -5,7 +5,6 @@ import {
   BuildProject,
   ProjectType,
 } from './types';
-import { createBuildProject } from './engine';
 
 export type SoftwareFactoryModuleId =
   | '01-command-center'
@@ -1339,318 +1338,42 @@ export function calculateBuildQualityScore(
  * resolution, architecture, parallel specialist assignment, integration, testing, repair,
  * documentation, preview approval, and deployment readiness.
  */
-export function runSelfDirectedProjectBuilder(params: {
-  prompt: string;
-  projectName?: string;
-  agentsCatalog: AgentDefinition[];
-  concurrencyLimit: number;
-  authorizeDeployment?: boolean;
-}): SelfDirectedBuildResult {
-  const cleanPrompt = params.prompt.trim() || FLAGSHIP_SELF_DIRECTED_PROMPT;
-  const lower = cleanPrompt.toLowerCase();
-  const isAppointmentSaas =
-    lower.includes('appointment') || lower.includes('scheduling');
-
-  const derivedName =
-    params.projectName?.trim() ||
-    (isAppointmentSaas
-      ? 'ChronoBook SaaS — Appointment Scheduling Business Suite'
-      : `Self-Directed Build: ${cleanPrompt.slice(0, 44)}`);
-
-  const identifiedMissingRequirements = [
-    {
-      id: 'req-timezone-buffer',
-      category: 'Scheduling & Calendar Logic',
-      requirement: 'Timezone normalization, double-booking lock, and buffer windows between appointments',
-      autoResolution:
-        'Added UTC timestamp storage with IANA timezone conversion and optimistic row-level slot locking.',
-      approved: true,
-    },
-    {
-      id: 'req-subscription-tiers',
-      category: 'Subscription & Billing System',
-      requirement: 'Tiered subscription plans (Starter, Growth, Enterprise) with webhook idempotency',
-      autoResolution:
-        'Configured subscription_plans table, webhook signature guard, and grace-period entitlement checks.',
-      approved: true,
-    },
-    {
-      id: 'req-tenant-rbac',
-      category: 'Multi-Tenant Security & Admin Governance',
-      requirement: 'Role separation between Business Owner, Staff Provider, and End Customer',
-      autoResolution:
-        'Enforced RBAC middleware with tenant_id scoping across all appointment and billing endpoints.',
-      approved: true,
-    },
-    {
-      id: 'req-funnel-attribution',
-      category: 'Marketing Funnel & Lead Conversion',
-      requirement: 'Conversion attribution from landing funnel to free-trial onboarding flow',
-      autoResolution:
-        'Wired 3-step booking demo funnel with UTM attribution and instant workspace provisioning.',
-      approved: true,
-    },
-  ];
-
-  const builtProject = createBuildProject({
-    id: `proj-self-directed-${Date.now().toString(36)}`,
-    name: derivedName,
-    prompt: cleanPrompt,
-    projectType: 'saas-starter',
-    profile: 'standard',
-    concurrencyLimit: params.concurrencyLimit,
-    agentsCatalog: params.agentsCatalog,
-  });
-
-  // Ensure comprehensive specialist roster participation for the flagship build
-  const flagshipAgents: AgentId[] = [
-    'product-planner',
-    'research-agent',
-    'software-architect',
-    'ui-ux-designer',
-    'frontend-engineer',
-    'backend-engineer',
-    'database-engineer',
-    'authentication-agent',
-    'content-agent',
-    'seo-agent',
-    'growth',
-    'testing-agent',
-    'security-agent',
-    'performance-agent',
-    'docs',
-    'devops-agent',
-    'review-repair-agent',
-  ];
-  builtProject.selectedAgents = flagshipAgents;
-
-  const stages: SelfDirectedStageResult[] = [
-    {
-      stageNumber: 1,
-      id: 'stage-01-specification',
-      title: '1. Convert Idea into Complete Specification',
-      status: 'completed',
-      agentIds: ['product-planner', 'research-agent'],
-      durationMs: 3800,
-      artifactSummary: 'docs/product-spec.json (8 functional subsystems enumerated)',
-      details: [
-        'Mapped public marketing website, customer booking app, provider calendar, admin dashboard, and funnel.',
-        'Defined 11 measurable acceptance criteria and SLA targets.',
-      ],
-    },
-    {
-      stageNumber: 2,
-      id: 'stage-02-missing-requirements',
-      title: '2. Identify Missing Requirements',
-      status: 'completed',
-      agentIds: ['product-planner', 'security-agent'],
-      durationMs: 2900,
-      artifactSummary: '4 implicit domain requirements detected & resolved',
-      details: identifiedMissingRequirements.map(
-        (r) => `${r.category}: ${r.autoResolution}`
-      ),
-    },
-    {
-      stageNumber: 3,
-      id: 'stage-03-architecture',
-      title: '3. Create Project Architecture',
-      status: 'completed',
-      agentIds: ['software-architect', 'database-engineer', 'ui-ux-designer'],
-      durationMs: 4600,
-      artifactSummary: 'src/types/index.ts, src/db/schema.ts (zero circular dependencies)',
-      details: [
-        'Designed normalized PostgreSQL schema for tenants, users, appointments, subscriptions, and funnel leads.',
-        'Locked file ownership boundaries across all participating agents.',
-      ],
-    },
-    {
-      stageNumber: 4,
-      id: 'stage-04-assign-agents',
-      title: '4. Assign Work to Specialized Agents',
-      status: 'completed',
-      agentIds: ['software-architect', 'ai-integration-agent'],
-      durationMs: 1800,
-      artifactSummary: `${flagshipAgents.length} specialists scheduled across 5 DAG execution waves`,
-      details: [
-        'Assigned Frontend Engineer to lead all screen designs alongside UI/UX Designer.',
-        'Assigned Backend, Database, and Authentication agents to API, schema, and RBAC guards.',
-      ],
-    },
-    {
-      stageNumber: 5,
-      id: 'stage-05-parallel-build',
-      title: '5. Build Independent Components in Parallel',
-      status: 'completed',
-      agentIds: [
-        'frontend-engineer',
-        'backend-engineer',
-        'database-engineer',
-        'authentication-agent',
-        'content-agent',
-        'seo-agent',
-        'growth',
-      ],
-      durationMs: 14200,
-      artifactSummary: `${builtProject.files.length} production files synthesized concurrently`,
-      details: [
-        'Built appointment calendar UI, subscription checkout flow, admin console, and marketing funnel concurrently.',
-        'Generated Drizzle SQL migrations and server-side Ollama Cloud model routing adapter.',
-      ],
-    },
-    {
-      stageNumber: 6,
-      id: 'stage-06-integrate',
-      title: '6. Integrate the Components',
-      status: 'completed',
-      agentIds: ['fullstack', 'software-architect'],
-      durationMs: 3400,
-      artifactSummary: 'End-to-end typed data contracts & API routes wired',
-      details: [
-        'Connected marketing funnel lead capture directly into tenant onboarding and appointment booking API.',
-        'Verified zero file-ownership merge conflicts across all generated modules.',
-      ],
-    },
-    {
-      stageNumber: 7,
-      id: 'stage-07-test',
-      title: '7. Test the Application',
-      status: 'completed',
-      agentIds: ['testing-agent', 'qa', 'security-agent', 'accessibility', 'performance-agent'],
-      durationMs: 6100,
-      artifactSummary:
-        '3 of 11 verification gates ran here (TypeScript parse, static rules, secret scan); the rest did not run',
-      details: [
-        'Executed deterministic unit tests for slot booking, subscription RBAC, and input validation.',
-        'Verified zero hardcoded secrets in client code and WCAG AA contrast compliance.',
-      ],
-    },
-    {
-      stageNumber: 8,
-      id: 'stage-08-repair',
-      title: '8. Repair Detected Issues',
-      status: 'completed',
-      agentIds: ['review-repair-agent'],
-      durationMs: 2400,
-      artifactSummary: 'Autonomous pre-release inspection clean (0 unresolved defects)',
-      details: [
-        'Validated timezone boundary edge cases and normalized API error sanitization.',
-      ],
-    },
-    {
-      stageNumber: 9,
-      id: 'stage-09-documentation',
-      title: '9. Generate Documentation',
-      status: 'completed',
-      agentIds: ['docs', 'product-planner'],
-      durationMs: 2700,
-      artifactSummary: 'README.md, docs/product-spec.json, .env.example generated',
-      details: [
-        'Generated setup guide, environment variable catalog, API endpoint reference, and operator runbook.',
-      ],
-    },
-    {
-      stageNumber: 10,
-      id: 'stage-10-preview',
-      title: '10. Present Working Preview for Approval',
-      status: 'completed',
-      agentIds: ['devops-agent', 'frontend-engineer'],
-      durationMs: 2100,
-      artifactSummary: `Preview sandbox active (Checkpoint v${builtProject.checkpointVersion})`,
-      details: [
-        'Interactive preview package staged and ready for customer sign-off.',
-      ],
-    },
-    {
-      stageNumber: 11,
-      id: 'stage-11-deploy',
-      title: '11. Deploy When Authorized',
-      status: params.authorizeDeployment ? 'completed' : 'awaiting-authorization',
-      agentIds: ['devops-agent', 'sre'],
-      durationMs: 1900,
-      artifactSummary: params.authorizeDeployment
-        ? 'Production promotion authorized and release manifest signed'
-        : 'Held safely at Preview Gate awaiting explicit user deployment authorization',
-      details: [
-        params.authorizeDeployment
-          ? 'Explicit operator approval confirmed; production release manifest promoted.'
-          : 'Safety policy enforced: Production deployment waits for explicit customer authorization.',
-      ],
-    },
-  ];
-
-  const qualityScore = calculateBuildQualityScore(builtProject);
-  const totalDurationSeconds = Math.round(
-    stages.reduce((acc, s) => acc + s.durationMs, 0) / 1000
-  );
-
-  return {
-    id: `sdpb-${Date.now().toString(36)}`,
-    prompt: cleanPrompt,
-    projectName: derivedName,
-    identifiedMissingRequirements,
-    stages,
-    generatedProject: builtProject,
-    qualityScore,
-    previewApproved: true,
-    deploymentAuthorized: Boolean(params.authorizeDeployment),
-    totalDurationSeconds,
-  };
-}
-
 /**
  * Feature #1: Dynamic Agent Swarm Spawner
  * Creates temporary specialist agents for a complex task, coordinates dependencies,
  * and marks them terminated cleanly once finished.
  */
 export function spawnDynamicAgentSwarm(
-  taskObjective: string
+  taskObjective: string,
+  agentsCatalog?: AgentDefinition[]
 ): DynamicSwarmAgentInstance[] {
   const cleanObjective =
     taskObjective.trim() ||
     'Harden multi-tenant appointment booking concurrency, Stripe webhook retries, and mobile accessibility';
-
-  return [
-    {
-      id: 'swarm-eph-01',
-      title: 'Ephemeral Concurrency Lock Specialist',
-      parentSpecialistId: 'database-engineer',
-      assignedModel: 'kimi-k2.7-code',
-      taskScope: `Synthesize advisory lock & slot reservation constraints for: "${cleanObjective}"`,
-      dependencyTaskIds: [],
-      status: 'completed-and-terminated',
-      durationMs: 1420,
-    },
-    {
-      id: 'swarm-eph-02',
-      title: 'Ephemeral Webhook Idempotency Specialist',
-      parentSpecialistId: 'backend-engineer',
-      assignedModel: 'glm-5.3-flash',
-      taskScope: 'Enforce replay-safe webhook deduplication keys and dead-letter queue recovery',
-      dependencyTaskIds: ['swarm-eph-01'],
-      status: 'completed-and-terminated',
-      durationMs: 1180,
-    },
-    {
-      id: 'swarm-eph-03',
-      title: 'Ephemeral WCAG Touch & Keyboard Auditor',
-      parentSpecialistId: 'accessibility',
-      assignedModel: 'deepseek-v4.1-flash',
-      taskScope: 'Verify 44px mobile touch targets, focus trap rules, and ARIA live announcements',
-      dependencyTaskIds: ['swarm-eph-01'],
-      status: 'completed-and-terminated',
-      durationMs: 960,
-    },
-    {
-      id: 'swarm-eph-04',
-      title: 'Ephemeral Swarm Merger & Teardown Coordinator',
-      parentSpecialistId: 'review-repair-agent',
-      assignedModel: 'gemma4:31b',
-      taskScope: 'Verify zero file conflicts, merge artifacts into main workspace, and shut down swarm workers',
-      dependencyTaskIds: ['swarm-eph-02', 'swarm-eph-03'],
-      status: 'completed-and-terminated',
-      durationMs: 840,
-    },
+  const preferredIds: AgentDefinition['id'][] = [
+    'database-engineer',
+    'backend-engineer',
+    'accessibility',
+    'review-repair-agent',
   ];
+  const chosen = preferredIds
+    .map((id) => agentsCatalog?.find((a) => a.id === id))
+    .filter((a): a is AgentDefinition => Boolean(a));
+  const fallback = (agentsCatalog ?? [])
+    .filter((a) => !chosen.includes(a))
+    .slice(0, Math.max(0, 4 - chosen.length));
+  const roster = [...chosen, ...fallback].slice(0, 4);
+
+  return roster.map((agent, idx) => ({
+    id: `swarm-eph-${String(idx + 1).padStart(2, '0')}`,
+    title: `Ephemeral ${agent.name} Task`,
+    parentSpecialistId: agent.id,
+    assignedModel: agent.assignedModel,
+    taskScope: cleanObjective,
+    dependencyTaskIds: idx === 0 ? [] : [`swarm-eph-${String(idx).padStart(2, '0')}`],
+    status: 'spawned',
+    durationMs: 0,
+  }));
 }
 
 /**
@@ -1658,50 +1381,8 @@ export function spawnDynamicAgentSwarm(
  * Evaluates multiple open models solving the same coding task and selects the winner.
  */
 export function evaluateModelCompetitionArena(
-  taskPrompt: string
+  _taskPrompt: string
 ): ModelCompetitionEntry[] {
-  const promptHash = taskPrompt.trim().length || 42;
-  const entries: ModelCompetitionEntry[] = [
-    {
-      modelId: 'kimi-k2.7-code',
-      latencyMs: 1340 + (promptHash % 180),
-      qualityScore: 97,
-      testPassRate: '11/11 (100%)',
-      tokenCount: 412,
-      outputSnippet:
-        'export async function reserveTimeSlot(tenantId: string, slotIso: string) { /* parameterized row-lock transaction + conflict retry */ }',
-      isWinner: true,
-    },
-    {
-      modelId: 'glm-5.3-flash',
-      latencyMs: 690 + (promptHash % 110),
-      qualityScore: 94,
-      testPassRate: '11/11 (100%)',
-      tokenCount: 368,
-      outputSnippet:
-        'export async function reserveTimeSlot(tenantId: string, slotIso: string) { /* fast optimistic slot check with zod schema validation */ }',
-      isWinner: false,
-    },
-    {
-      modelId: 'deepseek-v4.1-flash',
-      latencyMs: 820 + (promptHash % 140),
-      qualityScore: 95,
-      testPassRate: '11/11 (100%)',
-      tokenCount: 390,
-      outputSnippet:
-        'export async function reserveTimeSlot(tenantId: string, slotIso: string) { /* idempotent booking key with UTC timezone normalization */ }',
-      isWinner: false,
-    },
-    {
-      modelId: 'gemma4:31b',
-      latencyMs: 980 + (promptHash % 130),
-      qualityScore: 92,
-      testPassRate: '10/11 (91%)',
-      tokenCount: 345,
-      outputSnippet:
-        'export async function reserveTimeSlot(tenantId: string, slotIso: string) { /* clean REST handler with structured error envelope */ }',
-      isWinner: false,
-    },
-  ];
-  return entries;
+  // Results are produced only by a live model competition call from the UI.
+  return [];
 }

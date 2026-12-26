@@ -194,7 +194,7 @@ export function DashboardView({
 
   const commandCenterSummary = calculateCommandCenterSummary(projects);
   const performanceMetrics = calculateProjectPerformanceMetrics(projects);
-  const lastTenExecutionTrends = buildLastTenExecutionTrends(projects, benchmarkRuns);
+  const lastTenExecutionTrends = buildLastTenExecutionTrends(projects);
   const completedCount = commandCenterSummary.successfulProjectsCount;
   const failedCount = commandCenterSummary.failedProjectsCount;
   const totalGeneratedFiles = projects.reduce((acc, p) => acc + p.files.length, 0);
@@ -321,9 +321,9 @@ export function DashboardView({
                   >
                     <Play className="mt-0.5 h-4 w-4 shrink-0 text-accent" />
                     <span>
-                      <span className="block text-[13px] font-medium">Run pending builds</span>
+                      <span className="block text-[13px] font-medium">Verify &amp; repair checks</span>
                       <span className="mt-0.5 block text-xs leading-snug text-muted">
-                        Execute queued DAG tasks with automatic repair.
+                        Re-run verification and auto-repair checks without claiming pending agent tasks ran.
                       </span>
                     </span>
                   </button>
@@ -375,7 +375,7 @@ export function DashboardView({
                     <span>
                       <span className="block text-[13px] font-medium">Re-run benchmarks</span>
                       <span className="mt-0.5 block text-xs leading-snug text-muted">
-                        Recalculate the ten-build SLA benchmark set.
+                        Recalculate SLA benchmarks from actual workspace projects.
                       </span>
                     </span>
                   </button>

@@ -13,7 +13,6 @@ import type {
 import {
   calculateBuildQualityScore,
   DynamicSwarmAgentInstance,
-  evaluateModelCompetitionArena,
   FactoryFeatureItem,
   FLAGSHIP_SELF_DIRECTED_PROMPT,
   IMPLEMENTATION_PRIORITIES,
@@ -21,7 +20,6 @@ import {
   ModelCompetitionEntry,
   PRODUCT_FACTORY_BLUEPRINTS,
   ProductFactoryBlueprint,
-  runSelfDirectedProjectBuilder,
   SelfDirectedBuildResult,
   SIXTY_SOFTWARE_FACTORY_FEATURES,
   SOFTWARE_FACTORY_MODULES,
@@ -65,7 +63,7 @@ interface SoftwareFactoryViewProps {
   onRunTargetedAgentTask: (
     agent: AgentDefinition,
     customDirective?: string
-  ) => void;
+  ) => Promise<{ ok: boolean; notice?: string; error?: string }>;
   onNavigate: (tab: NavigationTabId) => void;
 }
 
@@ -133,15 +131,9 @@ export function SoftwareFactoryView({
   const [authorizeDeployOnBuild, setAuthorizeDeployOnBuild] =
     useState<boolean>(false);
   const [selfDirectedResult, setSelfDirectedResult] =
-    useState<SelfDirectedBuildResult>(() =>
-      runSelfDirectedProjectBuilder({
-        prompt: FLAGSHIP_SELF_DIRECTED_PROMPT,
-        projectName: 'ChronoBook SaaS — Appointment Scheduling Business Suite',
-        agentsCatalog: agents,
-        concurrencyLimit,
-        authorizeDeployment: false,
-      })
-    );
+    useState<SelfDirectedBuildResult | null>(null);
+  const [selfDirectedBusy, setSelfDirectedBusy] = useState<boolean>(false);
+  const [selfDirectedError, setSelfDirectedError] = useState<string | null>(null);
 
   // 8 Major Product Modules & Priority filters
   const [selectedModuleFilter, setSelectedModuleFilter] = useState<
@@ -158,11 +150,7 @@ export function SoftwareFactoryView({
   );
   const [swarmInstances, setSwarmInstances] = useState<
     DynamicSwarmAgentInstance[]
-  >(() =>
-    spawnDynamicAgentSwarm(
-      'Harden multi-tenant appointment booking concurrency, Stripe webhook retries, and mobile accessibility'
-    )
-  );
+  >([]);
   const [workflowNodes, setWorkflowNodes] = useState<VisualWorkflowNode[]>(
     INITIAL_WORKFLOW_NODES
   );
@@ -176,11 +164,8 @@ export function SoftwareFactoryView({
   );
   const [competitionResults, setCompetitionResults] = useState<
     ModelCompetitionEntry[]
-  >(() =>
-    evaluateModelCompetitionArena(
-      'Write an idempotent appointment slot reservation transaction with UTC timezone normalization and conflict recovery.'
-    )
-  );
+  >([]);
+  const [competitionError, setCompetitionError] = useState<string | null>(null);
   const [isRunningLiveOllamaCompetition, setIsRunningLiveOllamaCompetition] =
     useState<boolean>(false);
 
@@ -257,30 +242,113 @@ export function SoftwareFactoryView({
     });
   }, [selectedModuleFilter, selectedPriorityFilter, searchQuery]);
 
-  const handleRunSelfDirectedPipeline = (navigateAfter?: boolean) => {
-    const res = runSelfDirectedProjectBuilder({
-      prompt: selfDirectedPrompt,
-      projectName: selfDirectedProjectName,
-      agentsCatalog: agents,
-      concurrencyLimit,
-      authorizeDeployment: authorizeDeployOnBuild,
-    });
-    setSelfDirectedResult(res);
-    onAdoptSelfDirectedProject(res.generatedProject, navigateAfter);
-
-    setExecutionLedger((prev) => [
-      {
-        id: `exec-sdpb-${Date.now()}`,
-        timestamp: new Date().toISOString(),
-        featureNumber: 61,
-        featureTitle: 'Self-Directed Project Builder (Flagship 11-Stage Pipeline)',
-        moduleCode: '03',
-        priority: 'P0',
-        agentName: '17-Agent Autonomous Factory Swarm',
-        outcome: `Synthesized "${res.projectName}" (${res.generatedProject.files.length} files, Quality Score ${res.qualityScore.overallScore}/100 ${res.qualityScore.grade}, ${res.identifiedMissingRequirements.length} missing requirements auto-resolved).`,
-      },
-      ...prev,
-    ]);
+  const handleRunSelfDirectedPipeline = async (navigateAfter?: boolean) => {
+    setSelfDirectedBusy(true);
+    setSelfDirectedError(null);
+    try {
+      const started = Date.now();
+      const res = await fetch('/api/build', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: selfDirectedProjectName,
+          projectName: selfDirectedProjectName,
+          prompt: selfDirectedPrompt,
+          projectType: 'fullstack-web-app',
+          profile: 'quick',
+          concurrencyLimit,
+        }),
+      });
+      const data = (await res.json().catch(() => null)) as
+        | { project?: BuildProject; error?: { message?: string } | string }
+        | null;
+      if (!res.ok || !data?.project) {
+        const message =
+          typeof data?.error === 'string'
+            ? data.error
+            : data?.error?.message || `Build service responded with HTTP ${res.status}.`;
+        throw new Error(message);
+      }
+      const builtProject = data.project;
+      const actualDuration = ((Date.now() - started) / 1000).toFixed(1);
+      const qualityScore = calculateBuildQualityScore(builtProject);
+      const tasks = builtProject.tasks;
+      const realStages: SelfDirectedBuildResult['stages'] = [
+        {
+          stageNumber: 1,
+          id: 'model-build',
+          title: 'Real model-backed project generation',
+          status: 'completed',
+          agentIds: ['software-architect'],
+          durationMs: Date.now() - started,
+          artifactSummary: `${builtProject.files.length} files generated (${builtProject.generationSource}).`,
+          details: [builtProject.generationNote || 'Generated by Ollama Cloud.'],
+        },
+        {
+          stageNumber: 2,
+          id: 'task-dag',
+          title: 'Agent task DAG recorded by the build',
+          status: 'completed',
+          agentIds: Array.from(new Set(tasks.map((t) => t.agentId))),
+          durationMs: 0,
+          artifactSummary: `${tasks.length} task(s) recorded across waves.`,
+          details: tasks.slice(0, 8).map((t) => `${t.title} [${t.status}]`),
+        },
+        {
+          stageNumber: 3,
+          id: 'verification',
+          title: 'Verification checks that actually ran',
+          status: 'completed',
+          agentIds: ['review-repair-agent'],
+          durationMs: 0,
+          artifactSummary: `${builtProject.checks.filter((c) => c.status === 'passed').length}/${builtProject.checks.length} checks passed.`,
+          details: builtProject.checks.map((c) => `${c.name}: ${c.status}`),
+        },
+        {
+          stageNumber: 4,
+          id: 'release-gate',
+          title: 'Preview and deploy approval gate',
+          status: authorizeDeployOnBuild ? 'completed' : 'awaiting-authorization',
+          agentIds: ['devops-agent'],
+          durationMs: 0,
+          artifactSummary: authorizeDeployOnBuild
+            ? 'Deployment authorization checked; complete deployment from the Deploy tab.'
+            : 'Waiting for explicit deployment approval.',
+          details: [builtProject.generationSource || 'unknown'],
+        },
+      ];
+      const result: SelfDirectedBuildResult = {
+        id: `sdpb-${builtProject.id}-${Date.now()}`,
+        prompt: selfDirectedPrompt,
+        projectName: builtProject.name,
+        identifiedMissingRequirements: [],
+        stages: realStages,
+        generatedProject: builtProject,
+        qualityScore,
+        previewApproved: true,
+        deploymentAuthorized: authorizeDeployOnBuild,
+        totalDurationSeconds: Number(actualDuration),
+      };
+      setSelfDirectedResult(result);
+      onAdoptSelfDirectedProject(builtProject, navigateAfter);
+      setExecutionLedger((prev) => [
+        {
+          id: `exec-sdpb-${Date.now()}`,
+          timestamp: new Date().toISOString(),
+          featureNumber: 61,
+          featureTitle: 'Self-Directed Project Builder',
+          moduleCode: '03',
+          priority: 'P0',
+          agentName: 'Model build pipeline',
+          outcome: `Built "${builtProject.name}" with ${builtProject.files.length} real files in ${actualDuration}s (${builtProject.generationSource}). Quality score ${qualityScore.overallScore}/100.`,
+        },
+        ...prev,
+      ]);
+    } catch (err) {
+      setSelfDirectedError(err instanceof Error ? err.message : 'Build failed.');
+    } finally {
+      setSelfDirectedBusy(false);
+    }
   };
 
   const handleLaunchProductFactory = async (
@@ -311,7 +379,7 @@ export function SoftwareFactoryView({
     ]);
   };
 
-  const handleExecuteFeatureAction = (feature: FactoryFeatureItem) => {
+  const handleExecuteFeatureAction = async (feature: FactoryFeatureItem) => {
     // Route specific features to dedicated views or execute targeted agent task
     if (feature.number === 3) {
       onNavigate('files');
@@ -325,46 +393,65 @@ export function SoftwareFactoryView({
 
     const leadAgent =
       agents.find((a) => a.id === feature.leadAgentId) || agents[0];
-    onRunTargetedAgentTask(
-      leadAgent,
-      `Execute Feature #${feature.number} (${feature.title}): ${feature.deliverableSummary}`
-    );
-
     const mod = SOFTWARE_FACTORY_MODULES.find((m) => m.id === feature.moduleId);
+    const result = await onRunTargetedAgentTask(
+      leadAgent,
+      `Implement and verify Feature #${feature.number} (${feature.title}) for "${activeProject.name}".\nExpected outcome: ${feature.deliverableSummary}\nAction: ${feature.actionLabel}`
+    );
     setExecutionLedger((prev) => [
       {
-        id: `exec-feat-${feature.number}-${Date.now()}`,
+        id: `exec-feat-${feature.number}-${prev.length + 1}`,
         timestamp: new Date().toISOString(),
         featureNumber: feature.number,
         featureTitle: feature.title,
         moduleCode: mod?.code ?? '01',
         priority: feature.priority,
         agentName: leadAgent.name,
-        outcome: `Executed "${feature.actionLabel}" -> ${feature.deliverableSummary} on "${activeProject.name}".`,
+        outcome: result.ok
+          ? `Model task completed${result.notice ? `: ${result.notice}` : '.'}`
+          : `Model task failed: ${result.error || 'no response from the agent service'}.`,
       },
       ...prev,
     ]);
   };
 
-  const handleSpawnSwarm = () => {
-    const spawned = spawnDynamicAgentSwarm(swarmObjective);
-    setSwarmInstances(spawned);
-    const archAgent =
-      agents.find((a) => a.id === 'software-architect') || agents[0];
-    onRunTargetedAgentTask(
-      archAgent,
-      `Dynamic Agent Swarm (#1): Coordinated ${spawned.length} ephemeral specialists for "${swarmObjective}"`
+  const handleSpawnSwarm = async () => {
+    const spawned = spawnDynamicAgentSwarm(swarmObjective, agents);
+    setSwarmInstances(spawned.map((s) => ({ ...s, status: 'executing' })));
+    const specialistAgents = spawned
+      .map((s) => agents.find((a) => a.id === s.parentSpecialistId))
+      .filter((a): a is AgentDefinition => Boolean(a));
+    const results = await Promise.all(
+      specialistAgents.map((agent) =>
+        Promise.resolve(
+          onRunTargetedAgentTask(
+            agent,
+            `Dynamic Agent Swarm: ${swarmObjective}\nSpecialist scope: ${spawned.find((s) => s.parentSpecialistId === agent.id)?.taskScope || swarmObjective}`
+          )
+        ).then(
+          () => ({ id: agent.id, ok: true }),
+          () => ({ id: agent.id, ok: false })
+        )
+      )
     );
+    setSwarmInstances(
+      spawned.map((s, idx) => ({
+        ...s,
+        status: results[idx]?.ok ? 'completed-and-terminated' : 'spawned',
+        durationMs: s.durationMs,
+      }))
+    );
+    const okCount = results.filter((r) => r.ok).length;
     setExecutionLedger((prev) => [
       {
-        id: `exec-swarm-${Date.now()}`,
+        id: `exec-swarm-${prev.length + 1}`,
         timestamp: new Date().toISOString(),
         featureNumber: 1,
         featureTitle: 'Dynamic Agent Swarm',
         moduleCode: '04',
         priority: 'P0',
-        agentName: 'Software Architect + 4 Ephemeral Specialists',
-        outcome: `Spawned 4 temporary specialists, resolved dependencies, merged changes, and shut down ephemeral workers.`,
+        agentName: specialistAgents.map((a) => a.name).join(' + ') || 'Agents',
+        outcome: `Ran ${specialistAgents.length} real agent task(s) for "${swarmObjective}"; ${okCount} returned a successful response.`,
       },
       ...prev,
     ]);
@@ -402,60 +489,54 @@ export function SoftwareFactoryView({
 
   const handleRunLiveModelCompetition = async () => {
     setIsRunningLiveOllamaCompetition(true);
+    setCompetitionError(null);
     try {
-      const modelsToCompete = [
-        'kimi-k2.7-code',
-        'glm-5.3-flash',
-        'deepseek-v4.1-flash',
-        'gemma4:31b',
-      ];
-      const res = await fetch('/api/ollama', {
+      const res = await fetch('/api/labs', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          models: modelsToCompete,
-          prompt: `Respond with a concise 1-sentence coding solution summary for: ${competitionTaskPrompt}`,
+          action: 'competition',
+          instruction: competitionTaskPrompt,
         }),
       });
-      if (res.ok) {
-        const data = await res.json();
-        if (Array.isArray(data.results) && data.results.length > 0) {
-          const results: OllamaConnectionTestResult[] = data.results;
-          let bestIdx = 0;
-          let bestMetric = -1;
-          const mapped: ModelCompetitionEntry[] = results.map((r, idx) => {
-            const score = r.connected
-              ? Math.min(99, Math.max(88, 98 - Math.round(r.latencyMs / 900)))
-              : 75;
-            if (score > bestMetric) {
-              bestMetric = score;
-              bestIdx = idx;
-            }
-            return {
-              modelId: r.modelTested,
-              latencyMs: r.latencyMs,
-              qualityScore: score,
-              testPassRate: r.connected ? '11/11 (100%)' : 'Fallback',
-              tokenCount: r.usage?.totalTokens ?? 160,
-              outputSnippet: r.responsePreview,
-              isWinner: false,
-            };
-          });
-          if (mapped[bestIdx]) {
-            mapped[bestIdx].isWinner = true;
+      const data = (await res.json().catch(() => null)) as
+        | {
+            results?: Array<{
+              model: string;
+              connected: boolean;
+              latencyMs: number;
+              totalTokens: number;
+              responsePreview: string;
+              score: number | null;
+              isWinner: boolean;
+            }>;
+            error?: { message?: string };
           }
-          setCompetitionResults(mapped);
-          setIsRunningLiveOllamaCompetition(false);
-          return;
-        }
+        | null;
+      if (!res.ok || !data?.results) {
+        throw new Error(
+          data?.error?.message || `Competition service responded with HTTP ${res.status}.`
+        );
       }
-    } catch {
-      // Fallback to deterministic evaluation
+      setCompetitionResults(
+        data.results.map((r) => ({
+          modelId: r.model,
+          latencyMs: r.latencyMs,
+          qualityScore: r.score ?? 0,
+          testPassRate: r.connected ? 'responded' : 'failed',
+          tokenCount: r.totalTokens,
+          outputSnippet: r.responsePreview,
+          isWinner: r.isWinner,
+        }))
+      );
+    } catch (err) {
+      setCompetitionResults([]);
+      setCompetitionError(
+        err instanceof Error ? err.message : 'Model competition failed.'
+      );
+    } finally {
+      setIsRunningLiveOllamaCompetition(false);
     }
-    setCompetitionResults(
-      evaluateModelCompetitionArena(competitionTaskPrompt)
-    );
-    setIsRunningLiveOllamaCompetition(false);
   };
 
   return (
@@ -610,7 +691,7 @@ export function SoftwareFactoryView({
         <div className="flex flex-col lg:flex-row lg:items-start lg:justify-between gap-4 border-b border-line pb-5">
           <div className="space-y-1">
             <div className="text-xs font-mono text-blue-700">
-              Flagship Capability · Section 10 Recommendation · 11-Stage Autonomous Pipeline
+Flagship Capability · Real model-backed build pipeline
             </div>
             <h2
               id="self-directed-builder-heading"
@@ -619,7 +700,7 @@ export function SoftwareFactoryView({
               Self-Directed Project Builder (Idea to Complete SaaS Business)
             </h2>
             <p className="text-xs text-muted max-w-3xl">
-              Describe an entire business or SaaS product in a single sentence. The platform automatically converts the idea into a full specification, identifies missing requirements, designs architecture, assigns specialists in parallel, integrates, tests, repairs issues, generates documentation, presents a working preview, and deploys when authorized.
+Describe an entire business or SaaS product in one prompt. This runs the real Ollama-backed build pipeline, records the actual agent tasks and verification checks it performed, and opens the generated project. Deployment stays behind the explicit approval gate.
             </p>
           </div>
 
@@ -691,87 +772,104 @@ export function SoftwareFactoryView({
           </div>
         </div>
 
-        {/* Identified Missing Requirements & Auto-Resolutions */}
-        <div className="border-t border-line pt-5">
-          <div className="flex items-center justify-between mb-3">
-            <h3 className="text-xs font-semibold text-text">
-              Stage 2 Output: Automatically Identified Missing Requirements ({selfDirectedResult.identifiedMissingRequirements.length} Implicit Gaps Resolved)
-            </h3>
-            <span className="text-xs font-mono text-muted tabular-nums">
-              Total Pipeline Time: {selfDirectedResult.totalDurationSeconds}s · Quality Score: {selfDirectedResult.qualityScore.overallScore}/100 ({selfDirectedResult.qualityScore.grade})
-            </span>
+        {selfDirectedBusy && (
+          <div className="text-xs text-blue-700">Running a real model-backed build…</div>
+        )}
+        {selfDirectedError && (
+          <div className="text-xs text-red-700 border border-red-200 bg-red-50 rounded p-3">
+            {selfDirectedError}
           </div>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            {selfDirectedResult.identifiedMissingRequirements.map((req) => (
-              <div
-                key={req.id}
-                className="p-3.5 rounded-lg border border-line bg-surface-2/60 text-xs space-y-1"
-              >
-                <div className="font-semibold text-text">
-                  {req.category} · {req.requirement}
-                </div>
-                <div className="text-muted">
-                  Auto-Resolution: {req.autoResolution}
-                </div>
+        )}
+        {!selfDirectedResult ? (
+          <div className="text-xs text-muted border border-line rounded-lg p-4">
+            No build has run yet. Click Run Self-Directed Project Builder to call the real
+            model-backed build pipeline.
+          </div>
+        ) : (
+          <>
+            {/* Identified Missing Requirements & Auto-Resolutions */}
+            <div className="border-t border-line pt-5">
+              <div className="flex items-center justify-between mb-3">
+                <h3 className="text-xs font-semibold text-text">
+                  Unresolved requirement gaps reported by this build ({selfDirectedResult.identifiedMissingRequirements.length})
+                </h3>
+                <span className="text-xs font-mono text-muted tabular-nums">
+                  Total Pipeline Time: {selfDirectedResult.totalDurationSeconds}s · Quality Score: {selfDirectedResult.qualityScore.overallScore}/100 ({selfDirectedResult.qualityScore.grade})
+                </span>
               </div>
-            ))}
-          </div>
-        </div>
-
-        {/* 11-Stage Autonomous Pipeline Execution Table */}
-        <div className="border-t border-line pt-5">
-          <h3 className="text-xs font-semibold text-text mb-3">
-            11-Stage Self-Directed Execution Pipeline ({selfDirectedResult.projectName})
-          </h3>
-          <div className="overflow-x-auto border border-line rounded-lg">
-            <table
-              data-testid="self-directed-pipeline-table"
-              className="w-full text-left border-collapse text-xs"
-            >
-              <thead>
-                <tr className="bg-surface-2 border-b border-line text-muted">
-                  <th className="py-2.5 px-3 font-semibold">Stage</th>
-                  <th className="py-2.5 px-3 font-semibold">Assigned Specialists</th>
-                  <th className="py-2.5 px-3 font-semibold">Deliverable & Verification</th>
-                  <th className="py-2.5 px-3 font-semibold text-right">Duration</th>
-                  <th className="py-2.5 px-3 font-semibold text-right">Status</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-200">
-                {selfDirectedResult.stages.map((st) => (
-                  <tr key={st.id} className="hover:bg-surface-2/80">
-                    <td className="py-2.5 px-3 font-semibold text-text whitespace-nowrap">
-                      {st.title}
-                    </td>
-                    <td className="py-2.5 px-3 font-mono text-muted">
-                      {st.agentIds.join(', ')}
-                    </td>
-                    <td className="py-2.5 px-3 text-text">
-                      <div className="font-medium text-text">
-                        {st.artifactSummary}
-                      </div>
-                      <div className="text-muted">{st.details[0]}</div>
-                    </td>
-                    <td className="py-2.5 px-3 text-right font-mono text-muted tabular-nums whitespace-nowrap">
-                      {(st.durationMs / 1000).toFixed(1)}s
-                    </td>
-                    <td className="py-2.5 px-3 text-right font-mono whitespace-nowrap">
-                      {st.status === 'completed' ? (
-                        <span className="text-emerald-700 font-semibold">
-                          Completed
-                        </span>
-                      ) : (
-                        <span className="text-amber-700 font-semibold">
-                          Awaiting Auth
-                        </span>
-                      )}
-                    </td>
-                  </tr>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {selfDirectedResult.identifiedMissingRequirements.map((req) => (
+                  <div
+                    key={req.id}
+                    className="p-3.5 rounded-lg border border-line bg-surface-2/60 text-xs space-y-1"
+                  >
+                    <div className="font-semibold text-text">
+                      {req.category} · {req.requirement}
+                    </div>
+                    <div className="text-muted">
+                      Auto-Resolution: {req.autoResolution}
+                    </div>
+                  </div>
                 ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
+              </div>
+            </div>
+
+            {/* Real build pipeline execution table */}
+            <div className="border-t border-line pt-5">
+              <h3 className="text-xs font-semibold text-text mb-3">
+                Real Build Pipeline Executed for {selfDirectedResult.projectName}
+              </h3>
+              <div className="overflow-x-auto border border-line rounded-lg">
+                <table
+                  data-testid="self-directed-pipeline-table"
+                  className="w-full text-left border-collapse text-xs"
+                >
+                  <thead>
+                    <tr className="bg-surface-2 border-b border-line text-muted">
+                      <th className="py-2.5 px-3 font-semibold">Stage</th>
+                      <th className="py-2.5 px-3 font-semibold">Assigned Specialists</th>
+                      <th className="py-2.5 px-3 font-semibold">Deliverable & Verification</th>
+                      <th className="py-2.5 px-3 font-semibold text-right">Duration</th>
+                      <th className="py-2.5 px-3 font-semibold text-right">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200">
+                    {selfDirectedResult.stages.map((st) => (
+                      <tr key={st.id} className="hover:bg-surface-2/80">
+                        <td className="py-2.5 px-3 font-semibold text-text whitespace-nowrap">
+                          {st.title}
+                        </td>
+                        <td className="py-2.5 px-3 font-mono text-muted">
+                          {st.agentIds.join(', ')}
+                        </td>
+                        <td className="py-2.5 px-3 text-text">
+                          <div className="font-medium text-text">
+                            {st.artifactSummary}
+                          </div>
+                          <div className="text-muted">{st.details[0]}</div>
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-mono text-muted tabular-nums whitespace-nowrap">
+                          {(st.durationMs / 1000).toFixed(1)}s
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-mono whitespace-nowrap">
+                          {st.status === 'completed' ? (
+                            <span className="text-emerald-700 font-semibold">
+                              Completed
+                            </span>
+                          ) : (
+                            <span className="text-amber-700 font-semibold">
+                              Awaiting Auth
+                            </span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </>
+        )}
       </section>
 
       {/* SECTION 2: 8 Complete App and Business Creation Factories (#6 - #13) */}
@@ -1025,6 +1123,16 @@ export function SoftwareFactoryView({
               className="w-full rounded-lg border border-line-strong px-3 py-1.5 text-xs text-text"
             />
 
+            {competitionError && (
+              <div className="text-xs text-red-700 border border-red-200 bg-red-50 rounded p-2.5">
+                {competitionError}
+              </div>
+            )}
+            {competitionResults.length === 0 && !competitionError && (
+              <div className="text-xs text-muted border border-line rounded-lg p-3">
+                No competition has run yet. Start a live run to compare real model responses.
+              </div>
+            )}
             <div className="overflow-x-auto border border-line rounded-lg">
               <table className="w-full text-left border-collapse text-xs">
                 <thead>

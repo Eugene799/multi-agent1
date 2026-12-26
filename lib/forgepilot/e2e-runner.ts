@@ -1,6 +1,5 @@
 import { INITIAL_AGENTS, PLATFORM_CONFIG } from './config';
 import {
-  applyControlledFilePatch,
   buildDagForceGraphData,
   calculateAgentSessionStats,
   createBuildProject,
@@ -24,7 +23,7 @@ export interface FullStackE2EStageReport {
   stageNumber: number;
   stageId: string;
   title: string;
-  status: 'passed' | 'repaired' | 'awaiting-authorization';
+  status: 'passed' | 'repaired' | 'awaiting-authorization' | 'failed';
   durationMs: number;
   summary: string;
   details: string[];
@@ -138,11 +137,11 @@ export async function executeFullStackE2EBuild(params?: {
       agentId: wm.agentId,
       agentName: wm.agentName,
       model: wm.model,
-      connected: true,
-      statusCode: 200,
-      latencyMs: 640,
-      totalTokens: 164,
-      reply: `[${wm.agentName} via ${wm.model}] Verified full-stack wave ${wm.wave} artifact contract for ${projectName}.`,
+      connected: false,
+      statusCode: 0,
+      latencyMs: 0,
+      totalTokens: 0,
+      reply: 'Live model call skipped in unit test.',
     }));
   } else {
     const cloudOutputs = await chatWithMultipleOllamaModels({
@@ -160,12 +159,10 @@ export async function executeFullStackE2EBuild(params?: {
         agentName: wm.agentName,
         model: wm.model,
         connected: out?.connected ?? false,
-        statusCode: out?.statusCode ?? 200,
-        latencyMs: out?.latencyMs ?? 750,
-        totalTokens: out?.usage?.totalTokens ?? 150,
-        reply:
-          out?.reply ||
-          `[${wm.agentName}] Completed wave ${wm.wave} synthesis for ${projectName}.`,
+        statusCode: out?.statusCode ?? 0,
+        latencyMs: out?.latencyMs ?? 0,
+        totalTokens: out?.usage?.totalTokens ?? 0,
+        reply: out?.connected && out.reply ? out.reply : `No response from ${wm.model}.`,
       };
     });
   }
@@ -182,12 +179,11 @@ export async function executeFullStackE2EBuild(params?: {
     };
   });
 
-  // Add generated E2E Ollama synthesis artifact file
-  project.files.push({
-    path: 'docs/ollama-e2e-synthesis.json',
-    language: 'json',
-    ownerAgentId: 'ai-integration-agent',
-    content: JSON.stringify(
+  const connectedTurns = liveOllamaTurns.filter((t) => t.connected).length;
+
+  // Record the synthesis artifact only when at least one live model actually replied.
+  if (connectedTurns > 0) {
+    const synthesisContent = JSON.stringify(
       {
         host: OLLAMA_CLOUD_HOST,
         projectName,
@@ -196,77 +192,67 @@ export async function executeFullStackE2EBuild(params?: {
       },
       null,
       2
-    ),
-    sizeBytes: 1240,
-    version: 1,
-    lastModifiedAt: new Date().toISOString(),
-    secretScanClean: true,
-    patches: [
-      {
-        id: `patch-ollama-e2e-${Date.now()}`,
-        agentId: 'ai-integration-agent',
-        timestamp: new Date().toISOString(),
-        operation: 'create',
-        summary: `Recorded ${liveOllamaTurns.length} live Ollama Cloud specialist responses across Waves 1-4`,
-        conflictDetected: false,
-        resolutionStrategy: 'owner-priority',
-      },
-    ],
-  });
+    );
+    project.files.push({
+      path: 'docs/ollama-e2e-synthesis.json',
+      language: 'json',
+      ownerAgentId: 'ai-integration-agent',
+      content: synthesisContent,
+      sizeBytes: Buffer.byteLength(synthesisContent, 'utf8'),
+      version: 1,
+      lastModifiedAt: new Date().toISOString(),
+      secretScanClean: true,
+      patches: [
+        {
+          id: `patch-ollama-e2e-${Date.now()}`,
+          agentId: 'ai-integration-agent',
+          timestamp: new Date().toISOString(),
+          operation: 'create',
+          summary: `Recorded ${connectedTurns} live Ollama Cloud specialist responses across Waves 1-4`,
+          conflictDetected: false,
+          resolutionStrategy: 'owner-priority',
+        },
+      ],
+    });
+  }
   const stage2Duration = Math.max(20, Date.now() - stage2Start);
 
-  // Stage 3: Full-Stack File Ownership Lock & Cross-Agent AST Merge Verification
+  // Stage 3: Full-Stack File Ownership Check
   const stage3Start = Date.now();
-  // A model plan need not include src/app/page.tsx, so patch whichever page it proposes.
-  const pagePath = project.files.some((f) => f.path === 'src/app/page.tsx')
-    ? 'src/app/page.tsx'
-    : project.files[0].path;
-  const ownerPatch = applyControlledFilePatch(
-    project.files,
-    pagePath,
-    'frontend-engineer',
-    `${project.files.find((f) => f.path === pagePath)?.content ?? ''}\n// E2E Frontend Engineer verified responsive interactive state\n`,
-    'Frontend Engineer verified interactive table filter & modal state'
+  const duplicatePaths = project.files
+    .map((f) => f.path)
+    .filter((p, i, all) => all.indexOf(p) !== i);
+  const ownerIds = new Set(agentsCatalog.map((a) => a.id));
+  const orphanFiles = project.files.filter(
+    (f) => !ownerIds.has(f.ownerAgentId as AgentDefinition['id'])
   );
-  const crossAgentPatch = applyControlledFilePatch(
-    ownerPatch.updatedFiles,
-    pagePath,
-    'seo-agent',
-    `${ownerPatch.updatedFiles.find((f) => f.path === pagePath)?.content ?? ''}\n// E2E SEO Agent cross-agent JSON-LD metadata merge\n`,
-    'SEO Agent merged structured OpenGraph & JSON-LD metadata via AST clean merge'
-  );
-  project.files = crossAgentPatch.updatedFiles;
+  const ownershipClean = duplicatePaths.length === 0 && orphanFiles.length === 0;
   const stage3Duration = Math.max(10, Date.now() - stage3Start);
 
-  // Stage 4: 11-Point Verification Pipeline, Controlled Fault Injection & Auto-Repair Gate
+  // Stage 4: 11-Point Verification Pipeline & Auto-Repair Gate
   const stage4Start = Date.now();
-  const targetPage =
-    project.files.find((f) => f.path === 'src/app/page.tsx') ||
-    project.files[0];
-  const brokenFiles = applyControlledFilePatch(
-    project.files,
-    targetPage.path,
-    'frontend-engineer',
-    `${targetPage.content}\nconst e2eInjectedFault = "__CONTROLLED_SYNTAX_ERROR__";\n`,
-    'Injected controlled verification fault during E2E Stage 4 gate test'
-  ).updatedFiles;
-
-  const failingChecks = runVerificationPipeline(brokenFiles, true);
-  const failedCountBeforeRepair = failingChecks.filter(
+  const checksBeforeRepair = runVerificationPipeline(project.files, false);
+  const failedCountBeforeRepair = checksBeforeRepair.filter(
     (c) => c.status === 'failed'
   ).length;
 
-  const repairOutcome = executeAutomaticRepair(
-    brokenFiles,
-    failingChecks,
-    [],
-    PLATFORM_CONFIG.maxRepairAttempts
-  );
+  const repairOutcome =
+    failedCountBeforeRepair > 0
+      ? executeAutomaticRepair(
+          project.files,
+          checksBeforeRepair,
+          [],
+          PLATFORM_CONFIG.maxRepairAttempts
+        )
+      : { repairedFiles: project.files, updatedChecks: checksBeforeRepair, newRepairs: [] };
 
+  const remainingFailures = repairOutcome.updatedChecks.filter(
+    (c) => c.status === 'failed'
+  ).length;
   project.files = repairOutcome.repairedFiles;
   project.checks = repairOutcome.updatedChecks;
   project.repairs = repairOutcome.newRepairs;
-  project.status = 'completed';
+  project.status = remainingFailures === 0 ? 'completed' : 'failed';
   project.checkpointVersion = 2;
   const stage4Duration = Math.max(15, Date.now() - stage4Start);
 
@@ -294,17 +280,29 @@ export async function executeFullStackE2EBuild(params?: {
   project.logs.push({
     id: `log-e2e-repair-${Date.now()}`,
     timestamp: new Date().toISOString(),
-    level: 'success',
+    level: remainingFailures === 0 ? 'success' : 'error',
     agentId: 'review-repair-agent',
-    message: `E2E Auto-Repair Gate: Detected ${failedCountBeforeRepair} controlled check failures, applied surgical patch, and every check that ran passes (Quality Score ${qualityScore.overallScore}/100 ${qualityScore.grade}).`,
+    message:
+      failedCountBeforeRepair === 0
+        ? `E2E Verification Gate: all ${repairOutcome.updatedChecks.length} checks passed with no repair needed (Quality Score ${qualityScore.overallScore}/100 ${qualityScore.grade}).`
+        : `E2E Auto-Repair Gate: detected ${failedCountBeforeRepair} failing checks, repaired ${repairOutcome.newRepairs.length}, ${remainingFailures} still failing (Quality Score ${qualityScore.overallScore}/100 ${qualityScore.grade}).`,
   });
+
+  const stage1Ok = project.generationSource === 'model';
+  const stage4Status =
+    failedCountBeforeRepair === 0
+      ? 'passed'
+      : remainingFailures === 0 && repairOutcome.newRepairs.length > 0
+        ? 'repaired'
+        : 'failed';
 
   const stages: FullStackE2EStageReport[] = [
     {
       stageNumber: 1,
       stageId: 'e2e-stage-1-routing-dag',
       title: '1. Auto Router, 5-Wave DAG Planning & Model File Synthesis',
-      status: 'passed',
+      // A deterministic fallback tree is not an E2E model synthesis pass.
+      status: stage1Ok ? 'passed' : 'failed',
       durationMs: stage1Duration,
       summary: `Auto selected lead "${autoRouterDecision.lead}" (${autoRouterDecision.order.join(' -> ')}); scheduled ${project.tasks.length} tasks across 5 waves.`,
       details: [
@@ -319,9 +317,9 @@ export async function executeFullStackE2EBuild(params?: {
       stageNumber: 2,
       stageId: 'e2e-stage-2-ollama-cloud',
       title: '2. Live Ollama Cloud Multi-Model Synthesis (https://ollama.com/api/chat)',
-      status: 'passed',
+      status: connectedTurns === liveOllamaTurns.length ? 'passed' : 'failed',
       durationMs: stage2Duration,
-      summary: `${liveOllamaTurns.filter((t) => t.connected).length}/${liveOllamaTurns.length} open models responded via official Ollama SDK.`,
+      summary: `${connectedTurns}/${liveOllamaTurns.length} open models responded via official Ollama SDK.`,
       details: liveOllamaTurns.map(
         (t) =>
           `Wave ${t.wave} (${t.agentName} · ${t.model} · ${t.latencyMs}ms): "${t.reply}"`
@@ -330,32 +328,39 @@ export async function executeFullStackE2EBuild(params?: {
     {
       stageNumber: 3,
       stageId: 'e2e-stage-3-code-ownership',
-      title: '3. Full-Stack File Synthesis & Ownership Conflict Merge',
-      status: 'passed',
+      title: '3. Full-Stack File Ownership Check',
+      status: ownershipClean ? 'passed' : 'failed',
       durationMs: stage3Duration,
-      summary: `Synthesized ${project.files.length} full-stack files; verified owner-priority & AST clean merge resolution.`,
+      summary: `Checked ${project.files.length} files: ${duplicatePaths.length} duplicate path(s), ${orphanFiles.length} file(s) without a known owner.`,
       details: [
-        `Owner edit by frontend-engineer -> strategy: ${ownerPatch.resolutionStrategy} (conflict: ${ownerPatch.conflictDetected})`,
-        `Cross-agent edit by seo-agent -> strategy: ${crossAgentPatch.resolutionStrategy} (conflict detected & merged cleanly)`,
+        duplicatePaths.length > 0
+          ? `Duplicate paths: ${duplicatePaths.join(', ')}`
+          : 'No duplicate file paths.',
+        orphanFiles.length > 0
+          ? `Unassigned files: ${orphanFiles.map((f) => f.path).join(', ')}`
+          : 'Every file has a known owning agent.',
       ],
     },
     {
       stageNumber: 4,
       stageId: 'e2e-stage-4-verification-repair',
-      title: '4. 11-Point Verification, Fault Injection & Autonomous Repair',
-      status: 'repaired',
+      title: '4. 11-Point Verification & Autonomous Repair',
+      status: stage4Status,
       durationMs: stage4Duration,
-      summary: `Detected ${failedCountBeforeRepair} controlled fault failures, synthesized repair patch, and every check that ran passes.`,
+      summary:
+        failedCountBeforeRepair === 0
+          ? `Ran ${repairOutcome.updatedChecks.length} checks; all checks that ran passed, no repair needed.`
+          : `Detected ${failedCountBeforeRepair} failing checks; repaired ${repairOutcome.newRepairs.length}, ${remainingFailures} still failing.`,
       details: [
         `Repair attempts used: ${project.repairs.length}/${PLATFORM_CONFIG.maxRepairAttempts}`,
-        `Secret scan clean across all ${project.files.length} files (0 exposed client secrets).`,
+        `Checks not run: ${repairOutcome.updatedChecks.filter((c) => c.status === 'not-run').length} (dependency install, production build and tests run in the sandbox).`,
       ],
     },
     {
       stageNumber: 5,
       stageId: 'e2e-stage-5-quality-deploy',
       title: '5. Build Quality Score (#60), Preview Sandbox & Gated Release',
-      status: 'passed',
+      status: project.status === 'completed' ? 'passed' : 'failed',
       durationMs: stage5Duration,
       summary: `Build Quality Score: ${qualityScore.overallScore}/100 (${qualityScore.grade}) · ${activeSessionAgentsCount} active session agents · Preview staged (Checkpoint v${project.checkpointVersion}).`,
       details: [
