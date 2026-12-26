@@ -1835,6 +1835,17 @@ export async function handleStripeEvent(
     case 'checkout.session.completed':
     case 'checkout.session.async_payment_succeeded':
       return handleCheckoutCompleted(event, config);
+    case 'checkout.session.expired':
+      // The safe billing health check expires its own test session and waits
+      // for this notice. Record it so the check can confirm delivery and
+      // processing without touching any workspace or plan.
+      await transaction(async (tx) => rememberEvent(tx, event.id, event.type));
+      logInfo('billing.webhook_ignored', {
+        eventId: event.id,
+        eventType: event.type,
+        reason: 'checkout_expired',
+      });
+      return { action: 'ignored', reason: 'checkout_expired' };
     case 'customer.subscription.created':
     case 'customer.subscription.updated':
     case 'customer.subscription.deleted':

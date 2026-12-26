@@ -25,3 +25,8 @@ backups/
 
 # MGB internal state
 .mobileide/
+
+# Local screenshots and probe output
+/artifacts/
+/previews/
+/preview-*.png

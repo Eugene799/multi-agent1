@@ -3,6 +3,7 @@ import {
   notifyOutsideCheckUnreadable,
   notifyOverduePreviews,
 } from './alerts-store';
+import { runScheduledBillingHealthCheck } from './billing-health-runner';
 import { setRuntimeDatabaseUrl } from './db';
 import {
   runDomainHealthChecks,
@@ -25,6 +26,7 @@ export interface ScheduledJobDeps {
   sweepPreviews?: (env: ScheduledJobEnv) => Promise<unknown>;
   cleanupAccounts?: () => Promise<unknown>;
   checkDomainHealth?: (env: ScheduledJobEnv) => Promise<unknown>;
+  checkBillingHealth?: (env: ScheduledJobEnv) => Promise<unknown>;
 }
 
 function defaultCheckDomainHealth(env: ScheduledJobEnv): Promise<unknown> {
@@ -109,5 +111,14 @@ export async function runScheduledJobs(
     await (deps.checkDomainHealth ?? defaultCheckDomainHealth)(env);
   } catch (error) {
     logError('domain_health.cron_failed', error, { cron: controller.cron });
+  }
+
+  // Once a day, confirm the live Stripe key, prices, portal, webhook notices
+  // and a safe expired Checkout session. A non-Stripe install skips it.
+  try {
+    await (deps.checkBillingHealth ?? ((jobEnv: ScheduledJobEnv) =>
+      runScheduledBillingHealthCheck({ ...jobEnv })))(env);
+  } catch (error) {
+    logError('billing.health_cron_failed', error, { cron: controller.cron });
   }
 }

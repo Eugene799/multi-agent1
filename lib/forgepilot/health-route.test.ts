@@ -461,3 +461,214 @@ test('health warns when the unverified-account cleanup is stale', async () => {
     /The unverified-account cleanup is stale: the last run was at/
   );
 });
+
+// The daily live billing check is stored in meta. Health must show a missing,
+// failed, stale or wrong-mode check without exposing any secret value.
+
+const BILLING_ENV_KEYS = [
+  'STRIPE_SECRET_KEY',
+  'STRIPE_WEBHOOK_SECRET',
+  'STRIPE_PRICE_BASIC',
+  'STRIPE_PRICE_PLUS',
+  'STRIPE_PRICE_STARTER',
+  'STRIPE_PRICE_PRO',
+  'STRIPE_PRICE_CREDITS_10',
+  'STRIPE_PRICE_CREDITS_50',
+  'STRIPE_PRICE_CREDITS_150',
+  'APP_URL',
+] as const;
+
+async function withBillingEnv<T>(
+  overrides: Partial<Record<(typeof BILLING_ENV_KEYS)[number], string | undefined>>,
+  run: () => Promise<T>
+): Promise<T> {
+  const saved: Record<string, string | undefined> = {};
+  for (const key of BILLING_ENV_KEYS) {
+    saved[key] = process.env[key];
+    const next = key in overrides ? overrides[key] : undefined;
+    if (next === undefined) delete process.env[key];
+    else process.env[key] = next;
+  }
+  try {
+    return await run();
+  } finally {
+    for (const key of BILLING_ENV_KEYS) {
+      if (saved[key] === undefined) delete process.env[key];
+      else process.env[key] = saved[key];
+    }
+  }
+}
+
+function billingResultFixture(overrides: Record<string, unknown> = {}) {
+  return {
+    checkedAt: new Date().toISOString(),
+    durationMs: 500,
+    mode: 'live',
+    outcome: 'ok',
+    checks: {
+      config: { ok: true, detail: 'All Stripe billing settings are set.', missing: [] },
+      key: { ok: true, detail: 'The live Stripe key works.', mode: 'live', chargesEnabled: true, livemodeMatches: true },
+      prices: { ok: true, detail: 'All 7 prices are active and match the app.', active: 7, total: 7, items: [] },
+      portal: { ok: true, detail: 'The default customer portal is active.', active: true, isDefault: true, missingPlans: [] },
+      notices: { ok: true, detail: 'The test notice was processed.', endpointEnabled: true, endpointUrlMatches: true, missingEvents: [], testNoticeProcessed: true },
+      checkout: { ok: true, detail: 'A Basic Checkout session was created and expired. No card was charged.', created: true, expired: true, charged: false },
+    },
+    warnings: [],
+    ...overrides,
+  };
+}
+
+const HEALTHY_BILLING_ENV = {
+  STRIPE_SECRET_KEY: 'sk_live_health_route_secret',
+  STRIPE_WEBHOOK_SECRET: 'whsec_health_route_secret',
+  STRIPE_PRICE_BASIC: 'price_basic_health_route',
+  STRIPE_PRICE_PLUS: 'price_plus_health_route',
+  STRIPE_PRICE_STARTER: 'price_starter_health_route',
+  STRIPE_PRICE_PRO: 'price_pro_health_route',
+  STRIPE_PRICE_CREDITS_10: 'price_credits_10_health_route',
+  STRIPE_PRICE_CREDITS_50: 'price_credits_50_health_route',
+  STRIPE_PRICE_CREDITS_150: 'price_credits_150_health_route',
+  APP_URL: 'https://network-x-ai.win',
+} as const;
+
+test('health reports billing as not configured without a warning when Stripe is unset', async () => {
+  const { run } = await import('./db');
+  const { BILLING_HEALTH_STATUS_KEY } = await import('./billing-health-status');
+  await run('DELETE FROM meta WHERE key = ?', [BILLING_HEALTH_STATUS_KEY]);
+  try {
+    const { status, body } = await withBillingEnv({}, () =>
+      withKey('test-key-not-a-real-secret', health)
+    );
+    assert.equal(status, 200);
+    assert.equal(body.billingHealth.state, 'not_configured');
+    assert.equal(body.billingHealth.configured, false);
+    assert.equal(body.billingHealth.checks, null);
+    assert.equal(
+      body.warnings.some((line: string) => /billing/i.test(line)),
+      false,
+      'a non-Stripe install keeps the existing warning list'
+    );
+  } finally {
+    await run('DELETE FROM meta WHERE key = ?', [BILLING_HEALTH_STATUS_KEY]);
+  }
+});
+
+test('health shows a fresh passing live billing result without a warning or secret', async () => {
+  const { recordBillingHealthStatus, BILLING_HEALTH_STATUS_KEY } = await import(
+    './billing-health-status'
+  );
+  const { run } = await import('./db');
+  try {
+    await withBillingEnv(HEALTHY_BILLING_ENV, async () => {
+      await recordBillingHealthStatus(
+        billingResultFixture() as Parameters<typeof recordBillingHealthStatus>[0]
+      );
+      const { body } = await withKey('test-key-not-a-real-secret', health);
+      assert.equal(body.billingHealth.state, 'ok');
+      assert.equal(body.billingHealth.configured, true);
+      assert.equal(body.billingHealth.mode, 'live');
+      assert.equal(body.billingHealth.stale, false);
+      assert.equal(body.billingHealth.outcome, 'ok');
+      assert.deepEqual(body.billingHealth.checks, {
+        config: true,
+        key: true,
+        prices: true,
+        portal: true,
+        notices: true,
+        checkout: true,
+      });
+      assert.equal(body.billingHealth.warnings.length, 0);
+      assert.equal(
+        body.warnings.some((line: string) => /billing/i.test(line)),
+        false
+      );
+      const serialized = JSON.stringify(body);
+      assert.equal(serialized.includes('sk_live_health_route_secret'), false);
+      assert.equal(serialized.includes('whsec_health_route_secret'), false);
+      assert.equal(serialized.includes('price_basic_health_route'), false);
+    });
+  } finally {
+    await run('DELETE FROM meta WHERE key = ?', [BILLING_HEALTH_STATUS_KEY]);
+  }
+});
+
+test('health warns when the live billing check failed', async () => {
+  const { recordBillingHealthStatus, BILLING_HEALTH_STATUS_KEY } = await import(
+    './billing-health-status'
+  );
+  const { run } = await import('./db');
+  try {
+    await withBillingEnv(HEALTHY_BILLING_ENV, async () => {
+      await recordBillingHealthStatus(
+        billingResultFixture({
+          outcome: 'failed',
+          warnings: [
+            'Safe Checkout: Stripe could not create the safe Checkout session: Stripe answered HTTP 500.',
+          ],
+        }) as Parameters<typeof recordBillingHealthStatus>[0]
+      );
+      const { body } = await withKey('test-key-not-a-real-secret', health);
+      assert.equal(body.billingHealth.state, 'failed');
+      assert.equal(body.billingHealth.outcome, 'failed');
+      assert.match(
+        body.warnings.join(' '),
+        /Live billing check failed: Safe Checkout: Stripe could not create the safe Checkout session/
+      );
+    });
+  } finally {
+    await run('DELETE FROM meta WHERE key = ?', [BILLING_HEALTH_STATUS_KEY]);
+  }
+});
+
+test('health warns when the live billing check is stale or used another Stripe mode', async () => {
+  const { recordBillingHealthStatus, BILLING_HEALTH_STATUS_KEY } = await import(
+    './billing-health-status'
+  );
+  const { run } = await import('./db');
+  try {
+    await withBillingEnv(HEALTHY_BILLING_ENV, async () => {
+      await recordBillingHealthStatus(
+        billingResultFixture({
+          checkedAt: new Date(Date.now() - 27 * 60 * 60 * 1000).toISOString(),
+        }) as Parameters<typeof recordBillingHealthStatus>[0]
+      );
+      const stale = await withKey('test-key-not-a-real-secret', health);
+      assert.equal(stale.body.billingHealth.state, 'stale');
+      assert.equal(stale.body.billingHealth.stale, true);
+      assert.match(stale.body.warnings.join(' '), /The live billing check is stale/);
+
+      await recordBillingHealthStatus(
+        billingResultFixture({ mode: 'test' }) as Parameters<typeof recordBillingHealthStatus>[0]
+      );
+      const wrongMode = await withKey('test-key-not-a-real-secret', health);
+      assert.equal(wrongMode.body.billingHealth.state, 'stale');
+      assert.equal(wrongMode.body.billingHealth.stale, true);
+      assert.match(
+        wrongMode.body.warnings.join(' '),
+        /The live billing check used a different Stripe mode \(test\)/
+      );
+    });
+  } finally {
+    await run('DELETE FROM meta WHERE key = ?', [BILLING_HEALTH_STATUS_KEY]);
+  }
+});
+
+test('health warns when a Stripe key is set but billing settings are missing and never checked', async () => {
+  const { BILLING_HEALTH_STATUS_KEY } = await import('./billing-health-status');
+  const { run } = await import('./db');
+  await run('DELETE FROM meta WHERE key = ?', [BILLING_HEALTH_STATUS_KEY]);
+  try {
+    const { body } = await withBillingEnv(
+      { STRIPE_SECRET_KEY: 'sk_live_only_key_is_set' },
+      () => withKey('test-key-not-a-real-secret', health)
+    );
+    assert.equal(body.billingHealth.state, 'not_checked');
+    assert.equal(body.billingHealth.configured, false);
+    assert.equal(body.billingHealth.missingConfig.length, 8);
+    assert.match(body.warnings.join(' '), /Stripe billing settings are missing/);
+    assert.match(body.warnings.join(' '), /The live billing check has never run/);
+    assert.equal(JSON.stringify(body).includes('sk_live_only_key_is_set'), false);
+  } finally {
+    await run('DELETE FROM meta WHERE key = ?', [BILLING_HEALTH_STATUS_KEY]);
+  }
+});
