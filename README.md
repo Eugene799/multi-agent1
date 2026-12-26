@@ -137,7 +137,7 @@ Power the 5 Advanced Autonomous Engineering Suites:
 │   ├── config.ts                 # 50 Named Persistent Agents (#1–#50), Auto Router, and Ollama Cloud model catalog
 │   ├── e2e-runner.ts             # 5-stage Full-Stack E2E orchestrator (Auto Router -> Ollama Waves 1–4 -> Repair -> Score)
 │   ├── engine.ts                 # Core DAG planner, file ownership merge, 11-gate verification, Quick Tasks batch runner
-│   ├── engine.test.ts            # 15-suite Node.js unit & integration test harness (node:test)
+│   ├── engine.test.ts            # Node.js unit & integration test harness (node:test, also run by Bun)
 │   ├── ollama-client.ts          # Official Ollama Cloud SDK wrapper (https://ollama.com)
 │   ├── run-e2e-build.ts          # CLI runner for Full-Stack E2E verification
 │   ├── software-factory.ts       # 60 Software Factory features, 8 domain factories, 11-stage Self-Directed Builder
@@ -213,8 +213,8 @@ values as Worker secrets on the `multi-agent1` Worker.
 # 1. Install dependencies
 npm install
 
-# 2. Run the 15-suite unit & architectural test harness
-npx --yes tsx --test lib/forgepilot/engine.test.ts
+# 2. Run the unit & architectural test suite (Bun)
+npm test
 
 # 3. Execute a live 5-stage Full-Stack E2E Build via CLI
 npx --yes tsx lib/forgepilot/run-e2e-build.ts
