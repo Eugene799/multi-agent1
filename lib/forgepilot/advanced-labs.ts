@@ -9,6 +9,7 @@ import {
   createBuildProject,
   runVerificationPipeline,
 } from './engine';
+import { AGENT_SWARM_SPECIALISTS } from './agent-swarm';
 
 // ============================================================================
 // 0. PLATFORM AGENT CENSUS & TOTAL ROSTER BREAKDOWN
@@ -42,7 +43,7 @@ export function calculatePlatformAgentCensus(
 
   const namedPersistentRosterTotal = agentsCatalog.length;
   const metaRouterCount = 1; // 'auto' Meta-Router
-  const ephemeralSwarmCapacity = 4; // Four on-demand specialist model calls
+  const ephemeralSwarmCapacity = AGENT_SWARM_SPECIALISTS.length;
 
   return {
     coreOrchestrationCount: coreAgents.length,

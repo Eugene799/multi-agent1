@@ -186,7 +186,7 @@ export function AdvancedEngineeringLabsView({
             <div className="inline-flex items-center gap-2 text-xs font-mono text-emerald-400">
               <Sparkles className="w-3.5 h-3.5" />
               <span>
-                12. Advanced Autonomous Engineering Labs · 5 Enterprise Suites · 51 Platform Agents
+                12. Advanced Autonomous Engineering Labs · 5 Enterprise Suites · 55 Platform Agents
               </span>
             </div>
             <h1 className="text-2xl font-bold tracking-tight text-white mt-1">
@@ -289,7 +289,7 @@ export function AdvancedEngineeringLabsView({
               +{census.metaRouterCount + census.ephemeralSwarmCapacity}
             </div>
             <div className="text-[11px] text-subtle mt-0.5">
-              1 Auto Router · swarm workers run on demand
+              1 Auto Router + 4 on-demand specialists
             </div>
           </div>
 

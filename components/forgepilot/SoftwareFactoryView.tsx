@@ -384,7 +384,7 @@ export function SoftwareFactoryView({
         featureTitle: 'Dynamic Agent Swarm',
         moduleCode: '04',
         priority: 'P0',
-        agentName: 'Three specialists and swarm lead',
+        agentName: 'Four specialists and swarm lead',
         outcome: 'Completed real specialist model calls and synthesized their findings.',
       }, ...prev]);
     } catch (error) {
@@ -886,7 +886,7 @@ export function SoftwareFactoryView({
               htmlFor="swarm-objective-input"
               className="block text-xs font-semibold text-text"
             >
-              Swarm objective (three parallel specialists plus synthesis)
+              Swarm objective (four parallel specialists plus synthesis)
             </label>
             <div className="flex gap-2">
               <input

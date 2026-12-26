@@ -1,4 +1,4 @@
-# ForgePilot — Standalone AI Software Factory & 51-Agent Engineering Platform
+# ForgePilot — Standalone AI Software Factory & 55-Agent Engineering Platform
 
 ForgePilot is an independent, standalone multi-agent AI Software Factory built with **Next.js 15 (App Router)**, **React 19**, **TypeScript**, **Tailwind CSS v4**, **Recharts**, **D3.js Force-Directed DAG Visualization**, and the official **Ollama Cloud SDK (`ollama` -> `https://ollama.com`)**.
 
@@ -6,9 +6,9 @@ From a single natural-language prompt, OpenAPI specification, or factory bluepri
 
 ---
 
-## 1. Platform Agent Census: 51 Platform Agents
+## 1. Platform Agent Census: 55 Platform Agents
 
-ForgePilot coordinates **50 Named Persistent Engineering Agents** and **1 `auto` Meta-Router**. The on-demand swarm uses transient model calls and does not add persistent agents.
+ForgePilot coordinates **50 Named Persistent Engineering Agents**, **1 `auto` Meta-Router**, and **4 on-demand specialist workers**. The four workers are real authenticated model calls that report their results per swarm run.
 
 ### Tier 1 · Core 16 DAG Orchestration Agents (`#1–#16`)
 Execute across the 5-wave Directed Acyclic Graph (DAG) build pipeline with deterministic file ownership locks:
@@ -71,7 +71,7 @@ Power the 5 Advanced Autonomous Engineering Suites:
 
 ### Tier 4 · Meta-Router (`+1`) & On-Demand Swarm
 - **Auto Meta-Router (`auto`)**: Picks 1 lead engineer + up to 3 supporting engineers; enforces the rule that Frontend leads design whenever a job involves a screen.
-- **Agent swarm**: Runs three authenticated specialist model calls in parallel and synthesizes their actual findings. These transient calls are not persistent platform agents.
+- **Agent swarm**: Runs four authenticated specialist model calls in parallel (database, backend, accessibility, and testing) and synthesizes their actual findings.
 
 ---
 
@@ -122,7 +122,7 @@ Power the 5 Advanced Autonomous Engineering Suites:
 │   ├── layout.tsx                # Root application layout & metadata
 │   └── page.tsx                  # Primary 12-screen ForgePilot platform shell
 ├── components/forgepilot/
-│   ├── AdvancedEngineeringLabsView.tsx # View 12: 51-Agent Census + 5 Advanced Autonomous Engineering Suites
+│   ├── AdvancedEngineeringLabsView.tsx # View 12: 55-Agent Census + 5 Advanced Autonomous Engineering Suites
 │   ├── AgentsAndModelsView.tsx         # Views 4 & 5: Agent Control Center, Auto Router & Ollama Cloud Settings
 │   ├── BuildWorkspaceView.tsx          # View 3: Live DAG execution workspace & preview toggle
 │   ├── DagForceDirectedGraph.tsx       # Interactive D3.js Force-Directed DAG Task Graph & Node Inspector
@@ -133,7 +133,7 @@ Power the 5 Advanced Autonomous Engineering Suites:
 │   ├── PreviewFrame.tsx                # Cross-site sandboxed iframe that runs the generated app
 │   └── SoftwareFactoryView.tsx         # View 11: 60 Features, 8 Modules, 8 Factories & 11-Stage Self-Directed Builder
 ├── lib/forgepilot/
-│   ├── advanced-labs.ts          # Pure logic for 51-Agent Census & all 5 Advanced Engineering Suites
+│   ├── advanced-labs.ts          # Pure logic for 55-Agent Census & all 5 Advanced Engineering Suites
 │   ├── config.ts                 # 50 Named Persistent Agents (#1–#50), Auto Router, and Ollama Cloud model catalog
 │   ├── engine.ts                 # Core DAG planner, file ownership merge, 11-gate verification, Quick Tasks batch runner
 │   ├── engine.test.ts            # 15-suite Node.js unit & integration test harness (node:test)

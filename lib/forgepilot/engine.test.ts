@@ -11,6 +11,7 @@ import {
 } from './config';
 import { validatePlatformState } from './state-validation';
 import { emptyWorkspaceContent } from './view-selection';
+import { AGENT_SWARM_SPECIALISTS } from './agent-swarm';
 import {
   buildCloudflareTokenVerifyUrl,
   CLOUDFLARE_WORKER_NAME,
@@ -638,7 +639,7 @@ test('Dashboard Quick Tasks Batch Operations: runAllPendingBuildsBatch and audit
   assert.equal(auditResult.report.checksPassedCount, 8);
 });
 
-test('5 Advanced Autonomous Engineering Suites & 51-Agent Platform Census: verifies Red-Team/Chaos, 3-Model Consensus/Frontier, Visual ER/Reverse-Eng, Time-Travel/Checkpoint Diff, and Server4Agent Self-Healing/A-B Optimizer', async () => {
+test('5 Advanced Autonomous Engineering Suites & 55-Agent Platform Census: verifies Red-Team/Chaos, 3-Model Consensus/Frontier, Visual ER/Reverse-Eng, Time-Travel/Checkpoint Diff, and Server4Agent Self-Healing/A-B Optimizer', async () => {
   const {
     addTableOrColumnToErSchema,
     applyConsensusMergedPatch,
@@ -658,15 +659,18 @@ test('5 Advanced Autonomous Engineering Suites & 51-Agent Platform Census: verif
     simulateServer4AgentTelemetryAndSelfHeal,
   } = await import('./advanced-labs');
 
-  // 0. Verify Platform Agent Census (50 named agents + 1 router; swarm calls are transient)
+  // 0. Verify 50 named agents + router + four live on-demand swarm workers.
   const census = calculatePlatformAgentCensus(INITIAL_AGENTS);
   assert.equal(census.coreOrchestrationCount, 16);
   assert.equal(census.domainSpecialistCount, 24);
   assert.equal(census.advancedLabSpecialistCount, 10);
   assert.equal(census.namedPersistentRosterTotal, 50);
   assert.equal(census.metaRouterCount, 1);
-  assert.equal(census.ephemeralSwarmCapacity, 0);
-  assert.equal(census.grandTotalPlatformAgents, 51);
+  assert.equal(census.ephemeralSwarmCapacity, 4);
+  assert.equal(census.grandTotalPlatformAgents, 55);
+  assert.equal(AGENT_SWARM_SPECIALISTS.length, 4);
+  assert.equal(new Set(AGENT_SWARM_SPECIALISTS.map((specialist) => specialist.agentId)).size, 4);
+  assert.ok(AGENT_SWARM_SPECIALISTS.every((specialist) => INITIAL_AGENTS.some((agent) => agent.id === specialist.agentId)));
 
   let project = createBuildProject({
     id: 'proj-adv-labs-test',
