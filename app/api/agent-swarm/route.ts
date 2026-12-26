@@ -27,6 +27,13 @@ const SPECIALISTS = [
     model: 'deepseek-v4.1-flash',
     focus: 'testability, accessibility, edge cases, and user impact',
   },
+  {
+    id: 'testing',
+    title: 'Testing specialist',
+    agentId: 'testing-agent',
+    model: 'qwen2.5-coder:32b',
+    focus: 'test coverage, meaningful assertions, and repeatable verification',
+  },
 ] as const;
 
 export async function POST(request: Request) {

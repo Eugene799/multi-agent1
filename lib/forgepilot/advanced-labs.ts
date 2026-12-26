@@ -20,8 +20,8 @@ export interface PlatformAgentCensus {
   advancedLabSpecialistCount: number; // 10 (#41-#50, powering the 5 Advanced Suites)
   namedPersistentRosterTotal: number; // 50 (16 + 24 + 10)
   metaRouterCount: number; // 1 ('auto' Meta-Router)
-  ephemeralSwarmCapacity: number; // 0 (swarm workers are transient model calls, not persistent agents)
-  grandTotalPlatformAgents: number; // 51 (50 + 1 router)
+  ephemeralSwarmCapacity: number; // 4 transient specialist model calls
+  grandTotalPlatformAgents: number; // 55 (50 + 1 router + 4 transient workers)
   coreAgents: AgentDefinition[];
   domainSpecialists: AgentDefinition[];
   advancedLabSpecialists: AgentDefinition[];
@@ -42,7 +42,7 @@ export function calculatePlatformAgentCensus(
 
   const namedPersistentRosterTotal = agentsCatalog.length;
   const metaRouterCount = 1; // 'auto' Meta-Router
-  const ephemeralSwarmCapacity = 0; // Swarm calls are transient model requests, not persistent agents
+  const ephemeralSwarmCapacity = 4; // Four on-demand specialist model calls
 
   return {
     coreOrchestrationCount: coreAgents.length,
@@ -51,7 +51,8 @@ export function calculatePlatformAgentCensus(
     namedPersistentRosterTotal,
     metaRouterCount,
     ephemeralSwarmCapacity,
-    grandTotalPlatformAgents: namedPersistentRosterTotal + metaRouterCount,
+    grandTotalPlatformAgents:
+      namedPersistentRosterTotal + metaRouterCount + ephemeralSwarmCapacity,
     coreAgents,
     domainSpecialists,
     advancedLabSpecialists,
