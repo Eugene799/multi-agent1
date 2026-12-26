@@ -1347,18 +1347,6 @@ export default function ForgePilotPlatformPage({
                   openWorkspace: params.navigateToWorkspace,
                 })
               }
-              onAdoptSelfDirectedProject={(builtProject, navigateToWorkspace) => {
-                const nextProjects = [
-                  builtProject,
-                  ...projects.filter((p) => p.id !== builtProject.id),
-                ];
-                setProjects(nextProjects);
-                setActiveProjectId(builtProject.id);
-                persistPlatformState({ projects: nextProjects });
-                if (navigateToWorkspace) {
-                  handleNavigate('workspace');
-                }
-              }}
               onRunTargetedAgentTask={handleRunTargetedAgentTask}
               onNavigate={handleNavigate}
             />

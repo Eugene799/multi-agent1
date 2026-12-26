@@ -107,7 +107,6 @@ export function SoftwareFactoryView({
   agents,
   concurrencyLimit,
   onCreateProjectFromFactory,
-  onAdoptSelfDirectedProject,
   onRunTargetedAgentTask,
   onNavigate,
 }: SoftwareFactoryViewProps) {
@@ -122,18 +121,6 @@ export function SoftwareFactoryView({
   const [selfDirectedProjectName, setSelfDirectedProjectName] = useState<string>(
     'ChronoBook SaaS — Appointment Scheduling Business Suite'
   );
-  const [authorizeDeployOnBuild, setAuthorizeDeployOnBuild] =
-    useState<boolean>(false);
-  const [selfDirectedResult, setSelfDirectedResult] =
-    useState<SelfDirectedBuildResult>(() =>
-      runSelfDirectedProjectBuilder({
-        prompt: FLAGSHIP_SELF_DIRECTED_PROMPT,
-        projectName: 'ChronoBook SaaS — Appointment Scheduling Business Suite',
-        agentsCatalog: agents,
-        concurrencyLimit,
-        authorizeDeployment: false,
-      })
-    );
 
   // 8 Major Product Modules & Priority filters
   const [selectedModuleFilter, setSelectedModuleFilter] = useState<
@@ -241,30 +228,15 @@ export function SoftwareFactoryView({
     });
   }, [selectedModuleFilter, selectedPriorityFilter, searchQuery]);
 
-  const handleRunSelfDirectedPipeline = (navigateAfter?: boolean) => {
-    const res = runSelfDirectedProjectBuilder({
+  const handleRunSelfDirectedPipeline = async (navigateAfter?: boolean) => {
+    await onCreateProjectFromFactory({
+      name: selfDirectedProjectName,
       prompt: selfDirectedPrompt,
-      projectName: selfDirectedProjectName,
-      agentsCatalog: agents,
+      projectType: 'saas-starter',
+      profile: 'advanced',
       concurrencyLimit,
-      authorizeDeployment: authorizeDeployOnBuild,
+      navigateToWorkspace: navigateAfter,
     });
-    setSelfDirectedResult(res);
-    onAdoptSelfDirectedProject(res.generatedProject, navigateAfter);
-
-    setExecutionLedger((prev) => [
-      {
-        id: `exec-sdpb-${Date.now()}`,
-        timestamp: new Date().toISOString(),
-        featureNumber: 61,
-        featureTitle: 'Self-Directed Project Builder (Flagship 11-Stage Pipeline)',
-        moduleCode: '03',
-        priority: 'P0',
-        agentName: '17-Agent Autonomous Factory Swarm',
-        outcome: `Synthesized "${res.projectName}" (${res.generatedProject.files.length} files, Quality Score ${res.qualityScore.overallScore}/100 ${res.qualityScore.grade}, ${res.identifiedMissingRequirements.length} missing requirements auto-resolved).`,
-      },
-      ...prev,
-    ]);
   };
 
   const handleLaunchProductFactory = async (
@@ -279,20 +251,6 @@ export function SoftwareFactoryView({
       concurrencyLimit,
       navigateToWorkspace: openWorkspace,
     });
-
-    setExecutionLedger((prev) => [
-      {
-        id: `exec-factory-${Date.now()}`,
-        timestamp: new Date().toISOString(),
-        featureNumber: blueprint.featureNumber,
-        featureTitle: blueprint.name,
-        moduleCode: '03',
-        priority: 'P1',
-        agentName: `${blueprint.leadAgents.length} Factory Specialists`,
-        outcome: `Provisioned "${blueprint.defaultProjectName}" (${blueprint.deliverables}).`,
-      },
-      ...prev,
-    ]);
   };
 
   const handleExecuteFeatureAction = async (feature: FactoryFeatureItem) => {
@@ -588,175 +546,20 @@ export function SoftwareFactoryView({
         </div>
       </div>
 
-      {/* FLAGSHIP CAPABILITY: 10. Self-Directed Project Builder */}
-      <section
-        aria-labelledby="self-directed-builder-heading"
-        className="surface p-6 space-y-6"
-      >
-        <div className="flex flex-col lg:flex-row lg:items-start lg:justify-between gap-4 border-b border-line pb-5">
-          <div className="space-y-1">
-            <div className="text-xs font-mono text-blue-700">
-              Flagship Capability · Section 10 Recommendation · 11-Stage Autonomous Pipeline
-            </div>
-            <h2
-              id="self-directed-builder-heading"
-              className="text-xl font-bold text-text"
-            >
-              Self-Directed Project Builder (Idea to Complete SaaS Business)
-            </h2>
-            <p className="text-xs text-muted max-w-3xl">
-              Describe an entire business or SaaS product in a single sentence. The platform automatically converts the idea into a full specification, identifies missing requirements, designs architecture, assigns specialists in parallel, integrates, tests, repairs issues, generates documentation, presents a working preview, and deploys when authorized.
-            </p>
-          </div>
-
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => handleRunSelfDirectedPipeline(false)}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors whitespace-nowrap shrink-0"
-            >
-              <Play className="w-3.5 h-3.5" />
-              Run Self-Directed Project Builder
-            </button>
-            <button
-              type="button"
-              onClick={() => handleRunSelfDirectedPipeline(true)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-text bg-surface-2 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
-            >
-              Build & Open in DAG Workspace
-            </button>
-          </div>
+      {/* All generated projects use the shared server-side build pipeline. */}
+      <section aria-labelledby="self-directed-builder-heading" className="surface p-6 space-y-4">
+        <div>
+          <div className="text-xs font-mono text-blue-700">Model-backed project build</div>
+          <h2 id="self-directed-builder-heading" className="text-xl font-bold text-text">Self-Directed Project Builder</h2>
+          <p className="text-xs text-muted">Creates a SaaS project through the shared server build pipeline. Deployment is a separate action.</p>
         </div>
-
-        {/* Prompt & Configuration Form */}
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-          <div className="lg:col-span-2 space-y-2">
-            <label
-              htmlFor="self-directed-prompt-input"
-              className="block text-xs font-semibold text-text"
-            >
-              Single Customer Prompt (Full Business Specification Input)
-            </label>
-            <textarea
-              id="self-directed-prompt-input"
-              rows={3}
-              value={selfDirectedPrompt}
-              onChange={(e) => setSelfDirectedPrompt(e.target.value)}
-              className="w-full rounded-lg border border-line-strong px-3.5 py-2.5 text-xs text-text focus:outline-none focus:ring-2 focus:ring-blue-600"
-            />
-          </div>
-
-          <div className="space-y-3">
-            <div>
-              <label
-                htmlFor="self-directed-project-name"
-                className="block text-xs font-semibold text-text mb-1"
-              >
-                Generated Business Product Name
-              </label>
-              <input
-                id="self-directed-project-name"
-                type="text"
-                value={selfDirectedProjectName}
-                onChange={(e) => setSelfDirectedProjectName(e.target.value)}
-                className="w-full rounded-lg border border-line-strong px-3 py-2 text-xs text-text focus:outline-none focus:ring-2 focus:ring-blue-600"
-              />
-            </div>
-
-            <label className="flex items-start gap-2.5 text-xs text-text cursor-pointer pt-1">
-              <input
-                type="checkbox"
-                checked={authorizeDeployOnBuild}
-                onChange={(e) => setAuthorizeDeployOnBuild(e.target.checked)}
-                className="mt-0.5 rounded border-line-strong text-blue-600 focus:ring-blue-600"
-              />
-              <span>
-                Authorize Stage 11 Production Promotion (when unchecked, pipeline holds safely at Stage 10 Preview Approval Gate)
-              </span>
-            </label>
-          </div>
-        </div>
-
-        {/* Identified Missing Requirements & Auto-Resolutions */}
-        <div className="border-t border-line pt-5">
-          <div className="flex items-center justify-between mb-3">
-            <h3 className="text-xs font-semibold text-text">
-              Stage 2 Output: Automatically Identified Missing Requirements ({selfDirectedResult.identifiedMissingRequirements.length} Implicit Gaps Resolved)
-            </h3>
-            <span className="text-xs font-mono text-muted tabular-nums">
-              Total Pipeline Time: {selfDirectedResult.totalDurationSeconds}s · Quality Score: {selfDirectedResult.qualityScore.overallScore}/100 ({selfDirectedResult.qualityScore.grade})
-            </span>
-          </div>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            {selfDirectedResult.identifiedMissingRequirements.map((req) => (
-              <div
-                key={req.id}
-                className="p-3.5 rounded-lg border border-line bg-surface-2/60 text-xs space-y-1"
-              >
-                <div className="font-semibold text-text">
-                  {req.category} · {req.requirement}
-                </div>
-                <div className="text-muted">
-                  Auto-Resolution: {req.autoResolution}
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-
-        {/* 11-Stage Autonomous Pipeline Execution Table */}
-        <div className="border-t border-line pt-5">
-          <h3 className="text-xs font-semibold text-text mb-3">
-            11-Stage Self-Directed Execution Pipeline ({selfDirectedResult.projectName})
-          </h3>
-          <div className="overflow-x-auto border border-line rounded-lg">
-            <table
-              data-testid="self-directed-pipeline-table"
-              className="w-full text-left border-collapse text-xs"
-            >
-              <thead>
-                <tr className="bg-surface-2 border-b border-line text-muted">
-                  <th className="py-2.5 px-3 font-semibold">Stage</th>
-                  <th className="py-2.5 px-3 font-semibold">Assigned Specialists</th>
-                  <th className="py-2.5 px-3 font-semibold">Deliverable & Verification</th>
-                  <th className="py-2.5 px-3 font-semibold text-right">Duration</th>
-                  <th className="py-2.5 px-3 font-semibold text-right">Status</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-200">
-                {selfDirectedResult.stages.map((st) => (
-                  <tr key={st.id} className="hover:bg-surface-2/80">
-                    <td className="py-2.5 px-3 font-semibold text-text whitespace-nowrap">
-                      {st.title}
-                    </td>
-                    <td className="py-2.5 px-3 font-mono text-muted">
-                      {st.agentIds.join(', ')}
-                    </td>
-                    <td className="py-2.5 px-3 text-text">
-                      <div className="font-medium text-text">
-                        {st.artifactSummary}
-                      </div>
-                      <div className="text-muted">{st.details[0]}</div>
-                    </td>
-                    <td className="py-2.5 px-3 text-right font-mono text-muted tabular-nums whitespace-nowrap">
-                      {(st.durationMs / 1000).toFixed(1)}s
-                    </td>
-                    <td className="py-2.5 px-3 text-right font-mono whitespace-nowrap">
-                      {st.status === 'completed' ? (
-                        <span className="text-emerald-700 font-semibold">
-                          Completed
-                        </span>
-                      ) : (
-                        <span className="text-amber-700 font-semibold">
-                          Awaiting Auth
-                        </span>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+        <label htmlFor="self-directed-prompt-input" className="block text-xs font-semibold text-text">Project prompt</label>
+        <textarea id="self-directed-prompt-input" rows={4} value={selfDirectedPrompt} onChange={(event) => setSelfDirectedPrompt(event.target.value)} className="w-full rounded-lg border border-line-strong px-3.5 py-2.5 text-xs text-text" />
+        <label htmlFor="self-directed-project-name" className="block text-xs font-semibold text-text">Project name</label>
+        <input id="self-directed-project-name" value={selfDirectedProjectName} onChange={(event) => setSelfDirectedProjectName(event.target.value)} className="w-full rounded-lg border border-line-strong px-3 py-2 text-xs text-text" />
+        <div className="flex flex-wrap gap-2">
+          <button type="button" disabled={!selfDirectedPrompt.trim() || !selfDirectedProjectName.trim()} onClick={() => void handleRunSelfDirectedPipeline(false)} className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg disabled:opacity-50"><Play className="w-3.5 h-3.5" />Build Project</button>
+          <button type="button" disabled={!selfDirectedPrompt.trim() || !selfDirectedProjectName.trim()} onClick={() => void handleRunSelfDirectedPipeline(true)} className="px-3.5 py-2 text-xs font-medium text-text bg-surface-2 hover:bg-slate-200 rounded-lg disabled:opacity-50">Build &amp; Open Workspace</button>
         </div>
       </section>
 
