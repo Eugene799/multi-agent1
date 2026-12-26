@@ -175,9 +175,12 @@ Copy `.env.example` to `.env.local` and configure your server-side credentials (
 | `FORGEPILOT_FAST_BUILD_TARGET_SECONDS` | `180` | Quick-Build SLA target in seconds |
 | `FORGEPILOT_APP_SECRETS_KEY` | *(Worker secret)* | AES-256-GCM key for per-app settings and secret keys; set a random value of at least 32 bytes and rotate with `FORGEPILOT_APP_SECRETS_KEY_OLD` and `bun run app-secrets:rotate` |
 | `FORGEPILOT_APP_SECRETS_KEY_OLD` | *(Worker secret, temporary)* | Previous key kept as a fallback for saved values and tokens during rotation; remove it after rotation finishes |
-| `TURNSTILE_SITE_KEY` | *(Public)* | Cloudflare Turnstile site key for signup, resend-verification and forgot-password |
+| `TURNSTILE_SITE_KEY` | *(Public, Worker secret)* | Cloudflare Turnstile site key for signup, resend-verification and forgot-password |
+| `STRIPE_PUBLISHABLE_KEY` | *(Public, plain Worker variable)* | Stripe publishable key (`pk_live_...` or `pk_test_...`); Stripe designs publishable keys to be public and safe in browsers. Plain Worker variable in `wrangler.jsonc` `vars` |
 | `TURNSTILE_SECRET_KEY` | *(Worker secret)* | Cloudflare Turnstile secret used to validate tokens; required in production |
 | `ACCOUNT_MAIL_HOURLY_CAP` | `60` | Maximum account emails sent per hour before sends pause |
+
+Plain (non-secret) Worker variables live in `wrangler.jsonc` under `vars` (`APP_URL` and `STRIPE_PUBLISHABLE_KEY`), so a normal deploy keeps them. Set secret values as Worker secrets with `wrangler secret put NAME`, and keep secrets out of `vars`.
 
 ### Local Composio auth configs
 
