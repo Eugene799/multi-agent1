@@ -13,10 +13,6 @@ import {
 } from '@/lib/forgepilot/auth';
 import { INITIAL_AGENTS, PLATFORM_CONFIG } from '@/lib/forgepilot/config';
 import {
-  alignFoundingTasks,
-  buildFoundingProjectFiles,
-} from '@/lib/forgepilot/founding-app-files';
-import {
   completeFoundingClaim,
   releaseFoundingClaim,
   reserveFoundingClaim,
@@ -27,7 +23,7 @@ import {
   type FoundingAppBlueprint,
 } from '@/lib/forgepilot/founding-hundred';
 import { foundingSpecFor } from '@/lib/forgepilot/founding-app-specs';
-import { createBuildProject } from '@/lib/forgepilot/engine';
+import { createBuildProjectWithModel } from '@/lib/forgepilot/model-build';
 import { logError } from '@/lib/forgepilot/logger';
 import { workspaceHasActivePaidPlan } from '@/lib/forgepilot/billing';
 import {
@@ -279,34 +275,18 @@ export async function POST(request: Request) {
   }
   let project: BuildProject;
   try {
-    // Founding 100 apps use the deterministic domain generator, not a model.
-    // Each claim gets a verified app with its own fields, records, standalone
-    // styles and server-side BYOK action and status routes, so no two
-    // delivered apps are the same.
-    const foundingFiles = buildFoundingProjectFiles(app);
-    project = createBuildProject({
+    project = await createBuildProjectWithModel({
       id: projectId,
       name: app.name,
-      prompt: app.prompt,
+      prompt: `${app.prompt}\n\nFounding app requirements: build a ${spec.archetype} experience for ${spec.plural}. Include secure server-side integrations for: ${app.integrations.map((integration) => integration.label).join(', ')}. Never include secret values in generated files.`,
       projectType: app.projectType,
       profile: 'quick',
       concurrencyLimit: PLATFORM_CONFIG.defaultConcurrency,
       agentsCatalog: INITIAL_AGENTS,
-      generatedFiles: foundingFiles,
     });
-    alignFoundingTasks(project, app, spec);
-    project.generationSource = 'deterministic-fallback';
-    project.generationNote = `Built by the ForgePilot Founding 100 generator as a ${spec.archetype} workspace for ${spec.plural}, with ${app.integrations.length} server-side BYOK provider action${
-      app.integrations.length === 1 ? '' : 's'
-    }.`;
-    project.logs.unshift({
-      id: `log-founding-build-${projectId}`,
-      timestamp: project.createdAt,
-      level: 'success',
-      agentId: 'frontend-engineer',
-      message: `Built the ${app.name} ${spec.archetype} workspace with its own fields, sample ${spec.plural}, server action route and server-side BYOK provider actions.`,
-      durationMs: 0,
-    });
+    if (project.generationSource !== 'model') {
+      throw new Error(project.generationNote ?? 'Model generation did not return a project.');
+    }
   } catch (error) {
     await releaseQuietly(user.id, context);
     logError('founding.build_failed', error, context);

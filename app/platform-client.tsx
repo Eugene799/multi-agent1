@@ -1363,18 +1363,11 @@ export default function ForgePilotPlatformPage({
                 setProjects(nextProjects);
                 persistPlatformState({ projects: nextProjects });
               }}
-              onAdoptProject={(newProject, navigateTo) => {
-                const nextProjects = [
-                  newProject,
-                  ...projects.filter((p) => p.id !== newProject.id),
-                ];
-                setProjects(nextProjects);
-                setActiveProjectId(newProject.id);
-                persistPlatformState({ projects: nextProjects });
-                if (navigateTo) {
-                  handleNavigate(navigateTo);
-                }
-              }}
+              onCreateProject={(params) =>
+                startNewBuild(params, {
+                  openWorkspace: params.navigateToWorkspace,
+                })
+              }
               onApplyFrontierRoutingToAgents={(modelMap) => {
                 const updatedAgents = agents.map((a) =>
                   modelMap[a.id]

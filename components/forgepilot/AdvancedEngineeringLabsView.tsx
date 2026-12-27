@@ -17,7 +17,6 @@ import {
   ChaosScenarioId,
   compareCheckpointsSideBySide,
   computeCostLatencyFrontier,
-  forkProjectFromWaveSnapshot,
   ingestExternalRepoOrOpenApiSpec,
   parseErSchemaFromProject,
   ProductionIncidentId,
@@ -56,7 +55,14 @@ interface AdvancedEngineeringLabsViewProps {
   activeProject: BuildProject;
   agents: AgentDefinition[];
   onUpdateProject: (updated: BuildProject) => void;
-  onAdoptProject: (newProject: BuildProject, navigateTo?: NavigationTabId) => void;
+  onCreateProject: (params: {
+    name: string;
+    prompt: string;
+    projectType: BuildProject['projectType'];
+    profile: BuildProject['profile'];
+    concurrencyLimit: number;
+    navigateToWorkspace?: boolean;
+  }) => Promise<boolean>;
   onApplyFrontierRoutingToAgents: (modelMap: Record<AgentId, string>) => void;
   onNavigate: (tab: NavigationTabId) => void;
 }
@@ -72,7 +78,7 @@ export function AdvancedEngineeringLabsView({
   activeProject,
   agents,
   onUpdateProject,
-  onAdoptProject,
+  onCreateProject,
   onApplyFrontierRoutingToAgents,
   onNavigate,
 }: AdvancedEngineeringLabsViewProps) {
@@ -987,7 +993,14 @@ export function AdvancedEngineeringLabsView({
                 type="button"
                 data-testid="adopt-reverse-engineered-project-btn"
                 onClick={() => {
-                  onAdoptProject(reverseReport.synthesizedProject, 'workspace');
+                  void onCreateProject({
+                    name: reverseReport.projectName,
+                    prompt: `${reverseReport.sourceType} modernization request for "${activeProject.name}": ${ingestSpecInput}`,
+                    projectType: 'fullstack-web-app',
+                    profile: 'advanced',
+                    concurrencyLimit: activeProject.concurrencyLimit,
+                    navigateToWorkspace: true,
+                  });
                 }}
                 className="px-3.5 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg whitespace-nowrap"
               >
@@ -1152,17 +1165,14 @@ export function AdvancedEngineeringLabsView({
                     type="button"
                     data-testid="fork-wave-checkpoint-btn"
                     onClick={() => {
-                      const forked = forkProjectFromWaveSnapshot(
-                        activeProject,
-                        selectedWaveSnapshot.waveNumber,
-                        forkDirective,
-                        agents
-                      );
-                      onUpdateProject(forked);
-                      setDiffRightVersion(forked.checkpointVersion);
-                      setActionBanner(
-                        `Forked Checkpoint v${forked.checkpointVersion} from Wave ${selectedWaveSnapshot.waveNumber} and re-synthesized downstream waves.`
-                      );
+                      void onCreateProject({
+                        name: `${activeProject.name} — Fork v${activeProject.checkpointVersion + 1}`,
+                        prompt: `${activeProject.prompt}\n\nCreate a new build based on checkpoint v${activeProject.checkpointVersion}, branching from wave ${selectedWaveSnapshot.waveNumber}. Apply this directive: ${forkDirective}`,
+                        projectType: activeProject.projectType,
+                        profile: activeProject.profile,
+                        concurrencyLimit: activeProject.concurrencyLimit,
+                        navigateToWorkspace: true,
+                      });
                     }}
                     className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg"
                   >
