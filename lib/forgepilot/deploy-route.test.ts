@@ -44,9 +44,8 @@ const {
 } = await import('./store');
 const { INITIAL_AGENTS, PLATFORM_CONFIG } = await import('./config');
 const { createInitialProjects } = await import('./engine');
-const { cleanUpTestRun, dropTestSchema, isLoopbackUrl } = await import(
-  './test-run'
-);
+const { cleanUpTestRun, dropTestSchema } = await import('./test-run');
+const { isLoopbackUrl } = await import('./test-env');
 const { run } = await import('./db');
 const { previewWorkerName } = await import('./deploy-publish');
 const { COMPOSIO_API_BASE } = await import('./composio');

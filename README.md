@@ -249,9 +249,9 @@ blocks every `/api` request itself, drops Cloudflare RUM telemetry, and blocks
 WebSocket connections, so no write request reaches production. It
 prints one `PASS` or `FAIL` line per check, exits non-zero on a failure, and
 accepts another base URL as the first argument and `--headed` to show the
-browser. It needs Playwright Chromium and its system libraries (`bunx playwright
-install chromium` and `bunx playwright install-deps chromium`) and is not part of
-CI or deploy.
+browser. It needs Playwright Chromium and its system libraries
+(`bunx playwright install chromium` and `bunx playwright install-deps chromium`) and is
+not part of CI or deploy.
 
 ---
 
@@ -289,7 +289,7 @@ Workers have no writable filesystem, so the SQLite fallback is unavailable there
 must be set, pointing at hosted Postgres (use the Supabase pooler with `?sslmode=require`).
 Set it as a **Worker runtime secret** for the `multi-agent1` production Worker, not only as a Cloudflare build/deployment variable. For CLI deployments, set the secret on the same account and Worker with `npx wrangler secret put DATABASE_URL` before deploying. Keep database credentials out of plaintext `vars` and build logs.
 
-`npm run deploy` runs the read-only post-deploy check after each deploy, and `npm run deploy:check` runs it without deploying. To read the raw fields, open `https://<worker-host>/api/health`: `databaseUrlConfigured: false` means the runtime binding is missing; `databaseUrlConfigured: true` and `database: "postgres"` means the binding is visible and a degraded status indicates a database connection issue. The current health diagnostic is only present in deployments containing the latest database-binding fix.
+To read the raw fields from a deployment, open `https://<worker-host>/api/health`: `databaseUrlConfigured: false` means the runtime binding is missing; `databaseUrlConfigured: true` and `database: "postgres"` means the binding is visible and a degraded status indicates a database connection issue. The current health diagnostic is only present in deployments containing the latest database-binding fix.
 
 The deployed Worker also runs a Cron Trigger every 15 minutes (`triggers.crons` in
 `wrangler.jsonc`). It dispatches the verify workflow, so the periodic sandbox refresh does

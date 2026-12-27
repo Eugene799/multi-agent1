@@ -1,7 +1,8 @@
 import { calculatePlatformAgentCensus } from './advanced-labs';
 import { inferBuildFormFromPrompt } from './build-prompt-autofill';
 import { BUILD_PROFILES, INITIAL_AGENTS, PROJECT_TYPE_CATALOG } from './config';
-import type { AgentId, BuildProject, GeneratedProjectFile } from './types';
+import { buildFixtureProject } from './fixture-project';
+import type { BuildProject } from './types';
 
 /**
  * Fixtures, CLI arguments and report formatting for the optional live UI
@@ -10,7 +11,7 @@ import type { AgentId, BuildProject, GeneratedProjectFile } from './types';
  */
 
 export const DEFAULT_LIVE_UI_BASE_URL = 'https://network-x-ai.win';
-export const LIVE_UI_PROJECT_ID = 'proj-live-ui-check';
+const LIVE_UI_PROJECT_ID = 'proj-live-ui-check';
 export const LIVE_UI_PROJECT_NAME = 'Live UI Check Project';
 export const LIVE_UI_TABLE_NAME = 'live_ui_checks';
 export const LIVE_UI_AGENT_ERROR_MESSAGE = 'Live UI check: simulated agent outage.';
@@ -41,15 +42,13 @@ export const LIVE_UI_CENSUS = {
   grandTotalPlatformAgents: census.grandTotalPlatformAgents,
 };
 
-const FIXTURE_TIME = '2026-01-01T00:00:00.000Z';
-
 export type LiveUiCheckId =
   | 'build-studio-autofill'
   | 'agents-error-notice'
   | 'advanced-labs'
   | 'no-production-writes';
 
-export const LIVE_UI_CHECK_NAMES: Record<LiveUiCheckId, string> = {
+const LIVE_UI_CHECK_NAMES: Record<LiveUiCheckId, string> = {
   'build-studio-autofill': 'Build studio prompt autofill',
   'agents-error-notice': 'Agents error notice',
   'advanced-labs': 'Advanced labs',
@@ -126,25 +125,6 @@ export function parseLiveUiArgs(argv: string[]): LiveUiArgsResult {
   return { ok: true, args: { baseUrl: baseUrl.replace(/\/+$/, ''), headed } };
 }
 
-function fixtureFile(
-  path: string,
-  language: GeneratedProjectFile['language'],
-  ownerAgentId: AgentId,
-  content: string
-): GeneratedProjectFile {
-  return {
-    path,
-    language,
-    ownerAgentId,
-    content,
-    sizeBytes: content.length,
-    version: 1,
-    lastModifiedAt: FIXTURE_TIME,
-    secretScanClean: true,
-    patches: [],
-  };
-}
-
 const PAGE_TSX = `'use client';
 
 import { useEffect, useState } from 'react';
@@ -177,76 +157,20 @@ export default function Page() {
 }
 `;
 
-const HEALTH_ROUTE_TS = `import { NextResponse } from 'next/server';
-
-export function GET() {
-  try {
-    return NextResponse.json({ status: 'ok' });
-  } catch (error) {
-    return NextResponse.json({ status: 'error', detail: String(error) }, { status: 500 });
-  }
-}
-`;
-
-const SCHEMA_SQL = `CREATE TABLE IF NOT EXISTS live_ui_checks (
-  id SERIAL PRIMARY KEY,
-  name TEXT NOT NULL,
-  created_at TIMESTAMPTZ DEFAULT NOW()
-);
-`;
-
 /** Browser-only test project for the live UI check. */
 export function buildLiveUiProject(): BuildProject {
-  const selectedAgents: AgentId[] = [
-    'product-planner',
-    'software-architect',
-    'frontend-engineer',
-    'backend-engineer',
-    'database-engineer',
-    'testing-agent',
-    'security-agent',
-    'review-repair-agent',
-  ];
-  return {
+  return buildFixtureProject({
     id: LIVE_UI_PROJECT_ID,
     name: LIVE_UI_PROJECT_NAME,
     prompt:
       'Fake test project for the optional live UI check. It is created in the browser and never saved to production.',
-    projectType: 'saas-starter',
-    profile: 'standard',
-    status: 'completed',
-    createdAt: FIXTURE_TIME,
-    updatedAt: FIXTURE_TIME,
-    elapsedSeconds: 42,
-    targetSeconds: 240,
-    metFastBuildTarget: true,
-    concurrencyLimit: 8,
-    selectedAgents,
-    tasks: [],
-    files: [
-      fixtureFile(
-        'package.json',
-        'json',
-        'devops-agent',
-        `${JSON.stringify(
-          { name: 'live-ui-check-project', private: true, scripts: { start: 'next start' } },
-          null,
-          2
-        )}\n`
-      ),
-      fixtureFile('src/app/page.tsx', 'tsx', 'frontend-engineer', PAGE_TSX),
-      fixtureFile('src/app/api/health/route.ts', 'typescript', 'backend-engineer', HEALTH_ROUTE_TS),
-      fixtureFile('schema.sql', 'sql', 'database-engineer', SCHEMA_SQL),
-    ],
-    checks: [],
-    repairs: [],
-    logs: [],
-    deployments: [],
-    checkpointVersion: 1,
-  };
+    packageName: 'live-ui-check-project',
+    tableName: LIVE_UI_TABLE_NAME,
+    pageTsx: PAGE_TSX,
+  });
 }
 
-export interface LiveUiWorkspaceResponse {
+interface LiveUiWorkspaceResponse {
   projects: BuildProject[];
   concurrencyLimit: number;
   retentionDays: number;

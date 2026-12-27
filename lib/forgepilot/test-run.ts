@@ -8,8 +8,6 @@ import {
 } from './db';
 import { isLoopbackUrl } from './test-env';
 
-export { isLoopbackUrl };
-
 const runStartedAt = Date.now();
 
 // A run's tables live in its own schema, so two runs on one database never

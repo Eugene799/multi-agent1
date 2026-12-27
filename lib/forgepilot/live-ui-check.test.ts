@@ -66,7 +66,7 @@ test('fake test project is browser-only, clean, and builds the Advanced labs sch
   assert.equal(LIVE_UI_USER.role, 'owner');
   assert.deepEqual(
     project.files.map((file) => file.path),
-    ['package.json', 'src/app/page.tsx', 'src/app/api/health/route.ts', 'schema.sql']
+    ['src/app/page.tsx', 'src/app/api/health/route.ts', 'schema.sql', 'package.json']
   );
   assert.equal(project.files.every((file) => file.secretScanClean), true);
 
@@ -79,7 +79,12 @@ test('fake test project is browser-only, clean, and builds the Advanced labs sch
   assert.equal(security.filesScanned, project.files.length);
   assert.equal(security.vulnerableCount, 0);
   assert.ok(scanProjectResilience(project).checks.length > 0);
-  assert.ok(LIVE_UI_CENSUS.grandTotalPlatformAgents >= 50);
+  assert.deepEqual(LIVE_UI_CENSUS, {
+    namedPersistentRosterTotal: 50,
+    metaRouterCount: 1,
+    ephemeralSwarmCapacity: 4,
+    grandTotalPlatformAgents: 55,
+  });
 
   project.name = 'Mutated';
   assert.equal(buildLiveUiWorkspace().projects[0].name, LIVE_UI_PROJECT_NAME);

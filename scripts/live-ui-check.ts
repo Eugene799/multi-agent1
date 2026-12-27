@@ -54,9 +54,7 @@ const CHECKS: LiveUiCheckId[] = [
 ];
 const expect = baseExpect.configure({ timeout: TIMEOUT_MS });
 
-type RouteAudit = LiveUiNetworkAudit;
-
-function createAudit(): RouteAudit {
+function createAudit(): LiveUiNetworkAudit {
   return {
     mockedWrites: 0,
     agentExecuteMocks: 0,
@@ -87,7 +85,7 @@ function escapeRegExp(value: string): string {
 async function installBrowserOnlyMocks(
   context: BrowserContext,
   baseOrigin: string,
-  audit: RouteAudit
+  audit: LiveUiNetworkAudit
 ): Promise<void> {
   await context.routeWebSocket(
     () => true,
@@ -174,24 +172,32 @@ async function checkBuildStudioAutofill(page: Page): Promise<string> {
   return `Prompt paste filled "${LIVE_UI_AUTOFILL.name}", ${LIVE_UI_AUTOFILL.templateLabel}, ${LIVE_UI_AUTOFILL.profileLabel}, and ${LIVE_UI_AUTOFILL.concurrency} agent slots.`;
 }
 
-async function checkAgentsErrorNotice(page: Page, audit: RouteAudit): Promise<string> {
+async function checkAgentsErrorNotice(page: Page, audit: LiveUiNetworkAudit): Promise<string> {
   const before = audit.agentExecuteMocks;
   await page.getByRole('button', { name: 'Agents', exact: true }).click();
   await expect(page.getByRole('heading', { name: /Agent Control Center/ })).toBeVisible();
   await expect(page.getByText(LIVE_UI_PROJECT_NAME, { exact: true }).first()).toBeVisible();
 
-  const notice = page.getByText(`Error: ${LIVE_UI_AGENT_ERROR_MESSAGE}`, { exact: true });
-  const executeButton = page.getByRole('button', { name: /^Execute Task with / });
-  await expect(executeButton).toBeVisible();
-  await executeButton.click();
-  await expect(notice).toHaveCount(1);
-  await expect(notice.first()).toBeVisible();
+  const autoForm = page.locator('form').filter({
+    has: page.getByRole('button', { name: 'Dispatch Auto-Routed Team' }),
+  });
+  const targetedForm = page.locator('form').filter({
+    has: page.getByRole('button', { name: /^Execute Task with / }),
+  });
+  await expect(autoForm).toHaveCount(1);
+  await expect(targetedForm).toHaveCount(1);
+  const notice = `Error: ${LIVE_UI_AGENT_ERROR_MESSAGE}`;
+  const notices = page.getByText(notice, { exact: true });
 
-  const autoButton = page.getByRole('button', { name: 'Dispatch Auto-Routed Team' });
-  await expect(autoButton).toBeVisible();
-  await autoButton.click();
-  await expect(notice).toHaveCount(2);
-  await expect(notice.nth(1)).toBeVisible();
+  await targetedForm.getByRole('button', { name: /^Execute Task with / }).click();
+  await expect(targetedForm.getByText(notice, { exact: true })).toBeVisible();
+  await expect(autoForm.getByText(notice, { exact: true })).toHaveCount(0);
+  await expect(notices).toHaveCount(1);
+
+  await autoForm.getByRole('button', { name: 'Dispatch Auto-Routed Team' }).click();
+  await expect(autoForm.getByText(notice, { exact: true })).toBeVisible();
+  await expect(targetedForm.getByText(notice, { exact: true })).toBeVisible();
+  await expect(notices).toHaveCount(2);
 
   if (audit.agentExecuteMocks - before < 2) {
     throw new Error('The Agents view did not call the mocked /api/agents/execute route for both error notices.');
@@ -210,12 +216,15 @@ async function checkAdvancedLabs(page: Page): Promise<string> {
   ).toBeVisible();
   const census = page.getByTestId('platform-agent-census-grid');
   await expect(census).toBeVisible();
-  await expect(census).toContainText(
-    new RegExp(`Named agents\\s*${LIVE_UI_CENSUS.namedPersistentRosterTotal}`)
-  );
-  await expect(census).toContainText(
-    new RegExp(`Total roster\\s*${LIVE_UI_CENSUS.grandTotalPlatformAgents}`)
-  );
+  const censusCounts: Array<[string, number]> = [
+    ['Named agents', LIVE_UI_CENSUS.namedPersistentRosterTotal],
+    ['Auto router', LIVE_UI_CENSUS.metaRouterCount],
+    ['Swarm capacity', LIVE_UI_CENSUS.ephemeralSwarmCapacity],
+    ['Total roster', LIVE_UI_CENSUS.grandTotalPlatformAgents],
+  ];
+  for (const [label, count] of censusCounts) {
+    await expect(census).toContainText(new RegExp(`${label}\\s*${count}`));
+  }
   for (const heading of [
     'Static security scan',
     'Static resilience audit',

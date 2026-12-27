@@ -40,13 +40,12 @@ export function decideLiveUiRoute(
   const upper = method.toUpperCase();
   const read = READ_METHODS.has(upper);
 
-  // Cloudflare Web Analytics posts its page-view beacon to /cdn-cgi/rum.
-  // Drop it in the browser so the check sends no telemetry to production.
-  if (url.pathname === '/cdn-cgi/rum') {
-    return { kind: 'drop', status: 204, reason: `${upper} /cdn-cgi/rum telemetry beacon` };
-  }
-
   if (url.origin === baseOrigin) {
+    // Cloudflare Web Analytics posts its page-view beacon to /cdn-cgi/rum.
+    // Drop it in the browser so the check sends no telemetry to production.
+    if (url.pathname === '/cdn-cgi/rum') {
+      return { kind: 'drop', status: 204, reason: `${upper} /cdn-cgi/rum telemetry beacon` };
+    }
     if (url.pathname === '/api/auth/me' && upper === 'GET') {
       return mockResponse(401, { error: 'Not signed in.' }, 'GET /api/auth/me', false);
     }

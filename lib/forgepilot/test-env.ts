@@ -44,6 +44,7 @@ const PROJECT_ENV_NAMES = new Set([
   'GITHUB_OAUTH_CLIENT_SECRET',
   'GITHUB_OAUTH_SCOPE',
   'NEXT_PUBLIC_APP_URL',
+  'NEXT_PUBLIC_TURNSTILE_SITE_KEY',
 ]);
 
 /** True when a URL points at a database on this machine. */
@@ -51,7 +52,12 @@ export function isLoopbackUrl(url: string | undefined): boolean {
   if (!url) return false;
   try {
     const host = new URL(url).hostname;
-    return host === '127.0.0.1' || host === 'localhost' || host === '::1';
+    return (
+      host === '127.0.0.1' ||
+      host === 'localhost' ||
+      host === '::1' ||
+      host === '[::1]'
+    );
   } catch {
     return false;
   }
@@ -79,11 +85,8 @@ export function clearProjectEnv(env: Record<string, string | undefined>): string
     Boolean(env.FORGEPILOT_TEST_DATABASE_URL) && isLoopbackUrl(env.DATABASE_URL);
   const removed: string[] = [];
   for (const name of Object.keys(env)) {
-    if (name === 'DATABASE_URL') {
-      if (databaseOptIn) continue;
-    } else if (!isProjectEnvName(name)) {
-      continue;
-    }
+    if (!isProjectEnvName(name)) continue;
+    if (name === 'DATABASE_URL' && databaseOptIn) continue;
     delete env[name];
     removed.push(name);
   }

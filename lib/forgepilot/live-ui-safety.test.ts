@@ -69,6 +69,7 @@ test('live UI route rules never forward a write request or an unmocked API read'
     ['DELETE', `${ORIGIN}/api/account/delete`],
     ['POST', `${ORIGIN}/`],
     ['POST', 'https://telemetry.example.test/collect'],
+    ['POST', 'https://telemetry.example.test/cdn-cgi/rum'],
   ] as const;
 
   for (const [method, url] of writeCases) {

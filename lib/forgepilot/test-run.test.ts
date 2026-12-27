@@ -4,9 +4,8 @@ import { Client } from 'pg';
 
 const { all, databaseKind, getDatabaseUrl, resolvePostgresConnection, run } = await import('./db');
 const { createInitialProjects } = await import('./engine');
-const { cleanUpTestRun, dropTestSchema, isLoopbackUrl, testSchema } = await import(
-  './test-run'
-);
+const { isLoopbackUrl } = await import('./test-env');
+const { cleanUpTestRun, dropTestSchema, testSchema } = await import('./test-run');
 
 // The schema only exists on a loopback Postgres.
 const skip =

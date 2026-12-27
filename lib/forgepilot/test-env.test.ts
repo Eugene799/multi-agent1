@@ -40,6 +40,7 @@ test('shell project secrets are cleared while runtime variables stay', () => {
     SUPABASE_MANAGEMENT_API: 'supabase-token',
     APP_URL: 'https://network-x-ai.win',
     NEXT_PUBLIC_APP_URL: 'https://network-x-ai.win',
+    NEXT_PUBLIC_TURNSTILE_SITE_KEY: 'turnstile-site-key',
     ERROR_REPORT_URL: 'https://errors.example.test',
     TURNSTILE_SECRET_KEY: 'turnstile-secret',
     RESEND_API_KEY: 're_key',
@@ -73,25 +74,30 @@ test('shell project secrets are cleared while runtime variables stay', () => {
 });
 
 test('Postgres test opt-ins keep a loopback DATABASE_URL and themselves', () => {
-  const localDatabase = 'postgresql://forgepilot:forgepilot@localhost:5432/forgepilot';
-  const env: Record<string, string | undefined> = {
-    DATABASE_URL: localDatabase,
-    FORGEPILOT_TEST_DATABASE_URL: '1',
-    FOUNDING_RECORDS_TEST_DATABASE_URL: localDatabase,
-    FORGEPILOT_DB_PATH: '/tmp/leak.db',
-    OLLAMA_API_KEY: 'ollama-key',
-  };
+  const localDatabases = [
+    'postgresql://forgepilot:forgepilot@localhost:5432/forgepilot',
+    'postgresql://forgepilot:forgepilot@127.0.0.1:5432/forgepilot',
+    'postgresql://forgepilot:forgepilot@[::1]:5432/forgepilot',
+  ];
+  for (const localDatabase of localDatabases) {
+    const env: Record<string, string | undefined> = {
+      DATABASE_URL: localDatabase,
+      FORGEPILOT_TEST_DATABASE_URL: '1',
+      FOUNDING_RECORDS_TEST_DATABASE_URL: localDatabase,
+      FORGEPILOT_DB_PATH: '/tmp/leak.db',
+      OLLAMA_API_KEY: 'ollama-key',
+    };
 
-  const removed = clearProjectEnv(env);
+    const removed = clearProjectEnv(env);
 
-  assert.equal(env.DATABASE_URL, localDatabase);
-  assert.equal(env.FORGEPILOT_TEST_DATABASE_URL, '1');
-  assert.equal(env.FOUNDING_RECORDS_TEST_DATABASE_URL, localDatabase);
-  assert.equal(env.FORGEPILOT_DB_PATH, undefined);
-  assert.equal(env.OLLAMA_API_KEY, undefined);
-  assert.deepEqual(removed.sort(), ['FORGEPILOT_DB_PATH', 'OLLAMA_API_KEY']);
-  assert.equal(isLoopbackUrl(localDatabase), true);
-  assert.equal(isLoopbackUrl('postgresql://forgepilot:forgepilot@127.0.0.1:5432/forgepilot'), true);
+    assert.equal(env.DATABASE_URL, localDatabase);
+    assert.equal(env.FORGEPILOT_TEST_DATABASE_URL, '1');
+    assert.equal(env.FOUNDING_RECORDS_TEST_DATABASE_URL, localDatabase);
+    assert.equal(env.FORGEPILOT_DB_PATH, undefined);
+    assert.equal(env.OLLAMA_API_KEY, undefined);
+    assert.deepEqual(removed.sort(), ['FORGEPILOT_DB_PATH', 'OLLAMA_API_KEY']);
+    assert.equal(isLoopbackUrl(localDatabase), true, localDatabase);
+  }
   assert.equal(TEST_ENV_OPT_INS.includes('FORGEPILOT_TEST_DATABASE_URL'), true);
   assert.equal(isTestEnvOptIn('FOUNDING_RECORDS_TEST_DATABASE_URL'), true);
 });
@@ -99,7 +105,9 @@ test('Postgres test opt-ins keep a loopback DATABASE_URL and themselves', () => 
 test('Postgres opt-in clears DATABASE_URL when it is not loopback', () => {
   for (const remote of [
     'postgresql://user:pass@remote.example.test/app',
+    'postgresql://user:pass@localhost.evil.test/app',
     'postgresql://user:pass@10.0.0.5:5432/app',
+    'postgresql://user:pass@[2001:db8::1]:5432/app',
     'not-a-url',
   ]) {
     const records = 'postgresql://user:pass@localhost:5432/records';
@@ -135,12 +143,18 @@ test('an empty Postgres opt-in does not keep a shell DATABASE_URL', () => {
 
 test('every variable documented in .env.example is treated as a project variable', () => {
   const raw = fs.readFileSync(path.join(process.cwd(), '.env.example'), 'utf8');
-  const names = raw
-    .split('\n')
-    .map((line) => /^([A-Z_][A-Z0-9_]*)=/.exec(line)?.[1])
-    .filter((name): name is string => Boolean(name));
+  const names = new Set<string>();
+  for (const line of raw.split('\n')) {
+    const assignment = /^([A-Z_][A-Z0-9_]*)=/.exec(line)?.[1];
+    if (assignment) names.add(assignment);
+    if (!line.startsWith('#')) continue;
+    for (const token of line.match(/\b[A-Z][A-Z0-9]*_[A-Z0-9_]+\b/g) ?? []) {
+      // API_KEY is prose in the Composio note; trailing underscores are prefixes.
+      if (!token.endsWith('_') && token !== 'API_KEY') names.add(token);
+    }
+  }
 
-  assert.ok(names.length > 20, 'the example file should list the project variables');
-  const missed = names.filter((name) => !isProjectEnvName(name));
+  assert.ok(names.size > 20, 'the example file should list the project variables');
+  const missed = [...names].filter((name) => !isProjectEnvName(name));
   assert.deepEqual(missed, []);
 });
