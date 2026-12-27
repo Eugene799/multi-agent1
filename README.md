@@ -81,7 +81,7 @@ Power the 5 Advanced Autonomous Engineering Suites:
    - **High-Level Cross-Project Summary Card**: Aggregated total active build time, average build success percentage (`100%`), and mean build duration across all projects in state.
    - **Build Success Trends LineChart (Recharts)**: Rolling success rate, verification pass score, and build efficiency (%) over the last 10 executions.
    - **Performance Metrics Table**: Individual project efficiency scores and total multi-agent compute hours consumed.
-   - **Quick Tasks Floating Action Button (FAB) & Header Menu**: One-click batch access to **Run All Pending Builds**, **Audit All Projects** (11-point verification + secret scan across every repo), **Run Full-Stack E2E Build**, and **Re-Run 10-Build Benchmark Suite**.
+   - **Quick Tasks Floating Action Button (FAB) & Header Menu**: One-click batch access to **Run All Pending Builds** and **Audit All Projects** (11-point verification + secret scan across every repo).
 2. **11. AI Software Factory (60 Features · 8 Product Modules · P0–P3 Priorities)**:
    - Complete catalog of all **60 numbered Software Factory features** organized across 8 modules (`01 Command Center` through `08 Marketplace & Admin`) and 4 implementation priority tiers (`P0`–`P3`).
    - **Flagship 11-Stage Self-Directed Project Builder**: Turns a high-level business prompt into a complete SaaS business while enforcing preview approval before production deployment.
@@ -115,7 +115,7 @@ Power the 5 Advanced Autonomous Engineering Suites:
 ├── app/
 │   ├── api/
 │   │   ├── deploy/route.ts       # Cloudflare Workers production gate (token verify + handoff)
-│   │   ├── e2e-build/route.ts    # 5-stage Full-Stack E2E multi-model build runner endpoint
+│   │   ├── build/route.ts        # Build pipeline: model generation, template fallback, and full-stack gate
 │   │   ├── ollama/route.ts       # Server-side Ollama Cloud SDK adapter & multi-model benchmark API
 │   │   └── projects/route.ts     # Durable project, checkpoint, and 50-agent state persistence API
 │   ├── globals.css               # Tailwind CSS v4 global stylesheet
@@ -135,11 +135,11 @@ Power the 5 Advanced Autonomous Engineering Suites:
 ├── lib/forgepilot/
 │   ├── advanced-labs.ts          # Pure logic for 55-Agent Census & all 5 Advanced Engineering Suites
 │   ├── config.ts                 # 50 Named Persistent Agents (#1–#50), Auto Router, and Ollama Cloud model catalog
-│   ├── e2e-runner.ts             # 5-stage Full-Stack E2E orchestrator (Auto Router -> Ollama Waves 1–4 -> Repair -> Score)
+│   ├── agent-execution.ts        # Specialist agent execution, auto-routing and project patching
 │   ├── engine.ts                 # Core DAG planner, file ownership merge, 11-gate verification, Quick Tasks batch runner
 │   ├── engine.test.ts            # Node.js unit & integration test harness (node:test, also run by Bun)
 │   ├── ollama-client.ts          # Official Ollama Cloud SDK wrapper (https://ollama.com)
-│   ├── run-e2e-build.ts          # CLI runner for Full-Stack E2E verification
+│   ├── labs-real.ts              # Live labs: consensus, competition, self-heal, A/B and URL ingest
 │   ├── software-factory.ts       # 60 Software Factory features, 8 domain factories, 11-stage Self-Directed Builder
 │   ├── test-ollama.ts            # CLI multi-model connectivity & benchmark tester
 │   └── types.ts                  # Strict TypeScript interfaces across all modules
@@ -216,8 +216,8 @@ npm install
 # 2. Run the unit & architectural test suite (Bun)
 npm test
 
-# 3. Execute a live 5-stage Full-Stack E2E Build via CLI
-npx --yes tsx lib/forgepilot/run-e2e-build.ts
+# 3. Verify all 100 Founding 100 generated apps (npm test + tsc per app)
+bun scripts/check-founding-apps.ts
 
 # 4. Run ESLint verification
 npm run lint
@@ -228,7 +228,10 @@ npm run build
 # Build only the Cloudflare Worker output (.open-next/worker.js)
 npm run build:worker
 
-# 6. Start the development server on http://localhost:3000
+# 6. Run Playwright browser E2E tests (needs Playwright Chromium and its system libraries)
+npm run test:e2e
+
+# 7. Start the development server on http://localhost:3000
 # Reads COMPOSIO_AUTH_CONFIG_* from .env.local instead of inherited shell values.
 npm run dev
 ```

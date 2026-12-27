@@ -320,6 +320,11 @@ export async function POST(request: Request) {
         agentsCatalog,
       });
 
+      // Without a model the improvement is a no-op, so give the credit back.
+      if (project.generationSource !== 'model') {
+        await refundChargedCredit();
+      }
+
       return NextResponse.json(
         {
           project,
@@ -343,6 +348,19 @@ export async function POST(request: Request) {
       concurrencyLimit,
       agentsCatalog,
     });
+
+    if (projectType === 'fullstack-web-app' && project.generationSource !== 'model') {
+      await refundChargedCredit();
+      return NextResponse.json(
+        {
+          error: {
+            code: 'fullstack_generation_unavailable',
+            message: project.generationNote ?? 'AI generation did not return a runnable full-stack app.',
+          },
+        },
+        { status: 503, headers: { 'Cache-Control': 'no-store' } }
+      );
+    }
 
     return NextResponse.json(
       {

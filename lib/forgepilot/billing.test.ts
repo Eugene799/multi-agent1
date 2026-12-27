@@ -3041,10 +3041,12 @@ test('refunds match older purchases and refunds that arrive before fulfillment b
 });
 
 test('POST /api/build needs a paid plan, spends credits and accepts a credit pack', { timeout: 60_000 }, async () => {
+  // A full-stack project has no deterministic fallback, so use a template
+  // project here: this test covers plans and credits, not model generation.
   const body = {
     name: 'Billing Quota Portal',
     prompt: 'Build an order management portal with a PostgreSQL schema and items API.',
-    projectType: 'fullstack-web-app',
+    projectType: 'marketing-website',
     profile: 'quick',
     concurrencyLimit: 6,
   };

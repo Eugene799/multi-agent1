@@ -673,36 +673,6 @@ test('01 Command Center Summary Card: calculateCommandCenterSummary computes tot
   assert.equal(trends[trends.length - 1].rollingSuccessRate, 100);
 });
 
-test('Full-Stack E2E Build Runner: reports skipped model calls honestly without fabricated synthesis or repairs', async () => {
-  const { executeFullStackE2EBuild } = await import('./e2e-runner');
-  const e2e = await executeFullStackE2EBuild({
-    skipLiveNetworkForUnitTests: true,
-  });
-
-  assert.equal(e2e.stages.length, 5, 'Should execute all 5 full-stack E2E stages');
-  assert.equal(e2e.liveOllamaTurns.length, 4);
-  assert.ok(e2e.liveOllamaTurns.every((t) => t.connected === false));
-  assert.ok(e2e.autoRouterDecision.lead.length > 0);
-  assert.equal(e2e.stages[0].status, 'failed', 'No model synthesis means stage 1 cannot pass');
-  assert.equal(e2e.stages[1].status, 'failed', 'No live model responded in unit test mode');
-  assert.equal(
-    e2e.project.files.some((f) => f.path === 'docs/ollama-e2e-synthesis.json'),
-    false,
-    'No synthesis artifact is invented when no model responded'
-  );
-  assert.equal(
-    e2e.project.checks.every(
-      (c) =>
-        c.status === 'passed' ||
-        c.status === 'repaired' ||
-        c.status === 'not-run'
-    ),
-    true
-  );
-  assert.equal(e2e.project.repairs.length, 0);
-  assert.ok(e2e.qualityScore.overallScore >= 0 && e2e.qualityScore.overallScore <= 100);
-});
-
 test('Dashboard Quick Tasks Batch Operations: runAllPendingBuildsBatch and auditAllProjectsBatch execute pending builds and audit all projects', async () => {
   const {
     auditAllProjectsBatch,
@@ -2313,7 +2283,7 @@ test('Model generation: the prompt asks for a page the preview frame can run', a
   // The preview frame provides React only, so a page that imports a database
   // client or runs as a server component cannot be rendered there.
   assert.match(sentPrompt, /use client/);
-  assert.match(sentPrompt, /fetch\("\/api\/items"\)/);
+  assert.match(sentPrompt, /matching API route with fetch in useEffect/);
   assert.match(sentPrompt, /may import only react and react-dom/);
   assert.match(sentPrompt, /Tailwind utility classes/);
   assert.match(sentPrompt, /min-h-screen bg-slate-950/);

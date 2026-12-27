@@ -49,6 +49,7 @@ import {
   Plus,
   RefreshCw,
   ShieldCheck,
+  Sparkles,
   X,
   Zap,
 } from 'lucide-react';

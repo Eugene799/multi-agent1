@@ -9,7 +9,7 @@ const user = {
   role: 'owner' as const,
 };
 
-async function stubWorkspaceApis(page: Page) {
+async function stubWorkspaceApis(page: Page, options: { composioConnected?: boolean } = {}) {
   await page.route('**/api/auth/me', (route) => route.fulfill({ status: 401, json: {} }));
   await page.route('**/api/auth/login', async (route) => {
     const body = route.request().postDataJSON() as { email?: string };
@@ -22,47 +22,58 @@ async function stubWorkspaceApis(page: Page) {
   await page.route('**/api/projects', (route) =>
     route.fulfill({ status: 200, json: { projects: [] } })
   );
+  const composioConnected = options.composioConnected === true;
   await page.route('**/api/composio', (route) =>
     route.fulfill({
       status: 200,
       json: {
-        configured: false,
+        configured: composioConnected,
         aiConfigured: false,
-        accounts: [],
+        accounts: composioConnected
+          ? [{ id: 'ca_github_1', toolkit: 'github', status: 'ACTIVE', displayName: 'octo-demo' }]
+          : [],
         toolkits: [
-          { id: 'github', label: 'GitHub', configured: false },
-          { id: 'vercel', label: 'Vercel', configured: false },
-          { id: 'netlify', label: 'Netlify', configured: false },
-          { id: 'render', label: 'Render', configured: false },
-          { id: 'slack', label: 'Slack', configured: false },
-          { id: 'linear', label: 'Linear', configured: false },
-          { id: 'googledrive', label: 'Google Drive', configured: false },
+          { id: 'github', label: 'GitHub', configured: composioConnected },
+          { id: 'vercel', label: 'Vercel', configured: composioConnected },
+          { id: 'netlify', label: 'Netlify', configured: composioConnected },
+          { id: 'render', label: 'Render', configured: composioConnected },
+          { id: 'slack', label: 'Slack', configured: composioConnected },
+          { id: 'linear', label: 'Linear', configured: composioConnected },
+          { id: 'googledrive', label: 'Google Drive', configured: composioConnected },
         ],
       },
     })
   );
 }
 
+async function openSignIn(page: Page) {
+  await page.locator('button[aria-pressed]').filter({ hasText: /^Sign in$/ }).click();
+  await expect(page.getByLabel('Email', { exact: true })).toBeVisible();
+}
+
+async function fillAndSubmitSignIn(page: Page, email: string, password: string) {
+  await page.getByLabel('Email', { exact: true }).fill(email);
+  await page.getByLabel('Password', { exact: true }).fill(password);
+  await page.getByRole('button', { name: 'Sign in to workspace' }).click();
+}
+
 async function signIn(page: Page) {
   await page.goto('/');
-  await page.getByLabel('Work email').fill(user.email);
-  await page.getByLabel('Password').fill('test-password');
-  await page.getByRole('button', { name: 'Sign in to workspace' }).click();
+  await openSignIn(page);
+  await fillAndSubmitSignIn(page, user.email, 'test-password');
   await expect(page.getByRole('button', { name: 'Build studio' })).toBeVisible();
 }
 
 test('sign-in displays server errors and opens the authenticated workspace', async ({ page }) => {
   await stubWorkspaceApis(page);
   await page.goto('/');
+  await openSignIn(page);
 
-  await page.getByLabel('Work email').fill('wrong@example.test');
-  await page.getByLabel('Password').fill('bad-password');
-  await page.getByRole('button', { name: 'Sign in to workspace' }).click();
-  await expect(page.getByRole('alert')).toHaveText('Email or password is incorrect.');
+  await fillAndSubmitSignIn(page, 'wrong@example.test', 'bad-password');
+  // Scope to the auth form: Next.js also renders an empty route announcer with role="alert".
+  await expect(page.locator('main').getByRole('alert')).toHaveText('Email or password is incorrect.');
 
-  await page.getByLabel('Work email').fill(user.email);
-  await page.getByLabel('Password').fill('test-password');
-  await page.getByRole('button', { name: 'Sign in to workspace' }).click();
+  await fillAndSubmitSignIn(page, user.email, 'test-password');
   await expect(page.getByRole('button', { name: 'Build studio' })).toBeVisible();
 });
 
@@ -94,9 +105,10 @@ test('pasting a build prompt fills the project name, template, profile, and agen
 });
 
 test('mobile navigation opens the drawer and navigates to integrations', async ({ page }) => {
-  await page.setViewportSize({ width: 390, height: 844 });
   await stubWorkspaceApis(page);
   await signIn(page);
+  // The navigation rail is hidden at phone width, so switch to mobile after sign-in.
+  await page.setViewportSize({ width: 390, height: 844 });
 
   await page.getByRole('button', { name: 'Open navigation' }).click();
   await expect(page.getByRole('button', { name: 'Open navigation' })).toHaveAttribute('aria-expanded', 'true');
@@ -106,12 +118,14 @@ test('mobile navigation opens the drawer and navigates to integrations', async (
 });
 
 test('Composio authorization callback returns to Integrations and checks account status', async ({ page }) => {
-  await stubWorkspaceApis(page);
+  await stubWorkspaceApis(page, { composioConnected: true });
   await page.goto('/?tab=integrations&composio=connected&toolkit=github');
-  await page.getByLabel('Work email').fill(user.email);
-  await page.getByLabel('Password').fill('test-password');
-  await page.getByRole('button', { name: 'Sign in to workspace' }).click();
+  await openSignIn(page);
+  await fillAndSubmitSignIn(page, user.email, 'test-password');
 
   await expect(page.getByRole('heading', { name: 'Integrations', exact: true })).toBeVisible();
-  await expect(page.getByText(/Authorization returned to ForgePilot/)).toBeVisible();
+  await expect(page.getByText('Composio is not configured on the server.')).toHaveCount(0);
+  await expect(page.getByLabel('Connected service')).toHaveValue('github');
+  await expect(page.getByText('GitHub · octo-demo', { exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Reconnect account' })).toBeVisible();
 });

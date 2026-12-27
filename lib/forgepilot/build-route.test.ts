@@ -175,6 +175,7 @@ test('POST /api/build rejects a body it cannot trust before building', async () 
 });
 
 test('POST /api/build refuses a full-stack template fallback when AI generation is unavailable', async () => {
+  const creditsBefore = await storedPlanCredits(workspaceId);
   const response = await POST(
     buildRequest({ ...VALID_BODY, projectType: 'fullstack-web-app' }, cookie)
   );
@@ -183,6 +184,11 @@ test('POST /api/build refuses a full-stack template fallback when AI generation 
   const body = (await response.json()) as { error?: { code?: string; message?: string } };
   assert.equal(body.error?.code, 'fullstack_generation_unavailable');
   assert.match(body.error?.message ?? '', /OLLAMA_API_KEY is not configured/);
+  assert.equal(
+    await storedPlanCredits(workspaceId),
+    creditsBefore,
+    'a refused full-stack fallback refunds the charged build credit'
+  );
 });
 
 test('POST /api/build returns the model-backed build behind the 11-point gate', async () => {
@@ -497,6 +503,7 @@ test('POST /api/build improves a saved imported project without template replace
   });
   await grantPlan(importer.workspaceId);
   const importerCookie = `${sessionCookieName()}=${await createSession(importer.id)}`;
+  const creditsBefore = await storedPlanCredits(importer.workspaceId);
   const now = new Date().toISOString();
   const imported = createBuildProject({
     id: 'proj-imported-route',
@@ -622,6 +629,11 @@ test('POST /api/build improves a saved imported project without template replace
   assert.deepEqual(body.project.deployments.map((deployment) => deployment.id), ['dep-existing']);
   assert.ok(
     body.project.logs.some((entry) => entry.message.includes('Improvement model unavailable'))
+  );
+  assert.equal(
+    await storedPlanCredits(importer.workspaceId),
+    creditsBefore,
+    'a no-op improvement refunds the charged build credit'
   );
 });
 
