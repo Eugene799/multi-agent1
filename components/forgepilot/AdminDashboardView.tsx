@@ -18,7 +18,11 @@ import {
   Users,
   Wallet,
 } from 'lucide-react';
-import type { AdminOverview } from '@/lib/forgepilot/admin-overview';
+import type { AdminFoundingClaim, AdminOverview } from '@/lib/forgepilot/admin-overview';
+import type {
+  BillingHealthCheckResult,
+  BillingHealthSnapshot,
+} from '@/lib/forgepilot/billing-health';
 
 function money(cents: number): string {
   return new Intl.NumberFormat('en-US', {
@@ -102,10 +106,84 @@ function ConfigRow({ label, ok, detail }: { label: string; ok: boolean; detail?:
   );
 }
 
+type BillingHealthPayload = {
+  result: BillingHealthCheckResult | null;
+  health: BillingHealthSnapshot;
+};
+
+function billingHealthTone(state: BillingHealthSnapshot['state']): string {
+  if (state === 'ok') return 'border-emerald-200 bg-emerald-50 text-emerald-800';
+  if (state === 'failed') return 'border-red-200 bg-red-50 text-red-800';
+  if (state === 'not_configured') return 'border-line bg-surface-2 text-muted';
+  return 'border-amber-200 bg-amber-50 text-amber-900';
+}
+
+function billingHealthLabel(state: BillingHealthSnapshot['state']): string {
+  switch (state) {
+    case 'ok':
+      return 'Passed';
+    case 'failed':
+      return 'Failed';
+    case 'stale':
+      return 'Stale';
+    case 'not_checked':
+      return 'Not checked';
+    default:
+      return 'Not configured';
+  }
+}
+
+function BillingCheckRow({
+  label,
+  ok,
+  detail,
+  stale = false,
+}: {
+  label: string;
+  ok: boolean | null;
+  detail: string;
+  stale?: boolean;
+}) {
+  return (
+    <div className="flex items-start justify-between gap-3 border-b border-line py-2 text-xs last:border-b-0">
+      <div className="min-w-0">
+        <p className="font-medium text-text">{label}</p>
+        <p className="mt-0.5 text-[11px] leading-relaxed text-muted">
+          {stale ? `Previous result: ${detail}` : detail}
+        </p>
+      </div>
+      <span
+        className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
+          stale
+            ? 'border-amber-200 bg-amber-50 text-amber-900'
+            : ok === true
+              ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+              : ok === false
+                ? 'border-red-200 bg-red-50 text-red-800'
+                : 'border-line bg-surface-2 text-muted'
+        }`}
+      >
+        {stale || ok === false ? (
+          <AlertCircle className="h-3 w-3" />
+        ) : ok === true ? (
+          <CheckCircle2 className="h-3 w-3" />
+        ) : null}
+        {stale ? 'Stale' : ok === true ? 'Passed' : ok === false ? 'Failed' : 'Not checked'}
+      </span>
+    </div>
+  );
+}
+
 export function AdminDashboardView() {
   const [data, setData] = useState<AdminOverview | null>(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
+  const [freeingSlot, setFreeingSlot] = useState<number | null>(null);
+  const [foundingActionError, setFoundingActionError] = useState('');
+  const [billingHealth, setBillingHealth] = useState<BillingHealthPayload | null>(null);
+  const [billingHealthLoading, setBillingHealthLoading] = useState(true);
+  const [billingHealthRunning, setBillingHealthRunning] = useState(false);
+  const [billingHealthError, setBillingHealthError] = useState('');
 
   const requestOverview = useCallback(async (): Promise<AdminOverview> => {
     const response = await fetch('/api/admin/overview', { cache: 'no-store' });
@@ -123,39 +201,160 @@ export function AdminDashboardView() {
     return body as AdminOverview;
   }, []);
 
+  const requestBillingHealth = useCallback(
+    async (method: 'GET' | 'POST'): Promise<BillingHealthPayload> => {
+      const response = await fetch('/api/admin/billing/health', {
+        method,
+        cache: 'no-store',
+      });
+      const body = (await response.json().catch(() => null)) as
+        | {
+            result?: BillingHealthCheckResult | null;
+            health?: BillingHealthSnapshot | null;
+            error?: unknown;
+          }
+        | null;
+      if (!response.ok) {
+        const message =
+          body && typeof body === 'object' && typeof body.error === 'string'
+            ? body.error
+            : `The server responded with HTTP ${response.status}.`;
+        throw new Error(message);
+      }
+      if (!body || typeof body !== 'object' || !body.health || typeof body.health !== 'object') {
+        throw new Error('The billing health response was incomplete.');
+      }
+      return { result: body.result ?? null, health: body.health };
+    },
+    []
+  );
+
   const load = useCallback(async () => {
     setLoading(true);
     setError('');
-    try {
-      setData(await requestOverview());
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : 'Could not load the admin overview.');
-    } finally {
-      setLoading(false);
+    setFoundingActionError('');
+    setBillingHealthError('');
+    setBillingHealthLoading(true);
+    const [overviewResult, billingResult] = await Promise.allSettled([
+      requestOverview(),
+      requestBillingHealth('GET'),
+    ]);
+    if (overviewResult.status === 'fulfilled') {
+      setData(overviewResult.value);
+    } else {
+      setError(
+        overviewResult.reason instanceof Error
+          ? overviewResult.reason.message
+          : 'Could not load the admin overview.'
+      );
     }
-  }, [requestOverview]);
+    if (billingResult.status === 'fulfilled') {
+      setBillingHealth(billingResult.value);
+    } else {
+      setBillingHealthError(
+        billingResult.reason instanceof Error
+          ? billingResult.reason.message
+          : 'Could not load the billing health result.'
+      );
+    }
+    setLoading(false);
+    setBillingHealthLoading(false);
+  }, [requestBillingHealth, requestOverview]);
+
+  const runBillingCheck = async () => {
+    if (billingHealthRunning) return;
+    setBillingHealthRunning(true);
+    setBillingHealthError('');
+    try {
+      setBillingHealth(await requestBillingHealth('POST'));
+    } catch (caught) {
+      setBillingHealthError(
+        caught instanceof Error && caught.message
+          ? caught.message
+          : 'Could not run the live billing check.'
+      );
+    } finally {
+      setBillingHealthRunning(false);
+    }
+  };
+
+  const freeBuildingClaim = async (claim: AdminFoundingClaim) => {
+    if (freeingSlot !== null) return;
+    setFreeingSlot(claim.slot);
+    setFoundingActionError('');
+    try {
+      const response = await fetch('/api/admin/founding/claims', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          slot: claim.slot,
+          userId: claim.userId,
+          claimedAt: claim.claimedAt,
+        }),
+      });
+      const body = (await response.json().catch(() => null)) as
+        | { error?: unknown }
+        | null;
+      if (!response.ok) {
+        if (response.status === 404 || response.status === 409) {
+          try {
+            setData(await requestOverview());
+          } catch {
+            // Keep the action error. A manual refresh can load the overview again.
+          }
+        }
+        const message =
+          body && typeof body === 'object' && typeof body.error === 'string'
+            ? body.error
+            : `Could not free slot ${claim.slot} (HTTP ${response.status}).`;
+        throw new Error(message);
+      }
+      await load();
+    } catch (caught) {
+      setFoundingActionError(
+        caught instanceof Error && caught.message
+          ? caught.message
+          : 'Could not free this building claim. Please retry.'
+      );
+    } finally {
+      setFreeingSlot(null);
+    }
+  };
 
   useEffect(() => {
     let cancelled = false;
     void (async () => {
-      try {
-        const overview = await requestOverview();
-        if (!cancelled) {
-          setData(overview);
-          setError('');
-        }
-      } catch (caught) {
-        if (!cancelled) {
-          setError(caught instanceof Error ? caught.message : 'Could not load the admin overview.');
-        }
-      } finally {
-        if (!cancelled) setLoading(false);
+      const [overviewResult, billingResult] = await Promise.allSettled([
+        requestOverview(),
+        requestBillingHealth('GET'),
+      ]);
+      if (cancelled) return;
+      if (overviewResult.status === 'fulfilled') {
+        setData(overviewResult.value);
+        setError('');
+      } else {
+        setError(
+          overviewResult.reason instanceof Error
+            ? overviewResult.reason.message
+            : 'Could not load the admin overview.'
+        );
       }
+      if (billingResult.status === 'fulfilled') {
+        setBillingHealth(billingResult.value);
+      } else {
+        setBillingHealthError(
+          billingResult.reason instanceof Error
+            ? billingResult.reason.message
+            : 'Could not load the billing health result.'
+        );
+      }
+      setLoading(false);
+      setBillingHealthLoading(false);
     })();
     return () => {
       cancelled = true;
     };
-  }, [requestOverview]);
+  }, [requestBillingHealth, requestOverview]);
 
   if (loading && !data) {
     return (
@@ -189,6 +388,47 @@ export function AdminDashboardView() {
   const revenue = data.revenue;
   const planMax = Math.max(1, ...revenue.planBreakdown.map((plan) => plan.mrrCents));
   const deployCounts = new Map(data.deployments.byStatus.map((row) => [row.status, row.count]));
+  const health = billingHealth?.health ?? null;
+  const healthResult = billingHealth?.result ?? null;
+  const noResultDetail = health?.configured
+    ? 'No live check result yet.'
+    : 'Stripe billing is not configured here.';
+  const billingRows = [
+    {
+      label: 'Stripe settings',
+      ok: healthResult?.checks.config.ok ?? null,
+      detail: healthResult?.checks.config.detail ?? noResultDetail,
+    },
+    {
+      label: 'Stripe key',
+      ok: healthResult?.checks.key.ok ?? null,
+      detail: healthResult?.checks.key.detail ?? noResultDetail,
+    },
+    {
+      label: 'All 7 prices',
+      ok: healthResult?.checks.prices.ok ?? null,
+      detail:
+        healthResult?.checks.prices.detail ??
+        'Plan and credit-pack prices are not checked yet.',
+    },
+    {
+      label: 'Customer portal',
+      ok: healthResult?.checks.portal.ok ?? null,
+      detail: healthResult?.checks.portal.detail ?? 'The portal is not checked yet.',
+    },
+    {
+      label: 'Stripe notices',
+      ok: healthResult?.checks.notices.ok ?? null,
+      detail: healthResult?.checks.notices.detail ?? 'Webhook notices are not checked yet.',
+    },
+    {
+      label: 'Safe Checkout test',
+      ok: healthResult?.checks.checkout.ok ?? null,
+      detail:
+        healthResult?.checks.checkout.detail ??
+        'The safe test has not run. It expires a Basic session without a charge.',
+    },
+  ];
 
   return (
     <div className="mx-auto max-w-6xl space-y-6">
@@ -199,8 +439,8 @@ export function AdminDashboardView() {
             Admin dashboard
           </h1>
           <p className="mt-1.5 max-w-2xl text-sm text-muted">
-            Revenue, accounts, workspaces, projects, deployments, audit activity and system status
-            across the whole platform. Signed in as{' '}
+            Revenue, accounts, workspaces, projects, deployments, Founding 100 claims, audit
+            activity and system status across the whole platform. Signed in as{' '}
             <span className="font-medium text-text">{data.adminEmail}</span>.
           </p>
         </div>
@@ -276,6 +516,100 @@ export function AdminDashboardView() {
           hint={`Active production releases / live custom domains (${number(data.domains.total)} total)`}
           icon={Globe}
         />
+      </section>
+
+      <section className="surface min-w-0 p-5" aria-labelledby="admin-billing-health-title">
+        <div className="flex flex-wrap items-start justify-between gap-3 border-b border-line pb-3">
+          <div className="min-w-0">
+            <h2 id="admin-billing-health-title" className="text-base font-semibold text-text">
+              Live billing health
+            </h2>
+            <p className="mt-0.5 text-xs text-muted">
+              Checks the Stripe key, all seven prices, the customer portal and recent Stripe
+              notices. The safe Checkout test creates and expires a Basic session without a card
+              or a charge.
+            </p>
+          </div>
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
+            {health && (
+              <span
+                className={`inline-flex rounded-full border px-2.5 py-1 font-mono text-[10px] font-semibold uppercase ${billingHealthTone(health.state)}`}
+              >
+                {billingHealthLabel(health.state)}
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={() => void runBillingCheck()}
+              disabled={billingHealthRunning || loading}
+              className="inline-flex min-h-9 items-center gap-2 rounded-control border border-line-strong bg-surface px-3 text-xs font-semibold text-text hover:bg-surface-2 disabled:opacity-60"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${billingHealthRunning ? 'animate-spin' : ''}`} />
+              {billingHealthRunning ? 'Running check…' : 'Run billing check'}
+            </button>
+          </div>
+        </div>
+        {billingHealthError && (
+          <p
+            role="alert"
+            className="mt-3 rounded-control border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800"
+          >
+            {billingHealthError}
+          </p>
+        )}
+        {billingHealthLoading && !health ? (
+          <p className="mt-3 text-xs text-muted">Loading the last live billing check…</p>
+        ) : health ? (
+          <>
+            <p className="mt-3 text-[11px] text-muted">
+              Last checked {health.lastCheckedAt ? when(health.lastCheckedAt) : 'never'} · Stripe mode:{' '}
+              {health.mode} · Duration:{' '}
+              {healthResult ? `${(healthResult.durationMs / 1000).toFixed(1)} s` : '—'} · Settings:{' '}
+              {health.configured ? 'complete' : 'incomplete'}
+            </p>
+            {health.state === 'not_configured' && (
+              <p className="mt-2 text-[11px] leading-relaxed text-muted">
+                Stripe billing is not configured here. Set STRIPE_SECRET_KEY and the price settings
+                to enable the live check.
+              </p>
+            )}
+            {health.state === 'not_checked' && (
+              <p className="mt-2 text-[11px] leading-relaxed text-muted">
+                No live billing check has run yet. Run the check to test Stripe settings, prices,
+                the portal, notices and a safe Checkout session.
+              </p>
+            )}
+            {health.warnings.length > 0 && (
+              <ul
+                aria-label="Billing health warnings"
+                className="mt-3 space-y-1.5 rounded-control border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] leading-relaxed text-amber-900"
+              >
+                {health.warnings.map((line) => (
+                  <li key={line}>{line}</li>
+                ))}
+              </ul>
+            )}
+            <div className="mt-3 grid gap-x-5 sm:grid-cols-2">
+              {billingRows.map((row) => (
+                <BillingCheckRow
+                  key={row.label}
+                  label={row.label}
+                  ok={row.ok}
+                  detail={row.detail}
+                  stale={health.state === 'stale'}
+                />
+              ))}
+            </div>
+            <p className="mt-3 text-[10px] leading-relaxed text-muted">
+              No Stripe keys, price IDs, portal IDs, endpoint IDs, session IDs or event IDs are
+              shown or stored. The test session is expired at once and no card is charged.
+            </p>
+          </>
+        ) : (
+          <p className="mt-3 text-xs text-muted">
+            {billingHealthError ? 'Billing health could not be loaded.' : 'No billing health data yet.'}
+          </p>
+        )}
       </section>
 
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
@@ -450,6 +784,105 @@ export function AdminDashboardView() {
           </div>
         </section>
       </div>
+
+      <section className="surface min-w-0 p-5" aria-labelledby="admin-founding-title">
+        <div className="flex flex-wrap items-start justify-between gap-3 border-b border-line pb-3">
+          <div className="min-w-0">
+            <h2 id="admin-founding-title" className="text-base font-semibold text-text">
+              Founding 100 claims
+            </h2>
+            <p className="mt-0.5 text-xs text-muted">
+              {number(data.founding.claimed)} of {number(data.founding.limit)} claimed ·{' '}
+              {number(data.founding.building)} building · {number(data.founding.ready)} ready
+            </p>
+          </div>
+          <span className="shrink-0 rounded-full border border-line bg-surface-2 px-2.5 py-1 font-mono text-[10px] font-semibold uppercase text-muted">
+            {number(data.founding.remaining)} left
+          </span>
+        </div>
+        {foundingActionError && (
+          <p
+            role="alert"
+            className="mt-3 rounded-control border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800"
+          >
+            {foundingActionError}
+          </p>
+        )}
+        {data.founding.claims.length === 0 ? (
+          <p className="mt-3 text-xs text-muted">
+            No Founding 100 claims yet. All {number(data.founding.limit)} slots are open.
+          </p>
+        ) : (
+          <div className="scroll-thin mt-3 overflow-x-auto">
+            <table className="w-full min-w-[720px] text-left text-xs">
+              <thead>
+                <tr className="border-b border-line text-[10px] uppercase tracking-wide text-muted">
+                  <th className="py-2 pr-3 font-medium">Slot</th>
+                  <th className="py-2 pr-3 font-medium">App</th>
+                  <th className="py-2 pr-3 font-medium">Workspace</th>
+                  <th className="py-2 pr-3 font-medium">Status</th>
+                  <th className="py-2 pr-3 font-medium">Time</th>
+                  <th className="py-2 text-right font-medium">Action</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-line">
+                {data.founding.claims.map((claim) => (
+                  <tr key={claim.slot}>
+                    <td className="whitespace-nowrap py-2.5 pr-3 align-top font-mono tabular-nums text-text">
+                      #{String(claim.slot).padStart(3, '0')}
+                    </td>
+                    <td className="py-2.5 pr-3 align-top">
+                      <p className="font-medium text-text">{claim.appName}</p>
+                      <p className="mt-0.5 font-mono text-[10px] text-muted">{claim.appId}</p>
+                    </td>
+                    <td className="py-2.5 pr-3 align-top">
+                      <p className="truncate font-medium text-text">{claim.workspaceName}</p>
+                      <p
+                        className="mt-0.5 max-w-[180px] truncate font-mono text-[10px] text-muted"
+                        title={claim.workspaceId}
+                      >
+                        {claim.workspaceId}
+                      </p>
+                    </td>
+                    <td className="whitespace-nowrap py-2.5 pr-3 align-top">
+                      <span
+                        className={`inline-flex rounded-full border px-2 py-0.5 text-[10px] font-medium ${
+                          claim.status === 'ready'
+                            ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                            : 'border-amber-200 bg-amber-50 text-amber-900'
+                        }`}
+                      >
+                        {claim.status}
+                      </span>
+                    </td>
+                    <td className="whitespace-nowrap py-2.5 pr-3 align-top text-muted">
+                      <p title={`Claimed ${claim.claimedAt}`}>{when(claim.claimedAt)}</p>
+                      <p className="mt-0.5 text-[10px] text-muted">
+                        {claim.completedAt ? `Ready ${when(claim.completedAt)}` : 'Claimed'}
+                      </p>
+                    </td>
+                    <td className="whitespace-nowrap py-2.5 text-right align-top">
+                      {claim.status === 'building' ? (
+                        <button
+                          type="button"
+                          onClick={() => void freeBuildingClaim(claim)}
+                          disabled={freeingSlot !== null}
+                          aria-label={`Free building claim for slot ${claim.slot}`}
+                          className="inline-flex min-h-8 items-center rounded-control border border-line-strong bg-surface px-2.5 text-[11px] font-semibold text-text hover:bg-surface-2 disabled:opacity-60"
+                        >
+                          {freeingSlot === claim.slot ? 'Freeing…' : 'Free slot'}
+                        </button>
+                      ) : (
+                        <span className="text-[10px] text-muted">Delivered</span>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
 
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
         <section className="surface min-w-0 p-5" aria-labelledby="admin-accounts-title">

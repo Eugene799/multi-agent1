@@ -7,7 +7,7 @@ import {
   timingSafeEqual,
 } from 'node:crypto';
 import { getCloudflareContext } from '@opennextjs/cloudflare';
-import { all, isPostgres, run, transaction } from './db';
+import { all, isPostgres, run, transaction, type Db } from './db';
 
 /**
  * Per-app settings and secret keys for generated apps. Every value is encrypted
@@ -17,6 +17,9 @@ import { all, isPostgres, run, transaction } from './db';
  * only a signed project token.
  */
 export const APP_SETTINGS_KEY_ENV = 'FORGEPILOT_APP_SECRETS_KEY';
+/** Previous key kept temporarily so old saved values and tokens still work during rotation. */
+export const APP_SETTINGS_KEY_OLD_ENV = 'FORGEPILOT_APP_SECRETS_KEY_OLD';
+const APP_SETTINGS_KEY_FALLBACK_ENV = 'FORGEPILOT_APP_SECRETS_KEY_FALLBACK';
 export const APP_SETTINGS_MAX_COUNT = 50;
 export const APP_SETTING_NAME_MAX_LENGTH = 64;
 export const APP_SETTING_VALUE_MAX_LENGTH = 8192;
@@ -85,6 +88,10 @@ export interface SavedAppSetting {
 
 export interface AppSettingsKeyResolution {
   key: string;
+  /** Previous key allowed only for fallback decryption and token checks. */
+  oldKey: string | null;
+  /** Set when a previous key is present but too short to use. */
+  oldKeyError: string | null;
   error: string | null;
 }
 
@@ -132,19 +139,35 @@ export function resolveAppSettingsKey(
   env: Env = process.env
 ): AppSettingsKeyResolution {
   const raw = cleanEnvValue(env[APP_SETTINGS_KEY_ENV]);
+  const rawOld =
+    cleanEnvValue(env[APP_SETTINGS_KEY_OLD_ENV]) ||
+    cleanEnvValue(env[APP_SETTINGS_KEY_FALLBACK_ENV]);
+  let oldKey: string | null = null;
+  let oldKeyError: string | null = null;
+  if (rawOld) {
+    if (rawOld.length < 16) {
+      oldKeyError = `${APP_SETTINGS_KEY_OLD_ENV} must have at least 16 characters when set. Correct the previous key or remove it.`;
+    } else if (rawOld !== raw) {
+      oldKey = rawOld;
+    }
+  }
   if (!raw) {
     return {
       key: '',
+      oldKey,
+      oldKeyError,
       error: `${APP_SETTINGS_KEY_ENV} is not set. Set it as a Worker secret to save and read app settings and secret keys.`,
     };
   }
   if (raw.length < 16) {
     return {
       key: '',
+      oldKey,
+      oldKeyError,
       error: `${APP_SETTINGS_KEY_ENV} must have at least 16 characters. Set a longer random value as a Worker secret.`,
     };
   }
-  return { key: raw, error: null };
+  return { key: raw, oldKey, oldKeyError, error: null };
 }
 
 export async function resolveAppSettingsKeyAsync(): Promise<AppSettingsKeyResolution> {
@@ -219,7 +242,7 @@ function normalizeKind(raw: unknown): AppSettingKind {
   return raw === 'secret' ? 'secret' : 'setting';
 }
 
-interface SettingEncryptionContext {
+export interface SettingEncryptionContext {
   projectId: string;
   name: string;
   kind: AppSettingKind;
@@ -296,6 +319,45 @@ export function decryptAppSettingValue(
   ]).toString('utf8');
 }
 
+export interface AppSettingDecryptResult {
+  value: string;
+  usedFallback: boolean;
+}
+
+/**
+ * Decrypts with the current key first and, while a rotation is in progress,
+ * retries with the previous key. New writes still use the current key only.
+ */
+export function decryptAppSettingValueWithFallback(
+  payload: string,
+  encryptionKey: string,
+  context: SettingEncryptionContext,
+  fallbackEncryptionKey?: string | null
+): AppSettingDecryptResult {
+  try {
+    return {
+      value: decryptAppSettingValue(payload, encryptionKey, context),
+      usedFallback: false,
+    };
+  } catch (primaryError) {
+    if (!fallbackEncryptionKey || fallbackEncryptionKey === encryptionKey) {
+      throw primaryError;
+    }
+    try {
+      return {
+        value: decryptAppSettingValue(
+          payload,
+          fallbackEncryptionKey,
+          context
+        ),
+        usedFallback: true,
+      };
+    } catch {
+      throw primaryError;
+    }
+  }
+}
+
 /** Signs one project's server-side environment token with the settings key. */
 export function publishedAppEnvToken(
   projectId: string,
@@ -306,20 +368,39 @@ export function publishedAppEnvToken(
     .digest('hex');
 }
 
-export function verifyPublishedAppEnvToken(
+function tokenMatches(
   projectId: string,
   token: string,
   encryptionSecret: string
 ): boolean {
-  if (!projectId || !token || !encryptionSecret) return false;
   const expected = Buffer.from(
     publishedAppEnvToken(projectId, encryptionSecret),
     'utf8'
   );
   const given = Buffer.from(token, 'utf8');
-  return (
-    given.length === expected.length && timingSafeEqual(given, expected)
-  );
+  return given.length === expected.length && timingSafeEqual(given, expected);
+}
+
+/**
+ * Checks a project token against the current key, then the previous fallback
+ * key while a rotation is in progress. New tokens are always signed with the
+ * current key only.
+ */
+export function verifyPublishedAppEnvToken(
+  projectId: string,
+  token: string,
+  encryptionSecret: string,
+  fallbackEncryptionSecret?: string | null
+): boolean {
+  if (!projectId || !token || !encryptionSecret) return false;
+  if (tokenMatches(projectId, token, encryptionSecret)) return true;
+  if (
+    !fallbackEncryptionSecret ||
+    fallbackEncryptionSecret === encryptionSecret
+  ) {
+    return false;
+  }
+  return tokenMatches(projectId, token, fallbackEncryptionSecret);
 }
 
 interface AppSettingRow {
@@ -338,7 +419,8 @@ interface AppSettingRow {
 export async function listAppSettings(
   workspaceId: string,
   projectId: string,
-  encryptionKey: string | null
+  encryptionKey: string | null,
+  fallbackEncryptionKey: string | null = null
 ): Promise<AppSettingView[]> {
   const rows = await all<AppSettingRow>(
     `SELECT name, kind, value_encrypted, updated_at
@@ -357,10 +439,11 @@ export async function listAppSettings(
     };
     if (!encryptionKey) return { ...base, unreadable: true };
     try {
-      const value = decryptAppSettingValue(
+      const { value } = decryptAppSettingValueWithFallback(
         String(row.value_encrypted),
         encryptionKey,
-        { projectId, name, kind }
+        { projectId, name, kind },
+        fallbackEncryptionKey
       );
       return kind === 'secret' ? base : { ...base, value };
     } catch {
@@ -376,7 +459,8 @@ export async function listAppSettings(
  */
 export async function readAppSettingsForRuntime(
   projectId: string,
-  encryptionKey: string
+  encryptionKey: string,
+  fallbackEncryptionKey: string | null = null
 ): Promise<Record<string, string>> {
   const rows = await all<{
     name: string;
@@ -394,14 +478,15 @@ export async function readAppSettingsForRuntime(
     const name = String(row.name);
     const kind = normalizeKind(row.kind);
     try {
-      env[name] = decryptAppSettingValue(
+      env[name] = decryptAppSettingValueWithFallback(
         String(row.value_encrypted),
         encryptionKey,
-        { projectId, name, kind }
-      );
+        { projectId, name, kind },
+        fallbackEncryptionKey
+      ).value;
     } catch {
       throw new AppSettingsError(
-        `${name} could not be decrypted with the current ${APP_SETTINGS_KEY_ENV}. Save its value again, or restore the previous key.`,
+        `${name} could not be decrypted with the current ${APP_SETTINGS_KEY_ENV} or the previous fallback key. Save its value again, or restore the previous key.`,
         'settings_unreadable',
         500
       );
@@ -419,6 +504,8 @@ export interface SaveAppSettingInput {
   value?: string;
   createdBy: string;
   encryptionKey: string;
+  /** Previous key used to read an existing value while a rotation is in progress. */
+  fallbackEncryptionKey?: string | null;
   now?: string;
 }
 
@@ -481,12 +568,16 @@ export async function saveAppSetting(
     } else if (existing) {
       const previousKind = normalizeKind(existing.kind);
       let previousValue: string;
+      let usedFallback = false;
       try {
-        previousValue = decryptAppSettingValue(
+        const decrypted = decryptAppSettingValueWithFallback(
           String(existing.value_encrypted),
           input.encryptionKey,
-          { projectId: input.projectId, name, kind: previousKind }
+          { projectId: input.projectId, name, kind: previousKind },
+          input.fallbackEncryptionKey
         );
+        previousValue = decrypted.value;
+        usedFallback = decrypted.usedFallback;
       } catch {
         throw new AppSettingsError(
           `The saved value for ${name} cannot be read with the current ${APP_SETTINGS_KEY_ENV}. Enter a new value to replace it.`,
@@ -495,7 +586,7 @@ export async function saveAppSetting(
         );
       }
       encrypted =
-        previousKind === kind
+        previousKind === kind && !usedFallback
           ? String(existing.value_encrypted)
           : encryptAppSettingValue(previousValue, input.encryptionKey, {
               projectId: input.projectId,
@@ -545,6 +636,243 @@ export async function saveAppSetting(
     }
     return { name, kind, updatedAt: now };
   });
+}
+
+export interface SaveNewAppSettingsInput {
+  workspaceId: string;
+  projectId: string;
+  createdBy: string;
+  encryptionKey: string;
+  /** Secret name to plaintext value. Every entry is saved as a `secret`. */
+  secrets: Record<string, string>;
+  now?: string;
+}
+
+/**
+ * Saves a complete set of secret keys for a new app inside the caller's
+ * transaction. Any invalid key or failed insert throws, so the caller's
+ * transaction rolls back the app project and the claim together.
+ */
+export async function saveNewAppSettingsInTransaction(
+  tx: Db,
+  input: SaveNewAppSettingsInput
+): Promise<SavedAppSetting[]> {
+  if (!input.encryptionKey) {
+    throw new AppSettingsError(
+      `${APP_SETTINGS_KEY_ENV} is not configured. Set it as a Worker secret to save app settings.`,
+      'settings_not_configured',
+      503
+    );
+  }
+  const now = input.now ?? new Date().toISOString();
+  const entries = Object.entries(input.secrets);
+  if (entries.length > APP_SETTINGS_MAX_COUNT) {
+    throw new AppSettingsError(
+      `An app can keep up to ${APP_SETTINGS_MAX_COUNT} settings and secret keys. Remove one before adding another.`,
+      'limit_reached',
+      400
+    );
+  }
+  const prepared = entries.map(([rawName, rawValue]) => {
+    const name = rawName.trim();
+    const nameProblem = appSettingNameProblem(name);
+    if (nameProblem) {
+      throw new AppSettingsError(nameProblem, 'invalid_name', 400);
+    }
+    const valueProblem = appSettingValueProblem(rawValue);
+    if (valueProblem) {
+      throw new AppSettingsError(valueProblem, 'invalid_value', 400);
+    }
+    return {
+      name,
+      encrypted: encryptAppSettingValue(rawValue, input.encryptionKey, {
+        projectId: input.projectId,
+        name,
+        kind: 'secret',
+      }),
+    };
+  });
+  const existingRows = await tx.all<{ count: number | string }>(
+    `SELECT COUNT(*) AS count FROM project_app_settings
+      WHERE workspace_id = ? AND project_id = ?`,
+    [input.workspaceId, input.projectId]
+  );
+  if (Number(existingRows[0]?.count ?? 0) + prepared.length > APP_SETTINGS_MAX_COUNT) {
+    throw new AppSettingsError(
+      `An app can keep up to ${APP_SETTINGS_MAX_COUNT} settings and secret keys. Remove one before adding another.`,
+      'limit_reached',
+      400
+    );
+  }
+  for (const entry of prepared) {
+    await tx.run(
+      `INSERT INTO project_app_settings
+         (workspace_id, project_id, name, kind, value_encrypted,
+          created_by, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        input.workspaceId,
+        input.projectId,
+        entry.name,
+        'secret',
+        entry.encrypted,
+        input.createdBy,
+        now,
+        now,
+      ]
+    );
+  }
+  return prepared.map((entry) => ({ name: entry.name, kind: 'secret', updatedAt: now }));
+}
+
+export interface RotateAppSettingsKeyInput {
+  /** New primary key. Defaults to the key resolved from the environment. */
+  encryptionKey?: string;
+  /** Previous fallback key. Defaults to the old key resolved from the environment. */
+  oldEncryptionKey?: string | null;
+}
+
+export interface UnreadableAppSetting {
+  workspaceId: string;
+  projectId: string;
+  name: string;
+  kind: AppSettingKind;
+}
+
+export interface RotateAppSettingsKeyResult {
+  scanned: number;
+  reencrypted: number;
+  alreadyCurrent: number;
+  unreadable: UnreadableAppSetting[];
+}
+
+interface RotationRow {
+  workspace_id: string;
+  project_id: string;
+  name: string;
+  kind: string;
+  value_encrypted: string;
+}
+
+/**
+ * Re-encrypts every saved app value that still uses the previous key with the
+ * new primary key in one transaction. Values already readable with the new key
+ * are left unchanged, so the operation is idempotent. Values readable with
+ * neither key are left untouched and reported instead of being lost. Row
+ * timestamps and ownership are preserved.
+ */
+export async function rotateAppSettingsKey(
+  input: RotateAppSettingsKeyInput = {}
+): Promise<RotateAppSettingsKeyResult> {
+  let encryptionKey = input.encryptionKey;
+  let oldEncryptionKey = input.oldEncryptionKey;
+  if (!encryptionKey || oldEncryptionKey === undefined) {
+    const resolved = await resolveAppSettingsKeyAsync();
+    if (!encryptionKey) {
+      if (resolved.error) {
+        throw new AppSettingsError(
+          resolved.error,
+          'settings_not_configured',
+          503
+        );
+      }
+      encryptionKey = resolved.key;
+    }
+    if (oldEncryptionKey === undefined) {
+      if (resolved.oldKeyError) {
+        throw new AppSettingsError(
+          resolved.oldKeyError,
+          'settings_not_configured',
+          503
+        );
+      }
+      oldEncryptionKey = resolved.oldKey;
+    }
+  }
+  if (!encryptionKey) {
+    throw new AppSettingsError(
+      `${APP_SETTINGS_KEY_ENV} is not configured. Set it as a Worker secret to rotate app settings.`,
+      'settings_not_configured',
+      503
+    );
+  }
+  const primaryKey = encryptionKey;
+  const fallbackKey =
+    oldEncryptionKey && oldEncryptionKey !== primaryKey
+      ? oldEncryptionKey
+      : null;
+  const unreadable: UnreadableAppSetting[] = [];
+  let scanned = 0;
+  let reencrypted = 0;
+  let alreadyCurrent = 0;
+
+  await transaction(async (tx) => {
+    if (await isPostgres()) {
+      // Lock every app scope in the same order writers lock one scope, so a
+      // concurrent save cannot slip between the read and the ciphertext update.
+      const scopes = await tx.all<{ workspace_id: string; project_id: string }>(
+        `SELECT DISTINCT workspace_id, project_id FROM project_app_settings
+          ORDER BY workspace_id ASC, project_id ASC`
+      );
+      for (const scope of scopes) {
+        await tx.run('SELECT pg_advisory_xact_lock(hashtextextended(?, 0))', [
+          `app-settings:${scope.workspace_id}:${scope.project_id}`,
+        ]);
+      }
+    }
+    const rows = await tx.all<RotationRow>(
+      `SELECT workspace_id, project_id, name, kind, value_encrypted
+         FROM project_app_settings
+        ORDER BY workspace_id ASC, project_id ASC, name ASC`
+    );
+    scanned = rows.length;
+    for (const row of rows) {
+      const projectId = String(row.project_id);
+      const name = String(row.name);
+      const kind = normalizeKind(row.kind);
+      const context = { projectId, name, kind };
+      const payload = String(row.value_encrypted);
+      try {
+        decryptAppSettingValue(payload, primaryKey, context);
+        alreadyCurrent += 1;
+        continue;
+      } catch {
+        // Try the previous key below before reporting the row as unreadable.
+      }
+      let fallbackValue: string | null = null;
+      if (fallbackKey) {
+        try {
+          fallbackValue = decryptAppSettingValue(
+            payload,
+            fallbackKey,
+            context
+          );
+        } catch {
+          fallbackValue = null;
+        }
+      }
+      if (fallbackValue === null) {
+        unreadable.push({
+          workspaceId: String(row.workspace_id),
+          projectId,
+          name,
+          kind,
+        });
+        continue;
+      }
+      const next = encryptAppSettingValue(fallbackValue, primaryKey, context);
+      await tx.run(
+        `UPDATE project_app_settings
+            SET value_encrypted = ?
+          WHERE workspace_id = ? AND project_id = ? AND name = ?
+            AND value_encrypted = ?`,
+        [next, row.workspace_id, row.project_id, row.name, payload]
+      );
+      reencrypted += 1;
+    }
+  });
+
+  return { scanned, reencrypted, alreadyCurrent, unreadable };
 }
 
 /** Removes one saved setting; returns false when it was already absent. */

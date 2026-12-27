@@ -10,8 +10,6 @@ import {
 import {
   applyControlledFilePatch,
   executeAutomaticRepair,
-  resolveRosterAgentId,
-  executeTargetedAgentTask,
   runFastBuildBenchmarkSuite,
   runVerificationPipeline,
 } from '@/lib/forgepilot/engine';
@@ -68,11 +66,6 @@ import {
 } from '@/components/forgepilot/StateViews';
 
 const PENDING_SAVE_KEY = 'forgepilot:pending-save';
-const NAVIGATION_TAB_IDS: NavigationTabId[] = [
-  'dashboard', 'analytics', 'integrations', 'software-factory', 'advanced-labs',
-  'new-project', 'workspace', 'agents', 'models', 'history', 'files', 'tests',
-  'deployment', 'operations', 'account',
-];
 
 type PendingSave = { email: string; workspaceId: string; body: string };
 
@@ -123,7 +116,9 @@ export default function ForgePilotPlatformPage({
   verifiedDone = false,
   inviteToken = '',
   accountDeleted = false,
+  signInRequested = false,
   turnstileSiteKey = '',
+  initialSignedOut = false,
 }: {
   resetToken?: string;
   resetDone?: boolean;
@@ -131,7 +126,9 @@ export default function ForgePilotPlatformPage({
   verifiedDone?: boolean;
   inviteToken?: string;
   accountDeleted?: boolean;
+  signInRequested?: boolean;
   turnstileSiteKey?: string;
+  initialSignedOut?: boolean;
 }) {
   const [activeTab, setActiveTab] = useState<NavigationTabId>('dashboard');
 
@@ -163,7 +160,7 @@ export default function ForgePilotPlatformPage({
   );
   const [projects, setProjects] = useState<BuildProject[]>([]);
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
-  const [authChecked, setAuthChecked] = useState(false);
+  const [authChecked, setAuthChecked] = useState(initialSignedOut);
   const [pendingInviteToken, setPendingInviteToken] = useState(inviteToken);
   const [stateLoaded, setStateLoaded] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -179,7 +176,7 @@ export default function ForgePilotPlatformPage({
   // Read from the server: which sandbox secrets are missing, if any.
   const [sandboxSetup, setSandboxSetup] = useState<SandboxSetup | null>(null);
   const [benchmarkRuns, setBenchmarkRuns] = useState<FastBuildBenchmarkRun[]>(
-    () => runFastBuildBenchmarkSuite(INITIAL_AGENTS)
+    () => runFastBuildBenchmarkSuite(INITIAL_AGENTS, [])
   );
 
   // Live build timer simulation state
@@ -199,19 +196,13 @@ export default function ForgePilotPlatformPage({
     projectsRef.current = projects;
   }, [projects]);
 
-  // Composio redirects back with tab=integrations after account authorization.
-  useEffect(() => {
-    const requestedTab = new URLSearchParams(window.location.search).get('tab');
-    if (NAVIGATION_TAB_IDS.includes(requestedTab as NavigationTabId)) {
-      setActiveTab(requestedTab as NavigationTabId);
-    }
-  }, []);
-
   const activeProject =
     projects.find((p) => p.id === activeProjectId) || projects[0];
 
-  // Establish the session before loading any workspace data.
+  // Establish the session before loading any workspace data. A visitor with no
+  // session cookie is already signed out, so the server rendered the landing page.
   useEffect(() => {
+    if (initialSignedOut) return;
     let mounted = true;
 
     fetch('/api/auth/me', { cache: 'no-store' })
@@ -237,7 +228,7 @@ export default function ForgePilotPlatformPage({
     return () => {
       mounted = false;
     };
-  }, []);
+  }, [initialSignedOut]);
 
   // Replay a save that a reload interrupted, then load durable server state.
   useEffect(() => {
@@ -532,8 +523,8 @@ export default function ForgePilotPlatformPage({
       concurrencyLimit: number;
     },
     options?: { openWorkspace?: boolean }
-  ): Promise<boolean> => {
-    if (isCreatingProjectRef.current) return false;
+  ) => {
+    if (isCreatingProjectRef.current) return;
     isCreatingProjectRef.current = true;
     setIsCreatingProject(true);
     setBuildError(null);
@@ -543,11 +534,7 @@ export default function ForgePilotPlatformPage({
       built = (
         await buildProjectOnServer({
           id: `proj-${Date.now().toString(36)}`,
-          name: params.name,
-          prompt: params.prompt,
-          projectType: params.projectType,
-          profile: params.profile,
-          concurrencyLimit: params.concurrencyLimit,
+          ...params,
         })
       ).project;
     } catch (error) {
@@ -560,7 +547,7 @@ export default function ForgePilotPlatformPage({
       isCreatingProjectRef.current = false;
       setIsCreatingProject(false);
     }
-    if (!built) return false;
+    if (!built) return;
 
     // Another build or a cancel can finish while this project is generated,
     // so prepend onto the latest list rather than the captured one.
@@ -573,7 +560,6 @@ export default function ForgePilotPlatformPage({
     if (options?.openWorkspace) {
       handleNavigate('workspace');
     }
-    return true;
   };
 
   const handleCreateProject = (params: {
@@ -820,74 +806,110 @@ export default function ForgePilotPlatformPage({
     persistPlatformState({ agents: nextAgents });
   };
 
-  const handleRunTargetedAgentTask = async (
-    agent: AgentDefinition,
-    customDirective?: string
-  ): Promise<{ success: boolean; response?: string; error?: string }> => {
-    if (!activeProject) return { success: false, error: 'Select a project first.' };
-    const project = activeProject;
-    let result: { success: boolean; response?: string; error?: string };
-    const startedAt = Date.now();
+  const runServerAgentTask = async (payload: {
+    mode: 'targeted' | 'auto';
+    agentId?: AgentId;
+    directive?: string;
+    agentPrompt?: string;
+    jobDescription?: string;
+  }): Promise<{ ok: boolean; notice?: string; error?: string }> => {
+    if (!activeProject) {
+      return { ok: false, error: 'Create or open a project before running an agent task.' };
+    }
     try {
-      const response = await fetch('/api/agents/run', {
+      const response = await fetch('/api/agents/execute', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          agentId: agent.id,
-          model: agent.assignedModel,
-          systemPrompt: agent.systemPrompt,
-          directive: customDirective?.trim() || `Review the project as ${agent.name}.`,
-          projectName: project.name,
-          projectPrompt: project.prompt,
-        }),
+        body: JSON.stringify({ ...payload, project: activeProject }),
       });
-      const payload = (await response.json()) as {
-        success?: boolean;
-        response?: string;
-        error?: string;
-        message?: string;
-      };
-      result = {
-        success: response.ok && payload.success === true,
-        response: payload.response,
-        error: payload.error ?? payload.message ?? (!response.ok ? `Agent request failed (${response.status}).` : undefined),
+      const data = (await response.json().catch(() => null)) as
+        | {
+            project?: BuildProject;
+            error?: { message?: string };
+            execution?: {
+              agentId: AgentId;
+              model: string;
+              latencyMs: number;
+              totalTokens: number;
+              changedPaths: string[];
+            };
+            executions?: Array<{
+              agentId: AgentId;
+              model: string;
+              latencyMs: number;
+              totalTokens: number;
+              changedPaths: string[];
+            }>;
+          }
+        | null;
+
+      if (!response.ok || !data?.project) {
+        return {
+          ok: false,
+          error:
+            data?.error?.message ??
+            `Agent execution failed with HTTP ${response.status}. No project changes were applied.`,
+        };
+      }
+
+      const updatedProject = data.project;
+      commitProjects((current) =>
+        current.map((project) =>
+          project.id === updatedProject.id ? updatedProject : project
+        )
+      );
+
+      if (data.execution) {
+        const execution = data.execution;
+        return {
+          ok: true,
+          notice: `${execution.agentId} completed with ${execution.model} (${(
+            execution.latencyMs / 1000
+          ).toFixed(1)}s, ${execution.totalTokens} tokens, ${
+            execution.changedPaths.length
+          } file(s) updated).`,
+        };
+      }
+
+      const executions = data.executions ?? [];
+      return {
+        ok: true,
+        notice: `Auto Router executed ${executions
+          .map((execution) => execution.agentId)
+          .join(' → ')} with ${executions[0]?.model ?? 'the configured model'} (${
+          executions.reduce((sum, execution) => sum + execution.changedPaths.length, 0)
+        } file(s) updated).`,
       };
     } catch (error) {
-      result = {
-        success: false,
-        error: error instanceof Error ? error.message : 'Agent request failed.',
+      return {
+        ok: false,
+        error:
+          error instanceof Error
+            ? `Could not reach /api/agents/execute: ${error.message}`
+            : 'Could not reach /api/agents/execute.',
       };
     }
-    commitProjects((current) => current.map((entry) =>
-      entry.id === project.id
-        ? executeTargetedAgentTask(entry, agent, customDirective, {
-            ...result,
-            response: result.response ?? '',
-            model: agent.assignedModel,
-            durationMs: Date.now() - startedAt,
-          })
-        : entry
-    ));
-    return result;
   };
 
-  const handleDispatchAutoRoutedTeam = async (
-    decision: AutoRouterDecision,
+  const handleRunTargetedAgentTask = (
+    agent: AgentDefinition,
+    customDirective?: string
+  ) =>
+    runServerAgentTask({
+      mode: 'targeted',
+      agentId: agent.id,
+      directive: customDirective,
+      agentPrompt: agent.systemPrompt,
+    });
+
+  const handleDispatchAutoRoutedTeam = (
+    _decision: AutoRouterDecision,
     jobDescription: string
-  ): Promise<{ succeeded: number; total: number }> => {
-    const project = activeProject;
-    if (!project) return { succeeded: 0, total: 0 };
-    const specialists = [...new Set(decision.order)]
-      .map((rosterId) => agents.find((agent) => agent.id === resolveRosterAgentId(rosterId)))
-      .filter((agent): agent is AgentDefinition => Boolean(agent));
-    const outcomes = await Promise.all(specialists.map((agent) =>
-      handleRunTargetedAgentTask(agent, `[Auto Router: ${agent.id}] ${jobDescription}`)
-    ));
-    return {
-      succeeded: outcomes.filter((outcome) => outcome.success).length,
-      total: outcomes.length,
-    };
-  };
+  ) =>
+    runServerAgentTask({
+      mode: 'auto',
+      jobDescription,
+    });
 
   const handleApplyFilePatch = (params: {
     filePath: string;
@@ -1123,7 +1145,15 @@ export default function ForgePilotPlatformPage({
           );
           setStateLoaded(false);
         }}
-        initialMode={verifyToken ? 'verify' : resetToken ? 'reset' : 'signin'}
+        initialMode={
+          verifyToken
+            ? 'verify'
+            : resetToken
+              ? 'reset'
+              : verifiedDone || resetDone || accountDeletedNotice || signInRequested
+                ? 'signin'
+                : 'signup'
+        }
         resetToken={resetToken}
         verifyToken={verifyToken}
         inviteToken={pendingInviteToken}
@@ -1325,8 +1355,17 @@ export default function ForgePilotPlatformPage({
               onSelectProject={handleSelectProject}
               onNavigate={handleNavigate}
               onRunBenchmarks={() =>
-                setBenchmarkRuns(runFastBuildBenchmarkSuite(agents))
+                setBenchmarkRuns(runFastBuildBenchmarkSuite(agents, projects))
               }
+              onAdoptE2EProject={(builtProject) => {
+                const nextProjects = [
+                  builtProject,
+                  ...projects.filter((p) => p.id !== builtProject.id),
+                ];
+                setProjects(nextProjects);
+                setActiveProjectId(builtProject.id);
+                persistPlatformState({ projects: nextProjects });
+              }}
               onUpdateProjectsBatch={(updatedProjects) => {
                 setProjects(updatedProjects);
                 persistPlatformState({ projects: updatedProjects });
@@ -1347,6 +1386,18 @@ export default function ForgePilotPlatformPage({
                   openWorkspace: params.navigateToWorkspace,
                 })
               }
+              onAdoptSelfDirectedProject={(builtProject, navigateToWorkspace) => {
+                const nextProjects = [
+                  builtProject,
+                  ...projects.filter((p) => p.id !== builtProject.id),
+                ];
+                setProjects(nextProjects);
+                setActiveProjectId(builtProject.id);
+                persistPlatformState({ projects: nextProjects });
+                if (navigateToWorkspace) {
+                  handleNavigate('workspace');
+                }
+              }}
               onRunTargetedAgentTask={handleRunTargetedAgentTask}
               onNavigate={handleNavigate}
             />
@@ -1363,11 +1414,18 @@ export default function ForgePilotPlatformPage({
                 setProjects(nextProjects);
                 persistPlatformState({ projects: nextProjects });
               }}
-              onCreateProject={(params) =>
-                startNewBuild(params, {
-                  openWorkspace: params.navigateToWorkspace,
-                })
-              }
+              onAdoptProject={(newProject, navigateTo) => {
+                const nextProjects = [
+                  newProject,
+                  ...projects.filter((p) => p.id !== newProject.id),
+                ];
+                setProjects(nextProjects);
+                setActiveProjectId(newProject.id);
+                persistPlatformState({ projects: nextProjects });
+                if (navigateTo) {
+                  handleNavigate(navigateTo);
+                }
+              }}
               onApplyFrontierRoutingToAgents={(modelMap) => {
                 const updatedAgents = agents.map((a) =>
                   modelMap[a.id]

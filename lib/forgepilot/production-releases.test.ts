@@ -11,6 +11,8 @@ if (!process.env.FORGEPILOT_TEST_DATABASE_URL) {
 delete process.env.CLOUDFLARE_API_TOKEN;
 delete process.env.CF_API_TOKEN;
 delete process.env.CLOUDFLARE_ACCOUNT_ID;
+delete process.env.FORGEPILOT_APP_SECRETS_KEY;
+delete process.env.FORGEPILOT_APP_SECRETS_KEY_OLD;
 
 const { GET: listReleaseRoute, POST: createReleaseRoute } = await import(
   '@/app/api/deploy/releases/route'
@@ -31,6 +33,8 @@ const {
   retireDeletedProjectProduction,
   rollbackProductionRelease,
 } = await import('./production-releases');
+const { publishedAppEnvToken } = await import('./app-settings');
+const { rotateAppSecrets } = await import('./app-secrets-rotation');
 const {
   detachCustomDomainsForProjects,
   releaseRemovedProjectDomains,
@@ -1169,4 +1173,253 @@ test('deleting a preview keeps live production data, and retiring a removed app 
     [seededDomain.zoneId]
   );
   assert.equal(zonesAfterRetire.length, 0);
+});
+
+test('key rotation reissues stored release tokens and uploads active production Workers', async () => {
+  const oldKey = 'release-rotation-old-app-secrets-key-12345';
+  const newKey = 'release-rotation-new-app-secrets-key-67890';
+  const savedKey = process.env.FORGEPILOT_APP_SECRETS_KEY;
+  const project = await savePassingProject('rel-api-key-rotation');
+  const productionName = productionWorkerName(project.id);
+  const uploads: Upload[] = [];
+  const handler = (url: string, init?: RequestInit) =>
+    baseCloudflareHandler(url, init, uploads, project.id);
+  try {
+    process.env.FORGEPILOT_APP_SECRETS_KEY = oldKey;
+    const first = await withCloudflareStub(handler, () =>
+      createReleaseRoute(
+        jsonRequest(
+          'http://localhost/api/deploy/releases',
+          { projectId: project.id, userAuthorized: true },
+          cookie
+        )
+      )
+    );
+    assert.equal(first.result.status, 201);
+    const firstBody = (await first.result.json()) as {
+      release?: { id: string };
+    };
+    const firstId = firstBody.release!.id;
+    const oldToken = publishedAppEnvToken(project.id, oldKey);
+    const newToken = publishedAppEnvToken(project.id, newKey);
+    assert.equal(uploads.length, 1);
+    assert.ok(
+      uploads[0]?.source.includes(oldToken),
+      'the first release embeds a token signed with the old key'
+    );
+    assert.equal(uploads[0]?.source.includes(newToken), false);
+
+    const current = await getProjectById(project.id, LEGACY_WORKSPACE_ID);
+    assert.ok(current);
+    const secondProject: BuildProject = {
+      ...withFreshVerification(current),
+      checkpointVersion: 2,
+      name: `${project.name} v2`,
+    };
+    await writePlatformState(LEGACY_WORKSPACE_ID, {
+      agents: INITIAL_AGENTS,
+      projects: [secondProject],
+      concurrencyLimit: PLATFORM_CONFIG.defaultConcurrency,
+      retentionDays: 90,
+    });
+    await approveProject(secondProject);
+    const second = await withCloudflareStub(handler, () =>
+      createReleaseRoute(
+        jsonRequest(
+          'http://localhost/api/deploy/releases',
+          { projectId: project.id, userAuthorized: true },
+          cookie
+        )
+      )
+    );
+    assert.equal(second.result.status, 201);
+    const secondBody = (await second.result.json()) as {
+      release?: { id: string };
+    };
+    const secondId = secondBody.release!.id;
+    assert.equal(uploads.length, 2);
+    assert.ok(uploads[1]?.source.includes(oldToken));
+
+    const readRows = () =>
+      all<{
+        id: string;
+        worker_module: string;
+        worker_metadata: string;
+      }>(
+        `SELECT id, worker_module, worker_metadata FROM project_releases
+          WHERE project_id = ? ORDER BY id ASC`,
+        [project.id]
+      );
+    const beforeRows = await readRows();
+    const beforeById = new Map(beforeRows.map((row) => [row.id, row]));
+
+    process.env.FORGEPILOT_APP_SECRETS_KEY = newKey;
+    const uploadedBefore = uploads.length;
+    const rotated = await withCloudflareStub(handler, () =>
+      rotateAppSecrets({
+        encryptionKey: newKey,
+        oldEncryptionKey: oldKey,
+        uploadActive: { credentials: CREDENTIALS },
+      })
+    );
+    assert.equal(rotated.result.ok, true);
+    assert.equal(rotated.result.settings.unreadable.length, 0);
+    const releaseRotation = rotated.result.releaseTokens;
+    assert.ok(releaseRotation);
+    assert.equal(releaseRotation.failed.length, 0);
+    assert.equal(releaseRotation.uploadFailures.length, 0);
+    assert.ok(releaseRotation.reissued >= 2);
+    assert.equal(
+      releaseRotation.activeReleases,
+      1,
+      'only the active release with an app token is uploaded'
+    );
+    assert.equal(releaseRotation.uploaded, 1);
+
+    const afterRows = await readRows();
+    assert.equal(afterRows.length, 2);
+    assert.ok(afterRows.some((row) => row.id === firstId));
+    assert.ok(afterRows.some((row) => row.id === secondId));
+    for (const row of afterRows) {
+      assert.ok(
+        row.worker_module.includes(newToken),
+        'every stored release, including the rollback copy, carries the new token'
+      );
+      assert.equal(row.worker_module.includes(oldToken), false);
+      assert.equal(
+        row.worker_metadata,
+        beforeById.get(row.id)?.worker_metadata,
+        'release metadata is unchanged'
+      );
+    }
+    assert.equal(uploads.length, uploadedBefore + 1);
+    const uploaded = uploads[uploadedBefore];
+    assert.equal(uploaded?.workerName, productionName);
+    assert.ok(uploaded?.source.includes(newToken));
+    assert.equal(uploaded?.source.includes(oldToken), false);
+
+    const secondRun = await rotateAppSecrets({
+      encryptionKey: newKey,
+      oldEncryptionKey: oldKey,
+    });
+    assert.equal(secondRun.ok, true);
+    assert.equal(
+      secondRun.releaseTokens?.reissued,
+      0,
+      'reissuing the same key is idempotent'
+    );
+    assert.ok((secondRun.releaseTokens?.alreadyCurrent ?? 0) >= 2);
+    assert.equal(secondRun.releaseTokens?.activeReleases, 1);
+  } finally {
+    if (savedKey === undefined) delete process.env.FORGEPILOT_APP_SECRETS_KEY;
+    else process.env.FORGEPILOT_APP_SECRETS_KEY = savedKey;
+  }
+});
+
+test('release token rotation rejects a wrong-project Worker name and retries a failed active upload', async () => {
+  const oldKey = 'release-retry-old-app-secrets-key-12345';
+  const newKey = 'release-retry-new-app-secrets-key-67890';
+  const savedKey = process.env.FORGEPILOT_APP_SECRETS_KEY;
+  const project = await savePassingProject('rel-api-key-retry');
+  const productionName = productionWorkerName(project.id);
+  const uploads: Upload[] = [];
+  let failUploads = false;
+  const handler = (url: string, init?: RequestInit) =>
+    baseCloudflareHandler(url, init, uploads, project.id, { failUploads });
+  try {
+    process.env.FORGEPILOT_APP_SECRETS_KEY = oldKey;
+    const created = await withCloudflareStub(handler, () =>
+      createReleaseRoute(
+        jsonRequest(
+          'http://localhost/api/deploy/releases',
+          { projectId: project.id, userAuthorized: true },
+          cookie
+        )
+      )
+    );
+    assert.equal(created.result.status, 201);
+    const createdBody = (await created.result.json()) as {
+      release?: { id: string };
+    };
+    const releaseId = createdBody.release!.id;
+    const oldToken = publishedAppEnvToken(project.id, oldKey);
+    const newToken = publishedAppEnvToken(project.id, newKey);
+    assert.ok(uploads[0]?.source.includes(oldToken));
+
+    const wrongWorker = productionWorkerName('some-other-project');
+    await run('UPDATE project_releases SET worker_name = ? WHERE id = ?', [
+      wrongWorker,
+      releaseId,
+    ]);
+    process.env.FORGEPILOT_APP_SECRETS_KEY = newKey;
+    const wrong = await withCloudflareStub(handler, () =>
+      rotateAppSecrets({
+        encryptionKey: newKey,
+        oldEncryptionKey: oldKey,
+        uploadActive: { credentials: CREDENTIALS },
+      })
+    );
+    const wrongFailures =
+      wrong.result.releaseTokens?.uploadFailures.filter(
+        (failure) => failure.releaseId === releaseId
+      ) ?? [];
+    assert.equal(wrongFailures.length, 1);
+    assert.match(
+      wrongFailures[0]?.reason ?? '',
+      /not this app's production Worker/
+    );
+    assert.equal(
+      uploads.some((upload) => upload.workerName === wrongWorker),
+      false,
+      'a stored release cannot upload to another project Worker'
+    );
+    assert.equal(wrong.result.ok, false);
+
+    await run('UPDATE project_releases SET worker_name = ? WHERE id = ?', [
+      productionName,
+      releaseId,
+    ]);
+    failUploads = true;
+    const failed = await withCloudflareStub(handler, () =>
+      rotateAppSecrets({
+        encryptionKey: newKey,
+        oldEncryptionKey: oldKey,
+        uploadActive: { credentials: CREDENTIALS },
+      })
+    );
+    const failedUploads =
+      failed.result.releaseTokens?.uploadFailures.filter(
+        (failure) => failure.releaseId === releaseId
+      ) ?? [];
+    assert.equal(failedUploads.length, 1);
+    assert.match(failedUploads[0]?.reason ?? '', /Upload rejected by test/);
+    assert.equal(failed.result.ok, false);
+
+    failUploads = false;
+    const beforeRetry = uploads.length;
+    const retry = await withCloudflareStub(handler, () =>
+      rotateAppSecrets({
+        encryptionKey: newKey,
+        oldEncryptionKey: oldKey,
+        uploadActive: { credentials: CREDENTIALS },
+      })
+    );
+    assert.equal(retry.result.ok, true);
+    assert.equal(retry.result.releaseTokens?.reissued, 0);
+    const ourUploads = uploads
+      .slice(beforeRetry)
+      .filter((upload) => upload.workerName === productionName);
+    assert.equal(ourUploads.length, 1);
+    assert.ok(ourUploads[0]?.source.includes(newToken));
+    assert.equal(ourUploads[0]?.source.includes(oldToken), false);
+    const [row] = await all<{ worker_module: string }>(
+      'SELECT worker_module FROM project_releases WHERE id = ?',
+      [releaseId]
+    );
+    assert.ok(row?.worker_module.includes(newToken));
+    assert.equal(row?.worker_module.includes(oldToken), false);
+  } finally {
+    if (savedKey === undefined) delete process.env.FORGEPILOT_APP_SECRETS_KEY;
+    else process.env.FORGEPILOT_APP_SECRETS_KEY = savedKey;
+  }
 });

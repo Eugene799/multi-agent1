@@ -31,7 +31,10 @@ FORGEPILOT_TOKEN_KEY=""
 
 # Enables encrypted per-app settings and secret keys for generated apps.
 # Make a random value of at least 32 bytes (for example `openssl rand -base64 32`).
+# To rotate, keep the previous key as FORGEPILOT_APP_SECRETS_KEY_OLD and run
+# `bun run app-secrets:rotate` while both keys are set.
 FORGEPILOT_APP_SECRETS_KEY=""
+FORGEPILOT_APP_SECRETS_KEY_OLD=""
 
 # Production deployment gate: Cloudflare Workers only.
 # The token is verified against the Cloudflare token-verify endpoint by /api/deploy.

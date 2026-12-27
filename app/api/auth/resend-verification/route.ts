@@ -13,10 +13,10 @@ export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
 
 const GENERIC_MESSAGE =
-  'If an unverified account exists for that email, we sent a new verification link.';
+  'If an account exists for that email, we sent an email with the next step.';
 
 export async function POST(request: Request) {
-  let body: { email?: string; turnstileToken?: unknown };
+  let body: { email?: string; inviteToken?: string; turnstileToken?: unknown };
   try {
     body = await request.json();
   } catch {
@@ -30,6 +30,7 @@ export async function POST(request: Request) {
       { status: 400 }
     );
   }
+  const inviteToken = String(body.inviteToken ?? '');
 
   try {
     const botCheck = await checkTurnstile({
@@ -55,21 +56,22 @@ export async function POST(request: Request) {
       });
     }
 
-    const result = await issueEmailVerification(request.url, email);
+    const result = await issueEmailVerification(request.url, email, undefined, { inviteToken });
     if (result.capped) {
       const capped = accountMailHourlyCapResponse(result.retryAfterSeconds ?? 3600);
       return NextResponse.json(capped.body, capped.init);
     }
-    if (result.issued && result.mail?.outcome === 'failed') {
+    const attempted = result.issued || result.accountExists === true;
+    if (attempted && result.mail?.outcome === 'failed') {
       return NextResponse.json(
         {
-          error: 'Could not send the verification email. Please retry.',
+          error: 'Could not send the email. Please retry.',
           code: 'verification_mail_failed',
         },
         { status: 503, headers: { 'Cache-Control': 'no-store' } }
       );
     }
-    const verificationSent = result.issued ? result.mail?.outcome === 'sent' : true;
+    const verificationSent = attempted ? result.mail?.outcome === 'sent' : true;
     return NextResponse.json(
       { ok: true, verificationSent, message: GENERIC_MESSAGE },
       { status: 200, headers: { 'Cache-Control': 'no-store' } }

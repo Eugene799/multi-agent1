@@ -5,6 +5,7 @@ export const metadata: Metadata = {
   title: 'Refund and Cancellation Policy',
   description:
     'How to cancel a ForgePilot plan, how credit packs work, and when refunds are available.',
+  alternates: { canonical: '/refunds' },
 };
 
 export default function RefundAndCancellationPolicyPage() {

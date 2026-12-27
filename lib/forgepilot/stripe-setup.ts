@@ -24,6 +24,7 @@ export const SETUP_TIMEOUT_MS = 30_000;
 export const BILLING_WEBHOOK_EVENTS = [
   'checkout.session.completed',
   'checkout.session.async_payment_succeeded',
+  'checkout.session.expired',
   'customer.subscription.created',
   'customer.subscription.updated',
   'customer.subscription.deleted',

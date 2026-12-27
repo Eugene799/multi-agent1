@@ -1,6 +1,9 @@
 import { NextResponse } from 'next/server';
 import { accountMailConfig } from '@/lib/forgepilot/account-email';
 import { ALERT_FROM_DEFAULT, alertConfig } from '@/lib/forgepilot/alerts';
+import { loadBillingConfig } from '@/lib/forgepilot/billing';
+import { describeBillingHealth } from '@/lib/forgepilot/billing-health';
+import { readBillingHealthStatus } from '@/lib/forgepilot/billing-health-status';
 import { databaseKind, pingDatabase, sqliteStoreIsScratch } from '@/lib/forgepilot/db';
 import { errorSummary, logError, logWarn } from '@/lib/forgepilot/logger';
 import { findDamagedChecks } from '@/lib/forgepilot/preview-checks';
@@ -97,6 +100,7 @@ export async function GET() {
   // can be a scratch SQLite file.
   const sqliteScratch = database === 'sqlite' ? sqliteStoreIsScratch() : null;
   const model = modelGenerationStatus();
+  const { config: billingConfig } = await loadBillingConfig();
   const mail = alertMailStatus();
   const accountMailWarning = accountMailSenderWarning();
   const alertMail = {
@@ -127,6 +131,13 @@ export async function GET() {
     const late = verifyCron.overduePreviews;
     const damaged = await damagedPreviewChecks();
     const previewChecks = damaged === null ? null : { damaged };
+    // The daily cron stores the last live billing result here. A non-Stripe
+    // install with no stored result adds no warning, so older health checks
+    // keep the same warning list.
+    const billingHealth = describeBillingHealth(
+      billingConfig,
+      await readBillingHealthStatus()
+    );
     // A failed outside check writes no result, and nothing else names it, so
     // the last run, its verdict and the reason for a missing answer sit in the
     // same output as the count.
@@ -142,6 +153,7 @@ export async function GET() {
         : []),
       ...(damaged !== null && damaged > 0 ? [damagedWarning(damaged)] : []),
       ...(outsideWarning ? [outsideWarning] : []),
+      ...billingHealth.warnings,
       ...(mail.warning ? [mail.warning] : []),
       ...(accountMailWarning ? [accountMailWarning] : []),
     ];
@@ -154,6 +166,7 @@ export async function GET() {
         verifyCron,
         unverifiedAccountCleanup,
         previewChecks,
+        billingHealth,
         outsideCheck: outside.status,
         outsideCheckReason: outside.reason,
         ...model,
@@ -173,6 +186,7 @@ export async function GET() {
         database,
         databaseUrlConfigured,
         sqliteScratch,
+        billingHealth: null,
         outsideCheck: null,
         outsideCheckReason: 'The database check failed, so this report leaves the outside check unread.',
         ...model,

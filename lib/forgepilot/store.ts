@@ -6,6 +6,7 @@ import {
   transaction,
   LEGACY_WORKSPACE_ID,
   resetStoreForTests,
+  type Db,
 } from './db';
 import { logError } from './logger';
 import type { AgentDefinition, BuildProject, DeploymentRecord } from './types';
@@ -264,175 +265,186 @@ export type PlatformStateInput = Omit<PlatformState, 'updatedAt'> & {
   restoredProjectIds?: string[];
 };
 
+/**
+ * Writes workspace state on a caller-owned transaction, so a larger operation
+ * such as a Founding 100 claim save can commit or roll back every row together.
+ */
+export async function writePlatformStateInTransaction(
+  tx: Db,
+  workspaceId: string,
+  input: PlatformStateInput,
+  updatedAt: string = new Date().toISOString()
+): Promise<void> {
+  // A save rewrites the workspace's agents and then merges its projects, so
+  // two saves from different tabs can reach the same rows in opposite
+  // orders and Postgres fails one with a deadlock. The workspace lock makes
+  // them queue instead; SQLite already runs one transaction at a time.
+  if (await isPostgres()) {
+    await tx.run('SELECT pg_advisory_xact_lock(hashtextextended(?, 0))', [workspaceId]);
+  }
+  await tx.run('DELETE FROM agents WHERE workspace_id = ?', [workspaceId]);
+  for (const agent of input.agents) {
+    await tx.run(
+      `INSERT INTO agents (workspace_id, id, data) VALUES (?, ?, ?)
+       ON CONFLICT (workspace_id, id) DO UPDATE SET data = excluded.data`,
+      [workspaceId, agent.id, JSON.stringify(agent)]
+    );
+  }
+
+  // Projects merge by id instead of replacing the workspace's list. A save
+  // carries only the builds its client knows about, so clearing the stored
+  // rows first would drop a build another client saved at the same moment.
+  // Deletions and restores are explicit, by id.
+  for (const projectId of input.restoredProjectIds ?? []) {
+    await tx.run(
+      'UPDATE projects SET deleted_at = NULL WHERE workspace_id = ? AND id = ?',
+      [workspaceId, projectId]
+    );
+  }
+
+  for (const project of input.projects) {
+    const previous = await tx.all<{ data: string }>(
+      'SELECT data FROM projects WHERE workspace_id = ? AND id = ? AND deleted_at IS NULL',
+      [workspaceId, project.id]
+    );
+    let previousProject: BuildProject | null = null;
+    // Deleted rows intentionally have an empty data field until an explicit
+    // restore provides a fresh project object. A damaged record is likewise
+    // replaceable by a valid client save; it must not turn restoration or
+    // repair into a 503 for the whole workspace.
+    if (previous[0]?.data) {
+      try {
+        previousProject = JSON.parse(previous[0].data) as BuildProject;
+      } catch (error) {
+        logError('state.project_unreadable_on_save', error, { projectId: project.id, workspaceId });
+      }
+    }
+    if (!previousProject || previousProject.checkpointVersion !== project.checkpointVersion) {
+      await tx.run(
+        `INSERT INTO checkpoint_snapshots (workspace_id, project_id, checkpoint_version, saved_at, data)
+         VALUES (?, ?, ?, ?, ?) ON CONFLICT (workspace_id, project_id, checkpoint_version) DO NOTHING`,
+        [workspaceId, project.id, project.checkpointVersion, updatedAt, JSON.stringify(project)]
+      );
+    }
+    await tx.run(
+      `INSERT INTO projects (id, name, status, profile, updated_at, data, workspace_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT (id) DO UPDATE SET
+         name = excluded.name,
+         status = excluded.status,
+         profile = excluded.profile,
+         updated_at = excluded.updated_at,
+         data = excluded.data,
+         workspace_id = excluded.workspace_id
+       WHERE projects.deleted_at IS NULL`,
+      [
+        project.id,
+        project.name,
+        project.status,
+        project.profile,
+        updatedAt,
+        JSON.stringify(project),
+        workspaceId,
+      ]
+    );
+  }
+
+  // The row stays as the deletion stamp, so a save from a tab that still
+  // holds the build conflicts with it and cannot write it back.
+  for (const projectId of input.removedProjectIds ?? []) {
+    await tx.run(
+      'UPDATE projects SET deleted_at = ?, data = ? WHERE workspace_id = ? AND id = ?',
+      [updatedAt, '', workspaceId, projectId]
+    );
+  }
+
+  // Stamps do not linger: one past the horizon, or one beyond the newest
+  // stamps, is pruned on every save, including saves that delete nothing.
+  const expiredBefore = new Date(
+    Date.now() - PROJECT_TOMBSTONE_MAX_AGE_DAYS * 24 * 60 * 60 * 1000
+  ).toISOString();
+  await tx.run(
+    `DELETE FROM projects
+      WHERE workspace_id = ?
+        AND deleted_at IS NOT NULL
+        AND (
+          deleted_at <= ?
+          OR id NOT IN (
+            SELECT id FROM projects
+             WHERE workspace_id = ? AND deleted_at IS NOT NULL
+             ORDER BY deleted_at DESC, id DESC
+             LIMIT ?
+          )
+        )`,
+    [workspaceId, expiredBefore, workspaceId, PROJECT_TOMBSTONE_LIMIT]
+  );
+  await tx.run(
+    `DELETE FROM github_repo_links
+      WHERE workspace_id = ?
+        AND project_id NOT IN (
+          SELECT id FROM projects WHERE workspace_id = ? AND deleted_at IS NULL
+        )`,
+    [workspaceId, workspaceId]
+  );
+  // A removed app loses its saved secrets at once, even if a tombstone or a
+  // release row lingers.
+  await tx.run(
+    `DELETE FROM project_app_settings
+      WHERE workspace_id = ?
+        AND project_id NOT IN (
+          SELECT id FROM projects WHERE workspace_id = ? AND deleted_at IS NULL
+        )`,
+    [workspaceId, workspaceId]
+  );
+  // A deleted build must stop being shareable, so its frozen snapshots,
+  // comments and links are removed together with the project tombstone.
+  await tx.run(
+    `DELETE FROM project_review_comments
+      WHERE link_id IN (
+        SELECT id FROM project_review_links
+         WHERE workspace_id = ?
+           AND project_id NOT IN (
+             SELECT id FROM projects WHERE workspace_id = ? AND deleted_at IS NULL
+           )
+      )`,
+    [workspaceId, workspaceId]
+  );
+  await tx.run(
+    `DELETE FROM project_review_links
+      WHERE workspace_id = ?
+        AND project_id NOT IN (
+          SELECT id FROM projects WHERE workspace_id = ? AND deleted_at IS NULL
+        )`,
+    [workspaceId, workspaceId]
+  );
+
+  for (const [key, value] of [
+    ['concurrencyLimit', String(input.concurrencyLimit)],
+    ['retentionDays', String(input.retentionDays)],
+    ['updatedAt', updatedAt],
+  ]) {
+    await tx.run(
+      `INSERT INTO settings (workspace_id, key, value) VALUES (?, ?, ?)
+       ON CONFLICT (workspace_id, key) DO UPDATE SET value = excluded.value`,
+      [workspaceId, key, value]
+    );
+  }
+
+  await tx.run(
+    `INSERT INTO meta (key, value) VALUES ('updatedAt', ?)
+     ON CONFLICT (key) DO UPDATE SET value = excluded.value`,
+    [updatedAt]
+  );
+}
+
 export async function writePlatformState(
   workspaceId: string,
   input: PlatformStateInput
 ): Promise<PlatformState> {
   const updatedAt = new Date().toISOString();
-
   await transaction(async (tx) => {
-    // A save rewrites the workspace's agents and then merges its projects, so
-    // two saves from different tabs can reach the same rows in opposite
-    // orders and Postgres fails one with a deadlock. The workspace lock makes
-    // them queue instead; SQLite already runs one transaction at a time.
-    if (await isPostgres()) {
-      await tx.run('SELECT pg_advisory_xact_lock(hashtextextended(?, 0))', [workspaceId]);
-    }
-    await tx.run('DELETE FROM agents WHERE workspace_id = ?', [workspaceId]);
-    for (const agent of input.agents) {
-      await tx.run(
-        `INSERT INTO agents (workspace_id, id, data) VALUES (?, ?, ?)
-         ON CONFLICT (workspace_id, id) DO UPDATE SET data = excluded.data`,
-        [workspaceId, agent.id, JSON.stringify(agent)]
-      );
-    }
-
-    // Projects merge by id instead of replacing the workspace's list. A save
-    // carries only the builds its client knows about, so clearing the stored
-    // rows first would drop a build another client saved at the same moment.
-    // Deletions and restores are explicit, by id.
-    for (const projectId of input.restoredProjectIds ?? []) {
-      await tx.run(
-        'UPDATE projects SET deleted_at = NULL WHERE workspace_id = ? AND id = ?',
-        [workspaceId, projectId]
-      );
-    }
-
-    for (const project of input.projects) {
-      const previous = await tx.all<{ data: string }>(
-        'SELECT data FROM projects WHERE workspace_id = ? AND id = ? AND deleted_at IS NULL',
-        [workspaceId, project.id]
-      );
-      let previousProject: BuildProject | null = null;
-      // Deleted rows intentionally have an empty data field until an explicit
-      // restore provides a fresh project object. A damaged record is likewise
-      // replaceable by a valid client save; it must not turn restoration or
-      // repair into a 503 for the whole workspace.
-      if (previous[0]?.data) {
-        try {
-          previousProject = JSON.parse(previous[0].data) as BuildProject;
-        } catch (error) {
-          logError('state.project_unreadable_on_save', error, { projectId: project.id, workspaceId });
-        }
-      }
-      if (!previousProject || previousProject.checkpointVersion !== project.checkpointVersion) {
-        await tx.run(
-          `INSERT INTO checkpoint_snapshots (workspace_id, project_id, checkpoint_version, saved_at, data)
-           VALUES (?, ?, ?, ?, ?) ON CONFLICT (workspace_id, project_id, checkpoint_version) DO NOTHING`,
-          [workspaceId, project.id, project.checkpointVersion, updatedAt, JSON.stringify(project)]
-        );
-      }
-      await tx.run(
-        `INSERT INTO projects (id, name, status, profile, updated_at, data, workspace_id)
-         VALUES (?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT (id) DO UPDATE SET
-           name = excluded.name,
-           status = excluded.status,
-           profile = excluded.profile,
-           updated_at = excluded.updated_at,
-           data = excluded.data,
-           workspace_id = excluded.workspace_id
-         WHERE projects.deleted_at IS NULL`,
-        [
-          project.id,
-          project.name,
-          project.status,
-          project.profile,
-          updatedAt,
-          JSON.stringify(project),
-          workspaceId,
-        ]
-      );
-    }
-
-    // The row stays as the deletion stamp, so a save from a tab that still
-    // holds the build conflicts with it and cannot write it back.
-    for (const projectId of input.removedProjectIds ?? []) {
-      await tx.run(
-        'UPDATE projects SET deleted_at = ?, data = ? WHERE workspace_id = ? AND id = ?',
-        [updatedAt, '', workspaceId, projectId]
-      );
-    }
-
-    // Stamps do not linger: one past the horizon, or one beyond the newest
-    // stamps, is pruned on every save, including saves that delete nothing.
-    const expiredBefore = new Date(
-      Date.now() - PROJECT_TOMBSTONE_MAX_AGE_DAYS * 24 * 60 * 60 * 1000
-    ).toISOString();
-    await tx.run(
-      `DELETE FROM projects
-        WHERE workspace_id = ?
-          AND deleted_at IS NOT NULL
-          AND (
-            deleted_at <= ?
-            OR id NOT IN (
-              SELECT id FROM projects
-               WHERE workspace_id = ? AND deleted_at IS NOT NULL
-               ORDER BY deleted_at DESC, id DESC
-               LIMIT ?
-            )
-          )`,
-      [workspaceId, expiredBefore, workspaceId, PROJECT_TOMBSTONE_LIMIT]
-    );
-    await tx.run(
-      `DELETE FROM github_repo_links
-        WHERE workspace_id = ?
-          AND project_id NOT IN (
-            SELECT id FROM projects WHERE workspace_id = ? AND deleted_at IS NULL
-          )`,
-      [workspaceId, workspaceId]
-    );
-    // A removed app loses its saved secrets at once, even if a tombstone or a
-    // release row lingers.
-    await tx.run(
-      `DELETE FROM project_app_settings
-        WHERE workspace_id = ?
-          AND project_id NOT IN (
-            SELECT id FROM projects WHERE workspace_id = ? AND deleted_at IS NULL
-          )`,
-      [workspaceId, workspaceId]
-    );
-    // A deleted build must stop being shareable, so its frozen snapshots,
-    // comments and links are removed together with the project tombstone.
-    await tx.run(
-      `DELETE FROM project_review_comments
-        WHERE link_id IN (
-          SELECT id FROM project_review_links
-           WHERE workspace_id = ?
-             AND project_id NOT IN (
-               SELECT id FROM projects WHERE workspace_id = ? AND deleted_at IS NULL
-             )
-        )`,
-      [workspaceId, workspaceId]
-    );
-    await tx.run(
-      `DELETE FROM project_review_links
-        WHERE workspace_id = ?
-          AND project_id NOT IN (
-            SELECT id FROM projects WHERE workspace_id = ? AND deleted_at IS NULL
-          )`,
-      [workspaceId, workspaceId]
-    );
-
-    for (const [key, value] of [
-      ['concurrencyLimit', String(input.concurrencyLimit)],
-      ['retentionDays', String(input.retentionDays)],
-      ['updatedAt', updatedAt],
-    ]) {
-      await tx.run(
-        `INSERT INTO settings (workspace_id, key, value) VALUES (?, ?, ?)
-         ON CONFLICT (workspace_id, key) DO UPDATE SET value = excluded.value`,
-        [workspaceId, key, value]
-      );
-    }
-
-    await tx.run(
-      `INSERT INTO meta (key, value) VALUES ('updatedAt', ?)
-       ON CONFLICT (key) DO UPDATE SET value = excluded.value`,
-      [updatedAt]
-    );
+    await writePlatformStateInTransaction(tx, workspaceId, input, updatedAt);
   });
-
   return { ...input, updatedAt };
 }
 

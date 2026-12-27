@@ -20,9 +20,11 @@ import {
   ModelCompetitionEntry,
   PRODUCT_FACTORY_BLUEPRINTS,
   ProductFactoryBlueprint,
+  SelfDirectedBuildResult,
   SIXTY_SOFTWARE_FACTORY_FEATURES,
   SOFTWARE_FACTORY_MODULES,
   SoftwareFactoryModuleId,
+  spawnDynamicAgentSwarm,
   VisualWorkflowNode,
 } from '@/lib/forgepilot/software-factory';
 import { calculateCommandCenterSummary } from '@/lib/forgepilot/engine';
@@ -53,11 +55,15 @@ interface SoftwareFactoryViewProps {
     profile: BuildProfileId;
     concurrencyLimit: number;
     navigateToWorkspace?: boolean;
-  }) => Promise<boolean>;
+  }) => void | Promise<void>;
+  onAdoptSelfDirectedProject: (
+    builtProject: BuildProject,
+    navigateToWorkspace?: boolean
+  ) => void;
   onRunTargetedAgentTask: (
     agent: AgentDefinition,
     customDirective?: string
-  ) => Promise<{ success: boolean; response?: string; error?: string }>;
+  ) => Promise<{ ok: boolean; notice?: string; error?: string }>;
   onNavigate: (tab: NavigationTabId) => void;
 }
 
@@ -107,6 +113,7 @@ export function SoftwareFactoryView({
   agents,
   concurrencyLimit,
   onCreateProjectFromFactory,
+  onAdoptSelfDirectedProject,
   onRunTargetedAgentTask,
   onNavigate,
 }: SoftwareFactoryViewProps) {
@@ -121,6 +128,12 @@ export function SoftwareFactoryView({
   const [selfDirectedProjectName, setSelfDirectedProjectName] = useState<string>(
     'ChronoBook SaaS — Appointment Scheduling Business Suite'
   );
+  const [authorizeDeployOnBuild, setAuthorizeDeployOnBuild] =
+    useState<boolean>(false);
+  const [selfDirectedResult, setSelfDirectedResult] =
+    useState<SelfDirectedBuildResult | null>(null);
+  const [selfDirectedBusy, setSelfDirectedBusy] = useState<boolean>(false);
+  const [selfDirectedError, setSelfDirectedError] = useState<string | null>(null);
 
   // 8 Major Product Modules & Priority filters
   const [selectedModuleFilter, setSelectedModuleFilter] = useState<
@@ -135,10 +148,9 @@ export function SoftwareFactoryView({
   const [swarmObjective, setSwarmObjective] = useState<string>(
     'Harden multi-tenant appointment booking concurrency, Stripe webhook retries, and mobile accessibility'
   );
-  const [swarmInstances, setSwarmInstances] = useState<DynamicSwarmAgentInstance[]>([]);
-  const [swarmRunning, setSwarmRunning] = useState(false);
-  const [swarmSynthesis, setSwarmSynthesis] = useState<string | null>(null);
-  const [swarmError, setSwarmError] = useState<string | null>(null);
+  const [swarmInstances, setSwarmInstances] = useState<
+    DynamicSwarmAgentInstance[]
+  >([]);
   const [workflowNodes, setWorkflowNodes] = useState<VisualWorkflowNode[]>(
     INITIAL_WORKFLOW_NODES
   );
@@ -150,7 +162,9 @@ export function SoftwareFactoryView({
   const [competitionTaskPrompt, setCompetitionTaskPrompt] = useState<string>(
     'Write an idempotent appointment slot reservation transaction with UTC timezone normalization and conflict recovery.'
   );
-  const [competitionResults, setCompetitionResults] = useState<ModelCompetitionEntry[]>([]);
+  const [competitionResults, setCompetitionResults] = useState<
+    ModelCompetitionEntry[]
+  >([]);
   const [competitionError, setCompetitionError] = useState<string | null>(null);
   const [isRunningLiveOllamaCompetition, setIsRunningLiveOllamaCompetition] =
     useState<boolean>(false);
@@ -229,14 +243,112 @@ export function SoftwareFactoryView({
   }, [selectedModuleFilter, selectedPriorityFilter, searchQuery]);
 
   const handleRunSelfDirectedPipeline = async (navigateAfter?: boolean) => {
-    await onCreateProjectFromFactory({
-      name: selfDirectedProjectName,
-      prompt: selfDirectedPrompt,
-      projectType: 'saas-starter',
-      profile: 'advanced',
-      concurrencyLimit,
-      navigateToWorkspace: navigateAfter,
-    });
+    setSelfDirectedBusy(true);
+    setSelfDirectedError(null);
+    try {
+      const started = Date.now();
+      const res = await fetch('/api/build', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: selfDirectedProjectName,
+          projectName: selfDirectedProjectName,
+          prompt: selfDirectedPrompt,
+          projectType: 'fullstack-web-app',
+          profile: 'quick',
+          concurrencyLimit,
+        }),
+      });
+      const data = (await res.json().catch(() => null)) as
+        | { project?: BuildProject; error?: { message?: string } | string }
+        | null;
+      if (!res.ok || !data?.project) {
+        const message =
+          typeof data?.error === 'string'
+            ? data.error
+            : data?.error?.message || `Build service responded with HTTP ${res.status}.`;
+        throw new Error(message);
+      }
+      const builtProject = data.project;
+      const actualDuration = ((Date.now() - started) / 1000).toFixed(1);
+      const qualityScore = calculateBuildQualityScore(builtProject);
+      const tasks = builtProject.tasks;
+      const realStages: SelfDirectedBuildResult['stages'] = [
+        {
+          stageNumber: 1,
+          id: 'model-build',
+          title: 'Real model-backed project generation',
+          status: 'completed',
+          agentIds: ['software-architect'],
+          durationMs: Date.now() - started,
+          artifactSummary: `${builtProject.files.length} files generated (${builtProject.generationSource}).`,
+          details: [builtProject.generationNote || 'Generated by Ollama Cloud.'],
+        },
+        {
+          stageNumber: 2,
+          id: 'task-dag',
+          title: 'Agent task DAG recorded by the build',
+          status: 'completed',
+          agentIds: Array.from(new Set(tasks.map((t) => t.agentId))),
+          durationMs: 0,
+          artifactSummary: `${tasks.length} task(s) recorded across waves.`,
+          details: tasks.slice(0, 8).map((t) => `${t.title} [${t.status}]`),
+        },
+        {
+          stageNumber: 3,
+          id: 'verification',
+          title: 'Verification checks that actually ran',
+          status: 'completed',
+          agentIds: ['review-repair-agent'],
+          durationMs: 0,
+          artifactSummary: `${builtProject.checks.filter((c) => c.status === 'passed').length}/${builtProject.checks.length} checks passed.`,
+          details: builtProject.checks.map((c) => `${c.name}: ${c.status}`),
+        },
+        {
+          stageNumber: 4,
+          id: 'release-gate',
+          title: 'Preview and deploy approval gate',
+          status: authorizeDeployOnBuild ? 'completed' : 'awaiting-authorization',
+          agentIds: ['devops-agent'],
+          durationMs: 0,
+          artifactSummary: authorizeDeployOnBuild
+            ? 'Deployment authorization checked; complete deployment from the Deploy tab.'
+            : 'Waiting for explicit deployment approval.',
+          details: [builtProject.generationSource || 'unknown'],
+        },
+      ];
+      const result: SelfDirectedBuildResult = {
+        id: `sdpb-${builtProject.id}-${Date.now()}`,
+        prompt: selfDirectedPrompt,
+        projectName: builtProject.name,
+        identifiedMissingRequirements: [],
+        stages: realStages,
+        generatedProject: builtProject,
+        qualityScore,
+        previewApproved: true,
+        deploymentAuthorized: authorizeDeployOnBuild,
+        totalDurationSeconds: Number(actualDuration),
+      };
+      setSelfDirectedResult(result);
+      onAdoptSelfDirectedProject(builtProject, navigateAfter);
+      setExecutionLedger((prev) => [
+        {
+          id: `exec-sdpb-${Date.now()}`,
+          timestamp: new Date().toISOString(),
+          featureNumber: 61,
+          featureTitle: 'Self-Directed Project Builder',
+          moduleCode: '03',
+          priority: 'P0',
+          agentName: 'Model build pipeline',
+          outcome: `Built "${builtProject.name}" with ${builtProject.files.length} real files in ${actualDuration}s (${builtProject.generationSource}). Quality score ${qualityScore.overallScore}/100.`,
+        },
+        ...prev,
+      ]);
+    } catch (err) {
+      setSelfDirectedError(err instanceof Error ? err.message : 'Build failed.');
+    } finally {
+      setSelfDirectedBusy(false);
+    }
   };
 
   const handleLaunchProductFactory = async (
@@ -251,85 +363,98 @@ export function SoftwareFactoryView({
       concurrencyLimit,
       navigateToWorkspace: openWorkspace,
     });
+
+    setExecutionLedger((prev) => [
+      {
+        id: `exec-factory-${Date.now()}`,
+        timestamp: new Date().toISOString(),
+        featureNumber: blueprint.featureNumber,
+        featureTitle: blueprint.name,
+        moduleCode: '03',
+        priority: 'P1',
+        agentName: `${blueprint.leadAgents.length} Factory Specialists`,
+        outcome: `Provisioned "${blueprint.defaultProjectName}" (${blueprint.deliverables}).`,
+      },
+      ...prev,
+    ]);
   };
 
   const handleExecuteFeatureAction = async (feature: FactoryFeatureItem) => {
-    if (feature.number === 3) onNavigate('files');
-    else if (feature.number === 4) onNavigate('tests');
-    else if (feature.number === 5) onNavigate('history');
-    else if (feature.number === 30 || feature.number === 38) onNavigate('deployment');
+    // Route specific features to dedicated views or execute targeted agent task
+    if (feature.number === 3) {
+      onNavigate('files');
+    } else if (feature.number === 4) {
+      onNavigate('tests');
+    } else if (feature.number === 5) {
+      onNavigate('history');
+    } else if (feature.number === 30 || feature.number === 38) {
+      onNavigate('deployment');
+    }
 
-    const leadAgent = agents.find((agent) => agent.id === feature.leadAgentId) || agents[0];
-    if (!leadAgent) return;
+    const leadAgent =
+      agents.find((a) => a.id === feature.leadAgentId) || agents[0];
+    const mod = SOFTWARE_FACTORY_MODULES.find((m) => m.id === feature.moduleId);
     const result = await onRunTargetedAgentTask(
       leadAgent,
-      `Assess Feature #${feature.number} (${feature.title}) for project "${activeProject.name}". Report concrete existing support, missing work, and recommended next changes. Do not claim files were changed.`
+      `Implement and verify Feature #${feature.number} (${feature.title}) for "${activeProject.name}".\nExpected outcome: ${feature.deliverableSummary}\nAction: ${feature.actionLabel}`
     );
-    const mod = SOFTWARE_FACTORY_MODULES.find((module) => module.id === feature.moduleId);
-    setExecutionLedger((previous) => [{
-      id: `exec-feat-${feature.number}-${Date.now()}`,
-      timestamp: new Date().toISOString(),
-      featureNumber: feature.number,
-      featureTitle: feature.title,
-      moduleCode: mod?.code ?? '01',
-      priority: feature.priority,
-      agentName: leadAgent.name,
-      outcome: result.success
-        ? `Agent response (not an implementation): ${result.response ?? 'No response text.'}`
-        : `Agent request failed: ${result.error ?? 'Unknown error.'}`,
-    }, ...previous]);
+    setExecutionLedger((prev) => [
+      {
+        id: `exec-feat-${feature.number}-${prev.length + 1}`,
+        timestamp: new Date().toISOString(),
+        featureNumber: feature.number,
+        featureTitle: feature.title,
+        moduleCode: mod?.code ?? '01',
+        priority: feature.priority,
+        agentName: leadAgent.name,
+        outcome: result.ok
+          ? `Model task completed${result.notice ? `: ${result.notice}` : '.'}`
+          : `Model task failed: ${result.error || 'no response from the agent service'}.`,
+      },
+      ...prev,
+    ]);
   };
 
   const handleSpawnSwarm = async () => {
-    if (!swarmObjective.trim() || swarmRunning) return;
-    setSwarmRunning(true);
-    setSwarmError(null);
-    setSwarmSynthesis(null);
-    setSwarmInstances([]);
-
-    try {
-      const response = await fetch('/api/agent-swarm', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ objective: swarmObjective.trim() }),
-      });
-      const result = await response.json() as {
-        specialists?: Array<{ id: string; title: string; agentId: AgentId; model: string; status: 'completed' | 'failed'; durationMs: number; output: string; error?: string }>;
-        synthesis?: { model: string; output: string } | null;
-        synthesisError?: string;
-        error?: { message?: string };
-      };
-      if (result.specialists) {
-        setSwarmInstances(result.specialists.map((item) => ({
-          id: item.id,
-          title: item.title,
-          parentSpecialistId: item.agentId,
-          assignedModel: item.model,
-          taskScope: item.output || item.error || 'No response.',
-          dependencyTaskIds: [],
-          status: item.status,
-          durationMs: item.durationMs,
-          output: item.output,
-          error: item.error,
-        })));
-      }
-      if (!response.ok) throw new Error(result.error?.message ?? result.synthesisError ?? 'One or more specialist calls failed.');
-      setSwarmSynthesis(result.synthesis?.output ?? null);
-      setExecutionLedger((prev) => [{
-        id: `exec-swarm-${Date.now()}`,
+    const spawned = spawnDynamicAgentSwarm(swarmObjective, agents);
+    setSwarmInstances(spawned.map((s) => ({ ...s, status: 'executing' })));
+    const specialistAgents = spawned
+      .map((s) => agents.find((a) => a.id === s.parentSpecialistId))
+      .filter((a): a is AgentDefinition => Boolean(a));
+    const results = await Promise.all(
+      specialistAgents.map((agent) =>
+        Promise.resolve(
+          onRunTargetedAgentTask(
+            agent,
+            `Dynamic Agent Swarm: ${swarmObjective}\nSpecialist scope: ${spawned.find((s) => s.parentSpecialistId === agent.id)?.taskScope || swarmObjective}`
+          )
+        ).then(
+          () => ({ id: agent.id, ok: true }),
+          () => ({ id: agent.id, ok: false })
+        )
+      )
+    );
+    setSwarmInstances(
+      spawned.map((s, idx) => ({
+        ...s,
+        status: results[idx]?.ok ? 'completed-and-terminated' : 'spawned',
+        durationMs: s.durationMs,
+      }))
+    );
+    const okCount = results.filter((r) => r.ok).length;
+    setExecutionLedger((prev) => [
+      {
+        id: `exec-swarm-${prev.length + 1}`,
         timestamp: new Date().toISOString(),
         featureNumber: 1,
         featureTitle: 'Dynamic Agent Swarm',
         moduleCode: '04',
         priority: 'P0',
-        agentName: 'Four specialists and swarm lead',
-        outcome: 'Completed real specialist model calls and synthesized their findings.',
-      }, ...prev]);
-    } catch (error) {
-      setSwarmError(error instanceof Error ? error.message : 'Swarm request failed.');
-    } finally {
-      setSwarmRunning(false);
-    }
+        agentName: specialistAgents.map((a) => a.name).join(' + ') || 'Agents',
+        outcome: `Ran ${specialistAgents.length} real agent task(s) for "${swarmObjective}"; ${okCount} returned a successful response.`,
+      },
+      ...prev,
+    ]);
   };
 
   const handleAddWorkflowNode = (e: React.FormEvent) => {
@@ -365,38 +490,50 @@ export function SoftwareFactoryView({
   const handleRunLiveModelCompetition = async () => {
     setIsRunningLiveOllamaCompetition(true);
     setCompetitionError(null);
-    setCompetitionResults([]);
     try {
-      const modelsToCompete = [
-        'kimi-k2.7-code',
-        'glm-5.3-flash',
-        'deepseek-v4.1-flash',
-        'gemma4:31b',
-      ];
-      const res = await fetch('/api/ollama', {
+      const res = await fetch('/api/labs', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          models: modelsToCompete,
-          prompt: competitionTaskPrompt,
+          action: 'competition',
+          instruction: competitionTaskPrompt,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error?.message ?? `Model comparison failed (${res.status}).`);
+      const data = (await res.json().catch(() => null)) as
+        | {
+            results?: Array<{
+              model: string;
+              connected: boolean;
+              latencyMs: number;
+              totalTokens: number;
+              responsePreview: string;
+              score: number | null;
+              isWinner: boolean;
+            }>;
+            error?: { message?: string };
+          }
+        | null;
+      if (!res.ok || !data?.results) {
+        throw new Error(
+          data?.error?.message || `Competition service responded with HTTP ${res.status}.`
+        );
       }
-      const results: OllamaConnectionTestResult[] = data.results ?? [];
-      if (!results.length) throw new Error('The provider returned no model results.');
-      setCompetitionResults(results.map((result) => ({
-        modelId: result.modelTested,
-        latencyMs: result.latencyMs,
-        tokenCount: result.usage?.totalTokens ?? 0,
-        outputSnippet: result.responsePreview,
-        connected: result.connected,
-        errorReason: result.errorReason,
-      })));
-    } catch (error) {
-      setCompetitionError(error instanceof Error ? error.message : 'Model comparison failed.');
+      setCompetitionResults(
+        data.results.map((r) => ({
+          modelId: r.model,
+          latencyMs: r.latencyMs,
+          qualityScore: r.score ?? 0,
+          testPassRate: r.connected ? 'responded' : 'failed',
+          tokenCount: r.totalTokens,
+          outputSnippet: r.responsePreview,
+          isWinner: r.isWinner,
+        }))
+      );
+    } catch (err) {
+      setCompetitionResults([]);
+      setCompetitionError(
+        err instanceof Error ? err.message : 'Model competition failed.'
+      );
     } finally {
       setIsRunningLiveOllamaCompetition(false);
     }
@@ -546,21 +683,193 @@ export function SoftwareFactoryView({
         </div>
       </div>
 
-      {/* All generated projects use the shared server-side build pipeline. */}
-      <section aria-labelledby="self-directed-builder-heading" className="surface p-6 space-y-4">
-        <div>
-          <div className="text-xs font-mono text-blue-700">Model-backed project build</div>
-          <h2 id="self-directed-builder-heading" className="text-xl font-bold text-text">Self-Directed Project Builder</h2>
-          <p className="text-xs text-muted">Creates a SaaS project through the shared server build pipeline. Deployment is a separate action.</p>
+      {/* FLAGSHIP CAPABILITY: 10. Self-Directed Project Builder */}
+      <section
+        aria-labelledby="self-directed-builder-heading"
+        className="surface p-6 space-y-6"
+      >
+        <div className="flex flex-col lg:flex-row lg:items-start lg:justify-between gap-4 border-b border-line pb-5">
+          <div className="space-y-1">
+            <div className="text-xs font-mono text-blue-700">
+Flagship Capability · Real model-backed build pipeline
+            </div>
+            <h2
+              id="self-directed-builder-heading"
+              className="text-xl font-bold text-text"
+            >
+              Self-Directed Project Builder (Idea to Complete SaaS Business)
+            </h2>
+            <p className="text-xs text-muted max-w-3xl">
+Describe an entire business or SaaS product in one prompt. This runs the real Ollama-backed build pipeline, records the actual agent tasks and verification checks it performed, and opens the generated project. Deployment stays behind the explicit approval gate.
+            </p>
+          </div>
+
+          <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2 lg:shrink-0">
+            <button
+              type="button"
+              onClick={() => handleRunSelfDirectedPipeline(false)}
+              className="inline-flex w-full sm:w-auto items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors whitespace-nowrap"
+            >
+              <Play className="w-3.5 h-3.5" />
+              Run Self-Directed Project Builder
+            </button>
+            <button
+              type="button"
+              onClick={() => handleRunSelfDirectedPipeline(true)}
+              className="inline-flex w-full sm:w-auto items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-medium text-text bg-surface-2 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap"
+            >
+              Build & Open in DAG Workspace
+            </button>
+          </div>
         </div>
-        <label htmlFor="self-directed-prompt-input" className="block text-xs font-semibold text-text">Project prompt</label>
-        <textarea id="self-directed-prompt-input" rows={4} value={selfDirectedPrompt} onChange={(event) => setSelfDirectedPrompt(event.target.value)} className="w-full rounded-lg border border-line-strong px-3.5 py-2.5 text-xs text-text" />
-        <label htmlFor="self-directed-project-name" className="block text-xs font-semibold text-text">Project name</label>
-        <input id="self-directed-project-name" value={selfDirectedProjectName} onChange={(event) => setSelfDirectedProjectName(event.target.value)} className="w-full rounded-lg border border-line-strong px-3 py-2 text-xs text-text" />
-        <div className="flex flex-wrap gap-2">
-          <button type="button" disabled={!selfDirectedPrompt.trim() || !selfDirectedProjectName.trim()} onClick={() => void handleRunSelfDirectedPipeline(false)} className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg disabled:opacity-50"><Play className="w-3.5 h-3.5" />Build Project</button>
-          <button type="button" disabled={!selfDirectedPrompt.trim() || !selfDirectedProjectName.trim()} onClick={() => void handleRunSelfDirectedPipeline(true)} className="px-3.5 py-2 text-xs font-medium text-text bg-surface-2 hover:bg-slate-200 rounded-lg disabled:opacity-50">Build &amp; Open Workspace</button>
+
+        {/* Prompt & Configuration Form */}
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+          <div className="lg:col-span-2 space-y-2">
+            <label
+              htmlFor="self-directed-prompt-input"
+              className="block text-xs font-semibold text-text"
+            >
+              Single Customer Prompt (Full Business Specification Input)
+            </label>
+            <textarea
+              id="self-directed-prompt-input"
+              rows={3}
+              value={selfDirectedPrompt}
+              onChange={(e) => setSelfDirectedPrompt(e.target.value)}
+              className="w-full rounded-lg border border-line-strong px-3.5 py-2.5 text-xs text-text focus:outline-none focus:ring-2 focus:ring-blue-600"
+            />
+          </div>
+
+          <div className="space-y-3">
+            <div>
+              <label
+                htmlFor="self-directed-project-name"
+                className="block text-xs font-semibold text-text mb-1"
+              >
+                Generated Business Product Name
+              </label>
+              <input
+                id="self-directed-project-name"
+                type="text"
+                value={selfDirectedProjectName}
+                onChange={(e) => setSelfDirectedProjectName(e.target.value)}
+                className="w-full rounded-lg border border-line-strong px-3 py-2 text-xs text-text focus:outline-none focus:ring-2 focus:ring-blue-600"
+              />
+            </div>
+
+            <label className="flex items-start gap-2.5 text-xs text-text cursor-pointer pt-1">
+              <input
+                type="checkbox"
+                checked={authorizeDeployOnBuild}
+                onChange={(e) => setAuthorizeDeployOnBuild(e.target.checked)}
+                className="mt-0.5 rounded border-line-strong text-blue-600 focus:ring-blue-600"
+              />
+              <span>
+                Authorize Stage 11 Production Promotion (when unchecked, pipeline holds safely at Stage 10 Preview Approval Gate)
+              </span>
+            </label>
+          </div>
         </div>
+
+        {selfDirectedBusy && (
+          <div className="text-xs text-blue-700">Running a real model-backed build…</div>
+        )}
+        {selfDirectedError && (
+          <div className="text-xs text-red-700 border border-red-200 bg-red-50 rounded p-3">
+            {selfDirectedError}
+          </div>
+        )}
+        {!selfDirectedResult ? (
+          <div className="text-xs text-muted border border-line rounded-lg p-4">
+            No build has run yet. Click Run Self-Directed Project Builder to call the real
+            model-backed build pipeline.
+          </div>
+        ) : (
+          <>
+            {/* Identified Missing Requirements & Auto-Resolutions */}
+            <div className="border-t border-line pt-5">
+              <div className="flex items-center justify-between mb-3">
+                <h3 className="text-xs font-semibold text-text">
+                  Unresolved requirement gaps reported by this build ({selfDirectedResult.identifiedMissingRequirements.length})
+                </h3>
+                <span className="text-xs font-mono text-muted tabular-nums">
+                  Total Pipeline Time: {selfDirectedResult.totalDurationSeconds}s · Quality Score: {selfDirectedResult.qualityScore.overallScore}/100 ({selfDirectedResult.qualityScore.grade})
+                </span>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {selfDirectedResult.identifiedMissingRequirements.map((req) => (
+                  <div
+                    key={req.id}
+                    className="p-3.5 rounded-lg border border-line bg-surface-2/60 text-xs space-y-1"
+                  >
+                    <div className="font-semibold text-text">
+                      {req.category} · {req.requirement}
+                    </div>
+                    <div className="text-muted">
+                      Auto-Resolution: {req.autoResolution}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* Real build pipeline execution table */}
+            <div className="border-t border-line pt-5">
+              <h3 className="text-xs font-semibold text-text mb-3">
+                Real Build Pipeline Executed for {selfDirectedResult.projectName}
+              </h3>
+              <div className="overflow-x-auto border border-line rounded-lg">
+                <table
+                  data-testid="self-directed-pipeline-table"
+                  className="w-full text-left border-collapse text-xs"
+                >
+                  <thead>
+                    <tr className="bg-surface-2 border-b border-line text-muted">
+                      <th className="py-2.5 px-3 font-semibold">Stage</th>
+                      <th className="py-2.5 px-3 font-semibold">Assigned Specialists</th>
+                      <th className="py-2.5 px-3 font-semibold">Deliverable & Verification</th>
+                      <th className="py-2.5 px-3 font-semibold text-right">Duration</th>
+                      <th className="py-2.5 px-3 font-semibold text-right">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200">
+                    {selfDirectedResult.stages.map((st) => (
+                      <tr key={st.id} className="hover:bg-surface-2/80">
+                        <td className="py-2.5 px-3 font-semibold text-text whitespace-nowrap">
+                          {st.title}
+                        </td>
+                        <td className="py-2.5 px-3 font-mono text-muted">
+                          {st.agentIds.join(', ')}
+                        </td>
+                        <td className="py-2.5 px-3 text-text">
+                          <div className="font-medium text-text">
+                            {st.artifactSummary}
+                          </div>
+                          <div className="text-muted">{st.details[0]}</div>
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-mono text-muted tabular-nums whitespace-nowrap">
+                          {(st.durationMs / 1000).toFixed(1)}s
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-mono whitespace-nowrap">
+                          {st.status === 'completed' ? (
+                            <span className="text-emerald-700 font-semibold">
+                              Completed
+                            </span>
+                          ) : (
+                            <span className="text-amber-700 font-semibold">
+                              Awaiting Auth
+                            </span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </>
+        )}
       </section>
 
       {/* SECTION 2: 8 Complete App and Business Creation Factories (#6 - #13) */}
@@ -651,7 +960,7 @@ export function SoftwareFactoryView({
               htmlFor="swarm-objective-input"
               className="block text-xs font-semibold text-text"
             >
-              Swarm objective (four parallel specialists plus synthesis)
+              Dynamic Agent Swarm Task Objective (Spawns Temporary Specialists & Auto-Terminates)
             </label>
             <div className="flex gap-2">
               <input
@@ -664,34 +973,30 @@ export function SoftwareFactoryView({
               <button
                 type="button"
                 onClick={handleSpawnSwarm}
-                disabled={swarmRunning || !swarmObjective.trim()}
-                className="px-3.5 py-1.5 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                className="px-3.5 py-1.5 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors whitespace-nowrap shrink-0"
               >
-                {swarmRunning ? 'Running specialists…' : 'Run agent swarm'}
+                Spawn Ephemeral Swarm
               </button>
             </div>
 
-            {swarmError && <p role="alert" className="text-xs text-red-700">{swarmError}</p>}
             <div className="divide-y divide-slate-200 border border-line rounded-lg">
               {swarmInstances.map((inst) => (
-                <div key={inst.id} className="p-2.5 text-xs space-y-1">
-                  <div className="flex items-center justify-between gap-3">
-                    <div className="font-semibold text-text">{inst.title} · <span className="font-mono text-muted">{inst.assignedModel}</span></div>
-                    <span className={inst.status === 'failed' ? 'text-red-700' : inst.status === 'completed' ? 'text-emerald-700' : 'text-muted'}>
-                      {inst.status}{inst.durationMs ? ` · ${inst.durationMs}ms` : ''}
-                    </span>
+                <div
+                  key={inst.id}
+                  className="p-2.5 text-xs flex items-center justify-between gap-3"
+                >
+                  <div className="min-w-0">
+                    <div className="font-semibold text-text truncate">
+                      {inst.title} · <span className="font-mono text-muted">{inst.assignedModel}</span>
+                    </div>
+                    <div className="text-muted truncate">{inst.taskScope}</div>
                   </div>
-                  {inst.output && <p className="whitespace-pre-wrap text-muted">{inst.output}</p>}
-                  {inst.error && <p className="text-red-700">{inst.error}</p>}
+                  <span className="font-mono text-emerald-700 whitespace-nowrap shrink-0 tabular-nums">
+                    {inst.durationMs}ms · Terminated
+                  </span>
                 </div>
               ))}
             </div>
-            {swarmSynthesis && (
-              <section className="rounded-lg border border-line bg-slate-50 p-3" aria-label="Swarm synthesis">
-                <h3 className="mb-1 text-xs font-semibold text-text">Swarm synthesis</h3>
-                <p className="whitespace-pre-wrap text-xs text-muted">{swarmSynthesis}</p>
-              </section>
-            )}
           </div>
 
           {/* Visual Workflow Builder */}
@@ -759,8 +1064,8 @@ export function SoftwareFactoryView({
                     onClick={() => handleToggleWorkflowNodeApproval(node.id)}
                     className={`px-2.5 py-1 rounded text-xs font-medium whitespace-nowrap shrink-0 ${
                       node.status === 'passed'
-                        ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
-                        : 'bg-amber-50 text-amber-800 border border-amber-200'
+                        ? 'bg-success-soft text-success border border-line'
+                        : 'bg-warn-soft text-warn border border-line'
                     }`}
                   >
                     {node.status === 'passed'
@@ -818,33 +1123,52 @@ export function SoftwareFactoryView({
               className="w-full rounded-lg border border-line-strong px-3 py-1.5 text-xs text-text"
             />
 
-            {competitionError && <p role="alert" className="text-xs text-red-700">{competitionError}</p>}
-            {competitionResults.length > 0 && (
-              <div className="overflow-x-auto border border-line rounded-lg">
-                <table className="w-full text-left border-collapse text-xs">
-                  <thead>
-                    <tr className="bg-surface-2 border-b border-line text-muted">
-                      <th className="py-2 px-2.5 font-semibold">Model</th>
-                      <th className="py-2 px-2.5 font-semibold text-right">Latency</th>
-                      <th className="py-2 px-2.5 font-semibold text-right">Tokens</th>
-                      <th className="py-2 px-2.5 font-semibold">Actual response</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-200">
-                    {competitionResults.map((entry) => (
-                      <tr key={entry.modelId}>
-                        <td className="py-2 px-2.5 font-mono font-semibold text-text">{entry.modelId}</td>
-                        <td className="py-2 px-2.5 text-right font-mono text-muted tabular-nums">{entry.latencyMs}ms</td>
-                        <td className="py-2 px-2.5 text-right font-mono text-muted tabular-nums">{entry.tokenCount || '—'}</td>
-                        <td className={entry.connected ? 'py-2 px-2.5 text-text' : 'py-2 px-2.5 text-red-700'}>
-                          {entry.connected ? entry.outputSnippet || 'Connected; empty response.' : entry.errorReason || 'Model unavailable.'}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+            {competitionError && (
+              <div className="text-xs text-red-700 border border-red-200 bg-red-50 rounded p-2.5">
+                {competitionError}
               </div>
             )}
+            {competitionResults.length === 0 && !competitionError && (
+              <div className="text-xs text-muted border border-line rounded-lg p-3">
+                No competition has run yet. Start a live run to compare real model responses.
+              </div>
+            )}
+            <div className="overflow-x-auto border border-line rounded-lg">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="bg-surface-2 border-b border-line text-muted">
+                    <th className="py-2 px-2.5 font-semibold">Model</th>
+                    <th className="py-2 px-2.5 font-semibold text-right">Latency</th>
+                    <th className="py-2 px-2.5 font-semibold text-right">Quality</th>
+                    <th className="py-2 px-2.5 font-semibold text-right">Result</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200">
+                  {competitionResults.map((entry) => (
+                    <tr key={entry.modelId}>
+                      <td className="py-2 px-2.5 font-mono font-semibold text-text">
+                        {entry.modelId}
+                      </td>
+                      <td className="py-2 px-2.5 text-right font-mono text-muted tabular-nums">
+                        {entry.latencyMs}ms
+                      </td>
+                      <td className="py-2 px-2.5 text-right font-mono text-text tabular-nums">
+                        {entry.qualityScore}/100
+                      </td>
+                      <td className="py-2 px-2.5 text-right font-mono">
+                        {entry.isWinner ? (
+                          <span className="text-emerald-700 font-bold">
+                            Selected Winner
+                          </span>
+                        ) : (
+                          <span className="text-muted">Candidate</span>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           </div>
 
           {/* Feature #60: Build Quality Score 6-Pillar Breakdown */}

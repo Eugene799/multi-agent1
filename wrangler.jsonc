@@ -13,8 +13,14 @@
 	"assets": { "directory": ".open-next/assets", "binding": "ASSETS" },
 	// The custom domain routes every path to this Worker; Wrangler creates the DNS record and certificate.
 	"routes": [{ "pattern": "network-x-ai.win", "custom_domain": true }],
-	// Public app origin used by account email links and OAuth callbacks.
-	"vars": { "APP_URL": "https://network-x-ai.win" },
+	// Plain Worker variables. Keep every non-secret Worker value here, or a
+	// normal deploy drops it. APP_URL is the public app origin used by account
+	// email links and OAuth callbacks. STRIPE_PUBLISHABLE_KEY is Stripe's
+	// publishable key (pk_live_...); Stripe designs it to be public in browsers.
+	"vars": {
+		"APP_URL": "https://network-x-ai.win",
+		"STRIPE_PUBLISHABLE_KEY": "pk_live_51UoVLWL59bSLtQXox3pJrOB79RB8CqVyoi4VI0SE5cHqQtTfuxsYiFp8EHy5JaDOZECXvxYHqbT1cvV9sLK8Cvyj00pezqYSaP"
+	},
 	// The periodic sandbox refresh starts here and not in GitHub: GitHub drops
 	// scheduled runs under load, while this Worker's cron is delivered.
 	"triggers": { "crons": ["*/15 * * * *"] },

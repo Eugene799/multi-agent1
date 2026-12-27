@@ -78,7 +78,14 @@ export async function POST(request: Request) {
     );
   }
   const token = request.headers.get(PUBLISHED_APP_ENV_TOKEN_HEADER) ?? '';
-  if (!verifyPublishedAppEnvToken(projectId, token, resolved.key)) {
+  if (
+    !verifyPublishedAppEnvToken(
+      projectId,
+      token,
+      resolved.key,
+      resolved.oldKey
+    )
+  ) {
     return NextResponse.json(
       { error: 'The app environment token is not valid.' },
       { status: 401, headers: RESPONSE_HEADERS }
@@ -86,7 +93,11 @@ export async function POST(request: Request) {
   }
 
   try {
-    const env = await readAppSettingsForRuntime(projectId, resolved.key);
+    const env = await readAppSettingsForRuntime(
+      projectId,
+      resolved.key,
+      resolved.oldKey
+    );
     return NextResponse.json(
       { ok: true, env },
       { headers: RESPONSE_HEADERS }

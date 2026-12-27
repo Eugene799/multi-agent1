@@ -1,7 +1,6 @@
 'use client';
 
 import React, { useEffect, useMemo, useState } from 'react';
-import Link from 'next/link';
 import { CheckCircle2, KeyRound, RefreshCw, Search } from 'lucide-react';
 import { PROJECT_TYPE_CATALOG } from '@/lib/forgepilot/config';
 import type { BuildProject, ProjectType } from '@/lib/forgepilot/types';
@@ -37,7 +36,6 @@ interface FoundingPayload {
   limit: number;
   claimed: number;
   remaining: number;
-  eligible: boolean;
   apps: FoundingAppView[];
   claim: FoundingClaimView | null;
 }
@@ -67,7 +65,7 @@ export function FoundingHundredView({
   const [submitError, setSubmitError] = useState('');
   const [notice, setNotice] = useState('');
 
-  const canClaim = role !== 'viewer' && Boolean(data?.eligible);
+  const canClaim = role !== 'viewer';
 
   useEffect(() => {
     let cancelled = false;
@@ -258,13 +256,14 @@ export function FoundingHundredView({
       <header className="border-b border-line pb-5">
         <p className="text-xs font-medium text-muted">Founding 100 · first 100 subscribers</p>
         <h1 className="mt-1 text-2xl font-bold tracking-tight text-text">
-          One free app with any paid plan.
+          Choose one of 100 apps. Free to build.
         </h1>
         <p className="mt-1 max-w-3xl text-xs text-muted">
-          The first 100 customers to subscribe to any paid tier can claim one working app at no
-          additional build charge. Choose a paid plan in Billing first; there is no free subscription
-          plan. You must bring your own keys for each integration. Keys are encrypted when stored
-          and are never shown again after submission.
+          The first 100 subscribers each get one different working app built free with ForgePilot,
+          with its own workspace, sample data, fields and actions. You must bring your own keys for
+          every integration the app uses. ForgePilot checks each key with its provider before it
+          uses a slot, so a key that fails uses no free app. Your keys are stored as encrypted app
+          secret keys and are never shown in the browser again.
         </p>
       </header>
 
@@ -283,13 +282,6 @@ export function FoundingHundredView({
         <div className="h-2 w-full overflow-hidden rounded-full bg-surface-2" aria-hidden="true">
           <div className="h-full rounded-full bg-accent" style={{ width: `${progress}%` }} />
         </div>
-        {!data.eligible && !data.claim && (
-          <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-950">
-            Subscribe to any paid plan to claim one free app build. Your plan subscription is still
-            charged normally; the app build itself is included at no extra charge.{' '}
-            <Link href="/?tab=account" className="font-semibold underline">View paid plans</Link>.
-          </p>
-        )}
         {notice && (
           <p
             role="status"
@@ -538,8 +530,9 @@ export function FoundingHundredView({
                       </div>
                       {submitting && (
                         <p className="text-[11px] text-muted" role="status">
-                          ForgePilot is building and checking your app with its own workspace,
-                          records and integration key checks. Keep this page open.
+                          ForgePilot is checking your keys with their providers and building your
+                          app with its own workspace, records and integration key checks. Keep this
+                          page open.
                         </p>
                       )}
                     </form>

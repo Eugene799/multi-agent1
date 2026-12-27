@@ -21,7 +21,7 @@ const {
   createSession,
 } = await import('./auth');
 const { recordAudit } = await import('./store');
-const { all, run, LEGACY_WORKSPACE_ID } = await import('./db');
+const { all, run, isPostgres, LEGACY_WORKSPACE_ID } = await import('./db');
 const {
   runUnverifiedAccountCleanup,
   UNVERIFIED_ACCOUNT_CLEANUP_LIMIT,
@@ -509,11 +509,14 @@ test('an old unverified owner of a shared workspace with active billing is left 
 });
 
 test('a cleanup run that throws records a failed status that health reports', async () => {
+  const missingUsersTable = (await isPostgres())
+    ? /relation "users" does not exist/i
+    : /no such table: users/i;
   await run('ALTER TABLE users RENAME TO users_cleanup_failure');
   const savedConsoleError = console.error;
   console.error = () => undefined;
   try {
-    await assert.rejects(runUnverifiedAccountCleanup({ now: NOW }), /no such table: users/i);
+    await assert.rejects(runUnverifiedAccountCleanup({ now: NOW }), missingUsersTable);
   } finally {
     console.error = savedConsoleError;
     await run('ALTER TABLE users_cleanup_failure RENAME TO users');
@@ -522,7 +525,7 @@ test('a cleanup run that throws records a failed status that health reports', as
   const status = await readUnverifiedAccountCleanupStatus();
   assert.equal(status?.outcome, 'failed');
   assert.equal(status?.failed, 0);
-  assert.match(status?.reason ?? '', /no such table: users/i);
+  assert.match(status?.reason ?? '', missingUsersTable);
 
   const { GET } = await import('@/app/api/health/route');
   const response = await GET();
@@ -530,6 +533,6 @@ test('a cleanup run that throws records a failed status that health reports', as
   assert.equal(body.unverifiedAccountCleanup.outcome, 'failed');
   assert.match(
     body.warnings.join(' '),
-    /The unverified-account cleanup failed: no such table: users/i
+    new RegExp(`The unverified-account cleanup failed: ${missingUsersTable.source}`, 'i')
   );
 });

@@ -103,7 +103,8 @@ export async function GET(request: Request) {
     const settings = await listAppSettings(
       auth.user.workspaceId,
       projectId,
-      resolved.key || null
+      resolved.key || null,
+      resolved.oldKey
     );
     return NextResponse.json(
       {
@@ -111,6 +112,9 @@ export async function GET(request: Request) {
         projectId,
         configured: !resolved.error,
         ...(resolved.error ? { configError: resolved.error } : {}),
+        ...(resolved.oldKeyError
+          ? { oldKeyError: resolved.oldKeyError }
+          : {}),
         keyEnvName: APP_SETTINGS_KEY_ENV,
         settings,
         limits: {
@@ -191,6 +195,7 @@ export async function POST(request: Request) {
       ...(hasValue ? { value: body.value as string } : {}),
       createdBy: auth.user.id,
       encryptionKey: resolved.key,
+      fallbackEncryptionKey: resolved.oldKey,
     });
 
     let auditRecorded = true;

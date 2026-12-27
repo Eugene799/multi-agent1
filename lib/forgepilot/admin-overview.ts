@@ -9,6 +9,7 @@ import {
   type BillingConfig,
 } from './billing';
 import { resolveCloudflareCredentials, CLOUDFLARE_WORKER_NAME } from './deploy-credentials';
+import { FOUNDING_APP_LIMIT, foundingAppById } from './founding-hundred';
 import {
   resolveComposioApiKey,
   resolveComposioAuthConfig,
@@ -99,6 +100,18 @@ export interface AdminRevenueSummary {
   recentPurchases: AdminRecentPurchase[];
 }
 
+export interface AdminFoundingClaim {
+  slot: number;
+  appId: string;
+  appName: string;
+  userId: string;
+  workspaceId: string;
+  workspaceName: string;
+  status: 'building' | 'ready';
+  claimedAt: string;
+  completedAt: string | null;
+}
+
 export interface AdminOverview {
   generatedAt: string;
   adminEmail: string;
@@ -163,6 +176,14 @@ export interface AdminOverview {
     total: number;
     active: number;
     byStatus: Array<{ status: string; count: number }>;
+  };
+  founding: {
+    limit: number;
+    claimed: number;
+    remaining: number;
+    building: number;
+    ready: number;
+    claims: AdminFoundingClaim[];
   };
   audit: Array<{
     id: string;
@@ -437,6 +458,16 @@ interface AdminAuditRow {
   created_at: string;
 }
 
+interface AdminFoundingClaimRow {
+  slot: number | string;
+  app_id: string;
+  user_id: string;
+  workspace_id: string;
+  status: string;
+  claimed_at: string;
+  completed_at: string | null;
+}
+
 interface AdminDeploymentRecord {
   id: string;
   environment: string;
@@ -486,8 +517,20 @@ function countRecent<T>(entries: T[], limit: number): T[] {
 /** Builds the full admin dashboard payload from the live database. */
 export async function buildAdminOverview(adminEmail: string): Promise<AdminOverview> {
   const { config, env } = await loadBillingConfig();
-  const [users, workspaces, memberships, projects, billingRows, purchases, disputes, releases, domains, auditRows, sessionRows] =
-    await Promise.all([
+  const [
+    users,
+    workspaces,
+    memberships,
+    projects,
+    billingRows,
+    purchases,
+    disputes,
+    releases,
+    domains,
+    auditRows,
+    sessionRows,
+    foundingClaimRows,
+  ] = await Promise.all([
       all<AdminUserRow>(
         'SELECT id, email, name, created_at, email_verified_at, active_workspace_id FROM users ORDER BY created_at DESC'
       ),
@@ -522,6 +565,10 @@ export async function buildAdminOverview(adminEmail: string): Promise<AdminOverv
       all<{ count: string | number }>('SELECT COUNT(*) AS count FROM sessions WHERE expires_at > ?', [
         Date.now(),
       ]),
+      all<AdminFoundingClaimRow>(
+        `SELECT slot, app_id, user_id, workspace_id, status, claimed_at, completed_at
+         FROM founding_claims ORDER BY slot ASC`
+      ),
     ]);
 
   const workspaceNames = new Map(workspaces.map((workspace) => [workspace.id, workspace.name]));
@@ -664,6 +711,35 @@ export async function buildAdminOverview(adminEmail: string): Promise<AdminOverv
     byStatus: countBy(domains.map((domain) => domain.status || 'unknown')),
   };
 
+  const foundingClaims: AdminFoundingClaim[] = foundingClaimRows
+    .map((row) => {
+      const appId = String(row.app_id);
+      const workspaceId = String(row.workspace_id);
+      return {
+        slot: toNumber(row.slot),
+        appId,
+        appName: foundingAppById(appId)?.name ?? appId,
+        userId: String(row.user_id),
+        workspaceId,
+        workspaceName: workspaceNames.get(workspaceId) ?? 'Workspace',
+        status: row.status === 'ready' ? ('ready' as const) : ('building' as const),
+        claimedAt: row.claimed_at,
+        completedAt: row.completed_at ?? null,
+      };
+    })
+    .sort((a, b) => a.slot - b.slot);
+  const foundingBuilding = foundingClaims.filter(
+    (claim) => claim.status === 'building'
+  ).length;
+  const foundingSummary: AdminOverview['founding'] = {
+    limit: FOUNDING_APP_LIMIT,
+    claimed: foundingClaims.length,
+    remaining: Math.max(0, FOUNDING_APP_LIMIT - foundingClaims.length),
+    building: foundingBuilding,
+    ready: foundingClaims.length - foundingBuilding,
+    claims: foundingClaims,
+  };
+
   const audit: AdminOverview['audit'] = auditRows.map((row) => ({
     id: String(row.id),
     action: row.action,
@@ -718,6 +794,7 @@ export async function buildAdminOverview(adminEmail: string): Promise<AdminOverv
     deployments: deploymentSummary,
     releases: releaseSummary,
     domains: domainSummary,
+    founding: foundingSummary,
     audit,
     config: configSummary,
   };

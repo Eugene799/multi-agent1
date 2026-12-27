@@ -31,6 +31,10 @@ test('scheduled jobs pass the database binding and run cleanup even when verify 
           calls.push('domain-health');
           throw new Error('domain health failed');
         },
+        checkBillingHealth: async () => {
+          calls.push('billing-health');
+          throw new Error('billing health failed');
+        },
       }
     );
   } finally {
@@ -44,6 +48,7 @@ test('scheduled jobs pass the database binding and run cleanup even when verify 
     'sweep',
     'cleanup',
     'domain-health',
+    'billing-health',
   ]);
 });
 
@@ -64,6 +69,7 @@ test('a cleanup failure is caught and the scheduled handler resolves', async () 
           throw new Error('cleanup failed');
         },
         checkDomainHealth: async () => {},
+        checkBillingHealth: async () => {},
       }
     );
   } finally {
@@ -88,6 +94,33 @@ test('a domain health failure is caught and the scheduled handler resolves', asy
         checkDomainHealth: async () => {
           checked = true;
           throw new Error('domain health failed');
+        },
+        checkBillingHealth: async () => {},
+      }
+    );
+  } finally {
+    console.error = savedConsoleError;
+  }
+  assert.equal(checked, true);
+});
+
+test('a billing health failure is caught and the scheduled handler resolves', async () => {
+  let checked = false;
+  const savedConsoleError = console.error;
+  console.error = () => undefined;
+  try {
+    await runScheduledJobs(
+      { cron: '*/15 * * * *' },
+      {},
+      {
+        setDatabaseUrl: () => {},
+        runVerify: async () => {},
+        sweepPreviews: async () => {},
+        cleanupAccounts: async () => {},
+        checkDomainHealth: async () => {},
+        checkBillingHealth: async () => {
+          checked = true;
+          throw new Error('billing health failed');
         },
       }
     );

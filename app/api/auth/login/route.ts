@@ -53,7 +53,8 @@ export async function POST(request: Request) {
     if (!(await emailIsVerified(user.id))) {
       return NextResponse.json(
         {
-          error: 'Verify your email before signing in. Check your inbox for the verification link.',
+          error:
+            'Verify your email before signing in. Check your inbox and Spam or Junk for the verification link.',
           code: 'email_not_verified',
         },
         { status: 403, headers: { 'Cache-Control': 'no-store' } }

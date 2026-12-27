@@ -2,13 +2,13 @@
 
 ForgePilot is an independent, standalone multi-agent AI Software Factory built with **Next.js 15 (App Router)**, **React 19**, **TypeScript**, **Tailwind CSS v4**, **Recharts**, **D3.js Force-Directed DAG Visualization**, and the official **Ollama Cloud SDK (`ollama` -> `https://ollama.com`)**.
 
-From a single natural-language prompt, OpenAPI specification, or factory blueprint, ForgePilot plans, architects, builds, red-teams, verifies, previews, deploys, and self-heals complete digital products and SaaS businesses. New-project actions in Build Studio, the Software Factory, self-directed builder, Advanced Engineering Labs, and Founding 100 use the server-side model build pipeline. The server validates access and build inputs, generates project files with the configured model, and runs its verification gate; unavailable or failed model generation is not reported as a successful model build. Repository imports remain a separate import flow, and edits to saved projects use the existing-project improvement flow.
+From a single natural-language prompt, OpenAPI specification, or factory blueprint, ForgePilot plans, architects, builds, red-teams, verifies, previews, deploys, and self-heals complete digital products and SaaS businesses.
 
 ---
 
-## 1. Platform Agent Census: 55 Platform Agents
+## 1. Platform Agent Census: 55 Total Platform Agents
 
-ForgePilot coordinates **50 Named Persistent Engineering Agents**, **1 `auto` Meta-Router**, and **4 on-demand specialist workers**. The four workers are real authenticated model calls that report their results per swarm run.
+ForgePilot coordinates **50 Named Persistent Engineering Agents**, **1 `auto` Meta-Router**, and **4 Dynamic Ephemeral Swarm Sub-Agent Slots** (**55 Total Agents**):
 
 ### Tier 1 · Core 16 DAG Orchestration Agents (`#1–#16`)
 Execute across the 5-wave Directed Acyclic Graph (DAG) build pipeline with deterministic file ownership locks:
@@ -69,11 +69,9 @@ Power the 5 Advanced Autonomous Engineering Suites:
 49. `self-healing-agent` — Server4Agent MCP Self-Healing Agent (`kimi-k2.7-code`)
 50. `ab-experiment-optimizer` — Autonomous A/B Conversion Optimizer (`gemma4:31b`)
 
-### Tier 4 · Meta-Router (`+1`) & On-Demand Swarm
-- **Auto Meta-Router (`auto`)**: Picks 1 lead engineer + up to 3 supporting engineers; enforces the rule that Frontend leads design whenever a job involves a screen. Dispatching the selected team runs one live Ollama Cloud call per specialist and reports the number of successful calls.
-- **Targeted agent tasks**: The Agent Control Center runs a selected catalog agent against its assigned model through `POST /api/agents/run`. Successful replies and provider failures are recorded in project task history. Replies are findings only; they do not directly edit project files.
-- **Agent swarm**: Runs four authenticated specialist model calls in parallel (database, backend, accessibility, and testing) and synthesizes their actual findings.
-- **Execution limits**: Live agent runs require a signed-in account with workspace write access and a configured Ollama Cloud connection. Security, red-team, and chaos-engineering specialists are excluded from live targeted execution.
+### Tier 4 & 5 · Meta-Router (`+1`) & Dynamic Ephemeral Swarm (`+4`)
+- **Auto Meta-Router (`auto`)**: Picks 1 lead engineer + up to 3 supporting engineers; enforces the rule that Frontend leads design whenever a job involves a screen.
+- **Dynamic Agent Swarm (`#1`)**: Spawns 4 temporary task-scoped sub-agents (`swarm-1..4`), coordinates dependencies, and terminates them on completion.
 
 ---
 
@@ -117,8 +115,7 @@ Power the 5 Advanced Autonomous Engineering Suites:
 ├── app/
 │   ├── api/
 │   │   ├── deploy/route.ts       # Cloudflare Workers production gate (token verify + handoff)
-│   │   ├── agent-swarm/route.ts  # Authenticated parallel specialist calls and synthesis
-│   │   ├── agents/run/route.ts   # Authenticated live targeted-agent execution
+│   │   ├── e2e-build/route.ts    # 5-stage Full-Stack E2E multi-model build runner endpoint
 │   │   ├── ollama/route.ts       # Server-side Ollama Cloud SDK adapter & multi-model benchmark API
 │   │   └── projects/route.ts     # Durable project, checkpoint, and 50-agent state persistence API
 │   ├── globals.css               # Tailwind CSS v4 global stylesheet
@@ -138,9 +135,11 @@ Power the 5 Advanced Autonomous Engineering Suites:
 ├── lib/forgepilot/
 │   ├── advanced-labs.ts          # Pure logic for 55-Agent Census & all 5 Advanced Engineering Suites
 │   ├── config.ts                 # 50 Named Persistent Agents (#1–#50), Auto Router, and Ollama Cloud model catalog
+│   ├── e2e-runner.ts             # 5-stage Full-Stack E2E orchestrator (Auto Router -> Ollama Waves 1–4 -> Repair -> Score)
 │   ├── engine.ts                 # Core DAG planner, file ownership merge, 11-gate verification, Quick Tasks batch runner
-│   ├── engine.test.ts            # 15-suite Node.js unit & integration test harness (node:test)
+│   ├── engine.test.ts            # Node.js unit & integration test harness (node:test, also run by Bun)
 │   ├── ollama-client.ts          # Official Ollama Cloud SDK wrapper (https://ollama.com)
+│   ├── run-e2e-build.ts          # CLI runner for Full-Stack E2E verification
 │   ├── software-factory.ts       # 60 Software Factory features, 8 domain factories, 11-stage Self-Directed Builder
 │   ├── test-ollama.ts            # CLI multi-model connectivity & benchmark tester
 │   └── types.ts                  # Strict TypeScript interfaces across all modules
@@ -174,10 +173,14 @@ Copy `.env.example` to `.env.local` and configure your server-side credentials (
 | `CLOUDFLARE_CNAME_TARGET` | `customers.<CLOUDFLARE_SAAS_ZONE>` | Optional CNAME target hostname inside the SaaS zone that users point their DNS record to |
 | `FORGEPILOT_MAX_CONCURRENCY` | `6` (max `16`) | Concurrent DAG agent execution slots |
 | `FORGEPILOT_FAST_BUILD_TARGET_SECONDS` | `180` | Quick-Build SLA target in seconds |
-| `FORGEPILOT_APP_SECRETS_KEY` | *(Worker secret)* | AES-256-GCM key for per-app settings and secret keys; set a random value of at least 32 bytes and keep it stable |
-| `TURNSTILE_SITE_KEY` | *(Public)* | Cloudflare Turnstile site key for signup, resend-verification and forgot-password |
+| `FORGEPILOT_APP_SECRETS_KEY` | *(Worker secret)* | AES-256-GCM key for per-app settings and secret keys; set a random value of at least 32 bytes and rotate with `FORGEPILOT_APP_SECRETS_KEY_OLD` and `bun run app-secrets:rotate` |
+| `FORGEPILOT_APP_SECRETS_KEY_OLD` | *(Worker secret, temporary)* | Previous key kept as a fallback for saved values and tokens during rotation; remove it after rotation finishes |
+| `TURNSTILE_SITE_KEY` | *(Public, Worker secret)* | Cloudflare Turnstile site key for signup, resend-verification and forgot-password |
+| `STRIPE_PUBLISHABLE_KEY` | *(Public, plain Worker variable)* | Stripe publishable key (`pk_live_...` or `pk_test_...`); Stripe designs publishable keys to be public and safe in browsers. Plain Worker variable in `wrangler.jsonc` `vars` |
 | `TURNSTILE_SECRET_KEY` | *(Worker secret)* | Cloudflare Turnstile secret used to validate tokens; required in production |
 | `ACCOUNT_MAIL_HOURLY_CAP` | `60` | Maximum account emails sent per hour before sends pause |
+
+Plain (non-secret) Worker variables live in `wrangler.jsonc` under `vars` (`APP_URL` and `STRIPE_PUBLISHABLE_KEY`), so a normal deploy keeps them. Set secret values as Worker secrets with `wrangler secret put NAME`, and keep secrets out of `vars`.
 
 ### Local Composio auth configs
 
@@ -210,13 +213,16 @@ values as Worker secrets on the `multi-agent1` Worker.
 # 1. Install dependencies
 npm install
 
-# 2. Run the 15-suite unit & architectural test harness
-npx --yes tsx --test lib/forgepilot/engine.test.ts
+# 2. Run the unit & architectural test suite (Bun)
+npm test
 
-# 3. Run ESLint verification
+# 3. Execute a live 5-stage Full-Stack E2E Build via CLI
+npx --yes tsx lib/forgepilot/run-e2e-build.ts
+
+# 4. Run ESLint verification
 npm run lint
 
-# 4. Build production bundle (next build, then the Workers bundle via postbuild)
+# 5. Build production bundle (next build, then the Workers bundle via postbuild)
 npm run build
 
 # Build only the Cloudflare Worker output (.open-next/worker.js)
@@ -287,9 +293,36 @@ metadata, page HTML or browser bundle. Changes apply on the next API request wit
 redeploy, including code that reads `process.env` at module load, and rollbacks keep working
 because stored release artifacts hold only the signed token. Publishing warns when API routes
 cannot load settings because `FORGEPILOT_APP_SECRETS_KEY` is not configured. Existing
-published apps need one new publish or release to include the loader. A different key makes saved values unreadable and
-invalidates existing tokens, so save the values again and publish or release each app after
-a key change. Deleting an app, workspace or account removes its saved settings.
+published apps need one new publish or release to include the loader. Deleting an app,
+workspace or account removes its saved settings.
+
+### Rotating `FORGEPILOT_APP_SECRETS_KEY`
+
+Rotate the key without downtime by keeping the previous key as a fallback:
+
+1. Generate a new random key of at least 32 bytes. Set it as the Worker secret
+   `FORGEPILOT_APP_SECRETS_KEY`, and set the previous key as
+   `FORGEPILOT_APP_SECRETS_KEY_OLD`. While both are set, saved values decrypt with the
+   new key first and then the old key, and the app environment route accepts tokens
+   signed with either key. New saves and new publishes always use the new key.
+   `FORGEPILOT_APP_SECRETS_KEY_FALLBACK` is accepted as an alias for
+   `FORGEPILOT_APP_SECRETS_KEY_OLD`.
+2. Run the rotation script with the same two keys, `DATABASE_URL` and the platform
+   `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`:
+   `FORGEPILOT_APP_SECRETS_KEY=<new> FORGEPILOT_APP_SECRETS_KEY_OLD=<old> bun run app-secrets:rotate`.
+   It decrypts every saved value with either key, re-encrypts values still on the old
+   key with the new key, reissues the signed app token in every stored production
+   release artifact (including releases kept for rollback), and re-uploads active
+   production Workers that carry an app token. Pass `--skip-worker-upload` to change
+   the database only. The script reports unreadable values, corrupt release modules or
+   failed uploads and exits non-zero; keep the old key fallback until it finishes
+   cleanly.
+3. Publish each active preview Worker again so its script carries a token signed with
+   the new key. Preview Workers are not stored in the database, so the script cannot
+   update them. They keep working with the old token while the fallback key is set.
+4. Remove `FORGEPILOT_APP_SECRETS_KEY_OLD` after the rotation script finishes cleanly
+   and every preview Worker has been published again. Without the old fallback key, a
+   different primary key makes old saved values unreadable and invalidates old tokens.
 
 CNAME custom web addresses use Cloudflare for SaaS. In the Cloudflare dashboard, enable
 Cloudflare for SaaS on the zone named by `CLOUDFLARE_SAAS_ZONE` (default: the zone of
@@ -313,7 +346,7 @@ monthly USD prices, the 10-credit ($10), 50-credit ($50) and 150-credit ($150) o
 pack products, and Stripe's SaaS business-use tax code (`txcd_10103001`, required by
 Managed Payments), sets up the webhook at `https://network-x-ai.win/api/billing/webhook` for
 `checkout.session.completed`, `checkout.session.async_payment_succeeded`,
-`customer.subscription.created`, `customer.subscription.updated`,
+`checkout.session.expired`, `customer.subscription.created`, `customer.subscription.updated`,
 `customer.subscription.deleted`, `invoice.paid`, `charge.refunded`,
 `charge.dispute.created`, `charge.dispute.updated`, `charge.dispute.closed`,
 `charge.dispute.funds_withdrawn` and `charge.dispute.funds_reinstated`, configures the
@@ -346,7 +379,22 @@ preview limit. There is no free plan: Basic is $5 for 5 credits and 3 live previ
 month, Plus is $15 for 15 and 6, Starter is $29 for 29 and 10, and Pro is $99 for 99 and 20.
 Credit packs can be bought only on an active plan, and pack credits need an active plan to spend.
 
-**Founding 100.** The **Founding 100** tab offers 100 different apps, each ready for ForgePilot to build. The first 100 subscribers with an active paid plan can each claim one different app without spending a build credit. Every app needs bring-your-own integration keys. The claim form asks for the subscriber's own key for each integration the chosen app uses, and the server refuses the claim when any key is missing. Keys are stored as encrypted app secret keys in `project_app_settings`, are not written into project files, and are never returned after the claim. After validating the claim, the server generates the project with the model-backed build service, saves it in the subscriber workspace, records `founding.app_claimed` in the audit log without key values, and marks the claim ready. A model-generation failure releases the reserved slot rather than reporting a template fallback as a completed build. Each app has its own working page, sample records, fields, workflow statuses, API routes, types, tests and README, and the catalog uses ten layouts (tracker, inbox queue, planning board, calculator, draft studio, directory, intake portal, KPI dashboard, showcase and notes checklist), so no two delivered apps are the same starter template. Delivered apps include Tailwind CSS setup so they render styled when run standalone, and their task graph points only to files that exist in the delivered app. Each app's main action calls `POST /api/actions` on the server. That route requires the declared BYOK keys and makes a real provider request for each one on the server, not only a key check. For example, OpenAI and Anthropic write drafts, Stripe creates a customer, Resend sends an email, Slack and Discord post messages, Notion and Airtable create records, GitHub and Linear create issues, Twilio sends an SMS, Cloudinary uploads an image, Algolia indexes the record and Supabase Storage stores it; the delivered app README lists the action for every key. The route returns the saved record or draft plus a short provider status. A missing or rejected key returns an error and no record. The route never returns a key value. In the sandbox preview, the page falls back to a browser-only record or draft when the app server or its keys are unavailable, and marks the result as local. The published app always requires the server action and its saved keys. A separate server-side integration status route reads the same keys: `GET` reports only whether each key is set, and `POST` tests each provider connection for the **Test keys** button. Each app also includes an optional PostgreSQL schema in `src/db/schema.ts` and `drizzle/0001_initial.sql`. When `DATABASE_URL` is set, the workspace loads and changes records and its working notes through `/api/records` (`GET` lists records and notes, `POST` saves a record, `PATCH` changes status or notes, `DELETE` removes a record, `PUT` restores sample rows and notes) and stores them in PostgreSQL. When `DATABASE_URL` is not set, the workspace keeps records and notes in local browser state and the records route reports browser storage. The workspace footer shows which storage is active. Claims live in `founding_claims`: the 100-slot cap, one claim each for a subscriber and workspace, and one subscriber for each app are enforced together. A building claim older than 15 minutes is released so a crashed build cannot hold a slot or app forever. `GET /api/founding` lists the catalog and remaining slots; `POST /api/founding/claim` claims and builds one app. Set `FORGEPILOT_APP_SECRETS_KEY` so BYOK keys can be encrypted.
+**Live billing health check.** The Worker cron runs a live billing check once a day, and the
+Admin dashboard shows its last result with a **Run billing check** button
+(`GET` and `POST /api/admin/billing/health`, platform admins only). The check confirms the Stripe
+key and account can accept charges, all seven plan and credit-pack prices are active and match
+the app, the default Customer Portal has the required options and all four plan switches, and
+the Stripe webhook endpoint at `/api/billing/webhook` is enabled with every billing event. It
+also creates one Basic Checkout session, expires it at once, and waits for Stripe's expired-session
+notice to be received and processed by the app. No card form opens, no card is charged and no
+workspace or plan changes. The output never shows Stripe keys, price IDs, portal or endpoint IDs,
+session IDs or event IDs. `/api/health` includes `billingHealth` and warns when billing settings
+are missing, the check has never run, failed, is stale (older than 26 hours) or used a different
+Stripe mode. After this change is deployed, run `bun run billing:setup -- --live` again so the live
+webhook endpoint also subscribes to `checkout.session.expired`; the setup script recreates the
+endpoint and uploads its new signing secret to the Worker.
+
+**Founding 100.** The **Founding 100** tab offers 100 different apps, each ready for ForgePilot to build. The first 100 signed-in subscribers can each claim one different app for free: no paid plan and no build credit are needed. Every app needs bring-your-own integration keys. The claim form asks for the subscriber's own key for each integration the chosen app uses, and the server refuses the claim when any key is missing. Before it reserves a slot, the server checks each key with its provider, and a key the provider rejects or cannot confirm stops the claim without using a slot. Keys are stored as encrypted app secret keys in `project_app_settings`, are not written into project files, and are never returned after the claim. The server builds the app with the deterministic ForgePilot Founding 100 generator, saves it in the subscriber workspace, records `founding.app_claimed` in the audit log without key values, and marks the claim ready. The project, its encrypted keys and the ready claim are saved in one database transaction; if any step fails, all three roll back and the free slot is released, so no saved project or key is left behind. Each app has its own working page, sample records, fields, workflow statuses, API routes, types, tests and README, and the catalog uses ten layouts (tracker, inbox queue, planning board, calculator, draft studio, directory, intake portal, KPI dashboard, showcase and notes checklist), so no two delivered apps are the same starter template. Delivered apps include Tailwind CSS setup so they render styled when run standalone, and their task graph points only to files that exist in the delivered app. Each app's main action calls `POST /api/actions` on the server. That route requires the declared BYOK keys and makes a real provider request for each one on the server, not only a key check. For example, OpenAI and Anthropic write drafts, Stripe creates a customer, Resend sends an email, Slack and Discord post messages, Notion and Airtable create records, GitHub and Linear create issues, Twilio sends an SMS, Cloudinary uploads an image, Algolia indexes the record and Supabase Storage stores it; the delivered app README lists the action for every key. The route returns the saved record or draft plus a short provider status. A missing or rejected key returns an error and no record. The route never returns a key value. In the sandbox preview, the page falls back to a browser-only record or draft when the app server or its keys are unavailable, and marks the result as local. The published app always requires the server action and its saved keys. A separate server-side integration status route reads the same keys: `GET` reports only whether each key is set, and `POST` tests each provider connection for the **Test keys** button. Each app also includes an optional PostgreSQL schema in `src/db/schema.ts` and `drizzle/0001_initial.sql`. When `DATABASE_URL` is set, the workspace loads and changes records and its working notes through `/api/records` (`GET` lists records and notes, `POST` saves a record, `PATCH` changes status or notes, `DELETE` removes a record, `PUT` restores sample rows and notes) and stores them in PostgreSQL. When `DATABASE_URL` is not set, the workspace keeps records and notes in local browser state and the records route reports browser storage. The workspace footer shows which storage is active. Claims live in `founding_claims`: the 100-slot cap, one claim each for a subscriber and workspace, and one subscriber for each app are enforced together. A building claim older than 15 minutes is released so a crashed build cannot hold a slot or app forever. `GET /api/founding` lists the catalog and remaining slots; `POST /api/founding/claim` claims and builds one app. Set `FORGEPILOT_APP_SECRETS_KEY` so BYOK keys can be encrypted.
 
 Signup, verification resend and forgot-password use Cloudflare Turnstile when `TURNSTILE_SITE_KEY` and `TURNSTILE_SECRET_KEY` are set; public production hosts refuse these email actions when the secret is missing, while local loopback requests skip the check. Account mail (verification, password reset and invites) also stops at a global hourly cap (`ACCOUNT_MAIL_HOURLY_CAP`, default 60) and a six-per-hour ceiling per address; when the cap is full, signup is turned away before the account is made and existing links stay valid.
 
@@ -405,7 +453,13 @@ defaults to Composio instead of the platform Cloudflare account.
 sidebar. It loads `GET /api/admin/overview`, which checks both the session flag
 and the server allowlist, then reads users, workspaces, memberships, projects,
 deployments, billing rows, credit purchases, disputes, releases, domains, active
-sessions and recent audit events. Revenue shows the configured Stripe mode only
+sessions, Founding 100 claims and recent audit events. The Founding 100 claims
+table shows each claim's slot, app, workspace, status and time, plus the slots
+left. An operator can free a building claim with **Free slot**, which calls
+`POST /api/admin/founding/claims` and frees the slot and app without waiting for
+the 15-minute expiry; ready claims are never removed. The request includes the
+user ID and claim time shown in the table, so a stale request cannot free a newer
+claim in the same slot. Revenue shows the configured Stripe mode only
 (live or test rows never mix): MRR, ARR, paying workspaces, plan breakdown,
 credit-pack gross/refunded/net sales, refunds, revoked credits, open disputes
 and recent purchases. Service configuration is shown as booleans and missing

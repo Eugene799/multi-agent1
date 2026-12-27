@@ -1,9 +1,7 @@
 import { NextResponse } from 'next/server';
 import {
   appSettingValueProblem,
-  deleteAppSetting,
   resolveAppSettingsKeyAsync,
-  saveAppSetting,
 } from '@/lib/forgepilot/app-settings';
 import {
   canWrite,
@@ -13,23 +11,31 @@ import {
 } from '@/lib/forgepilot/auth';
 import { INITIAL_AGENTS, PLATFORM_CONFIG } from '@/lib/forgepilot/config';
 import {
-  completeFoundingClaim,
+  alignFoundingTasks,
+  buildFoundingProjectFiles,
+} from '@/lib/forgepilot/founding-app-files';
+import {
+  checkFoundingClaimAvailability,
   releaseFoundingClaim,
   reserveFoundingClaim,
+  saveFoundingClaim,
+  type FoundingClaimConflict,
 } from '@/lib/forgepilot/founding-claims';
+import {
+  byokCheckFailureMessage,
+  verifyFoundingKeys,
+} from '@/lib/forgepilot/byok-verify';
 import {
   FOUNDING_APP_LIMIT,
   foundingAppById,
   type FoundingAppBlueprint,
 } from '@/lib/forgepilot/founding-hundred';
 import { foundingSpecFor } from '@/lib/forgepilot/founding-app-specs';
-import { createBuildProjectWithModel } from '@/lib/forgepilot/model-build';
+import { createBuildProject } from '@/lib/forgepilot/engine';
 import { logError } from '@/lib/forgepilot/logger';
-import { workspaceHasActivePaidPlan } from '@/lib/forgepilot/billing';
 import {
   readPlatformState,
   recordAudit,
-  writePlatformState,
 } from '@/lib/forgepilot/store';
 import type { BuildProject } from '@/lib/forgepilot/types';
 
@@ -108,9 +114,45 @@ function readByokKeys(
   return { ok: true, keys };
 }
 
-async function releaseQuietly(userId: string, context: Record<string, unknown>): Promise<void> {
+function claimConflictResponse(conflict: FoundingClaimConflict): NextResponse {
+  if (conflict.reason === 'already_claimed') {
+    return failure(
+      409,
+      'already_claimed',
+      'This account already claimed its one free Founding 100 app.',
+      conflict.claim
+        ? {
+            claim: {
+              slot: conflict.claim.slot,
+              appId: conflict.claim.appId,
+              status: conflict.claim.status,
+              projectId: conflict.claim.projectId,
+            },
+          }
+        : {}
+    );
+  }
+  if (conflict.reason === 'app_claimed') {
+    return failure(
+      409,
+      'app_claimed',
+      'Another subscriber already claimed this app. Choose a different app.'
+    );
+  }
+  return failure(
+    409,
+    'limit_reached',
+    'All 100 free Founding 100 apps are claimed.'
+  );
+}
+
+async function releaseQuietly(
+  userId: string,
+  context: Record<string, unknown>,
+  claim: { slot: number; claimedAt: string }
+): Promise<void> {
   try {
-    await releaseFoundingClaim(userId);
+    await releaseFoundingClaim(userId, claim);
   } catch (error) {
     logError('founding.release_failed', error, context);
   }
@@ -136,6 +178,7 @@ export async function POST(request: Request) {
       'This account has read-only access to the workspace.'
     );
   }
+
   let body: unknown;
   try {
     body = await request.json();
@@ -159,25 +202,30 @@ export async function POST(request: Request) {
   const keyResult = readByokKeys(app, body.keys);
   if (!keyResult.ok) return keyResult.response;
 
+  // Report an existing claim, a taken app or a full catalog before any
+  // provider call, so a conflict costs no provider traffic. The locked
+  // reservation below repeats this check before it inserts anything.
+  let availability;
   try {
-    if (!(await workspaceHasActivePaidPlan(user.workspaceId))) {
-      return failure(
-        402,
-        'paid_subscription_required',
-        'Subscribe to any paid plan before claiming your one free Founding 100 app.'
-      );
-    }
+    availability = await checkFoundingClaimAvailability({
+      userId: user.id,
+      workspaceId: user.workspaceId,
+      appId: app.id,
+      limit: FOUNDING_APP_LIMIT,
+    });
   } catch (error) {
-    logError('founding.billing_check_failed', error, {
+    logError('founding.availability_failed', error, {
       workspaceId: user.workspaceId,
       userId: user.id,
+      appId: app.id,
     });
     return failure(
       503,
-      'billing_status_unavailable',
-      'Could not verify your subscription. Please retry.'
+      'founding_unavailable',
+      'Could not check Founding 100 availability. Please retry.'
     );
   }
+  if (!availability.ok) return claimConflictResponse(availability);
 
   let encryptionKey = '';
   try {
@@ -202,6 +250,35 @@ export async function POST(request: Request) {
     );
   }
 
+  // Test every key with its provider before a slot is reserved, so a
+  // mistyped key never uses the subscriber's only free app. Nothing is saved
+  // when a check fails.
+  try {
+    const keyCheck = await verifyFoundingKeys(app.integrations, keyResult.keys);
+    if (!keyCheck.ok) {
+      const rejected = keyCheck.failures.some(
+        (item) => item.status === 'rejected' || item.status === 'missing'
+      );
+      return failure(
+        rejected ? 400 : 503,
+        rejected ? 'byok_key_rejected' : 'byok_check_failed',
+        byokCheckFailureMessage(keyCheck.failures),
+        { keyFailures: keyCheck.failures }
+      );
+    }
+  } catch (error) {
+    logError('founding.key_check_failed', error, {
+      workspaceId: user.workspaceId,
+      userId: user.id,
+      appId: app.id,
+    });
+    return failure(
+      503,
+      'byok_check_failed',
+      'Could not check your integration keys with their providers. Try again in a moment. No free app slot was used.'
+    );
+  }
+
   let reservation;
   try {
     reservation = await reserveFoundingClaim({
@@ -223,37 +300,7 @@ export async function POST(request: Request) {
     );
   }
 
-  if (!reservation.ok) {
-    if (reservation.reason === 'already_claimed') {
-      return failure(
-        409,
-        'already_claimed',
-        'This account already claimed its one free Founding 100 app.',
-        reservation.claim
-          ? {
-              claim: {
-                slot: reservation.claim.slot,
-                appId: reservation.claim.appId,
-                status: reservation.claim.status,
-                projectId: reservation.claim.projectId,
-              },
-            }
-          : {}
-      );
-    }
-    if (reservation.reason === 'app_claimed') {
-      return failure(
-        409,
-        'app_claimed',
-        'Another subscriber already claimed this app. Choose a different app.'
-      );
-    }
-    return failure(
-      409,
-      'limit_reached',
-      'All 100 free Founding 100 apps are claimed.'
-    );
-  }
+  if (!reservation.ok) return claimConflictResponse(reservation);
 
   const claim = reservation.claim;
   const context = {
@@ -265,7 +312,7 @@ export async function POST(request: Request) {
   const projectId = `proj-founder-${claim.slot}-${Date.now().toString(36)}`;
   const spec = foundingSpecFor(app.id);
   if (!spec) {
-    await releaseQuietly(user.id, context);
+    await releaseQuietly(user.id, context, claim);
     logError('founding.spec_missing', new Error(`No spec for ${app.id}`), context);
     return failure(
       503,
@@ -275,20 +322,36 @@ export async function POST(request: Request) {
   }
   let project: BuildProject;
   try {
-    project = await createBuildProjectWithModel({
+    // Founding 100 apps use the deterministic domain generator, not a model.
+    // Each claim gets a verified app with its own fields, records, standalone
+    // styles and server-side BYOK action and status routes, so no two
+    // delivered apps are the same.
+    const foundingFiles = buildFoundingProjectFiles(app);
+    project = createBuildProject({
       id: projectId,
       name: app.name,
-      prompt: `${app.prompt}\n\nFounding app requirements: build a ${spec.archetype} experience for ${spec.plural}. Include secure server-side integrations for: ${app.integrations.map((integration) => integration.label).join(', ')}. Never include secret values in generated files.`,
+      prompt: app.prompt,
       projectType: app.projectType,
       profile: 'quick',
       concurrencyLimit: PLATFORM_CONFIG.defaultConcurrency,
       agentsCatalog: INITIAL_AGENTS,
+      generatedFiles: foundingFiles,
     });
-    if (project.generationSource !== 'model') {
-      throw new Error(project.generationNote ?? 'Model generation did not return a project.');
-    }
+    alignFoundingTasks(project, app, spec);
+    project.generationSource = 'deterministic-fallback';
+    project.generationNote = `Built by the ForgePilot Founding 100 generator as a ${spec.archetype} workspace for ${spec.plural}, with ${app.integrations.length} server-side BYOK provider action${
+      app.integrations.length === 1 ? '' : 's'
+    }.`;
+    project.logs.unshift({
+      id: `log-founding-build-${projectId}`,
+      timestamp: project.createdAt,
+      level: 'success',
+      agentId: 'frontend-engineer',
+      message: `Built the ${app.name} ${spec.archetype} workspace with its own fields, sample ${spec.plural}, server action route and server-side BYOK provider actions.`,
+      durationMs: 0,
+    });
   } catch (error) {
-    await releaseQuietly(user.id, context);
+    await releaseQuietly(user.id, context, claim);
     logError('founding.build_failed', error, context);
     return failure(
       503,
@@ -297,60 +360,25 @@ export async function POST(request: Request) {
     );
   }
 
-  const savedSettingNames: string[] = [];
-  let projectSaved = false;
   try {
-    for (const integration of app.integrations) {
-      await saveAppSetting({
-        workspaceId: user.workspaceId,
-        projectId: project.id,
-        name: integration.envVar,
-        kind: 'secret',
-        value: keyResult.keys[integration.envVar],
-        createdBy: user.id,
-        encryptionKey,
-      });
-      savedSettingNames.push(integration.envVar);
-    }
-
     const state = await readPlatformState(user.workspaceId);
-    await writePlatformState(user.workspaceId, {
-      ...state,
-      projects: [project, ...state.projects.filter((item) => item.id !== project.id)],
+    // The project, its encrypted keys and the ready claim are written in one
+    // transaction. A failure at any step rolls back all three writes before
+    // the building claim below is released.
+    await saveFoundingClaim({
+      userId: user.id,
+      workspaceId: user.workspaceId,
+      slot: claim.slot,
+      claimedAt: claim.claimedAt,
+      project,
+      state,
+      secrets: keyResult.keys,
+      encryptionKey,
     });
-    projectSaved = true;
-
-    const completed = await completeFoundingClaim(user.id, project.id);
-    if (!completed) {
-      throw new Error('The reserved Founding 100 claim could not be completed.');
-    }
   } catch (error) {
-    if (projectSaved) {
-      // Do not leave a saved app behind with no claim and no keys when the
-      // final claim update fails.
-      try {
-        const latest = await readPlatformState(user.workspaceId);
-        await writePlatformState(user.workspaceId, {
-          ...latest,
-          projects: latest.projects.filter((item) => item.id !== project.id),
-          removedProjectIds: [project.id],
-        });
-      } catch (rollbackError) {
-        logError('founding.rollback_failed', rollbackError, context);
-      }
-    }
-    for (const name of savedSettingNames) {
-      try {
-        await deleteAppSetting({
-          workspaceId: user.workspaceId,
-          projectId: project.id,
-          name,
-        });
-      } catch (cleanupError) {
-        logError('founding.cleanup_failed', cleanupError, { ...context, name });
-      }
-    }
-    await releaseQuietly(user.id, context);
+    // Nothing from the transaction remains after a rollback. Release only
+    // this reservation so a newer claim for the same user is never touched.
+    await releaseQuietly(user.id, context, claim);
     logError('founding.save_failed', error, context);
     return failure(
       503,

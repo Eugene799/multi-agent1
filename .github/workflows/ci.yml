@@ -248,3 +248,55 @@ jobs:
             exit 1
           fi
           exit "$status"
+
+  founding-apps:
+    name: Founding 100 generated apps
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    # No database is needed: each app is written to a temp folder and its own
+    # npm test and TypeScript check run against the repository's installed
+    # dependencies. Empty values keep repository settings out of the run.
+    env:
+      DATABASE_URL: ''
+      FORGEPILOT_TEST_DATABASE_URL: ''
+      FOUNDING_RECORDS_TEST_DATABASE_URL: ''
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      # setup-bun only caches its executable, so the packages Bun downloads
+      # are cached here, keyed by the lockfile.
+      - name: Cache Bun install
+        uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: ${{ runner.os }}-bun-${{ hashFiles('bun.lock') }}
+          restore-keys: ${{ runner.os }}-bun-
+
+      - name: Cache npm downloads
+        uses: actions/cache@v4
+        with:
+          path: ~/.npm
+          key: ${{ runner.os }}-npm-founding-apps-${{ hashFiles('scripts/check-founding-apps.ts', 'lib/forgepilot/founding-app-files.ts', 'lib/forgepilot/founding-hundred.ts', 'lib/forgepilot/engine.ts') }}
+          restore-keys: |
+            ${{ runner.os }}-npm-founding-apps-
+
+      # The generator script needs the repository packages. Each generated app
+      # installs its own package.json dependencies once per distinct dependency
+      # set in a temp folder, so the job checks the delivered dependency
+      # boundary without 100 package installs.
+      - run: bun install --frozen-lockfile
+
+      # Runs every app's own `npm test` and `tsc --noEmit`, and prints the
+      # failing app and command output when any generated template breaks.
+      - name: Test and type check generated Founding 100 apps
+        run: bun scripts/check-founding-apps.ts

@@ -16,7 +16,7 @@ import {
   loadBillingConfig,
   testBillingBlockedForRequest,
 } from '@/lib/forgepilot/billing';
-import { consumeBuildCredit } from '@/lib/forgepilot/credits';
+import { consumeBuildCredit, refundBuildCredit } from '@/lib/forgepilot/credits';
 import { isEmailSuppressed } from '@/lib/forgepilot/email-delivery';
 import { logError, logWarn } from '@/lib/forgepilot/logger';
 import { isWorkspacePlatformAdmin } from '@/lib/forgepilot/platform-admin';
@@ -226,8 +226,21 @@ export async function POST(request: Request) {
     );
   }
 
-  let billablePlan: string | undefined;
-  let billableStripeLivemode = false;
+  let chargedCredit: { livemode: boolean; spentFrom: 'plan' | 'pack' } | null = null;
+  const refundChargedCredit = async () => {
+    if (!chargedCredit) return;
+    const charge = chargedCredit;
+    chargedCredit = null;
+    try {
+      await refundBuildCredit(user.workspaceId, charge.livemode, charge.spentFrom);
+    } catch (error) {
+      logError('build.credit_refund_failed', error, {
+        workspaceId: user.workspaceId,
+        userId: user.id,
+      });
+    }
+  };
+
   if (!complimentaryWorkspace) {
     let testModeBlocked = false;
     try {
@@ -253,8 +266,29 @@ export async function POST(request: Request) {
           { status: 402, headers: { 'Cache-Control': 'no-store' } }
         );
       }
-      billablePlan = plan;
-      billableStripeLivemode = !isTestStripeKey(config.secretKey);
+      const livemode = !isTestStripeKey(config.secretKey);
+      const credit = await consumeBuildCredit(user.workspaceId, livemode);
+      if (credit.allowed) {
+        chargedCredit = { livemode, spentFrom: credit.spentFrom ?? 'plan' };
+      }
+      if (!credit.allowed) {
+        logWarn('build.credits_exhausted', {
+          workspaceId: user.workspaceId,
+          userId: user.id,
+          plan,
+        });
+        return NextResponse.json(
+          {
+            error: {
+              code: 'credits_exhausted',
+              message:
+                'This workspace has no build credits left. Buy a credit pack in Settings to keep building.',
+              details: { credits: 0, plan },
+            },
+          },
+          { status: 402, headers: { 'Cache-Control': 'no-store' } }
+        );
+      }
     } catch (error) {
       logError('build.credits_failed', error, {
         workspaceId: user.workspaceId,
@@ -272,44 +306,6 @@ export async function POST(request: Request) {
     }
   }
 
-  const spendBuildCredit = async (): Promise<NextResponse | null> => {
-    if (!billablePlan) return null;
-    try {
-      const credit = await consumeBuildCredit(user.workspaceId, billableStripeLivemode);
-      if (credit.allowed) return null;
-      logWarn('build.credits_exhausted', {
-        workspaceId: user.workspaceId,
-        userId: user.id,
-        plan: billablePlan,
-      });
-      return NextResponse.json(
-        {
-          error: {
-            code: 'credits_exhausted',
-            message:
-              'This workspace has no build credits left. Buy a credit pack in Settings to keep building.',
-            details: { credits: 0, plan: billablePlan },
-          },
-        },
-        { status: 402, headers: { 'Cache-Control': 'no-store' } }
-      );
-    } catch (error) {
-      logError('build.credits_failed', error, {
-        workspaceId: user.workspaceId,
-        userId: user.id,
-      });
-      return NextResponse.json(
-        {
-          error: {
-            code: 'build_unavailable',
-            message: 'Could not check this workspace build credits. Please retry.',
-          },
-        },
-        { status: 503 }
-      );
-    }
-  };
-
   try {
     if (existingProject) {
       const { project, improvedFilePaths } = await improveBuildProjectWithModel({
@@ -323,9 +319,6 @@ export async function POST(request: Request) {
         concurrencyLimit,
         agentsCatalog,
       });
-
-      const creditError = await spendBuildCredit();
-      if (creditError) return creditError;
 
       return NextResponse.json(
         {
@@ -351,21 +344,6 @@ export async function POST(request: Request) {
       agentsCatalog,
     });
 
-    if (projectType === 'fullstack-web-app' && project.generationSource !== 'model') {
-      return NextResponse.json(
-        {
-          error: {
-            code: 'fullstack_generation_unavailable',
-            message: project.generationNote ?? 'AI generation did not return a runnable full-stack app.',
-          },
-        },
-        { status: 503, headers: { 'Cache-Control': 'no-store' } }
-      );
-    }
-
-    const creditError = await spendBuildCredit();
-    if (creditError) return creditError;
-
     return NextResponse.json(
       {
         project,
@@ -377,6 +355,7 @@ export async function POST(request: Request) {
       { status: 201, headers: { 'Cache-Control': 'no-store' } }
     );
   } catch (error) {
+    await refundChargedCredit();
     logError('build.failed', error, { workspaceId: user.workspaceId, userId: user.id });
     // A failed build is rare and the person waits for it, so it is worth a
     // mail. With no mail key set this line does nothing but log.
