@@ -1,13 +1,11 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import type {
   AgentDefinition,
-  AgentId,
   BuildProfileId,
   BuildProject,
   NavigationTabId,
-  OllamaConnectionTestResult,
   ProjectType,
 } from '@/lib/forgepilot/types';
 import {
@@ -25,23 +23,9 @@ import {
   SOFTWARE_FACTORY_MODULES,
   SoftwareFactoryModuleId,
   spawnDynamicAgentSwarm,
-  VisualWorkflowNode,
 } from '@/lib/forgepilot/software-factory';
 import { calculateCommandCenterSummary } from '@/lib/forgepilot/engine';
-import {
-  CheckCircle2,
-  Cpu,
-  Factory,
-  GitBranch,
-  Layers,
-  Play,
-  Rocket,
-  Search,
-  ShieldCheck,
-  Sliders,
-  Terminal,
-  Wrench,
-} from 'lucide-react';
+import { Play, Search } from 'lucide-react';
 
 interface SoftwareFactoryViewProps {
   projects: BuildProject[];
@@ -67,45 +51,19 @@ interface SoftwareFactoryViewProps {
   onNavigate: (tab: NavigationTabId) => void;
 }
 
-const INITIAL_WORKFLOW_NODES: VisualWorkflowNode[] = [
-  {
-    id: 'wf-node-1',
-    label: '1. Product Scope & Missing Requirements Gate',
-    type: 'agent-task',
-    agentId: 'product-planner',
-    lane: 1,
-    requiresApproval: false,
-    status: 'passed',
-  },
-  {
-    id: 'wf-node-2',
-    label: '2. Parallel Architecture & UI Design Fork',
-    type: 'parallel-fork',
-    agentId: 'software-architect',
-    lane: 2,
-    requiresApproval: false,
-    status: 'passed',
-  },
-  {
-    id: 'wf-node-3',
-    label: '3. Security & Secret Hygiene Condition Gate',
-    type: 'condition-gate',
-    agentId: 'security-agent',
-    lane: 3,
-    requiresApproval: false,
-    conditionExpression: 'secretScanClean === true && testsPassed === 11',
-    status: 'passed',
-  },
-  {
-    id: 'wf-node-4',
-    label: '4. Consequential Action & Production Release Approval',
-    type: 'human-approval',
-    agentId: 'devops-agent',
-    lane: 4,
-    requiresApproval: true,
-    status: 'awaiting-approval',
-  },
-];
+function swarmStatusMeta(status: DynamicSwarmAgentInstance['status']): {
+  label: string;
+  toneClass: string;
+  showDuration: boolean;
+} {
+  if (status === 'completed-and-terminated') {
+    return { label: 'Done', toneClass: 'text-emerald-700', showDuration: true };
+  }
+  if (status === 'failed') {
+    return { label: 'Failed', toneClass: 'text-red-700', showDuration: true };
+  }
+  return { label: 'Running', toneClass: 'text-blue-700', showDuration: false };
+}
 
 export function SoftwareFactoryView({
   projects,
@@ -144,19 +102,14 @@ export function SoftwareFactoryView({
   >('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
 
-  // Dynamic Agent Swarm (#1) & Visual Workflow Builder (#2)
+  // Dynamic Agent Swarm (#1)
   const [swarmObjective, setSwarmObjective] = useState<string>(
     'Harden multi-tenant appointment booking concurrency, Stripe webhook retries, and mobile accessibility'
   );
   const [swarmInstances, setSwarmInstances] = useState<
     DynamicSwarmAgentInstance[]
   >([]);
-  const [workflowNodes, setWorkflowNodes] = useState<VisualWorkflowNode[]>(
-    INITIAL_WORKFLOW_NODES
-  );
-  const [newNodeLabel, setNewNodeLabel] = useState<string>('');
-  const [newNodeType, setNewNodeType] =
-    useState<VisualWorkflowNode['type']>('agent-task');
+  const [isSwarmRunning, setIsSwarmRunning] = useState<boolean>(false);
 
   // Model Competition Mode (#15)
   const [competitionTaskPrompt, setCompetitionTaskPrompt] = useState<string>(
@@ -168,20 +121,6 @@ export function SoftwareFactoryView({
   const [competitionError, setCompetitionError] = useState<string | null>(null);
   const [isRunningLiveOllamaCompetition, setIsRunningLiveOllamaCompetition] =
     useState<boolean>(false);
-
-  // Agent Security Permissions (#59) & Persistent Project Memory (#17)
-  const [requireApprovalForSensitiveOps, setRequireApprovalForSensitiveOps] =
-    useState<boolean>(true);
-  const [strictFileOwnershipLock, setStrictFileOwnershipLock] =
-    useState<boolean>(true);
-  const [blockClientSecretReads, setBlockClientSecretReads] =
-    useState<boolean>(true);
-  const [projectMemories, setProjectMemories] = useState<string[]>([
-    'ADR-001: All LLM calls route exclusively through server-side Ollama Cloud adapter (https://ollama.com) using process.env.OLLAMA_API_KEY.',
-    'ADR-002: Frontend Engineer leads visual design on every task with a screen; tabular-nums enforced on all metrics.',
-    'ADR-003: Production deployments and consequential operations require explicit human approval checkbox confirmation.',
-  ]);
-  const [newMemoryEntry, setNewMemoryEntry] = useState<string>('');
 
   // Live Feature Execution Ledger
   const [executionLedger, setExecutionLedger] = useState<
@@ -195,18 +134,7 @@ export function SoftwareFactoryView({
       agentName: string;
       outcome: string;
     }>
-  >([
-    {
-      id: 'exec-init-1',
-      timestamp: new Date().toISOString(),
-      featureNumber: 60,
-      featureTitle: 'Build Quality Score',
-      moduleCode: '01',
-      priority: 'P3',
-      agentName: 'QA & Verification Swarm',
-      outcome: `Computed 6-dimension Build Quality Score for "${activeProject.name}" across 11 verification gates.`,
-    },
-  ]);
+  >([]);
 
   const activeQualityScore = useMemo(
     () => calculateBuildQualityScore(activeProject),
@@ -416,75 +344,64 @@ export function SoftwareFactoryView({
   };
 
   const handleSpawnSwarm = async () => {
-    const spawned = spawnDynamicAgentSwarm(swarmObjective, agents);
-    setSwarmInstances(spawned.map((s) => ({ ...s, status: 'executing' })));
-    const specialistAgents = spawned
-      .map((s) => agents.find((a) => a.id === s.parentSpecialistId))
-      .filter((a): a is AgentDefinition => Boolean(a));
-    const results = await Promise.all(
-      specialistAgents.map((agent) =>
-        Promise.resolve(
-          onRunTargetedAgentTask(
-            agent,
-            `Dynamic Agent Swarm: ${swarmObjective}\nSpecialist scope: ${spawned.find((s) => s.parentSpecialistId === agent.id)?.taskScope || swarmObjective}`
+    if (isSwarmRunning) return;
+    setIsSwarmRunning(true);
+    try {
+      const spawned = spawnDynamicAgentSwarm(swarmObjective, agents);
+      const runs = spawned.map((instance) => ({
+        instance,
+        agent: agents.find((candidate) => candidate.id === instance.parentSpecialistId),
+      }));
+      setSwarmInstances(spawned.map((instance) => ({ ...instance, status: 'executing' })));
+
+      let okCount = 0;
+      for (const run of runs) {
+        const started = Date.now();
+        let ok = false;
+        if (run.agent) {
+          try {
+            const result = await onRunTargetedAgentTask(
+              run.agent,
+              `Dynamic Agent Swarm: ${swarmObjective}\nSpecialist scope: ${run.instance.taskScope || swarmObjective}`
+            );
+            ok = result.ok;
+          } catch {
+            ok = false;
+          }
+        }
+        if (ok) okCount += 1;
+        const status: DynamicSwarmAgentInstance['status'] = ok
+          ? 'completed-and-terminated'
+          : 'failed';
+        const durationMs = Date.now() - started;
+        setSwarmInstances((prev) =>
+          prev.map((instance) =>
+            instance.id === run.instance.id ? { ...instance, status, durationMs } : instance
           )
-        ).then(
-          () => ({ id: agent.id, ok: true }),
-          () => ({ id: agent.id, ok: false })
-        )
-      )
-    );
-    setSwarmInstances(
-      spawned.map((s, idx) => ({
-        ...s,
-        status: results[idx]?.ok ? 'completed-and-terminated' : 'spawned',
-        durationMs: s.durationMs,
-      }))
-    );
-    const okCount = results.filter((r) => r.ok).length;
-    setExecutionLedger((prev) => [
-      {
-        id: `exec-swarm-${prev.length + 1}`,
-        timestamp: new Date().toISOString(),
-        featureNumber: 1,
-        featureTitle: 'Dynamic Agent Swarm',
-        moduleCode: '04',
-        priority: 'P0',
-        agentName: specialistAgents.map((a) => a.name).join(' + ') || 'Agents',
-        outcome: `Ran ${specialistAgents.length} real agent task(s) for "${swarmObjective}"; ${okCount} returned a successful response.`,
-      },
-      ...prev,
-    ]);
-  };
+        );
+      }
 
-  const handleAddWorkflowNode = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newNodeLabel.trim()) return;
-    const nextNode: VisualWorkflowNode = {
-      id: `wf-node-${Date.now()}`,
-      label: `${workflowNodes.length + 1}. ${newNodeLabel.trim()}`,
-      type: newNodeType,
-      agentId: 'software-architect',
-      lane: workflowNodes.length + 1,
-      requiresApproval: newNodeType === 'human-approval',
-      status:
-        newNodeType === 'human-approval' ? 'awaiting-approval' : 'ready',
-    };
-    setWorkflowNodes((prev) => [...prev, nextNode]);
-    setNewNodeLabel('');
-  };
-
-  const handleToggleWorkflowNodeApproval = (nodeId: string) => {
-    setWorkflowNodes((prev) =>
-      prev.map((n) =>
-        n.id === nodeId
-          ? {
-              ...n,
-              status: n.status === 'passed' ? 'awaiting-approval' : 'passed',
-            }
-          : n
-      )
-    );
+      const failedCount = runs.length - okCount;
+      setExecutionLedger((prev) => [
+        {
+          id: `exec-swarm-${prev.length + 1}`,
+          timestamp: new Date().toISOString(),
+          featureNumber: 1,
+          featureTitle: 'Dynamic Agent Swarm',
+          moduleCode: '04',
+          priority: 'P0',
+          agentName:
+            runs
+              .map((run) => run.agent?.name)
+              .filter((name): name is string => Boolean(name))
+              .join(' + ') || 'Agents',
+          outcome: `Ran ${runs.length} agent task(s) for "${swarmObjective}"; ${okCount} succeeded, ${failedCount} failed.`,
+        },
+        ...prev,
+      ]);
+    } finally {
+      setIsSwarmRunning(false);
+    }
   };
 
   const handleRunLiveModelCompetition = async () => {
@@ -935,22 +852,22 @@ Describe an entire business or SaaS product in one prompt. This runs the real Ol
         </div>
       </section>
 
-      {/* P0 WORKBENCHES: Dynamic Agent Swarm (#1), Visual Workflow Builder (#2), Model Competition (#15), Build Quality Score (#60) */}
+      {/* P0 WORKBENCHES: Dynamic Agent Swarm (#1), Model Competition (#15), Build Quality Score (#60) */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        {/* Workbench A: Dynamic Agent Swarm (#1) & Visual Workflow Builder (#2) */}
+        {/* Workbench A: Dynamic Agent Swarm (#1) */}
         <section
-          aria-labelledby="swarm-workflow-heading"
+          aria-labelledby="swarm-heading"
           className="surface p-6 space-y-5"
         >
           <div className="border-b border-line pb-3">
             <div className="text-xs font-mono text-muted">
-              Module 04 · Workflow Studio · Priority P0 (Features #1 & #2)
+              Module 04 · Workflow Studio · Priority P0 (Feature #1)
             </div>
             <h2
-              id="swarm-workflow-heading"
+              id="swarm-heading"
               className="text-base font-bold text-text"
             >
-              1. Dynamic Agent Swarm & 2. Visual Workflow Builder
+              1. Dynamic Agent Swarm
             </h2>
           </div>
 
@@ -972,120 +889,49 @@ Describe an entire business or SaaS product in one prompt. This runs the real Ol
               />
               <button
                 type="button"
+                disabled={isSwarmRunning}
                 onClick={handleSpawnSwarm}
-                className="px-3.5 py-1.5 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                className="px-3.5 py-1.5 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap shrink-0"
               >
-                Spawn Ephemeral Swarm
+                {isSwarmRunning ? 'Swarm Running...' : 'Spawn Ephemeral Swarm'}
               </button>
             </div>
 
             <div className="divide-y divide-slate-200 border border-line rounded-lg">
-              {swarmInstances.map((inst) => (
-                <div
-                  key={inst.id}
-                  className="p-2.5 text-xs flex items-center justify-between gap-3"
-                >
-                  <div className="min-w-0">
-                    <div className="font-semibold text-text truncate">
-                      {inst.title} · <span className="font-mono text-muted">{inst.assignedModel}</span>
-                    </div>
-                    <div className="text-muted truncate">{inst.taskScope}</div>
-                  </div>
-                  <span className="font-mono text-emerald-700 whitespace-nowrap shrink-0 tabular-nums">
-                    {inst.durationMs}ms · Terminated
-                  </span>
-                </div>
-              ))}
-            </div>
-          </div>
-
-          {/* Visual Workflow Builder */}
-          <div className="space-y-3 pt-3 border-t border-line">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-text">
-                Visual Workflow Builder (Conditions, Approvals & Parallel Lanes)
-              </span>
-              <span className="text-xs font-mono text-muted tabular-nums">
-                {workflowNodes.length} workflow stages
-              </span>
-            </div>
-
-            <form onSubmit={handleAddWorkflowNode} className="flex gap-2">
-              <input
-                type="text"
-                placeholder="Add workflow stage or approval gate..."
-                aria-label="New workflow stage title"
-                value={newNodeLabel}
-                onChange={(e) => setNewNodeLabel(e.target.value)}
-                className="flex-1 rounded-lg border border-line-strong px-3 py-1.5 text-xs text-text"
-              />
-              <select
-                aria-label="Workflow node type"
-                value={newNodeType}
-                onChange={(e) =>
-                  setNewNodeType(
-                    e.target.value as VisualWorkflowNode['type']
-                  )
-                }
-                className="rounded-lg border border-line-strong px-2.5 py-1.5 text-xs text-text bg-surface"
-              >
-                <option value="agent-task">Agent Task</option>
-                <option value="parallel-fork">Parallel Fork</option>
-                <option value="condition-gate">Condition Gate</option>
-                <option value="human-approval">Approval Gate</option>
-              </select>
-              <button
-                type="submit"
-                className="px-3 py-1.5 text-xs font-semibold text-white bg-ink hover:bg-ink-2 rounded-lg transition-colors whitespace-nowrap shrink-0"
-              >
-                Add Stage
-              </button>
-            </form>
-
-            <div className="divide-y divide-slate-200 border border-line rounded-lg">
-              {workflowNodes.map((node) => (
-                <div
-                  key={node.id}
-                  className="p-2.5 text-xs flex items-center justify-between gap-3"
-                >
-                  <div>
-                    <div className="font-semibold text-text">
-                      {node.label}
-                    </div>
-                    <div className="text-muted font-mono">
-                      Lane {node.lane} · Type: {node.type}
-                      {node.conditionExpression
-                        ? ` · Rule: ${node.conditionExpression}`
-                        : ''}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => handleToggleWorkflowNodeApproval(node.id)}
-                    className={`px-2.5 py-1 rounded text-xs font-medium whitespace-nowrap shrink-0 ${
-                      node.status === 'passed'
-                        ? 'bg-success-soft text-success border border-line'
-                        : 'bg-warn-soft text-warn border border-line'
-                    }`}
+              {swarmInstances.map((inst) => {
+                const statusMeta = swarmStatusMeta(inst.status);
+                return (
+                  <div
+                    key={inst.id}
+                    className="p-2.5 text-xs flex items-center justify-between gap-3"
                   >
-                    {node.status === 'passed'
-                      ? 'Gate Approved'
-                      : 'Approve Gate'}
-                  </button>
-                </div>
-              ))}
+                    <div className="min-w-0">
+                      <div className="font-semibold text-text truncate">
+                        {inst.title} · <span className="font-mono text-muted">{inst.assignedModel}</span>
+                      </div>
+                      <div className="text-muted truncate">{inst.taskScope}</div>
+                    </div>
+                    <span
+                      className={`font-mono whitespace-nowrap shrink-0 tabular-nums ${statusMeta.toneClass}`}
+                    >
+                      {statusMeta.label}
+                      {statusMeta.showDuration ? ` · ${inst.durationMs}ms` : ''}
+                    </span>
+                  </div>
+                );
+              })}
             </div>
           </div>
         </section>
 
-        {/* Workbench B: Model Competition Mode (#15), Build Quality Score (#60) & Agent Permissions (#59) */}
+        {/* Workbench B: Model Competition Mode (#15) & Build Quality Score (#60) */}
         <section
           aria-labelledby="competition-quality-heading"
           className="surface p-6 space-y-5"
         >
           <div className="border-b border-line pb-3">
             <div className="text-xs font-mono text-muted">
-              Module 02 & Module 01 · Features #15, #17, #59, #60
+              Module 02 & Module 01 · Features #15 & #60
             </div>
             <h2
               id="competition-quality-heading"
@@ -1198,75 +1044,6 @@ Describe an entire business or SaaS product in one prompt. This runs the real Ol
                   <span className="font-mono font-bold text-text tabular-nums">
                     {pillar.val}%
                   </span>
-                </div>
-              ))}
-            </div>
-          </div>
-
-          {/* Feature #59: Agent Security Permissions & Feature #17: Persistent Project Memory */}
-          <div className="pt-3 border-t border-line space-y-2">
-            <div className="text-xs font-semibold text-text">
-              59. Agent Security Permissions & 17. Persistent Project Memory
-            </div>
-            <div className="flex flex-wrap gap-4 text-xs text-text">
-              <label className="flex items-center gap-1.5 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={strictFileOwnershipLock}
-                  onChange={(e) => setStrictFileOwnershipLock(e.target.checked)}
-                />
-                <span>Strict Per-Agent File Ownership Locks</span>
-              </label>
-              <label className="flex items-center gap-1.5 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={blockClientSecretReads}
-                  onChange={(e) => setBlockClientSecretReads(e.target.checked)}
-                />
-                <span>Block Secret Env Access in Client Agents</span>
-              </label>
-              <label className="flex items-center gap-1.5 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={requireApprovalForSensitiveOps}
-                  onChange={(e) =>
-                    setRequireApprovalForSensitiveOps(e.target.checked)
-                  }
-                />
-                <span>Require Approval for Consequential Actions (#45/#59)</span>
-              </label>
-            </div>
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                if (!newMemoryEntry.trim()) return;
-                setProjectMemories((prev) => [
-                  `ADR-00${prev.length + 1}: ${newMemoryEntry.trim()}`,
-                  ...prev,
-                ]);
-                setNewMemoryEntry('');
-              }}
-              className="flex gap-2 pt-1"
-            >
-              <input
-                type="text"
-                placeholder="Add persistent architectural decision or project rule..."
-                aria-label="New project memory rule"
-                value={newMemoryEntry}
-                onChange={(e) => setNewMemoryEntry(e.target.value)}
-                className="flex-1 rounded-lg border border-line-strong px-3 py-1 text-xs text-text"
-              />
-              <button
-                type="submit"
-                className="px-3 py-1 text-xs font-semibold text-text bg-surface-2 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap"
-              >
-                Save Memory
-              </button>
-            </form>
-            <div className="text-xs text-muted space-y-1 pt-1">
-              {projectMemories.slice(0, 3).map((mem, idx) => (
-                <div key={idx} className="truncate font-mono text-[11px]">
-                  {mem}
                 </div>
               ))}
             </div>

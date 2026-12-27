@@ -115,19 +115,8 @@ export interface DynamicSwarmAgentInstance {
   assignedModel: string;
   taskScope: string;
   dependencyTaskIds: string[];
-  status: 'spawned' | 'executing' | 'completed-and-terminated';
+  status: 'spawned' | 'executing' | 'completed-and-terminated' | 'failed';
   durationMs: number;
-}
-
-export interface VisualWorkflowNode {
-  id: string;
-  label: string;
-  type: 'agent-task' | 'condition-gate' | 'human-approval' | 'parallel-fork';
-  agentId?: AgentId;
-  lane: number;
-  requiresApproval: boolean;
-  conditionExpression?: string;
-  status: 'ready' | 'passed' | 'awaiting-approval';
 }
 
 export interface ModelCompetitionEntry {
@@ -157,9 +146,9 @@ export const SOFTWARE_FACTORY_MODULES: SoftwareFactoryModule[] = [
     id: '02-agent-intelligence',
     code: '02',
     name: 'Agent Intelligence',
-    subtitle: '16 core + 24 specialist agents, model routing, memory, skills, benchmarks',
+    subtitle: '16 core + 24 specialist agents, model routing, skills, benchmarks',
     description:
-      'Coordinates intelligent model routing, multi-model competition, benchmark labs, persistent project memory, self-improving skills, and strict agent security permissions.',
+      'Coordinates intelligent model routing, multi-model competition, benchmark labs, context optimization, and self-improving skills.',
     featureNumbers: [14, 15, 16, 17, 18, 19, 20, 21, 59],
   },
   {
@@ -175,9 +164,9 @@ export const SOFTWARE_FACTORY_MODULES: SoftwareFactoryModule[] = [
     id: '04-workflow-studio',
     code: '04',
     name: 'Workflow Studio',
-    subtitle: 'Visual orchestration, integrations, automation',
+    subtitle: 'Swarm orchestration, integrations, automation',
     description:
-      'Dynamic Agent Swarm spawner, drag-and-drop Visual Workflow Builder with approval gates, external API Integration Builder, API Marketplace, and Scheduled Autonomous Builds.',
+      'Dynamic Agent Swarm spawner, external API Integration Builder, API Marketplace, and Scheduled Autonomous Builds.',
     featureNumbers: [1, 2, 40, 52, 53],
   },
   {

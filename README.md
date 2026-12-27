@@ -141,8 +141,7 @@ Power the 5 Advanced Autonomous Engineering Suites:
 │   ├── ollama-client.ts          # Official Ollama Cloud SDK wrapper (https://ollama.com)
 │   ├── labs-real.ts              # Live labs: consensus, competition, self-heal, A/B and URL ingest
 │   ├── software-factory.ts       # 60 Software Factory features, 8 domain factories, 11-stage Self-Directed Builder
-│   ├── test-ollama.ts            # CLI multi-model connectivity & benchmark tester
-│   └── types.ts                  # Strict TypeScript interfaces across all modules
+│   └── types.ts                   # Strict TypeScript interfaces across all modules
 └── .env.example                  # Documented environment variable template (no hardcoded secrets)
 ```
 
@@ -503,5 +502,5 @@ and recent purchases. Service configuration is shown as booleans and missing
 variable names, never secret values.
 
 **Atom.com sign-in promo.** The sign-in screen shows an Atom.com domain
-promotion section with the hero image at `public/atom-domains-hero.png`, the
+promotion section with the hero image at `public/atom-domains-hero.webp`, the
 benefits list and buttons linking to `https://www.atom.com/rm/0AIWo64LAP`.

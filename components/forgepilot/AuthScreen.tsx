@@ -47,7 +47,7 @@ function AtomPromoSection() {
       <div className="relative h-44 w-full sm:h-56 lg:h-64">
         <div
           className="absolute inset-0 bg-cover bg-center"
-          style={{ backgroundImage: "url('/atom-domains-hero.png')" }}
+          style={{ backgroundImage: "url('/atom-domains-hero.webp')" }}
           role="img"
           aria-label="A creator with a laptop overlooking a futuristic city and a glowing holographic globe"
         />

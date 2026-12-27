@@ -813,14 +813,17 @@ export default function ForgePilotPlatformPage({
     agentPrompt?: string;
     jobDescription?: string;
   }): Promise<{ ok: boolean; notice?: string; error?: string }> => {
-    if (!activeProject) {
+    const latestProject = activeProject
+      ? projectsRef.current.find((project) => project.id === activeProject.id)
+      : undefined;
+    if (!latestProject) {
       return { ok: false, error: 'Create or open a project before running an agent task.' };
     }
     try {
       const response = await fetch('/api/agents/execute', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...payload, project: activeProject }),
+        body: JSON.stringify({ ...payload, project: latestProject }),
       });
       const data = (await response.json().catch(() => null)) as
         | {
