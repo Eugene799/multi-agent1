@@ -1,3 +1,6 @@
 [test]
 # Playwright specs under e2e/ run with `bunx playwright test`, not `bun test`.
 pathIgnorePatterns = ["e2e/**"]
+# Unit tests ignore project secrets injected into the shell; explicit Postgres
+# test opt-ins stay. See lib/forgepilot/test-env.ts.
+preload = ["./lib/forgepilot/test-preload.ts"]

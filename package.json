@@ -17,8 +17,9 @@
     "smoke:live": "bun scripts/live-smoke.ts",
     "clean": "next clean",
     "preview": "bun run build:worker && opennextjs-cloudflare preview",
-    "deploy": "bun run build:worker && opennextjs-cloudflare deploy",
+    "deploy": "bun run build:worker && opennextjs-cloudflare deploy && bun run deploy:check",
     "deploy:check": "bun scripts/post-deploy-check.ts",
+    "live-ui:check": "bun scripts/live-ui-check.ts",
     "upload": "bun run build:worker && opennextjs-cloudflare upload",
     "cf-typegen": "wrangler types --env-interface CloudflareEnv cloudflare-env.d.ts"
   },

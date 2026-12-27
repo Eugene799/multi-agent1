@@ -1,11 +1,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  checkCriticalSecrets,
   checkHealthResponse,
   checkLatestWorkerVersion,
   checkStripePublishableKeyBinding,
+  checkStripePublishableKeyMatchesConfig,
+  defaultBaseUrlFromWrangler,
   describeWorkerReadError,
   evaluatePostDeployChecks,
+  expectedStripePublishableKey,
   formatPostDeployReport,
   parsePostDeployArgs,
   POST_DEPLOY_CHECK_NAMES,
@@ -16,6 +20,14 @@ import {
 const NEW_VERSION = '45409950-7bf1-4557-88f9-3292ec655c9e';
 const OLD_VERSION = '5bc4371a-eda2-4f2f-acfe-fe07c0c909f7';
 const PUBLISHABLE_KEY = 'pk_live_testvalueonlynotarealkey000000000000000000000000000000000000000000000000';
+const WRANGLER_CONFIG = `{
+  // Plain Worker variables.
+  "name": "multi-agent1",
+  "vars": {
+    "APP_URL": "https://network-x-ai.win", // keep URLs intact
+    "STRIPE_PUBLISHABLE_KEY": "${PUBLISHABLE_KEY}",
+  },
+}`;
 const HEALTH_OK = { status: 'ok', database: 'postgres', warnings: [] };
 const VERSIONS = { items: [{ id: NEW_VERSION, number: 416 }, { id: OLD_VERSION, number: 415 }] };
 const DEPLOYMENTS = {
@@ -36,6 +48,8 @@ const SETTINGS = {
   bindings: [
     { name: 'APP_URL', type: 'plain_text', text: 'https://network-x-ai.win' },
     { name: 'DATABASE_URL', type: 'secret_text' },
+    { name: 'OLLAMA_API_KEY', type: 'secret_text' },
+    { name: 'FORGEPILOT_VERIFY_TOKEN', type: 'secret_text' },
     { name: STRIPE_PUBLISHABLE_KEY_NAME, type: 'plain_text', text: PUBLISHABLE_KEY },
   ],
 };
@@ -47,6 +61,7 @@ function passingInput(overrides: Partial<PostDeployInput> = {}): PostDeployInput
     versions: { ok: true, data: VERSIONS },
     deployments: { ok: true, data: DEPLOYMENTS },
     settings: { ok: true, data: SETTINGS },
+    wranglerConfig: { ok: true, data: WRANGLER_CONFIG },
     ...overrides,
   };
 }
@@ -60,17 +75,21 @@ test('post-deploy check passes when health is ok, the newest version is active a
     [
       POST_DEPLOY_CHECK_NAMES.health,
       POST_DEPLOY_CHECK_NAMES['worker-version'],
+      POST_DEPLOY_CHECK_NAMES['critical-secrets'],
       POST_DEPLOY_CHECK_NAMES['stripe-publishable-key'],
+      POST_DEPLOY_CHECK_NAMES['stripe-publishable-key-source'],
     ]
   );
   assert.equal(report.checks.every((check) => check.ok), true);
 
   const output = formatPostDeployReport(report);
-  assert.equal(output.split('\n').length, 3);
+  assert.equal(output.split('\n').length, 5);
   assert.equal(output.includes('\nFAIL '), false);
   assert.equal(output.includes('PASS /api/health is ok'), true);
   assert.equal(output.includes('PASS Latest Worker version is active'), true);
+  assert.equal(output.includes('PASS Critical secrets are secret bindings'), true);
   assert.equal(output.includes('PASS STRIPE_PUBLISHABLE_KEY is a plain variable'), true);
+  assert.equal(output.includes('PASS STRIPE_PUBLISHABLE_KEY matches wrangler.jsonc'), true);
   assert.equal(output.includes(NEW_VERSION), true);
   assert.equal(output.includes('100%'), true);
   assert.equal(
@@ -270,9 +289,11 @@ test('evaluate reports each failed read without hiding the other checks', () => 
   assert.match(report.checks[0].detail, /offline/);
   assert.match(report.checks[1].detail, /HTTP 403/);
   assert.match(report.checks[2].detail, /HTTP 403/);
+  assert.match(report.checks[3].detail, /HTTP 403/);
+  assert.match(report.checks[4].detail, /HTTP 403/);
 
   const output = formatPostDeployReport(report);
-  assert.equal(output.split('\n').length, 3);
+  assert.equal(output.split('\n').length, 5);
   assert.equal(output.split('\n').every((line) => line.startsWith('FAIL ')), true);
 });
 
@@ -339,6 +360,10 @@ test('argument parsing rejects missing values, unknown options, extra arguments 
   );
   assert.equal(emptyWorker.ok, false);
   if (!emptyWorker.ok) assert.match(emptyWorker.error, /Worker name is empty/);
+
+  const badDefault = parsePostDeployArgs([], {}, { ...ARG_DEFAULTS, baseUrl: 'not a url' });
+  assert.equal(badDefault.ok, false);
+  if (!badDefault.ok) assert.match(badDefault.error, /not a valid http\(s\) base URL/);
 });
 
 test('Worker read errors keep the not-found message without the workers.dev hint', () => {
@@ -356,4 +381,191 @@ test('Worker read errors keep the not-found message without the workers.dev hint
 
   assert.equal(describeWorkerReadError([], 403), 'HTTP 403');
   assert.equal(describeWorkerReadError(undefined, 502), 'HTTP 502');
+});
+
+test('critical secrets must stay secret_text bindings and values are never printed', () => {
+  const good = checkCriticalSecrets(SETTINGS, 'multi-agent1');
+  assert.equal(good.ok, true);
+  assert.match(good.detail, /DATABASE_URL, OLLAMA_API_KEY, FORGEPILOT_VERIFY_TOKEN/);
+  assert.match(good.detail, /secret_text/);
+
+  const missing = checkCriticalSecrets(
+    { bindings: SETTINGS.bindings.filter((binding) => binding.name !== 'OLLAMA_API_KEY') },
+    'multi-agent1'
+  );
+  assert.equal(missing.ok, false);
+  assert.match(missing.detail, /OLLAMA_API_KEY is missing/);
+  assert.equal(missing.detail.includes('DATABASE_URL is missing'), false);
+
+  const leakedDsn = 'postgres://user:secret-pass@db.example.test/app';
+  const plain = checkCriticalSecrets(
+    {
+      bindings: SETTINGS.bindings.map((binding) =>
+        binding.name === 'DATABASE_URL'
+          ? { name: 'DATABASE_URL', type: 'plain_text', text: leakedDsn }
+          : binding
+      ),
+    },
+    'multi-agent1'
+  );
+  assert.equal(plain.ok, false);
+  assert.match(plain.detail, /DATABASE_URL is a plain variable \(plain_text\), not a secret binding/);
+  assert.equal(plain.detail.includes(leakedDsn), false);
+  assert.equal(plain.detail.includes('secret-pass'), false);
+
+  const duplicate = checkCriticalSecrets(
+    {
+      bindings: [...SETTINGS.bindings, { name: 'OLLAMA_API_KEY', type: 'secret_text' }],
+    },
+    'multi-agent1'
+  );
+  assert.equal(duplicate.ok, false);
+  assert.match(duplicate.detail, /OLLAMA_API_KEY has 2 bindings/);
+});
+
+test('wrangler.jsonc parsing accepts comments and trailing commas and reads the Stripe key', () => {
+  assert.deepEqual(expectedStripePublishableKey(WRANGLER_CONFIG), {
+    ok: true,
+    data: PUBLISHABLE_KEY,
+  });
+  assert.deepEqual(
+    expectedStripePublishableKey(`{
+      /* block comment */
+      "vars": {
+        "STRIPE_PUBLISHABLE_KEY": "pk_test_block" // line comment
+      }
+    }`),
+    { ok: true, data: 'pk_test_block' }
+  );
+
+  const invalid = expectedStripePublishableKey('{ not json');
+  assert.equal(invalid.ok, false);
+  if (!invalid.ok) assert.match(invalid.detail, /not valid JSON/);
+
+  const noVars = expectedStripePublishableKey('{ "name": "multi-agent1" }');
+  assert.equal(noVars.ok, false);
+  if (!noVars.ok) assert.match(noVars.detail, /no vars object/);
+
+  const noKey = expectedStripePublishableKey(
+    '{ "vars": { "APP_URL": "https://network-x-ai.win" } }'
+  );
+  assert.equal(noKey.ok, false);
+  if (!noKey.ok) assert.match(noKey.detail, /no STRIPE_PUBLISHABLE_KEY string in vars/);
+
+  const nonString = expectedStripePublishableKey(
+    '{ "vars": { "STRIPE_PUBLISHABLE_KEY": 123 } }'
+  );
+  assert.equal(nonString.ok, false);
+
+  const arrayRoot = expectedStripePublishableKey('[]');
+  assert.equal(arrayRoot.ok, false);
+  if (!arrayRoot.ok) assert.match(arrayRoot.detail, /does not contain a JSON object/);
+});
+
+test('Stripe check requires the Worker value to match wrangler.jsonc', () => {
+  const wranglerConfig = { ok: true as const, data: WRANGLER_CONFIG };
+
+  const good = checkStripePublishableKeyMatchesConfig(SETTINGS, wranglerConfig, 'multi-agent1');
+  assert.equal(good.ok, true);
+  assert.match(good.detail, /matches vars\.STRIPE_PUBLISHABLE_KEY in wrangler\.jsonc/);
+  assert.equal(good.detail.includes(PUBLISHABLE_KEY), false);
+
+  const otherKey = 'pk_live_othervalue000000000000000000000000000000000000000000000000000000000000';
+  const mismatch = checkStripePublishableKeyMatchesConfig(
+    {
+      bindings: [
+        { name: STRIPE_PUBLISHABLE_KEY_NAME, type: 'plain_text', text: otherKey },
+      ],
+    },
+    wranglerConfig,
+    'multi-agent1'
+  );
+  assert.equal(mismatch.ok, false);
+  assert.match(mismatch.detail, /does not match vars\.STRIPE_PUBLISHABLE_KEY/);
+  assert.match(mismatch.detail, new RegExp(`${otherKey.length} characters`));
+  assert.equal(mismatch.detail.includes(otherKey), false);
+  assert.equal(mismatch.detail.includes(PUBLISHABLE_KEY), false);
+
+  const secret = checkStripePublishableKeyMatchesConfig(
+    { bindings: [{ name: STRIPE_PUBLISHABLE_KEY_NAME, type: 'secret_text' }] },
+    wranglerConfig,
+    'multi-agent1'
+  );
+  assert.equal(secret.ok, false);
+  assert.match(secret.detail, /not a plain variable/);
+
+  const missing = checkStripePublishableKeyMatchesConfig(
+    { bindings: [] },
+    wranglerConfig,
+    'multi-agent1'
+  );
+  assert.equal(missing.ok, false);
+  assert.match(missing.detail, /no STRIPE_PUBLISHABLE_KEY binding/);
+
+  const unreadable = checkStripePublishableKeyMatchesConfig(
+    SETTINGS,
+    { ok: false, detail: 'Could not read wrangler.jsonc at /repo/wrangler.jsonc: missing' },
+    'multi-agent1'
+  );
+  assert.equal(unreadable.ok, false);
+  assert.match(unreadable.detail, /Could not read wrangler\.jsonc/);
+
+  const badConfig = checkStripePublishableKeyMatchesConfig(
+    SETTINGS,
+    { ok: true, data: '{ not json' },
+    'multi-agent1'
+  );
+  assert.equal(badConfig.ok, false);
+  assert.match(badConfig.detail, /not valid JSON/);
+
+  const noKeyConfig = checkStripePublishableKeyMatchesConfig(
+    SETTINGS,
+    { ok: true, data: '{ "vars": {} }' },
+    'multi-agent1'
+  );
+  assert.equal(noKeyConfig.ok, false);
+  assert.match(noKeyConfig.detail, /no STRIPE_PUBLISHABLE_KEY string in vars/);
+});
+
+test('default base URL follows APP_URL in wrangler.jsonc and falls back when missing or unreadable', () => {
+  assert.equal(
+    defaultBaseUrlFromWrangler({ ok: true, data: WRANGLER_CONFIG }, 'https://fallback.test'),
+    'https://network-x-ai.win'
+  );
+  assert.equal(
+    defaultBaseUrlFromWrangler(
+      { ok: true, data: '{ "vars": { "APP_URL": "https://staging.example.test/", } }' },
+      'https://fallback.test'
+    ),
+    'https://staging.example.test'
+  );
+  assert.equal(
+    defaultBaseUrlFromWrangler({ ok: true, data: '{ "vars": {} }' }, 'https://fallback.test'),
+    'https://fallback.test'
+  );
+  assert.equal(
+    defaultBaseUrlFromWrangler({ ok: true, data: '{ not json' }, 'https://fallback.test'),
+    'https://fallback.test'
+  );
+  assert.equal(
+    defaultBaseUrlFromWrangler({ ok: false, detail: 'missing' }, 'https://fallback.test'),
+    'https://fallback.test'
+  );
+});
+
+test('evaluate reports a wrangler.jsonc read failure only on the config match check', () => {
+  const report = evaluatePostDeployChecks(
+    passingInput({
+      wranglerConfig: {
+        ok: false,
+        detail: 'Could not read wrangler.jsonc at /repo/wrangler.jsonc: missing',
+      },
+    })
+  );
+  assert.equal(report.ok, false);
+  assert.deepEqual(
+    report.checks.map((check) => check.ok),
+    [true, true, true, true, false]
+  );
+  assert.match(report.checks[4].detail, /Could not read wrangler\.jsonc/);
 });

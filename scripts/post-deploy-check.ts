@@ -4,18 +4,23 @@
  * It sends only GET requests:
  *   - GET <app-url>/api/health must answer HTTP 200 with status "ok" and no warnings.
  *   - The newest Worker version must be the one served at 100% by the newest deployment.
- *   - STRIPE_PUBLISHABLE_KEY must still be a plain_text Worker binding, not a secret.
+ *   - DATABASE_URL, OLLAMA_API_KEY and FORGEPILOT_VERIFY_TOKEN must stay secret bindings.
+ *   - STRIPE_PUBLISHABLE_KEY must still be a plain_text binding, and its value must match
+ *     vars.STRIPE_PUBLISHABLE_KEY in wrangler.jsonc.
  *
  * Usage:
  *   bun scripts/post-deploy-check.ts [base-url] [--worker <name>]
  *   bun run deploy:check
  *
  * Needs CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID (Bun loads .env.local).
- * The base URL defaults to FORGEPILOT_BASE_URL, then https://network-x-ai.win;
- * pass [base-url] to check another origin. The Worker name defaults to
- * CLOUDFLARE_WORKER_NAME, then the platform Worker; pass --worker <name> to
- * check another Worker. It never prints a token or a binding value.
+ * The base URL defaults to FORGEPILOT_BASE_URL, then vars.APP_URL in
+ * wrangler.jsonc, then https://network-x-ai.win; pass [base-url] to check
+ * another origin. The Worker name defaults to CLOUDFLARE_WORKER_NAME, then the
+ * platform Worker; pass --worker <name> to check another Worker. It reads the
+ * local wrangler.jsonc file and never prints a token or a binding value.
  */
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import type { CloudflareApiError } from '../lib/forgepilot/cloudflare-errors';
 import {
   CLOUDFLARE_API_BASE,
@@ -23,6 +28,7 @@ import {
   resolveCloudflareCredentials,
 } from '../lib/forgepilot/deploy-credentials';
 import {
+  defaultBaseUrlFromWrangler,
   describeWorkerReadError,
   evaluatePostDeployChecks,
   formatPostDeployReport,
@@ -32,6 +38,7 @@ import {
 } from '../lib/forgepilot/post-deploy-check';
 
 const DEFAULT_APP_URL = 'https://network-x-ai.win';
+const WRANGLER_CONFIG_PATH = fileURLToPath(new URL('../wrangler.jsonc', import.meta.url));
 const TIMEOUT_MS = 20_000;
 type CloudflareEndpoint = 'versions' | 'deployments' | 'settings';
 
@@ -90,9 +97,22 @@ async function readCloudflare(
   }
 }
 
+function readWranglerConfig(): FetchOutcome<string> {
+  try {
+    return { ok: true, data: readFileSync(WRANGLER_CONFIG_PATH, 'utf8') };
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : 'unknown error';
+    return {
+      ok: false,
+      detail: `Could not read wrangler.jsonc at ${WRANGLER_CONFIG_PATH}: ${reason}`,
+    };
+  }
+}
+
 async function main(): Promise<void> {
+  const wranglerConfig = readWranglerConfig();
   const parsed = parsePostDeployArgs(process.argv.slice(2), process.env, {
-    baseUrl: DEFAULT_APP_URL,
+    baseUrl: defaultBaseUrlFromWrangler(wranglerConfig, DEFAULT_APP_URL),
     workerName: CLOUDFLARE_WORKER_NAME,
   });
   if (!parsed.ok) {
@@ -128,6 +148,7 @@ async function main(): Promise<void> {
     versions,
     deployments,
     settings,
+    wranglerConfig,
   });
   console.log(formatPostDeployReport(report));
 

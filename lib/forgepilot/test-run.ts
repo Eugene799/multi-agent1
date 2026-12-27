@@ -6,6 +6,9 @@ import {
   resetStoreForTests,
   resolvePostgresConnection,
 } from './db';
+import { isLoopbackUrl } from './test-env';
+
+export { isLoopbackUrl };
 
 const runStartedAt = Date.now();
 
@@ -16,16 +19,6 @@ const runStartedAt = Date.now();
 const SCHEMA_PREFIX = 'forgepilot_test_';
 const STALE_SCHEMA_MS = 60 * 60 * 1000;
 export const testSchema = `${SCHEMA_PREFIX}${runStartedAt}_${process.pid}`;
-
-export function isLoopbackUrl(url: string | undefined): boolean {
-  if (!url) return false;
-  try {
-    const host = new URL(url).hostname;
-    return host === '127.0.0.1' || host === 'localhost' || host === '::1';
-  } catch {
-    return false;
-  }
-}
 
 function adminUrl(url: string): string {
   const parsed = new URL(url);

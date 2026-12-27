@@ -8,7 +8,12 @@ import {
  * scripts/post-deploy-check.ts fetches the data and prints these results.
  */
 
-export type PostDeployCheckId = 'health' | 'worker-version' | 'stripe-publishable-key';
+export type PostDeployCheckId =
+  | 'health'
+  | 'worker-version'
+  | 'critical-secrets'
+  | 'stripe-publishable-key'
+  | 'stripe-publishable-key-source';
 
 export interface PostDeployCheck {
   id: PostDeployCheckId;
@@ -33,6 +38,8 @@ export interface PostDeployInput {
   versions: FetchOutcome<unknown>;
   deployments: FetchOutcome<unknown>;
   settings: FetchOutcome<unknown>;
+  /** Raw text of wrangler.jsonc, or why it could not be read. */
+  wranglerConfig: FetchOutcome<string>;
 }
 
 export interface PostDeployReport {
@@ -43,10 +50,19 @@ export interface PostDeployReport {
 export const POST_DEPLOY_CHECK_NAMES: Record<PostDeployCheckId, string> = {
   health: '/api/health is ok',
   'worker-version': 'Latest Worker version is active',
+  'critical-secrets': 'Critical secrets are secret bindings',
   'stripe-publishable-key': 'STRIPE_PUBLISHABLE_KEY is a plain variable',
+  'stripe-publishable-key-source': 'STRIPE_PUBLISHABLE_KEY matches wrangler.jsonc',
 };
 
 export const STRIPE_PUBLISHABLE_KEY_NAME = 'STRIPE_PUBLISHABLE_KEY';
+
+/** Secrets the production Worker cannot work safely without. */
+export const CRITICAL_SECRET_NAMES = [
+  'DATABASE_URL',
+  'OLLAMA_API_KEY',
+  'FORGEPILOT_VERIFY_TOKEN',
+] as const;
 
 export interface PostDeployArgs {
   baseUrl: string;
@@ -158,6 +174,141 @@ function record(value: unknown): Record<string, unknown> | null {
   return value && typeof value === 'object' && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : null;
+}
+
+function bindingTypeLabel(type: unknown): string {
+  if (type === 'secret_text') return 'a secret binding (secret_text)';
+  if (type === 'plain_text') return 'a plain variable (plain_text)';
+  return typeof type === 'string' && type ? `a ${type} binding` : 'a binding with no type';
+}
+
+function workerBindings(settingsResult: unknown): Record<string, unknown>[] {
+  const settings = record(settingsResult);
+  const rawBindings = Array.isArray(settings?.bindings) ? settings.bindings : [];
+  return rawBindings
+    .map((item) => record(item))
+    .filter((item): item is Record<string, unknown> => Boolean(item));
+}
+
+/** Strips line and block comments outside strings, then trailing commas. */
+function stripJsoncComments(source: string): string {
+  const text = source.replace(/^\uFEFF/, '');
+  let withoutComments = '';
+  let inString = false;
+  let escaped = false;
+  for (let index = 0; index < text.length; index += 1) {
+    const char = text[index];
+    const next = text[index + 1];
+    if (inString) {
+      withoutComments += char;
+      if (escaped) escaped = false;
+      else if (char === '\\') escaped = true;
+      else if (char === '"') inString = false;
+      continue;
+    }
+    if (char === '"') {
+      inString = true;
+      withoutComments += char;
+      continue;
+    }
+    if (char === '/' && next === '/') {
+      while (index < text.length && text[index] !== '\n') index += 1;
+      withoutComments += '\n';
+      continue;
+    }
+    if (char === '/' && next === '*') {
+      index += 2;
+      while (index < text.length && !(text[index] === '*' && text[index + 1] === '/')) {
+        index += 1;
+      }
+      index += 1;
+      withoutComments += ' ';
+      continue;
+    }
+    withoutComments += char;
+  }
+
+  let result = '';
+  inString = false;
+  escaped = false;
+  for (let index = 0; index < withoutComments.length; index += 1) {
+    const char = withoutComments[index];
+    if (inString) {
+      result += char;
+      if (escaped) escaped = false;
+      else if (char === '\\') escaped = true;
+      else if (char === '"') inString = false;
+      continue;
+    }
+    if (char === '"') {
+      inString = true;
+      result += char;
+      continue;
+    }
+    if (char === ',') {
+      let lookahead = index + 1;
+      while (lookahead < withoutComments.length && /\s/.test(withoutComments[lookahead])) {
+        lookahead += 1;
+      }
+      if (withoutComments[lookahead] === '}' || withoutComments[lookahead] === ']') {
+        continue;
+      }
+    }
+    result += char;
+  }
+  return result;
+}
+
+function wranglerVars(source: string): FetchOutcome<Record<string, unknown>> {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(stripJsoncComments(source));
+  } catch {
+    return { ok: false, detail: 'wrangler.jsonc is not valid JSON.' };
+  }
+  const root = record(parsed);
+  if (!root) {
+    return { ok: false, detail: 'wrangler.jsonc does not contain a JSON object.' };
+  }
+  const vars = record(root.vars);
+  if (!vars) {
+    return { ok: false, detail: 'wrangler.jsonc has no vars object.' };
+  }
+  return { ok: true, data: vars };
+}
+
+function wranglerVar(source: string, name: string): FetchOutcome<string> {
+  const vars = wranglerVars(source);
+  if (!vars.ok) return vars;
+  const value = vars.data[name];
+  if (typeof value !== 'string' || value.trim() === '') {
+    return { ok: false, detail: `wrangler.jsonc has no ${name} string in vars.` };
+  }
+  return { ok: true, data: value };
+}
+
+/**
+ * Reads `vars.STRIPE_PUBLISHABLE_KEY` from wrangler.jsonc. The parser accepts
+ * the line comments, block comments and trailing commas that wrangler.jsonc
+ * allows, and keeps `//` inside string values intact.
+ */
+export function expectedStripePublishableKey(source: string): FetchOutcome<string> {
+  return wranglerVar(source, STRIPE_PUBLISHABLE_KEY_NAME);
+}
+
+/**
+ * Resolves the default app origin from wrangler.jsonc `vars.APP_URL`, so a
+ * changed origin does not make the automatic deploy check test the old host.
+ * Missing APP_URL or an unreadable file uses the fallback; an invalid URL is
+ * left for parsePostDeployArgs to reject.
+ */
+export function defaultBaseUrlFromWrangler(
+  wranglerConfig: FetchOutcome<string>,
+  fallback: string
+): string {
+  if (!wranglerConfig.ok) return fallback;
+  const appUrl = wranglerVar(wranglerConfig.data, 'APP_URL');
+  return appUrl.ok ? appUrl.data.replace(/\/+$/, '') : fallback;
 }
 
 function versionLabel(id: string, number?: number): string {
@@ -364,14 +515,9 @@ export function checkStripePublishableKeyBinding(
   settingsResult: unknown,
   workerName = 'the Worker'
 ): PostDeployCheck {
-  const settings = record(settingsResult);
-  const bindings = Array.isArray(settings?.bindings) ? settings.bindings : [];
-  const matches = bindings
-    .map((item) => record(item))
-    .filter(
-      (item): item is Record<string, unknown> =>
-        Boolean(item && item.name === STRIPE_PUBLISHABLE_KEY_NAME)
-    );
+  const matches = workerBindings(settingsResult).filter(
+    (item) => item.name === STRIPE_PUBLISHABLE_KEY_NAME
+  );
 
   if (matches.length === 0) {
     return fail(
@@ -387,13 +533,10 @@ export function checkStripePublishableKeyBinding(
   }
 
   const binding = matches[0];
-  const type = typeof binding.type === 'string' ? binding.type : 'unknown';
-  if (type !== 'plain_text') {
-    const kind =
-      type === 'secret_text' ? 'a secret binding (secret_text)' : `a ${type} binding`;
+  if (binding.type !== 'plain_text') {
     return fail(
       'stripe-publishable-key',
-      `${STRIPE_PUBLISHABLE_KEY_NAME} on Worker ${workerName} is ${kind}, not a plain variable (plain_text). Keep its value in wrangler.jsonc vars and deploy again.`
+      `${STRIPE_PUBLISHABLE_KEY_NAME} on Worker ${workerName} is ${bindingTypeLabel(binding.type)}, not a plain variable (plain_text). Keep its value in wrangler.jsonc vars and deploy again.`
     );
   }
 
@@ -411,7 +554,93 @@ export function checkStripePublishableKeyBinding(
   );
 }
 
-/** Runs all three read-only checks and reports whether every one passed. */
+/**
+ * DATABASE_URL, OLLAMA_API_KEY and FORGEPILOT_VERIFY_TOKEN must stay secret
+ * bindings (secret_text). A missing binding or a plain variable fails; values
+ * are never read or printed.
+ */
+export function checkCriticalSecrets(
+  settingsResult: unknown,
+  workerName = 'the Worker'
+): PostDeployCheck {
+  const bindings = workerBindings(settingsResult);
+  const problems: string[] = [];
+
+  for (const name of CRITICAL_SECRET_NAMES) {
+    const matches = bindings.filter((binding) => binding.name === name);
+    if (matches.length === 0) {
+      problems.push(`${name} is missing`);
+    } else if (matches.length > 1) {
+      problems.push(`${name} has ${matches.length} bindings`);
+    } else if (matches[0].type !== 'secret_text') {
+      problems.push(
+        `${name} is ${bindingTypeLabel(matches[0].type)}, not a secret binding (secret_text)`
+      );
+    }
+  }
+
+  if (problems.length > 0) {
+    return fail(
+      'critical-secrets',
+      `Worker ${workerName}: ${problems.join('; ')}. Keep these values as Worker secrets and deploy again.`
+    );
+  }
+  return pass(
+    'critical-secrets',
+    `${CRITICAL_SECRET_NAMES.join(', ')} on Worker ${workerName} are secret bindings (secret_text).`
+  );
+}
+
+/**
+ * The Worker's STRIPE_PUBLISHABLE_KEY plain variable must equal
+ * vars.STRIPE_PUBLISHABLE_KEY in wrangler.jsonc. A mismatch reports only the
+ * two lengths, never the key value.
+ */
+export function checkStripePublishableKeyMatchesConfig(
+  settingsResult: unknown,
+  wranglerConfig: FetchOutcome<string>,
+  workerName = 'the Worker'
+): PostDeployCheck {
+  if (!wranglerConfig.ok) {
+    return fail('stripe-publishable-key-source', wranglerConfig.detail);
+  }
+  const expected = expectedStripePublishableKey(wranglerConfig.data);
+  if (!expected.ok) {
+    return fail('stripe-publishable-key-source', expected.detail);
+  }
+
+  const binding = workerBindings(settingsResult).find(
+    (item) => item.name === STRIPE_PUBLISHABLE_KEY_NAME
+  );
+  if (!binding) {
+    return fail(
+      'stripe-publishable-key-source',
+      `Worker ${workerName} has no ${STRIPE_PUBLISHABLE_KEY_NAME} binding to compare with wrangler.jsonc.`
+    );
+  }
+  if (binding.type !== 'plain_text') {
+    return fail(
+      'stripe-publishable-key-source',
+      `${STRIPE_PUBLISHABLE_KEY_NAME} on Worker ${workerName} is ${bindingTypeLabel(
+        binding.type
+      )}, not a plain variable, so its value cannot be compared with wrangler.jsonc.`
+    );
+  }
+
+  const actual = typeof binding.text === 'string' ? binding.text : '';
+  if (actual === expected.data) {
+    return pass(
+      'stripe-publishable-key-source',
+      `The ${STRIPE_PUBLISHABLE_KEY_NAME} value on Worker ${workerName} matches vars.${STRIPE_PUBLISHABLE_KEY_NAME} in wrangler.jsonc.`
+    );
+  }
+  return fail(
+    'stripe-publishable-key-source',
+    `${STRIPE_PUBLISHABLE_KEY_NAME} on Worker ${workerName} does not match vars.${STRIPE_PUBLISHABLE_KEY_NAME} in wrangler.jsonc (binding: ${actual.length} characters, wrangler.jsonc: ${expected.data.length} characters). Update wrangler.jsonc or the Worker variable so they match, then deploy again.`
+  );
+}
+
+/** Runs all five read-only checks and reports whether every one passed. */
 export function evaluatePostDeployChecks(input: PostDeployInput): PostDeployReport {
   const health = input.health.ok
     ? checkHealthResponse(input.health.data.status, input.health.data.body)
@@ -427,11 +656,29 @@ export function evaluatePostDeployChecks(input: PostDeployInput): PostDeployRepo
           input.workerName
         );
 
+  const criticalSecrets = input.settings.ok
+    ? checkCriticalSecrets(input.settings.data, input.workerName)
+    : fail('critical-secrets', input.settings.detail);
+
   const stripePublishableKey = input.settings.ok
     ? checkStripePublishableKeyBinding(input.settings.data, input.workerName)
     : fail('stripe-publishable-key', input.settings.detail);
 
-  const checks = [health, workerVersion, stripePublishableKey];
+  const stripePublishableKeySource = input.settings.ok
+    ? checkStripePublishableKeyMatchesConfig(
+        input.settings.data,
+        input.wranglerConfig,
+        input.workerName
+      )
+    : fail('stripe-publishable-key-source', input.settings.detail);
+
+  const checks = [
+    health,
+    workerVersion,
+    criticalSecrets,
+    stripePublishableKey,
+    stripePublishableKeySource,
+  ];
   return { ok: checks.every((entry) => entry.ok), checks };
 }
 

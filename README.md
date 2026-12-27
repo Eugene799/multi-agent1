@@ -214,6 +214,8 @@ values as Worker secrets on the `multi-agent1` Worker.
 npm install
 
 # 2. Run the unit & architectural test suite (Bun)
+# Tests ignore project secrets from the shell. FORGEPILOT_TEST_DATABASE_URL and
+# FOUNDING_RECORDS_TEST_DATABASE_URL opt test runs into a local Postgres server.
 npm test
 
 # 3. Verify all 100 Founding 100 generated apps (npm test + tsc per app)
@@ -234,7 +236,22 @@ npm run test:e2e
 # 7. Start the development server on http://localhost:3000
 # Reads COMPOSIO_AUTH_CONFIG_* from .env.local instead of inherited shell values.
 npm run dev
+
+# 8. Optional live UI check on https://network-x-ai.win (browser-only fake sign-in and test project)
+npm run live-ui:check
 ```
+
+`scripts/live-ui-check.ts` (`npm run live-ui:check`) is optional. It opens
+`https://network-x-ai.win` in Playwright, signs in through the page with a fake
+browser-only account and one fake test project, and checks Build studio prompt
+autofill, the Agents error notices, and Advanced labs. The browser answers or
+blocks every `/api` request itself, drops Cloudflare RUM telemetry, and blocks
+WebSocket connections, so no write request reaches production. It
+prints one `PASS` or `FAIL` line per check, exits non-zero on a failure, and
+accepts another base URL as the first argument and `--headed` to show the
+browser. It needs Playwright Chromium and its system libraries (`bunx playwright
+install chromium` and `bunx playwright install-deps chromium`) and is not part of
+CI or deploy.
 
 ---
 
@@ -247,28 +264,32 @@ Cloudflare Pages only serves a static Next.js export, so this app deploys as a W
 # Build and run the Worker locally on http://localhost:8787
 npm run preview
 
-# Deploy (needs CLOUDFLARE_API_TOKEN in the environment)
+# Deploy, then run the read-only post-deploy check (needs CLOUDFLARE_API_TOKEN)
 npm run deploy
 
-# Read-only post-deploy check (GET requests only)
+# Run the read-only post-deploy check alone (GET requests only)
 npm run deploy:check
 ```
 
-`scripts/post-deploy-check.ts` sends only GET requests. It confirms `GET /api/health`
-answers HTTP 200 with `status: "ok"` and no warnings, the newest Worker version is the
-one served at 100% by the newest deployment, and `STRIPE_PUBLISHABLE_KEY` is still a
-plain `plain_text` Worker binding, not a secret. It needs `CLOUDFLARE_API_TOKEN` and
+`scripts/post-deploy-check.ts` sends only GET requests and reads the local `wrangler.jsonc`.
+It confirms `GET /api/health` answers HTTP 200 with `status: "ok"` and no warnings, the
+newest Worker version is the one served at 100% by the newest deployment,
+`DATABASE_URL`, `OLLAMA_API_KEY` and `FORGEPILOT_VERIFY_TOKEN` are still secret
+(`secret_text`) bindings, `STRIPE_PUBLISHABLE_KEY` is still a plain `plain_text` Worker
+binding, not a secret, and its value matches `vars.STRIPE_PUBLISHABLE_KEY` in
+`wrangler.jsonc`. `npm run deploy` runs this check after each deploy, so a failed check
+makes the deploy command exit non-zero. The check needs `CLOUDFLARE_API_TOKEN` and
 `CLOUDFLARE_ACCOUNT_ID`. Pass a base URL as the first argument, or set
-`FORGEPILOT_BASE_URL` (default `https://network-x-ai.win`). Pass `--worker <name>` to
-check another Worker (default `CLOUDFLARE_WORKER_NAME`, then `multi-agent1`). It prints
-one `PASS` or `FAIL` line per check, exits non-zero on a failure, and never prints a
-token or a binding value.
+`FORGEPILOT_BASE_URL`; without either it uses `vars.APP_URL` from `wrangler.jsonc`, then
+`https://network-x-ai.win`. Pass `--worker <name>` to check another Worker (default
+`CLOUDFLARE_WORKER_NAME`, then `multi-agent1`). It prints one `PASS` or `FAIL` line per
+check, exits non-zero on a failure, and never prints a token or a binding value.
 
 Workers have no writable filesystem, so the SQLite fallback is unavailable there: `DATABASE_URL`
 must be set, pointing at hosted Postgres (use the Supabase pooler with `?sslmode=require`).
 Set it as a **Worker runtime secret** for the `multi-agent1` production Worker, not only as a Cloudflare build/deployment variable. For CLI deployments, set the secret on the same account and Worker with `npx wrangler secret put DATABASE_URL` before deploying. Keep database credentials out of plaintext `vars` and build logs.
 
-After deploying a code change, check `https://<worker-host>/api/health`. `databaseUrlConfigured: false` means the runtime binding is missing; `databaseUrlConfigured: true` and `database: "postgres"` means the binding is visible and a degraded status indicates a database connection issue. The current health diagnostic is only present in deployments containing the latest database-binding fix.
+`npm run deploy` runs the read-only post-deploy check after each deploy, and `npm run deploy:check` runs it without deploying. To read the raw fields, open `https://<worker-host>/api/health`: `databaseUrlConfigured: false` means the runtime binding is missing; `databaseUrlConfigured: true` and `database: "postgres"` means the binding is visible and a degraded status indicates a database connection issue. The current health diagnostic is only present in deployments containing the latest database-binding fix.
 
 The deployed Worker also runs a Cron Trigger every 15 minutes (`triggers.crons` in
 `wrangler.jsonc`). It dispatches the verify workflow, so the periodic sandbox refresh does
