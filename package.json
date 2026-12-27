@@ -18,6 +18,7 @@
     "clean": "next clean",
     "preview": "bun run build:worker && opennextjs-cloudflare preview",
     "deploy": "bun run build:worker && opennextjs-cloudflare deploy",
+    "deploy:check": "bun scripts/post-deploy-check.ts",
     "upload": "bun run build:worker && opennextjs-cloudflare upload",
     "cf-typegen": "wrangler types --env-interface CloudflareEnv cloudflare-env.d.ts"
   },

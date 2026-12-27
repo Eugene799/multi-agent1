@@ -249,7 +249,20 @@ npm run preview
 
 # Deploy (needs CLOUDFLARE_API_TOKEN in the environment)
 npm run deploy
+
+# Read-only post-deploy check (GET requests only)
+npm run deploy:check
 ```
+
+`scripts/post-deploy-check.ts` sends only GET requests. It confirms `GET /api/health`
+answers HTTP 200 with `status: "ok"` and no warnings, the newest Worker version is the
+one served at 100% by the newest deployment, and `STRIPE_PUBLISHABLE_KEY` is still a
+plain `plain_text` Worker binding, not a secret. It needs `CLOUDFLARE_API_TOKEN` and
+`CLOUDFLARE_ACCOUNT_ID`. Pass a base URL as the first argument, or set
+`FORGEPILOT_BASE_URL` (default `https://network-x-ai.win`). Pass `--worker <name>` to
+check another Worker (default `CLOUDFLARE_WORKER_NAME`, then `multi-agent1`). It prints
+one `PASS` or `FAIL` line per check, exits non-zero on a failure, and never prints a
+token or a binding value.
 
 Workers have no writable filesystem, so the SQLite fallback is unavailable there: `DATABASE_URL`
 must be set, pointing at hosted Postgres (use the Supabase pooler with `?sslmode=require`).
