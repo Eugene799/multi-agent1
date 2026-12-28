@@ -523,13 +523,16 @@ export default function ForgePilotPlatformPage({
       concurrencyLimit: number;
     },
     options?: { openWorkspace?: boolean }
-  ) => {
-    if (isCreatingProjectRef.current) return;
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (isCreatingProjectRef.current) {
+      return { ok: false, error: 'Another build is already running.' };
+    }
     isCreatingProjectRef.current = true;
     setIsCreatingProject(true);
     setBuildError(null);
 
     let built: BuildProject | null = null;
+    let failure: string | undefined;
     try {
       built = (
         await buildProjectOnServer({
@@ -538,16 +541,18 @@ export default function ForgePilotPlatformPage({
         })
       ).project;
     } catch (error) {
-      setBuildError(
+      failure =
         error instanceof Error && error.message
           ? error.message
-          : 'The build could not start. Try again.'
-      );
+          : 'The build could not start. Try again.';
+      setBuildError(failure);
     } finally {
       isCreatingProjectRef.current = false;
       setIsCreatingProject(false);
     }
-    if (!built) return;
+    if (!built) {
+      return { ok: false, error: failure ?? 'The build could not start. Try again.' };
+    }
 
     // Another build or a cancel can finish while this project is generated,
     // so prepend onto the latest list rather than the captured one.
@@ -560,6 +565,7 @@ export default function ForgePilotPlatformPage({
     if (options?.openWorkspace) {
       handleNavigate('workspace');
     }
+    return { ok: true };
   };
 
   const handleCreateProject = (params: {

@@ -40,7 +40,7 @@ interface SoftwareFactoryViewProps {
     profile: BuildProfileId;
     concurrencyLimit: number;
     navigateToWorkspace?: boolean;
-  }) => void | Promise<void>;
+  }) => Promise<{ ok: boolean; error?: string }>;
   onAdoptSelfDirectedProject: (
     builtProject: BuildProject,
     navigateToWorkspace?: boolean
@@ -53,6 +53,20 @@ interface SoftwareFactoryViewProps {
 }
 
 type SwarmInstanceRow = DynamicSwarmAgentInstance & { startedAt?: number };
+
+const FEATURE_ACTION_MODE_META: Record<
+  FactoryFeatureItem['status'],
+  { label: string; toneClass: string }
+> = {
+  wired: {
+    label: 'Wired operation',
+    toneClass: 'border-emerald-200 bg-emerald-50 text-emerald-700',
+  },
+  'model-instruction': {
+    label: 'Model instruction only',
+    toneClass: 'border-amber-200 bg-amber-50 text-amber-800',
+  },
+};
 
 const SWARM_STATUS_META: Record<
   DynamicSwarmAgentInstance['status'],
@@ -88,6 +102,13 @@ function SwarmDuration({
   const shownDurationMs =
     startedAtMs === undefined ? durationMs : Math.max(0, now - startedAtMs);
   return <> · {shownDurationMs}ms</>;
+}
+
+function scrollToSection(headingId: string) {
+  document.getElementById(headingId)?.scrollIntoView({
+    behavior: 'smooth',
+    block: 'start',
+  });
 }
 
 export function SoftwareFactoryView({
@@ -126,6 +147,10 @@ export function SoftwareFactoryView({
     ImplementationPriorityId | 'all'
   >('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const [pendingFeatureNumber, setPendingFeatureNumber] = useState<number | null>(
+    null
+  );
+  const pendingFeatureNumberRef = useRef<number | null>(null);
 
   // Dynamic Agent Swarm (#1)
   const [swarmObjective, setSwarmObjective] = useState<string>(
@@ -309,7 +334,7 @@ export function SoftwareFactoryView({
     blueprint: ProductFactoryBlueprint,
     openWorkspace?: boolean
   ) => {
-    await onCreateProjectFromFactory({
+    const result = await onCreateProjectFromFactory({
       name: blueprint.defaultProjectName,
       prompt: blueprint.defaultPrompt,
       projectType: blueprint.projectType,
@@ -327,43 +352,9 @@ export function SoftwareFactoryView({
         moduleCode: '03',
         priority: 'P1',
         agentName: `${blueprint.leadAgents.length} Factory Specialists`,
-        outcome: `Provisioned "${blueprint.defaultProjectName}" (${blueprint.deliverables}).`,
-      },
-      ...prev,
-    ]);
-  };
-
-  const handleExecuteFeatureAction = async (feature: FactoryFeatureItem) => {
-    // Route specific features to dedicated views or execute targeted agent task
-    if (feature.number === 3) {
-      onNavigate('files');
-    } else if (feature.number === 4) {
-      onNavigate('tests');
-    } else if (feature.number === 5) {
-      onNavigate('history');
-    } else if (feature.number === 30 || feature.number === 38) {
-      onNavigate('deployment');
-    }
-
-    const leadAgent =
-      agents.find((a) => a.id === feature.leadAgentId) || agents[0];
-    const mod = SOFTWARE_FACTORY_MODULES.find((m) => m.id === feature.moduleId);
-    const result = await onRunTargetedAgentTask(
-      leadAgent,
-      `Implement and verify Feature #${feature.number} (${feature.title}) for "${activeProject.name}".\nExpected outcome: ${feature.deliverableSummary}\nAction: ${feature.actionLabel}`
-    );
-    setExecutionLedger((prev) => [
-      {
-        id: `exec-feat-${feature.number}-${prev.length + 1}`,
-        timestamp: new Date().toISOString(),
-        featureNumber: feature.number,
-        featureTitle: feature.title,
-        moduleCode: mod?.code ?? '01',
-        priority: feature.priority,
-        agentName: leadAgent.name,
         outcome: result.ok
-          ? `Model task completed${result.notice ? `: ${result.notice}` : '.'}`
-          : `Model task failed: ${result.error || 'no response from the agent service'}.`,
+          ? `Provisioned "${blueprint.defaultProjectName}" (${blueprint.deliverables}).`
+          : `Factory launch failed: ${result.error || 'the build could not start'}.`,
       },
       ...prev,
     ]);
@@ -471,6 +462,68 @@ export function SoftwareFactoryView({
       );
     } finally {
       setIsRunningLiveOllamaCompetition(false);
+    }
+  };
+
+  const handleExecuteFeatureAction = async (feature: FactoryFeatureItem) => {
+    if (pendingFeatureNumberRef.current !== null) return;
+    pendingFeatureNumberRef.current = feature.number;
+    setPendingFeatureNumber(feature.number);
+    try {
+      if (feature.status === 'wired') {
+        switch (feature.operation) {
+          case 'dynamic-swarm':
+            scrollToSection('swarm-heading');
+            await handleSpawnSwarm();
+            return;
+          case 'model-competition':
+            scrollToSection('competition-quality-heading');
+            await handleRunLiveModelCompetition();
+            return;
+          case 'product-factory': {
+            const blueprint = PRODUCT_FACTORY_BLUEPRINTS.find(
+              (candidate) => candidate.featureNumber === feature.number
+            );
+            if (blueprint) await handleLaunchProductFactory(blueprint, false);
+            return;
+          }
+          case 'self-directed-builder':
+            scrollToSection('self-directed-builder-heading');
+            return;
+          case 'quality-score':
+            scrollToSection('competition-quality-heading');
+            return;
+          default:
+            onNavigate(feature.operation);
+            return;
+        }
+      }
+
+      const leadAgent =
+        agents.find((a) => a.id === feature.leadAgentId) || agents[0];
+      const mod = SOFTWARE_FACTORY_MODULES.find((m) => m.id === feature.moduleId);
+      const result = await onRunTargetedAgentTask(
+        leadAgent,
+        `Implement and verify Feature #${feature.number} (${feature.title}) for "${activeProject.name}".\nExpected outcome: ${feature.deliverableSummary}\nRequested model task: ${feature.actionLabel}`
+      );
+      setExecutionLedger((prev) => [
+        {
+          id: `exec-feat-${feature.number}-${prev.length + 1}`,
+          timestamp: new Date().toISOString(),
+          featureNumber: feature.number,
+          featureTitle: feature.title,
+          moduleCode: mod?.code ?? '01',
+          priority: feature.priority,
+          agentName: leadAgent.name,
+          outcome: result.ok
+            ? `Model instruction completed${result.notice ? `: ${result.notice}` : '.'}`
+            : `Model instruction failed: ${result.error || 'no response from the agent service'}.`,
+        },
+        ...prev,
+      ]);
+    } finally {
+      pendingFeatureNumberRef.current = null;
+      setPendingFeatureNumber(null);
     }
   };
 
@@ -1194,6 +1247,12 @@ Describe an entire business or SaaS product in one prompt. This runs the real Ol
         )}
 
         {/* 60-Feature High-Density Data Grid */}
+        <p className="text-xs text-muted">
+          <strong className="text-text">Wired operation</strong> buttons run an existing action or open an
+          existing view/tool; they do not build the full feature.{' '}
+          <strong className="text-text">Model instruction only</strong> buttons send a text request to
+          the lead specialist&apos;s model; no dedicated tool runs.
+        </p>
         <div className="overflow-x-auto border border-line rounded-lg">
           <table
             data-testid="sixty-features-catalog-table"
@@ -1202,7 +1261,7 @@ Describe an entire business or SaaS product in one prompt. This runs the real Ol
             <thead>
               <tr className="bg-surface-2 border-b border-line text-muted">
                 <th className="py-2.5 px-3 font-semibold">#</th>
-                <th className="py-2.5 px-3 font-semibold">Feature & Deliverable</th>
+                <th className="py-2.5 px-3 font-semibold min-w-[260px]">Feature & Deliverable</th>
                 <th className="py-2.5 px-3 font-semibold">Module</th>
                 <th className="py-2.5 px-3 font-semibold">Priority</th>
                 <th className="py-2.5 px-3 font-semibold">Lead Specialist</th>
@@ -1214,12 +1273,14 @@ Describe an entire business or SaaS product in one prompt. This runs the real Ol
                 const mod = SOFTWARE_FACTORY_MODULES.find(
                   (m) => m.id === feat.moduleId
                 );
+                const actionMode = FEATURE_ACTION_MODE_META[feat.status];
+                const isPending = pendingFeatureNumber === feat.number;
                 return (
                   <tr key={feat.number} className="hover:bg-surface-2/80">
                     <td className="py-2.5 px-3 font-mono font-bold text-text tabular-nums whitespace-nowrap">
                       #{feat.number}
                     </td>
-                    <td className="py-2.5 px-3">
+                    <td className="py-2.5 px-3 min-w-[260px]">
                       <div className="font-semibold text-text">
                         {feat.title}
                       </div>
@@ -1238,13 +1299,31 @@ Describe an entire business or SaaS product in one prompt. This runs the real Ol
                       {feat.leadAgentId}
                     </td>
                     <td className="py-2.5 px-3 text-right whitespace-nowrap">
-                      <button
-                        type="button"
-                        onClick={() => handleExecuteFeatureAction(feat)}
-                        className="px-3 py-1.5 text-xs font-medium text-text bg-surface-2 hover:bg-slate-200 rounded-md transition-colors whitespace-nowrap"
-                      >
-                        {feat.actionLabel}
-                      </button>
+                      <div className="flex flex-col items-end gap-1.5">
+                        <span
+                          className={`inline-flex rounded border px-2 py-0.5 text-[11px] font-medium ${actionMode.toneClass}`}
+                        >
+                          {actionMode.label}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={pendingFeatureNumber !== null}
+                          aria-busy={isPending}
+                          aria-label={
+                            feat.status === 'wired'
+                              ? feat.actionLabel
+                              : `Send model instruction for Feature #${feat.number}: ${feat.title}`
+                          }
+                          onClick={() => handleExecuteFeatureAction(feat)}
+                          className="px-3 py-1.5 text-xs font-medium text-text bg-surface-2 hover:bg-slate-200 rounded-md transition-colors whitespace-nowrap disabled:cursor-wait disabled:opacity-60"
+                        >
+                          {isPending
+                            ? 'Working…'
+                            : feat.status === 'wired'
+                              ? feat.actionLabel
+                              : 'Send model instruction'}
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 );

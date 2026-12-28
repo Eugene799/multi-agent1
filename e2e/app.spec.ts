@@ -267,6 +267,118 @@ test('Dynamic Agent Swarm shows measured Running, Done, and Failed durations and
   ]);
 });
 
+test('Software factory catalog labels real operations and model instructions truthfully', async ({ page }) => {
+  const project = buildTestProject();
+  await stubWorkspaceApis(page, { projects: [project] });
+  const executeRequests: AgentExecuteRequest[] = [];
+  await page.route('**/api/agents/execute', async (route) => {
+    const body = route.request().postDataJSON() as AgentExecuteRequest;
+    executeRequests.push(body);
+    await route.fulfill({
+      status: 200,
+      json: {
+        project,
+        execution: {
+          agentId: body.agentId,
+          model: 'test-model',
+          latencyMs: 50,
+          totalTokens: 10,
+          changedPaths: [],
+        },
+      },
+    });
+  });
+  await signIn(page);
+  await page.getByRole('button', { name: 'Software factory' }).click();
+
+  const catalog = page.getByTestId('sixty-features-catalog-table');
+  await expect(catalog.getByRole('columnheader', { name: 'Action', exact: true })).toBeVisible();
+  await expect(
+    page.locator('p').filter({ hasText: 'Wired operation buttons run an existing action or open an existing view/tool' })
+  ).toBeVisible();
+  const rows = catalog.locator('tbody tr');
+  await expect(rows).toHaveCount(60);
+
+  const feature2 = rows.filter({ hasText: 'Visual Workflow Builder' });
+  await expect(feature2).toHaveCount(1);
+  await expect(feature2).toContainText('Model instruction only');
+  await expect(feature2.getByRole('button', { name: 'Send model instruction' })).toBeVisible();
+
+  const feature3 = rows.filter({ hasText: 'Live Code Editor' });
+  await expect(feature3).toHaveCount(1);
+  await expect(feature3).toContainText('Wired operation');
+  await expect(feature3.getByRole('button', { name: 'Open Live Code Editor' })).toBeVisible();
+
+  await feature2.getByRole('button', { name: /Send model instruction for Feature #2/ }).click();
+  await expect.poll(() => executeRequests.length).toBe(1);
+  expect(executeRequests[0]?.mode).toBe('targeted');
+  expect(executeRequests[0]?.directive).toContain('Feature #2 (Visual Workflow Builder)');
+  await expect(page.getByText(/Model instruction completed/)).toBeVisible();
+
+  await feature3.getByRole('button', { name: 'Open Live Code Editor' }).click();
+  await expect(
+    page.getByRole('heading', { name: 'Generated Project File Tree & Ownership Ledger' })
+  ).toBeVisible();
+  expect(executeRequests).toHaveLength(1);
+});
+
+test('Software factory catalog runs wired actions once and reports factory failures honestly', async ({ page }) => {
+  const project = buildTestProject();
+  await stubWorkspaceApis(page, { projects: [project] });
+  const labRequests: Array<{ action?: string; instruction?: string }> = [];
+  await page.route('**/api/labs', async (route) => {
+    labRequests.push(route.request().postDataJSON() as { action?: string; instruction?: string });
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    await route.fulfill({
+      status: 200,
+      json: {
+        results: [
+          {
+            model: 'test-model-a',
+            connected: true,
+            latencyMs: 120,
+            totalTokens: 42,
+            responsePreview: 'Model A response preview',
+            score: 8,
+            isWinner: false,
+          },
+        ],
+      },
+    });
+  });
+  const buildRequests: Array<{ name?: string }> = [];
+  await page.route('**/api/build', async (route) => {
+    buildRequests.push(route.request().postDataJSON() as { name?: string });
+    await route.fulfill({
+      status: 500,
+      json: { error: { message: 'Simulated build failure.' } },
+    });
+  });
+  await signIn(page);
+  await page.getByRole('button', { name: 'Software factory' }).click();
+  const catalog = page.getByTestId('sixty-features-catalog-table');
+
+  // Wired local operation: two rapid clicks fire one real /api/labs request.
+  const competitionButton = catalog.getByRole('button', { name: 'Run Model Competition' });
+  await competitionButton.evaluate((button) => {
+    const element = button as HTMLButtonElement;
+    element.click();
+    element.click();
+  });
+  await expect(page.getByText('test-model-a', { exact: true })).toBeVisible();
+  await expect(competitionButton).toHaveText('Run Model Competition');
+  expect(labRequests).toHaveLength(1);
+  expect(labRequests[0]?.action).toBe('competition');
+
+  // A failed factory build must not write a false "Provisioned" ledger entry.
+  const factoryButton = catalog.getByRole('button', { name: 'Launch App Factory' });
+  await factoryButton.click();
+  await expect.poll(() => buildRequests.length).toBe(1);
+  expect(buildRequests[0]?.name).toBe('PulseOps Multi-Tenant SaaS & API Suite');
+  await expect(page.getByText('Factory launch failed: Simulated build failure.')).toBeVisible();
+  await expect(page.getByText(/Provisioned "PulseOps/)).toHaveCount(0);
+});
+
 test('Advanced labs static scans show security findings and resilience results for the active project', async ({ page }) => {
   await stubWorkspaceApis(page, { projects: [buildTestProject()] });
   await signIn(page);

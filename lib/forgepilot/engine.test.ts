@@ -585,6 +585,35 @@ test('AI Software Factory: 60 features, 8 product modules, P0-P3 priority tiers,
   assert.equal(numbers[0], 1);
   assert.equal(numbers[59], 60);
 
+  // 1b. Verify catalog labels are truthful: wired rows name an operation, prompt-only rows do not
+  const wiredFeatures = SIXTY_SOFTWARE_FACTORY_FEATURES.filter(
+    (f) => f.status === 'wired'
+  );
+  const instructionFeatures = SIXTY_SOFTWARE_FACTORY_FEATURES.filter(
+    (f) => f.status === 'model-instruction'
+  );
+  assert.equal(wiredFeatures.length, 29);
+  assert.equal(instructionFeatures.length, 31);
+  assert.ok(wiredFeatures.every((f) => Boolean(f.operation)));
+  assert.ok(instructionFeatures.every((f) => f.operation === undefined));
+  assert.ok(
+    instructionFeatures.every((f) => !/^(Open|Run|Launch)\b/.test(f.actionLabel)),
+    'Prompt-only labels must describe a model request, not an existing tool command'
+  );
+  assert.ok(
+    IMPLEMENTATION_PRIORITIES.every((p) => !/Complete|Ready/.test(p.releaseStatus)),
+    'Priority labels must not claim completion or customer readiness'
+  );
+  const featureByNumber = new Map(
+    SIXTY_SOFTWARE_FACTORY_FEATURES.map((f) => [f.number, f])
+  );
+  assert.equal(featureByNumber.get(1)?.status, 'wired');
+  assert.equal(featureByNumber.get(1)?.operation, 'dynamic-swarm');
+  assert.equal(featureByNumber.get(2)?.status, 'model-instruction');
+  assert.equal(featureByNumber.get(17)?.status, 'model-instruction');
+  assert.equal(featureByNumber.get(59)?.status, 'model-instruction');
+  assert.equal(featureByNumber.get(60)?.operation, 'quality-score');
+
   // 2. Verify 8 major product modules (01..08) cover all 60 features
   assert.equal(SOFTWARE_FACTORY_MODULES.length, 8);
   const moduleFeatureSum = SOFTWARE_FACTORY_MODULES.reduce(

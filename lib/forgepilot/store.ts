@@ -155,11 +155,6 @@ export async function restoreProjectCheckpoint(workspaceId: string, projectId: s
   return project;
 }
 
-export async function listDeploymentHistory(workspaceId: string, projectId: string, limit = 30): Promise<Array<DeploymentRecord & { projectId: string }>> {
-  const project = await getProjectById(projectId, workspaceId);
-  return (project?.deployments ?? []).slice(0, limit).map((record) => ({ ...record, projectId }));
-}
-
 /**
  * Every saved project row in every workspace, including deletion stamps. The
  * scheduled preview cleanup uses this to tell a live preview from one whose

@@ -35,10 +35,32 @@ export interface PriorityPhaseSpec {
   featureRangeLabel: string;
   objective: string;
   featureNumbers: number[];
-  releaseStatus: 'Active Foundation (Release 1)' | 'Workflow Complete' | 'Customer Ready' | 'Enterprise Growth';
+  releaseStatus:
+    | 'Core foundation priority'
+    | 'Workflow build priority'
+    | 'Customer experience priority'
+    | 'Enterprise growth priority';
 }
 
-export interface FactoryFeatureItem {
+export type FeatureOperation =
+  | 'dynamic-swarm'
+  | 'model-competition'
+  | 'product-factory'
+  | 'self-directed-builder'
+  | 'quality-score'
+  | 'files'
+  | 'tests'
+  | 'history'
+  | 'deployment'
+  | 'agents'
+  | 'models'
+  | 'advanced-labs'
+  | 'integrations'
+  | 'account'
+  | 'operations'
+  | 'dashboard';
+
+interface FactoryFeatureBase {
   number: number;
   title: string;
   description: string;
@@ -49,9 +71,14 @@ export interface FactoryFeatureItem {
   priority: ImplementationPriorityId;
   leadAgentId: AgentId;
   supportingAgentIds: AgentId[];
-  status: 'operational' | 'active-in-engine' | 'ready-to-run';
   actionLabel: string;
 }
+
+export type FactoryFeatureItem = FactoryFeatureBase &
+  (
+    | { status: 'wired'; operation: FeatureOperation }
+    | { status: 'model-instruction'; operation?: never }
+  );
 
 export interface ProductFactoryBlueprint {
   featureNumber: number;
@@ -214,7 +241,7 @@ export const IMPLEMENTATION_PRIORITIES: PriorityPhaseSpec[] = [
     featureRangeLabel: '1–5, 14–21, 59',
     objective: 'Core intelligence and safe coding',
     featureNumbers: [1, 2, 3, 4, 5, 14, 15, 16, 17, 18, 19, 20, 21, 59],
-    releaseStatus: 'Active Foundation (Release 1)',
+    releaseStatus: 'Core foundation priority',
   },
   {
     id: 'P1',
@@ -222,7 +249,7 @@ export const IMPLEMENTATION_PRIORITIES: PriorityPhaseSpec[] = [
     featureRangeLabel: '6–13, 22–30',
     objective: 'Complete build-to-deployment workflow',
     featureNumbers: [6, 7, 8, 9, 10, 11, 12, 13, 22, 23, 24, 25, 26, 27, 28, 29, 30],
-    releaseStatus: 'Workflow Complete',
+    releaseStatus: 'Workflow build priority',
   },
   {
     id: 'P2',
@@ -230,7 +257,7 @@ export const IMPLEMENTATION_PRIORITIES: PriorityPhaseSpec[] = [
     featureRangeLabel: '31–40, 46–55',
     objective: 'Customer product experience',
     featureNumbers: [31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55],
-    releaseStatus: 'Customer Ready',
+    releaseStatus: 'Customer experience priority',
   },
   {
     id: 'P3',
@@ -238,7 +265,7 @@ export const IMPLEMENTATION_PRIORITIES: PriorityPhaseSpec[] = [
     featureRangeLabel: '41–45, 56–58, 60',
     objective: 'Business growth and enterprise readiness',
     featureNumbers: [41, 42, 43, 44, 45, 56, 57, 58, 60],
-    releaseStatus: 'Enterprise Growth',
+    releaseStatus: 'Enterprise growth priority',
   },
 ];
 
@@ -363,7 +390,8 @@ export const SIXTY_SOFTWARE_FACTORY_FEATURES: FactoryFeatureItem[] = [
     priority: 'P0',
     leadAgentId: 'software-architect',
     supportingAgentIds: ['fullstack', 'backend-engineer', 'frontend-engineer'],
-    status: 'operational',
+    status: 'wired',
+    operation: 'dynamic-swarm',
     actionLabel: 'Spawn Ephemeral Swarm',
   },
   {
@@ -378,8 +406,8 @@ export const SIXTY_SOFTWARE_FACTORY_FEATURES: FactoryFeatureItem[] = [
     priority: 'P0',
     leadAgentId: 'product-planner',
     supportingAgentIds: ['software-architect', 'ui-ux-designer'],
-    status: 'operational',
-    actionLabel: 'Open Workflow Canvas',
+    status: 'model-instruction',
+    actionLabel: 'Plan a visual workflow builder for this project',
   },
   {
     number: 3,
@@ -393,8 +421,9 @@ export const SIXTY_SOFTWARE_FACTORY_FEATURES: FactoryFeatureItem[] = [
     priority: 'P0',
     leadAgentId: 'frontend-engineer',
     supportingAgentIds: ['backend-engineer', 'review-repair-agent'],
-    status: 'operational',
-    actionLabel: 'Launch Live Code Editor',
+    status: 'wired',
+    operation: 'files',
+    actionLabel: 'Open Live Code Editor',
   },
   {
     number: 4,
@@ -408,8 +437,9 @@ export const SIXTY_SOFTWARE_FACTORY_FEATURES: FactoryFeatureItem[] = [
     priority: 'P0',
     leadAgentId: 'review-repair-agent',
     supportingAgentIds: ['testing-agent', 'qa'],
-    status: 'operational',
-    actionLabel: 'Run Autonomous Debugger',
+    status: 'wired',
+    operation: 'tests',
+    actionLabel: 'Open Test & Repair Lab',
   },
   {
     number: 5,
@@ -423,8 +453,9 @@ export const SIXTY_SOFTWARE_FACTORY_FEATURES: FactoryFeatureItem[] = [
     priority: 'P0',
     leadAgentId: 'devops-agent',
     supportingAgentIds: ['sre', 'review-repair-agent'],
-    status: 'operational',
-    actionLabel: 'Create & Compare Checkpoint',
+    status: 'wired',
+    operation: 'history',
+    actionLabel: 'Open Build Checkpoints',
   },
 
   // Group 2: Complete app and business creation (6-13)
@@ -439,7 +470,8 @@ export const SIXTY_SOFTWARE_FACTORY_FEATURES: FactoryFeatureItem[] = [
     priority: 'P1',
     leadAgentId: 'fullstack',
     supportingAgentIds: ['frontend-engineer', 'backend-engineer', 'database-engineer'],
-    status: 'operational',
+    status: 'wired',
+    operation: 'product-factory',
     actionLabel: 'Launch App Factory',
   },
   {
@@ -453,7 +485,8 @@ export const SIXTY_SOFTWARE_FACTORY_FEATURES: FactoryFeatureItem[] = [
     priority: 'P1',
     leadAgentId: 'frontend-engineer',
     supportingAgentIds: ['ui-ux-designer', 'content-agent', 'seo-agent'],
-    status: 'operational',
+    status: 'wired',
+    operation: 'product-factory',
     actionLabel: 'Launch Website Factory',
   },
   {
@@ -467,7 +500,8 @@ export const SIXTY_SOFTWARE_FACTORY_FEATURES: FactoryFeatureItem[] = [
     priority: 'P1',
     leadAgentId: 'content-agent',
     supportingAgentIds: ['seo-agent', 'frontend-engineer'],
-    status: 'operational',
+    status: 'wired',
+    operation: 'product-factory',
     actionLabel: 'Launch Blog Factory',
   },
   {
@@ -481,7 +515,8 @@ export const SIXTY_SOFTWARE_FACTORY_FEATURES: FactoryFeatureItem[] = [
     priority: 'P1',
     leadAgentId: 'growth',
     supportingAgentIds: ['frontend-engineer', 'backend-engineer', 'seo-agent'],
-    status: 'operational',
+    status: 'wired',
+    operation: 'product-factory',
     actionLabel: 'Launch Funnel Factory',
   },
   {
@@ -495,7 +530,8 @@ export const SIXTY_SOFTWARE_FACTORY_FEATURES: FactoryFeatureItem[] = [
     priority: 'P1',
     leadAgentId: 'fullstack',
     supportingAgentIds: ['frontend-engineer', 'database-engineer', 'security-agent'],
-    status: 'operational',
+    status: 'wired',
+    operation: 'product-factory',
     actionLabel: 'Launch E-commerce Factory',
   },
   {
@@ -509,7 +545,8 @@ export const SIXTY_SOFTWARE_FACTORY_FEATURES: FactoryFeatureItem[] = [
     priority: 'P1',
     leadAgentId: 'product-planner',
     supportingAgentIds: ['research-agent', 'data-science', 'backend-engineer'],
-    status: 'operational',
+    status: 'wired',
+    operation: 'product-factory',
     actionLabel: 'Launch Business Factory',
   },
   {
@@ -523,7 +560,8 @@ export const SIXTY_SOFTWARE_FACTORY_FEATURES: FactoryFeatureItem[] = [
     priority: 'P1',
     leadAgentId: 'api',
     supportingAgentIds: ['backend-engineer', 'realtime', 'devops-agent'],
-    status: 'operational',
+    status: 'wired',
+    operation: 'product-factory',
     actionLabel: 'Launch Automation Factory',
   },
   {
@@ -537,7 +575,8 @@ export const SIXTY_SOFTWARE_FACTORY_FEATURES: FactoryFeatureItem[] = [
     priority: 'P1',
     leadAgentId: 'ai-engineering',
     supportingAgentIds: ['ai-integration-agent', 'security-agent'],
-    status: 'operational',
+    status: 'wired',
+    operation: 'product-factory',
     actionLabel: 'Launch AI Agent Factory',
   },
 
@@ -554,8 +593,9 @@ export const SIXTY_SOFTWARE_FACTORY_FEATURES: FactoryFeatureItem[] = [
     priority: 'P0',
     leadAgentId: 'ai-integration-agent',
     supportingAgentIds: ['ai-engineering', 'mlops'],
-    status: 'operational',
-    actionLabel: 'Route Models by Capability',
+    status: 'wired',
+    operation: 'agents',
+    actionLabel: 'Open Auto Router',
   },
   {
     number: 15,
@@ -569,7 +609,8 @@ export const SIXTY_SOFTWARE_FACTORY_FEATURES: FactoryFeatureItem[] = [
     priority: 'P0',
     leadAgentId: 'ai-engineering',
     supportingAgentIds: ['ai-integration-agent', 'testing-agent'],
-    status: 'operational',
+    status: 'wired',
+    operation: 'model-competition',
     actionLabel: 'Run Model Competition',
   },
   {
@@ -583,8 +624,9 @@ export const SIXTY_SOFTWARE_FACTORY_FEATURES: FactoryFeatureItem[] = [
     priority: 'P0',
     leadAgentId: 'performance-agent',
     supportingAgentIds: ['ml-engineering', 'ai-integration-agent'],
-    status: 'operational',
-    actionLabel: 'Run Model Benchmark',
+    status: 'wired',
+    operation: 'models',
+    actionLabel: 'Open Live Model Tests',
   },
   {
     number: 17,
@@ -598,8 +640,8 @@ export const SIXTY_SOFTWARE_FACTORY_FEATURES: FactoryFeatureItem[] = [
     priority: 'P0',
     leadAgentId: 'software-architect',
     supportingAgentIds: ['docs', 'review-repair-agent'],
-    status: 'operational',
-    actionLabel: 'Inspect Project Memory',
+    status: 'model-instruction',
+    actionLabel: 'Propose a persistent project memory design',
   },
   {
     number: 18,
@@ -612,8 +654,8 @@ export const SIXTY_SOFTWARE_FACTORY_FEATURES: FactoryFeatureItem[] = [
     priority: 'P0',
     leadAgentId: 'ai-engineering',
     supportingAgentIds: ['software-architect', 'product-planner'],
-    status: 'operational',
-    actionLabel: 'Extract Skill from Build',
+    status: 'model-instruction',
+    actionLabel: 'Suggest a reusable skill to extract from this build',
   },
   {
     number: 19,
@@ -627,8 +669,8 @@ export const SIXTY_SOFTWARE_FACTORY_FEATURES: FactoryFeatureItem[] = [
     priority: 'P0',
     leadAgentId: 'data-science',
     supportingAgentIds: ['qa', 'aiops'],
-    status: 'operational',
-    actionLabel: 'View Agent Scorecards',
+    status: 'model-instruction',
+    actionLabel: 'Propose agent performance scorecard metrics',
   },
   {
     number: 20,
@@ -642,8 +684,8 @@ export const SIXTY_SOFTWARE_FACTORY_FEATURES: FactoryFeatureItem[] = [
     priority: 'P0',
     leadAgentId: 'ai-integration-agent',
     supportingAgentIds: ['software-architect', 'performance-agent'],
-    status: 'operational',
-    actionLabel: 'Optimize Agent Context',
+    status: 'model-instruction',
+    actionLabel: 'Suggest a context-window optimization plan',
   },
   {
     number: 21,
@@ -657,8 +699,8 @@ export const SIXTY_SOFTWARE_FACTORY_FEATURES: FactoryFeatureItem[] = [
     priority: 'P0',
     leadAgentId: 'sre',
     supportingAgentIds: ['ai-integration-agent', 'aiops'],
-    status: 'operational',
-    actionLabel: 'Test Failover Chain',
+    status: 'model-instruction',
+    actionLabel: 'Propose a model failover test plan',
   },
 
   // Group 4: Testing, security, and production operations (22-30)
@@ -673,8 +715,8 @@ export const SIXTY_SOFTWARE_FACTORY_FEATURES: FactoryFeatureItem[] = [
     priority: 'P1',
     leadAgentId: 'qa',
     supportingAgentIds: ['testing-agent', 'frontend-engineer'],
-    status: 'operational',
-    actionLabel: 'Run Browser QA Suite',
+    status: 'model-instruction',
+    actionLabel: 'Suggest a browser QA test plan',
   },
   {
     number: 23,
@@ -688,8 +730,8 @@ export const SIXTY_SOFTWARE_FACTORY_FEATURES: FactoryFeatureItem[] = [
     priority: 'P1',
     leadAgentId: 'accessibility',
     supportingAgentIds: ['ui-ux-designer', 'frontend-engineer'],
-    status: 'operational',
-    actionLabel: 'Run WCAG 2.2 AA Audit',
+    status: 'model-instruction',
+    actionLabel: 'Suggest a WCAG 2.2 AA accessibility audit checklist',
   },
   {
     number: 24,
@@ -702,8 +744,8 @@ export const SIXTY_SOFTWARE_FACTORY_FEATURES: FactoryFeatureItem[] = [
     priority: 'P1',
     leadAgentId: 'performance-agent',
     supportingAgentIds: ['frontend-engineer', 'backend-engineer'],
-    status: 'operational',
-    actionLabel: 'Profile Performance',
+    status: 'model-instruction',
+    actionLabel: 'Propose a performance profiling plan',
   },
   {
     number: 25,
@@ -717,8 +759,9 @@ export const SIXTY_SOFTWARE_FACTORY_FEATURES: FactoryFeatureItem[] = [
     priority: 'P1',
     leadAgentId: 'security-agent',
     supportingAgentIds: ['authentication-agent', 'devops-agent'],
-    status: 'operational',
-    actionLabel: 'Run Security Scan',
+    status: 'wired',
+    operation: 'advanced-labs',
+    actionLabel: 'Open Static Security Scan',
   },
   {
     number: 26,
@@ -732,8 +775,9 @@ export const SIXTY_SOFTWARE_FACTORY_FEATURES: FactoryFeatureItem[] = [
     priority: 'P1',
     leadAgentId: 'database-engineer',
     supportingAgentIds: ['migration', 'backend-engineer'],
-    status: 'operational',
-    actionLabel: 'Validate Schema Migration',
+    status: 'wired',
+    operation: 'advanced-labs',
+    actionLabel: 'Open Schema & Migration Workbench',
   },
   {
     number: 27,
@@ -746,8 +790,9 @@ export const SIXTY_SOFTWARE_FACTORY_FEATURES: FactoryFeatureItem[] = [
     priority: 'P1',
     leadAgentId: 'sre',
     supportingAgentIds: ['aiops', 'devops-agent'],
-    status: 'operational',
-    actionLabel: 'Inspect Health SLOs',
+    status: 'wired',
+    operation: 'operations',
+    actionLabel: 'Open Runtime Health',
   },
   {
     number: 28,
@@ -761,8 +806,9 @@ export const SIXTY_SOFTWARE_FACTORY_FEATURES: FactoryFeatureItem[] = [
     priority: 'P1',
     leadAgentId: 'sre',
     supportingAgentIds: ['devops-agent', 'aiops'],
-    status: 'operational',
-    actionLabel: 'Simulate Auto-Recovery',
+    status: 'wired',
+    operation: 'deployment',
+    actionLabel: 'Open Release Rollback',
   },
   {
     number: 29,
@@ -775,8 +821,8 @@ export const SIXTY_SOFTWARE_FACTORY_FEATURES: FactoryFeatureItem[] = [
     priority: 'P1',
     leadAgentId: 'performance-agent',
     supportingAgentIds: ['sre', 'backend-engineer'],
-    status: 'operational',
-    actionLabel: 'Run Traffic Load Test',
+    status: 'model-instruction',
+    actionLabel: 'Suggest a traffic load test plan',
   },
   {
     number: 30,
@@ -789,7 +835,8 @@ export const SIXTY_SOFTWARE_FACTORY_FEATURES: FactoryFeatureItem[] = [
     priority: 'P1',
     leadAgentId: 'devops-agent',
     supportingAgentIds: ['sre', 'security-agent'],
-    status: 'operational',
+    status: 'wired',
+    operation: 'deployment',
     actionLabel: 'Open Release Gates',
   },
 
@@ -805,8 +852,9 @@ export const SIXTY_SOFTWARE_FACTORY_FEATURES: FactoryFeatureItem[] = [
     priority: 'P2',
     leadAgentId: 'product-planner',
     supportingAgentIds: ['ui-ux-designer', 'software-architect'],
-    status: 'operational',
-    actionLabel: 'Start Product Wizard',
+    status: 'wired',
+    operation: 'self-directed-builder',
+    actionLabel: 'Open Self-Directed Builder',
   },
   {
     number: 32,
@@ -819,8 +867,8 @@ export const SIXTY_SOFTWARE_FACTORY_FEATURES: FactoryFeatureItem[] = [
     priority: 'P2',
     leadAgentId: 'fullstack',
     supportingAgentIds: ['product-planner', 'design-eng'],
-    status: 'operational',
-    actionLabel: 'Browse Template Catalog',
+    status: 'model-instruction',
+    actionLabel: 'Propose a template marketplace catalog',
   },
   {
     number: 33,
@@ -833,8 +881,8 @@ export const SIXTY_SOFTWARE_FACTORY_FEATURES: FactoryFeatureItem[] = [
     priority: 'P2',
     leadAgentId: 'design-eng',
     supportingAgentIds: ['frontend-engineer', 'backend-engineer'],
-    status: 'operational',
-    actionLabel: 'Mount Reusable Component',
+    status: 'model-instruction',
+    actionLabel: 'Propose a reusable component library plan',
   },
   {
     number: 34,
@@ -847,8 +895,9 @@ export const SIXTY_SOFTWARE_FACTORY_FEATURES: FactoryFeatureItem[] = [
     priority: 'P2',
     leadAgentId: 'realtime',
     supportingAgentIds: ['authentication-agent', 'fullstack'],
-    status: 'operational',
-    actionLabel: 'Manage Team Roster',
+    status: 'wired',
+    operation: 'account',
+    actionLabel: 'Open Team Settings',
   },
   {
     number: 35,
@@ -861,8 +910,9 @@ export const SIXTY_SOFTWARE_FACTORY_FEATURES: FactoryFeatureItem[] = [
     priority: 'P2',
     leadAgentId: 'product-planner',
     supportingAgentIds: ['frontend-engineer', 'qa'],
-    status: 'operational',
-    actionLabel: 'Record Client Sign-Off',
+    status: 'wired',
+    operation: 'deployment',
+    actionLabel: 'Open Client Review Links',
   },
   {
     number: 36,
@@ -875,8 +925,8 @@ export const SIXTY_SOFTWARE_FACTORY_FEATURES: FactoryFeatureItem[] = [
     priority: 'P2',
     leadAgentId: 'design-eng',
     supportingAgentIds: ['frontend-engineer', 'ui-ux-designer'],
-    status: 'operational',
-    actionLabel: 'Configure White-Label Brand',
+    status: 'model-instruction',
+    actionLabel: 'Suggest white-label branding options',
   },
   {
     number: 37,
@@ -889,8 +939,9 @@ export const SIXTY_SOFTWARE_FACTORY_FEATURES: FactoryFeatureItem[] = [
     priority: 'P2',
     leadAgentId: 'software-architect',
     supportingAgentIds: ['product-planner', 'devops-agent'],
-    status: 'operational',
-    actionLabel: 'Switch Workspace Project',
+    status: 'wired',
+    operation: 'dashboard',
+    actionLabel: 'Open Project List',
   },
   {
     number: 38,
@@ -903,8 +954,9 @@ export const SIXTY_SOFTWARE_FACTORY_FEATURES: FactoryFeatureItem[] = [
     priority: 'P2',
     leadAgentId: 'devops-agent',
     supportingAgentIds: ['sre', 'security-agent'],
-    status: 'operational',
-    actionLabel: 'Bind Custom Domain',
+    status: 'wired',
+    operation: 'deployment',
+    actionLabel: 'Open Custom Domains',
   },
   {
     number: 39,
@@ -918,8 +970,8 @@ export const SIXTY_SOFTWARE_FACTORY_FEATURES: FactoryFeatureItem[] = [
     priority: 'P2',
     leadAgentId: 'docs',
     supportingAgentIds: ['software-architect', 'api'],
-    status: 'operational',
-    actionLabel: 'Generate Docs Bundle',
+    status: 'model-instruction',
+    actionLabel: 'Suggest a documentation bundle outline',
   },
   {
     number: 40,
@@ -933,8 +985,8 @@ export const SIXTY_SOFTWARE_FACTORY_FEATURES: FactoryFeatureItem[] = [
     priority: 'P2',
     leadAgentId: 'api',
     supportingAgentIds: ['backend-engineer', 'security-agent'],
-    status: 'operational',
-    actionLabel: 'Generate API Connector',
+    status: 'model-instruction',
+    actionLabel: 'Propose an API connector design',
   },
 
   // Group 6: Autonomous business growth features (41-45)
@@ -950,8 +1002,8 @@ export const SIXTY_SOFTWARE_FACTORY_FEATURES: FactoryFeatureItem[] = [
     priority: 'P3',
     leadAgentId: 'data-science',
     supportingAgentIds: ['data-engineering', 'growth'],
-    status: 'operational',
-    actionLabel: 'Run BI Cohort Analysis',
+    status: 'model-instruction',
+    actionLabel: 'Suggest a BI cohort analysis plan',
   },
   {
     number: 42,
@@ -965,8 +1017,8 @@ export const SIXTY_SOFTWARE_FACTORY_FEATURES: FactoryFeatureItem[] = [
     priority: 'P3',
     leadAgentId: 'growth',
     supportingAgentIds: ['content-agent', 'seo-agent', 'frontend-engineer'],
-    status: 'operational',
-    actionLabel: 'Generate Campaign Assets',
+    status: 'model-instruction',
+    actionLabel: 'Draft a marketing campaign asset plan',
   },
   {
     number: 43,
@@ -980,8 +1032,8 @@ export const SIXTY_SOFTWARE_FACTORY_FEATURES: FactoryFeatureItem[] = [
     priority: 'P3',
     leadAgentId: 'seo-agent',
     supportingAgentIds: ['content-agent', 'growth'],
-    status: 'operational',
-    actionLabel: 'Run SEO Growth Audit',
+    status: 'model-instruction',
+    actionLabel: 'Suggest an SEO growth audit checklist',
   },
   {
     number: 44,
@@ -995,8 +1047,8 @@ export const SIXTY_SOFTWARE_FACTORY_FEATURES: FactoryFeatureItem[] = [
     priority: 'P3',
     leadAgentId: 'fullstack',
     supportingAgentIds: ['database-engineer', 'backend-engineer', 'growth'],
-    status: 'operational',
-    actionLabel: 'Scaffold CRM Pipeline',
+    status: 'model-instruction',
+    actionLabel: 'Propose a CRM pipeline scaffold plan',
   },
   {
     number: 45,
@@ -1010,8 +1062,8 @@ export const SIXTY_SOFTWARE_FACTORY_FEATURES: FactoryFeatureItem[] = [
     priority: 'P3',
     leadAgentId: 'aiops',
     supportingAgentIds: ['sre', 'product-planner'],
-    status: 'operational',
-    actionLabel: 'Review Ops Recommendations',
+    status: 'model-instruction',
+    actionLabel: 'Suggest autonomous operations recommendations',
   },
 
   // Group 7: Additional features that differentiate the platform (46-60)
@@ -1027,8 +1079,8 @@ export const SIXTY_SOFTWARE_FACTORY_FEATURES: FactoryFeatureItem[] = [
     priority: 'P2',
     leadAgentId: 'product-planner',
     supportingAgentIds: ['ai-integration-agent', 'software-architect'],
-    status: 'operational',
-    actionLabel: 'Convert Voice Transcript',
+    status: 'model-instruction',
+    actionLabel: 'Propose a voice-to-app conversion workflow',
   },
   {
     number: 47,
@@ -1042,8 +1094,8 @@ export const SIXTY_SOFTWARE_FACTORY_FEATURES: FactoryFeatureItem[] = [
     priority: 'P2',
     leadAgentId: 'ui-ux-designer',
     supportingAgentIds: ['frontend-engineer', 'design-eng'],
-    status: 'operational',
-    actionLabel: 'Synthesize UI from Reference',
+    status: 'model-instruction',
+    actionLabel: 'Propose a screenshot-to-UI implementation plan',
   },
   {
     number: 48,
@@ -1057,8 +1109,8 @@ export const SIXTY_SOFTWARE_FACTORY_FEATURES: FactoryFeatureItem[] = [
     priority: 'P2',
     leadAgentId: 'migration',
     supportingAgentIds: ['frontend-engineer', 'seo-agent'],
-    status: 'operational',
-    actionLabel: 'Convert URL to Next.js App',
+    status: 'model-instruction',
+    actionLabel: 'Propose a URL-to-Next.js conversion plan',
   },
   {
     number: 49,
@@ -1072,8 +1124,8 @@ export const SIXTY_SOFTWARE_FACTORY_FEATURES: FactoryFeatureItem[] = [
     priority: 'P2',
     leadAgentId: 'migration',
     supportingAgentIds: ['software-architect', 'review-repair-agent'],
-    status: 'operational',
-    actionLabel: 'Map Imported Repository',
+    status: 'model-instruction',
+    actionLabel: 'Propose a repository mapping plan',
   },
   {
     number: 50,
@@ -1087,8 +1139,8 @@ export const SIXTY_SOFTWARE_FACTORY_FEATURES: FactoryFeatureItem[] = [
     priority: 'P2',
     leadAgentId: 'mobile',
     supportingAgentIds: ['frontend-engineer', 'accessibility'],
-    status: 'operational',
-    actionLabel: 'Generate Mobile App Shell',
+    status: 'model-instruction',
+    actionLabel: 'Propose a mobile app shell plan',
   },
   {
     number: 51,
@@ -1102,8 +1154,9 @@ export const SIXTY_SOFTWARE_FACTORY_FEATURES: FactoryFeatureItem[] = [
     priority: 'P2',
     leadAgentId: 'database-engineer',
     supportingAgentIds: ['software-architect', 'migration'],
-    status: 'operational',
-    actionLabel: 'Design Relational Schema',
+    status: 'wired',
+    operation: 'advanced-labs',
+    actionLabel: 'Open ER Schema Workbench',
   },
   {
     number: 52,
@@ -1116,8 +1169,9 @@ export const SIXTY_SOFTWARE_FACTORY_FEATURES: FactoryFeatureItem[] = [
     priority: 'P2',
     leadAgentId: 'api',
     supportingAgentIds: ['backend-engineer', 'security-agent'],
-    status: 'operational',
-    actionLabel: 'Connect Marketplace API',
+    status: 'wired',
+    operation: 'integrations',
+    actionLabel: 'Open Integration Catalog',
   },
   {
     number: 53,
@@ -1131,8 +1185,8 @@ export const SIXTY_SOFTWARE_FACTORY_FEATURES: FactoryFeatureItem[] = [
     priority: 'P2',
     leadAgentId: 'devops-agent',
     supportingAgentIds: ['testing-agent', 'security-agent'],
-    status: 'operational',
-    actionLabel: 'Schedule Maintenance Build',
+    status: 'model-instruction',
+    actionLabel: 'Propose a scheduled maintenance build plan',
   },
   {
     number: 54,
@@ -1146,8 +1200,8 @@ export const SIXTY_SOFTWARE_FACTORY_FEATURES: FactoryFeatureItem[] = [
     priority: 'P2',
     leadAgentId: 'i18n',
     supportingAgentIds: ['content-agent', 'frontend-engineer'],
-    status: 'operational',
-    actionLabel: 'Generate i18n Catalogs',
+    status: 'model-instruction',
+    actionLabel: 'Propose a multi-language i18n catalog plan',
   },
   {
     number: 55,
@@ -1161,8 +1215,8 @@ export const SIXTY_SOFTWARE_FACTORY_FEATURES: FactoryFeatureItem[] = [
     priority: 'P2',
     leadAgentId: 'devops-agent',
     supportingAgentIds: ['sre', 'database-engineer'],
-    status: 'operational',
-    actionLabel: 'Clone Digital Twin Sandbox',
+    status: 'model-instruction',
+    actionLabel: 'Propose a digital twin sandbox plan',
   },
   {
     number: 56,
@@ -1176,8 +1230,8 @@ export const SIXTY_SOFTWARE_FACTORY_FEATURES: FactoryFeatureItem[] = [
     priority: 'P3',
     leadAgentId: 'ai-engineering',
     supportingAgentIds: ['docs', 'ai-integration-agent'],
-    status: 'operational',
-    actionLabel: 'Build Support Assistant',
+    status: 'model-instruction',
+    actionLabel: 'Propose a customer support assistant plan',
   },
   {
     number: 57,
@@ -1191,8 +1245,8 @@ export const SIXTY_SOFTWARE_FACTORY_FEATURES: FactoryFeatureItem[] = [
     priority: 'P3',
     leadAgentId: 'data-science',
     supportingAgentIds: ['ai-integration-agent', 'mlops'],
-    status: 'operational',
-    actionLabel: 'Analyze Cost & Margin',
+    status: 'model-instruction',
+    actionLabel: 'Suggest a usage and cost analysis plan',
   },
   {
     number: 58,
@@ -1205,8 +1259,9 @@ export const SIXTY_SOFTWARE_FACTORY_FEATURES: FactoryFeatureItem[] = [
     priority: 'P3',
     leadAgentId: 'sre',
     supportingAgentIds: ['database-engineer', 'devops-agent'],
-    status: 'operational',
-    actionLabel: 'Run DR Restoration Drill',
+    status: 'wired',
+    operation: 'operations',
+    actionLabel: 'Open Backup & Restore',
   },
   {
     number: 59,
@@ -1220,8 +1275,8 @@ export const SIXTY_SOFTWARE_FACTORY_FEATURES: FactoryFeatureItem[] = [
     priority: 'P0',
     leadAgentId: 'security-agent',
     supportingAgentIds: ['authentication-agent', 'software-architect'],
-    status: 'operational',
-    actionLabel: 'Enforce Agent ACL Policy',
+    status: 'model-instruction',
+    actionLabel: 'Propose an agent permission policy design',
   },
   {
     number: 60,
@@ -1235,8 +1290,9 @@ export const SIXTY_SOFTWARE_FACTORY_FEATURES: FactoryFeatureItem[] = [
     priority: 'P3',
     leadAgentId: 'qa',
     supportingAgentIds: ['testing-agent', 'security-agent', 'accessibility', 'performance-agent'],
-    status: 'operational',
-    actionLabel: 'Compute Quality Score',
+    status: 'wired',
+    operation: 'quality-score',
+    actionLabel: 'View Quality Score',
   },
 ];
 
