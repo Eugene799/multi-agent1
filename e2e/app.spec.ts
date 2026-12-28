@@ -191,6 +191,82 @@ test('Agents error notices show mocked failures only in the matching form and se
   expect(executeRequests[1]?.project?.id).toBe(project.id);
 });
 
+test('Dynamic Agent Swarm shows measured Running, Done, and Failed durations and starts once on double-click', async ({ page }) => {
+  const project = buildTestProject();
+  await stubWorkspaceApis(page, { projects: [project] });
+  const executeRequests: AgentExecuteRequest[] = [];
+  const delaysByAgent: Record<string, number> = {
+    'database-engineer': 900,
+    'backend-engineer': 400,
+    'accessibility': 400,
+    'review-repair-agent': 400,
+  };
+  await page.route('**/api/agents/execute', async (route) => {
+    const body = route.request().postDataJSON() as AgentExecuteRequest;
+    executeRequests.push(body);
+    const agentId = body.agentId ?? '';
+    await new Promise((resolve) => setTimeout(resolve, delaysByAgent[agentId] ?? 100));
+    if (agentId === 'backend-engineer' || agentId === 'review-repair-agent') {
+      await route.fulfill({
+        status: 503,
+        json: { error: { message: `Simulated swarm failure for ${agentId}` } },
+      });
+      return;
+    }
+    await route.fulfill({
+      status: 200,
+      json: {
+        project,
+        execution: {
+          agentId,
+          model: 'test-model',
+          latencyMs: 50,
+          totalTokens: 10,
+          changedPaths: ['src/app/page.tsx'],
+        },
+      },
+    });
+  });
+  await signIn(page);
+  await page.getByRole('button', { name: 'Software factory' }).click();
+  const swarm = page.locator('section[aria-labelledby="swarm-heading"]');
+  await expect(swarm.getByRole('heading', { name: '1. Dynamic Agent Swarm' })).toBeVisible();
+  const spawnButton = swarm.locator('button');
+  const statuses = swarm.locator('span.tabular-nums');
+
+  await expect(spawnButton).toHaveText('Spawn Ephemeral Swarm');
+  await spawnButton.dblclick();
+  await expect(spawnButton).toHaveText('Swarm Running...');
+  await expect
+    .poll(async () =>
+      (await statuses.allInnerTexts()).some((text) => /^Running · [1-9]\d*ms$/.test(text))
+    )
+    .toBe(true);
+
+  await expect(spawnButton).toHaveText('Spawn Ephemeral Swarm');
+  await expect(statuses).toHaveCount(4);
+  const finalStatuses = await statuses.allInnerTexts();
+  expect(finalStatuses).toEqual([
+    expect.stringMatching(/^Done · \d{3,}ms$/),
+    expect.stringMatching(/^Failed · \d{3,}ms$/),
+    expect.stringMatching(/^Done · \d{3,}ms$/),
+    expect.stringMatching(/^Failed · \d{3,}ms$/),
+  ]);
+  const durationOf = (status: string) => Number.parseInt(status.split(' · ')[1] ?? '', 10);
+  expect(durationOf(finalStatuses[0])).toBeGreaterThanOrEqual(700);
+  for (const status of finalStatuses.slice(1)) {
+    expect(durationOf(status)).toBeGreaterThanOrEqual(200);
+  }
+
+  await page.waitForTimeout(250);
+  expect(executeRequests.map((request) => request.agentId)).toEqual([
+    'database-engineer',
+    'backend-engineer',
+    'accessibility',
+    'review-repair-agent',
+  ]);
+});
+
 test('Advanced labs static scans show security findings and resilience results for the active project', async ({ page }) => {
   await stubWorkspaceApis(page, { projects: [buildTestProject()] });
   await signIn(page);

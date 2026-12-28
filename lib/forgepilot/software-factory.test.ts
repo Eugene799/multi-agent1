@@ -12,7 +12,11 @@ test('Dynamic Agent Swarm runs one task at a time and marks failures', async () 
   const calls: string[] = [];
   const updates = new Map<
     string,
-    Array<{ status: DynamicSwarmAgentInstance['status']; durationMs: number }>
+    Array<{
+      status: DynamicSwarmAgentInstance['status'];
+      durationMs: number;
+      startedAt: number;
+    }>
   >();
   let inFlight = 0;
   let maxInFlight = 0;
@@ -40,9 +44,9 @@ test('Dynamic Agent Swarm runs one task at a time and marks failures', async () 
         inFlight -= 1;
       }
     },
-    onStatusChange: (instanceId, status, durationMs) => {
+    onStatusChange: (instanceId, status, durationMs, startedAt) => {
       const list = updates.get(instanceId) ?? [];
-      list.push({ status, durationMs });
+      list.push({ status, durationMs, startedAt });
       updates.set(instanceId, list);
     },
   });
@@ -59,20 +63,20 @@ test('Dynamic Agent Swarm runs one task at a time and marks failures', async () 
     instances.map((instance) => updates.get(instance.id)),
     [
       [
-        { status: 'executing', durationMs: 0 },
-        { status: 'completed-and-terminated', durationMs: 25 },
+        { status: 'executing', durationMs: 0, startedAt: 1000 },
+        { status: 'completed-and-terminated', durationMs: 25, startedAt: 1000 },
       ],
       [
-        { status: 'executing', durationMs: 0 },
-        { status: 'failed', durationMs: 25 },
+        { status: 'executing', durationMs: 0, startedAt: 1025 },
+        { status: 'failed', durationMs: 25, startedAt: 1025 },
       ],
       [
-        { status: 'executing', durationMs: 0 },
-        { status: 'failed', durationMs: 25 },
+        { status: 'executing', durationMs: 0, startedAt: 1050 },
+        { status: 'failed', durationMs: 25, startedAt: 1050 },
       ],
       [
-        { status: 'executing', durationMs: 0 },
-        { status: 'completed-and-terminated', durationMs: 25 },
+        { status: 'executing', durationMs: 0, startedAt: 1075 },
+        { status: 'completed-and-terminated', durationMs: 25, startedAt: 1075 },
       ],
     ]
   );

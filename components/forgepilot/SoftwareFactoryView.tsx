@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type {
   AgentDefinition,
   BuildProfileId,
@@ -52,19 +52,43 @@ interface SoftwareFactoryViewProps {
   onNavigate: (tab: NavigationTabId) => void;
 }
 
+type SwarmInstanceRow = DynamicSwarmAgentInstance & { startedAt?: number };
+
 const SWARM_STATUS_META: Record<
   DynamicSwarmAgentInstance['status'],
-  { label: string; toneClass: string; showDuration: boolean }
+  { label: string; toneClass: string }
 > = {
-  spawned: { label: 'Queued', toneClass: 'text-muted', showDuration: false },
-  executing: { label: 'Running', toneClass: 'text-blue-700', showDuration: false },
+  spawned: { label: 'Queued', toneClass: 'text-muted' },
+  executing: { label: 'Running', toneClass: 'text-blue-700' },
   'completed-and-terminated': {
     label: 'Done',
     toneClass: 'text-emerald-700',
-    showDuration: true,
   },
-  failed: { label: 'Failed', toneClass: 'text-red-700', showDuration: true },
+  failed: { label: 'Failed', toneClass: 'text-red-700' },
 };
+
+function SwarmDuration({
+  running,
+  startedAt,
+  durationMs,
+}: {
+  running: boolean;
+  startedAt?: number;
+  durationMs: number;
+}) {
+  const startedAtMs = running ? startedAt : undefined;
+  const [now, setNow] = useState<number>(() => Date.now());
+
+  useEffect(() => {
+    if (startedAtMs === undefined) return;
+    const timer = window.setInterval(() => setNow(Date.now()), 50);
+    return () => window.clearInterval(timer);
+  }, [startedAtMs]);
+
+  const shownDurationMs =
+    startedAtMs === undefined ? durationMs : Math.max(0, now - startedAtMs);
+  return <> · {shownDurationMs}ms</>;
+}
 
 export function SoftwareFactoryView({
   projects,
@@ -108,7 +132,7 @@ export function SoftwareFactoryView({
     'Harden multi-tenant appointment booking concurrency, Stripe webhook retries, and mobile accessibility'
   );
   const [swarmInstances, setSwarmInstances] = useState<
-    DynamicSwarmAgentInstance[]
+    SwarmInstanceRow[]
   >([]);
   const [isSwarmRunning, setIsSwarmRunning] = useState<boolean>(false);
   const isSwarmRunningRef = useRef(false);
@@ -361,11 +385,11 @@ export function SoftwareFactoryView({
             agent,
             `Dynamic Agent Swarm: ${instance.taskScope || swarmObjective}`
           ),
-        onStatusChange: (instanceId, status, durationMs) =>
+        onStatusChange: (instanceId, status, durationMs, startedAt) =>
           setSwarmInstances((prev) =>
             prev.map((instance) =>
               instance.id === instanceId
-                ? { ...instance, status, durationMs }
+                ? { ...instance, status, durationMs, startedAt }
                 : instance
             )
           ),
@@ -909,7 +933,18 @@ Describe an entire business or SaaS product in one prompt. This runs the real Ol
                       className={`font-mono whitespace-nowrap shrink-0 tabular-nums ${statusMeta.toneClass}`}
                     >
                       {statusMeta.label}
-                      {statusMeta.showDuration ? ` · ${inst.durationMs}ms` : ''}
+                      {inst.status !== 'spawned' && (
+                        <SwarmDuration
+                          key={
+                            inst.status === 'executing'
+                              ? `${inst.id}-${inst.startedAt ?? 'running'}`
+                              : inst.id
+                          }
+                          running={inst.status === 'executing'}
+                          startedAt={inst.startedAt}
+                          durationMs={inst.durationMs}
+                        />
+                      )}
                     </span>
                   </div>
                 );

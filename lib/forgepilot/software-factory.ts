@@ -1380,7 +1380,8 @@ export async function runDynamicSwarmSequentially(params: {
   onStatusChange: (
     instanceId: string,
     status: DynamicSwarmAgentInstance['status'],
-    durationMs: number
+    durationMs: number,
+    startedAt: number
   ) => void;
   now?: () => number;
 }): Promise<{ succeeded: number; failed: number }> {
@@ -1389,8 +1390,8 @@ export async function runDynamicSwarmSequentially(params: {
   let succeeded = 0;
   for (const instance of instances) {
     const agent = agentsById.get(instance.parentSpecialistId);
-    onStatusChange(instance.id, 'executing', 0);
     const started = now();
+    onStatusChange(instance.id, 'executing', 0, started);
     let ok = false;
     if (agent) {
       try {
@@ -1402,7 +1403,8 @@ export async function runDynamicSwarmSequentially(params: {
     onStatusChange(
       instance.id,
       ok ? 'completed-and-terminated' : 'failed',
-      now() - started
+      Math.max(0, now() - started),
+      started
     );
     if (ok) succeeded += 1;
   }
