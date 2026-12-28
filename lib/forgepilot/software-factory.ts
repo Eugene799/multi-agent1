@@ -1366,6 +1366,50 @@ export function spawnDynamicAgentSwarm(
 }
 
 /**
+ * Runs a Dynamic Agent Swarm one task at a time so each task receives the
+ * project returned by the previous task. Failures and thrown errors mark that
+ * instance failed and do not stop the remaining tasks.
+ */
+export async function runDynamicSwarmSequentially(params: {
+  instances: DynamicSwarmAgentInstance[];
+  agents: AgentDefinition[];
+  runTask: (
+    agent: AgentDefinition,
+    instance: DynamicSwarmAgentInstance
+  ) => Promise<{ ok: boolean }>;
+  onStatusChange: (
+    instanceId: string,
+    status: DynamicSwarmAgentInstance['status'],
+    durationMs: number
+  ) => void;
+  now?: () => number;
+}): Promise<{ succeeded: number; failed: number }> {
+  const { instances, agents, runTask, onStatusChange, now = Date.now } = params;
+  const agentsById = new Map(agents.map((agent) => [agent.id, agent]));
+  let succeeded = 0;
+  for (const instance of instances) {
+    const agent = agentsById.get(instance.parentSpecialistId);
+    onStatusChange(instance.id, 'executing', 0);
+    const started = now();
+    let ok = false;
+    if (agent) {
+      try {
+        ok = (await runTask(agent, instance)).ok === true;
+      } catch {
+        ok = false;
+      }
+    }
+    onStatusChange(
+      instance.id,
+      ok ? 'completed-and-terminated' : 'failed',
+      now() - started
+    );
+    if (ok) succeeded += 1;
+  }
+  return { succeeded, failed: instances.length - succeeded };
+}
+
+/**
  * Feature #15: Model Competition Mode Evaluator
  * Evaluates multiple open models solving the same coding task and selects the winner.
  */

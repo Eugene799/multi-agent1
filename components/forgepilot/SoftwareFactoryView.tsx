@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import type {
   AgentDefinition,
   BuildProfileId,
@@ -18,6 +18,7 @@ import {
   ModelCompetitionEntry,
   PRODUCT_FACTORY_BLUEPRINTS,
   ProductFactoryBlueprint,
+  runDynamicSwarmSequentially,
   SelfDirectedBuildResult,
   SIXTY_SOFTWARE_FACTORY_FEATURES,
   SOFTWARE_FACTORY_MODULES,
@@ -51,19 +52,19 @@ interface SoftwareFactoryViewProps {
   onNavigate: (tab: NavigationTabId) => void;
 }
 
-function swarmStatusMeta(status: DynamicSwarmAgentInstance['status']): {
-  label: string;
-  toneClass: string;
-  showDuration: boolean;
-} {
-  if (status === 'completed-and-terminated') {
-    return { label: 'Done', toneClass: 'text-emerald-700', showDuration: true };
-  }
-  if (status === 'failed') {
-    return { label: 'Failed', toneClass: 'text-red-700', showDuration: true };
-  }
-  return { label: 'Running', toneClass: 'text-blue-700', showDuration: false };
-}
+const SWARM_STATUS_META: Record<
+  DynamicSwarmAgentInstance['status'],
+  { label: string; toneClass: string; showDuration: boolean }
+> = {
+  spawned: { label: 'Queued', toneClass: 'text-muted', showDuration: false },
+  executing: { label: 'Running', toneClass: 'text-blue-700', showDuration: false },
+  'completed-and-terminated': {
+    label: 'Done',
+    toneClass: 'text-emerald-700',
+    showDuration: true,
+  },
+  failed: { label: 'Failed', toneClass: 'text-red-700', showDuration: true },
+};
 
 export function SoftwareFactoryView({
   projects,
@@ -110,6 +111,7 @@ export function SoftwareFactoryView({
     DynamicSwarmAgentInstance[]
   >([]);
   const [isSwarmRunning, setIsSwarmRunning] = useState<boolean>(false);
+  const isSwarmRunningRef = useRef(false);
 
   // Model Competition Mode (#15)
   const [competitionTaskPrompt, setCompetitionTaskPrompt] = useState<string>(
@@ -344,44 +346,31 @@ export function SoftwareFactoryView({
   };
 
   const handleSpawnSwarm = async () => {
-    if (isSwarmRunning) return;
+    if (isSwarmRunningRef.current) return;
+    isSwarmRunningRef.current = true;
     setIsSwarmRunning(true);
     try {
       const spawned = spawnDynamicAgentSwarm(swarmObjective, agents);
-      const runs = spawned.map((instance) => ({
-        instance,
-        agent: agents.find((candidate) => candidate.id === instance.parentSpecialistId),
-      }));
-      setSwarmInstances(spawned.map((instance) => ({ ...instance, status: 'executing' })));
+      setSwarmInstances(spawned);
 
-      let okCount = 0;
-      for (const run of runs) {
-        const started = Date.now();
-        let ok = false;
-        if (run.agent) {
-          try {
-            const result = await onRunTargetedAgentTask(
-              run.agent,
-              `Dynamic Agent Swarm: ${swarmObjective}\nSpecialist scope: ${run.instance.taskScope || swarmObjective}`
-            );
-            ok = result.ok;
-          } catch {
-            ok = false;
-          }
-        }
-        if (ok) okCount += 1;
-        const status: DynamicSwarmAgentInstance['status'] = ok
-          ? 'completed-and-terminated'
-          : 'failed';
-        const durationMs = Date.now() - started;
-        setSwarmInstances((prev) =>
-          prev.map((instance) =>
-            instance.id === run.instance.id ? { ...instance, status, durationMs } : instance
-          )
-        );
-      }
+      const { succeeded, failed } = await runDynamicSwarmSequentially({
+        instances: spawned,
+        agents,
+        runTask: (agent, instance) =>
+          onRunTargetedAgentTask(
+            agent,
+            `Dynamic Agent Swarm: ${instance.taskScope || swarmObjective}`
+          ),
+        onStatusChange: (instanceId, status, durationMs) =>
+          setSwarmInstances((prev) =>
+            prev.map((instance) =>
+              instance.id === instanceId
+                ? { ...instance, status, durationMs }
+                : instance
+            )
+          ),
+      });
 
-      const failedCount = runs.length - okCount;
       setExecutionLedger((prev) => [
         {
           id: `exec-swarm-${prev.length + 1}`,
@@ -391,15 +380,20 @@ export function SoftwareFactoryView({
           moduleCode: '04',
           priority: 'P0',
           agentName:
-            runs
-              .map((run) => run.agent?.name)
+            spawned
+              .map(
+                (instance) =>
+                  agents.find((candidate) => candidate.id === instance.parentSpecialistId)
+                    ?.name
+              )
               .filter((name): name is string => Boolean(name))
               .join(' + ') || 'Agents',
-          outcome: `Ran ${runs.length} agent task(s) for "${swarmObjective}"; ${okCount} succeeded, ${failedCount} failed.`,
+          outcome: `Ran ${spawned.length} agent task(s) for "${swarmObjective}"; ${succeeded} succeeded, ${failed} failed.`,
         },
         ...prev,
       ]);
     } finally {
+      isSwarmRunningRef.current = false;
       setIsSwarmRunning(false);
     }
   };
@@ -899,7 +893,7 @@ Describe an entire business or SaaS product in one prompt. This runs the real Ol
 
             <div className="divide-y divide-slate-200 border border-line rounded-lg">
               {swarmInstances.map((inst) => {
-                const statusMeta = swarmStatusMeta(inst.status);
+                const statusMeta = SWARM_STATUS_META[inst.status];
                 return (
                   <div
                     key={inst.id}

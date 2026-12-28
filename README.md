@@ -141,7 +141,7 @@ Power the 5 Advanced Autonomous Engineering Suites:
 │   ├── ollama-client.ts          # Official Ollama Cloud SDK wrapper (https://ollama.com)
 │   ├── labs-real.ts              # Live labs: consensus, competition, self-heal, A/B and URL ingest
 │   ├── software-factory.ts       # 60 Software Factory features, 8 domain factories, 11-stage Self-Directed Builder
-│   └── types.ts                   # Strict TypeScript interfaces across all modules
+│   └── types.ts                  # Strict TypeScript interfaces across all modules
 └── .env.example                  # Documented environment variable template (no hardcoded secrets)
 ```
 
