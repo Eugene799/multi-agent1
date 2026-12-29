@@ -18,7 +18,7 @@ const { POST: saveState } = await import('@/app/api/projects/route');
 const { createAccount, createSession, sessionCookieName } = await import('./auth');
 const { LEGACY_WORKSPACE_ID, readPlatformState, writePlatformState } = await import('./store');
 const { INITIAL_AGENTS, PLATFORM_CONFIG } = await import('./config');
-const { createInitialProjects } = await import('./engine');
+const { createInitialProjects } = await import('./demo-fixtures');
 const { sandboxCheckRows, sandboxPendingLabel, sandboxRowsNote, withSandboxVerification } =
   await import('./sandbox-verify');
 const { SANDBOX_DEPENDENCY_VERSIONS } = await import('./sandbox-manifest');
@@ -155,12 +155,14 @@ test('the runner can read one build and save its real results', async () => {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
+        install: { ok: true, durationMs: 800, output: 'Dependencies installed.' },
         tsc: {
           ok: false,
           durationMs: 1200,
           output: "src/app/page.tsx(3,5): error TS2322: Type 'string' is not assignable to type 'number'.",
         },
         build: { ok: false, durationMs: 4000, output: "Module not found: Can't resolve 'pg'" },
+        tests: { ok: true, durationMs: 450, output: 'All tests passed.' },
         fullStack: {
           migrations: { ok: false, durationMs: 12, output: 'PostgreSQL migration check failed: syntax error' },
           api: { ok: false, durationMs: 0, output: 'The app was not started because migrations failed.' },

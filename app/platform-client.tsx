@@ -481,6 +481,9 @@ export default function ForgePilotPlatformPage({
           agentModels: Object.fromEntries(
             agents.map((agent) => [agent.id, agent.assignedModel])
           ),
+          agentPrompts: Object.fromEntries(
+            agents.map((agent) => [agent.id, agent.systemPrompt])
+          ),
         }),
       });
     } catch {
@@ -838,6 +841,12 @@ export default function ForgePilotPlatformPage({
           agentTimeouts: Object.fromEntries(
             agents.map((agent) => [agent.id, clampAgentTimeoutMs(agent.timeoutMs)])
           ),
+          agentModels: Object.fromEntries(
+            agents.map((agent) => [agent.id, agent.assignedModel])
+          ),
+          agentPrompts: Object.fromEntries(
+            agents.map((agent) => [agent.id, agent.systemPrompt])
+          ),
         }),
       });
       const data = (await response.json().catch(() => null)) as
@@ -848,6 +857,8 @@ export default function ForgePilotPlatformPage({
               agentId: AgentId;
               model: string;
               latencyMs: number;
+              promptTokens?: number;
+              completionTokens?: number;
               totalTokens: number;
               changedPaths: string[];
             };
@@ -855,11 +866,24 @@ export default function ForgePilotPlatformPage({
               agentId: AgentId;
               model: string;
               latencyMs: number;
+              promptTokens?: number;
+              completionTokens?: number;
               totalTokens: number;
               changedPaths: string[];
             }>;
           }
         | null;
+
+      // Even a failed run can return the project with its failed task record.
+      // Save it, so the failure reason and token counts stay on the task card.
+      if (data?.project) {
+        const updatedProject = data.project;
+        commitProjects((current) =>
+          current.map((project) =>
+            project.id === updatedProject.id ? updatedProject : project
+          )
+        );
+      }
 
       if (!response.ok || !data?.project) {
         return {
@@ -870,33 +894,29 @@ export default function ForgePilotPlatformPage({
         };
       }
 
-      const updatedProject = data.project;
-      commitProjects((current) =>
-        current.map((project) =>
-          project.id === updatedProject.id ? updatedProject : project
-        )
-      );
-
       if (data.execution) {
         const execution = data.execution;
         return {
           ok: true,
           notice: `${execution.agentId} completed with ${execution.model} (${(
             execution.latencyMs / 1000
-          ).toFixed(1)}s, ${execution.totalTokens} tokens, ${
-            execution.changedPaths.length
-          } file(s) updated).`,
+          ).toFixed(1)}s, ${execution.totalTokens} tokens: ${execution.promptTokens ?? 0} prompt + ${
+            execution.completionTokens ?? 0
+          } completion, ${execution.changedPaths.length} file(s) updated).`,
         };
       }
 
       const executions = data.executions ?? [];
       return {
         ok: true,
-        notice: `Auto Router executed ${executions
+        notice: `Auto Router ran ${executions
           .map((execution) => execution.agentId)
-          .join(' → ')} with ${executions[0]?.model ?? 'the configured model'} (${
-          executions.reduce((sum, execution) => sum + execution.changedPaths.length, 0)
-        } file(s) updated).`,
+          .join(', ')} in parallel up to the project concurrency limit with ${
+          executions[0]?.model ?? 'the configured model'
+        } (${executions.reduce(
+          (sum, execution) => sum + execution.changedPaths.length,
+          0
+        )} file(s) updated).`,
       };
     } catch (error) {
       return {
@@ -905,6 +925,59 @@ export default function ForgePilotPlatformPage({
           error instanceof Error
             ? `Could not reach /api/agents/execute: ${error.message}`
             : 'Could not reach /api/agents/execute.',
+      };
+    }
+  };
+
+  // Re-runs the in-process checks with measured timing and asks for a real
+  // sandbox run. The route writes the project on the server, so this replaces
+  // the local copy without a second state save.
+  const measureProjectOnServer = async (
+    projectId: string
+  ): Promise<{ ok: boolean; notice?: string; error?: string }> => {
+    try {
+      const response = await fetch(
+        `/api/projects/${encodeURIComponent(projectId)}/measure`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: '{}',
+        }
+      );
+      const data = (await response.json().catch(() => null)) as
+        | {
+            project?: BuildProject;
+            notice?: string;
+            error?: string | { message?: string };
+          }
+        | null;
+      if (data?.project && data.project.id === projectId) {
+        const updatedProject = data.project;
+        const nextProjects = projectsRef.current.map((project) =>
+          project.id === updatedProject.id ? updatedProject : project
+        );
+        projectsRef.current = nextProjects;
+        setProjects(nextProjects);
+        setSaveStatus('saved');
+      }
+      if (!response.ok || !data?.project) {
+        return {
+          ok: false,
+          error:
+            (typeof data?.error === 'string'
+              ? data.error
+              : data?.error?.message) ??
+            `Could not measure this build (HTTP ${response.status}).`,
+        };
+      }
+      return { ok: true, notice: data.notice };
+    } catch (error) {
+      return {
+        ok: false,
+        error:
+          error instanceof Error
+            ? `Could not reach the measure endpoint: ${error.message}`
+            : 'Could not reach the measure endpoint.',
       };
     }
   };
@@ -1325,7 +1398,11 @@ export default function ForgePilotPlatformPage({
             onFixGithubFeedback={handleFixGithubFeedback}
           />
         ) : emptyWorkspaceContent(activeTab) === 'analytics' ? (
-          <AnalyticsView projects={projects} onSelectProject={handleSelectProject} />
+          <AnalyticsView
+            projects={projects}
+            onSelectProject={handleSelectProject}
+            onMeasureProject={measureProjectOnServer}
+          />
         ) : emptyWorkspaceContent(activeTab) === 'admin' && authUser?.isAdmin === true ? (
           <AdminDashboardView />
         ) : emptyWorkspaceContent(activeTab) === 'founding-100' ? (
@@ -1362,7 +1439,11 @@ export default function ForgePilotPlatformPage({
             </div>
           )}
           {activeTab === 'analytics' && (
-            <AnalyticsView projects={projects} onSelectProject={handleSelectProject} />
+            <AnalyticsView
+              projects={projects}
+              onSelectProject={handleSelectProject}
+              onMeasureProject={measureProjectOnServer}
+            />
           )}
 
           {activeTab === 'integrations' && (
@@ -1381,6 +1462,7 @@ export default function ForgePilotPlatformPage({
               benchmarkRuns={benchmarkRuns}
               onSelectProject={handleSelectProject}
               onNavigate={handleNavigate}
+              onMeasureProject={measureProjectOnServer}
               onRunBenchmarks={() =>
                 setBenchmarkRuns(runFastBuildBenchmarkSuite(agents, projects))
               }
@@ -1481,6 +1563,7 @@ export default function ForgePilotPlatformPage({
               onRunBuildFromWorkspace={handleRunBuildFromWorkspace}
               onCancelBuild={handleCancelBuild}
               onRetryBuild={handleRetryBuild}
+              onMeasureProject={measureProjectOnServer}
               onNavigate={handleNavigate}
             />
           )}
@@ -1565,6 +1648,7 @@ export default function ForgePilotPlatformPage({
               onInjectControlledError={handleInjectControlledError}
               onRunAutoRepair={handleRunAutoRepair}
               onReRunChecks={handleReRunChecks}
+              onMeasureProject={measureProjectOnServer}
               sandboxSetup={sandboxSetup}
             />
           )}

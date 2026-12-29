@@ -132,6 +132,14 @@ export type ParseModelFilePlanResult =
 export const MODEL_GENERATION_SYSTEM_PROMPT =
   "You are ForgePilot's code synthesis engine. You reply with one JSON object and nothing else: no prose, no markdown, no code fences.";
 
+/** Keeps a saved agent prompt and still states the JSON-only reply rule. */
+function resolveSystemPrompt(custom?: string): string {
+  const trimmed = custom?.trim();
+  if (!trimmed) return MODEL_GENERATION_SYSTEM_PROMPT;
+  if (trimmed.includes('JSON')) return trimmed;
+  return `${trimmed}\n\n${MODEL_GENERATION_SYSTEM_PROMPT}`;
+}
+
 export function buildModelGenerationPrompt(input: ModelGenerationInput): string {
   return [
     `Project name: "${input.projectName}"`,
@@ -538,7 +546,7 @@ export function parseModelImprovementPlan(raw: string): ParseModelFilePlanResult
  */
 export async function generateProjectFilePlanWithModel(
   input: ModelGenerationInput,
-  options?: { chat?: ModelChatFn; model?: string }
+  options?: { chat?: ModelChatFn; model?: string; systemPrompt?: string }
 ): Promise<ModelGenerationOutcome> {
   const model =
     (options?.model ?? process.env.FORGEPILOT_MODEL ?? '').trim() ||
@@ -565,7 +573,7 @@ export async function generateProjectFilePlanWithModel(
   try {
     reply = await chat({
       model,
-      systemPrompt: MODEL_GENERATION_SYSTEM_PROMPT,
+      systemPrompt: resolveSystemPrompt(options?.systemPrompt),
       prompt: buildModelGenerationPrompt(input),
     });
   } catch (error) {
@@ -616,7 +624,7 @@ export async function generateProjectFilePlanWithModel(
  */
 export async function generateModelImprovementWithModel(
   input: ModelImprovementInput,
-  options?: { chat?: ModelChatFn; model?: string }
+  options?: { chat?: ModelChatFn; model?: string; systemPrompt?: string }
 ): Promise<ModelGenerationOutcome> {
   const model =
     (options?.model ?? process.env.FORGEPILOT_MODEL ?? '').trim() ||
@@ -643,7 +651,7 @@ export async function generateModelImprovementWithModel(
   try {
     reply = await chat({
       model,
-      systemPrompt: MODEL_GENERATION_SYSTEM_PROMPT,
+      systemPrompt: resolveSystemPrompt(options?.systemPrompt),
       prompt: buildModelImprovementPrompt(input),
     });
   } catch (error) {

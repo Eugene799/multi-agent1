@@ -250,7 +250,7 @@ export function AgentControlCenterView({
       </div>
 
       <div className="rounded-lg border border-line bg-surface-2 px-4 py-3 text-[11px] leading-relaxed text-muted">
-        <strong className="text-text">What these settings affect:</strong> per-agent model choices are saved preferences shown on planned tasks; live builds and current agent runs use the server model (<span className="font-mono">FORGEPILOT_MODEL</span>, default glm-5.3-flash). System prompts apply only to targeted on-demand agent tasks; builds do not use them. Parallel slots are recorded on the next build plan; the build does not run agents in parallel. Task timeouts apply to on-demand agent calls and are clamped to {AGENT_TASK_TIMEOUT_MIN_MS}–{AGENT_TASK_TIMEOUT_MAX_MS} ms.
+        <strong className="text-text">What these settings affect:</strong> saved per-agent models and system prompts now apply to live work. Build generation uses the Software Architect model and prompt; incremental improvements use the Review &amp; Repair model and prompt; targeted agent tasks use the selected agent&apos;s settings; Auto Router runs its routed agents in parallel up to {concurrencyLimit} saved slots, using each routed agent&apos;s saved model and prompt. The {AGENT_TASK_TIMEOUT_MIN_MS}–{AGENT_TASK_TIMEOUT_MAX_MS} ms timeout applies to on-demand agent calls. Planned tasks show the saved model and stay a plan until a task runs.
       </div>
 
       {/* Auto Router ('auto') Specialist Selector & Deduplication Summary */}
@@ -449,7 +449,7 @@ export function AgentControlCenterView({
               htmlFor="agent-concurrency-range"
               className="text-xs font-medium text-text whitespace-nowrap"
             >
-              Parallel Agent Slots (recorded on the next plan):
+              Auto Router Parallel Agent Slots:
             </label>
             <input
               id="agent-concurrency-range"
@@ -465,7 +465,7 @@ export function AgentControlCenterView({
             </span>
           </div>
           <p className="mt-1 text-[11px] text-muted">
-            Saved on the build plan only. The build makes one model request; agents do not run in parallel.
+            Auto Router runs up to {concurrencyLimit} routed agents at the same time. A build makes one generation request, and incremental improvements make one model call.
           </p>
         </div>
       </div>
@@ -481,7 +481,7 @@ export function AgentControlCenterView({
                   <th className="py-2 pr-2">#</th>
                   <th className="py-2 px-2">Specialized Agent & Role</th>
                   <th className="py-2 px-2">Session Usage Counter</th>
-                  <th className="py-2 px-2">Model Preference (planned tasks)</th>
+                  <th className="py-2 px-2">Saved Agent Model</th>
                   <th className="py-2 pl-2 text-right">Action</th>
                 </tr>
               </thead>
@@ -557,7 +557,7 @@ export function AgentControlCenterView({
                         onClick={(e) => e.stopPropagation()}
                       >
                         <select
-                          aria-label={`Saved model preference for ${agent.name} (planned tasks)`}
+                          aria-label={`Saved model for ${agent.name}`}
                           value={agent.assignedModel}
                           onChange={(e) =>
                             onUpdateAgentModel(agent.id, e.target.value)
@@ -676,7 +676,7 @@ export function AgentControlCenterView({
                 htmlFor="agent-system-prompt"
                 className="block text-xs font-semibold text-text mb-1"
               >
-                System Prompt Directive (targeted on-demand tasks)
+                System Prompt Directive (saved for builds and agent runs)
               </label>
               <textarea
                 id="agent-system-prompt"
@@ -686,7 +686,7 @@ export function AgentControlCenterView({
                 className="w-full rounded-lg border border-line-strong p-2.5 text-xs font-mono text-text"
               />
               <p className="mt-1 text-[11px] text-muted">
-                Used when you dispatch this agent directly. Builds use the build prompt in the Build Workspace, not this system prompt.
+                Used when you dispatch this agent directly or through Auto Router. New builds use the Software Architect system prompt; improvements use the Review &amp; Repair system prompt.
               </p>
             </div>
 
@@ -943,10 +943,10 @@ export function ModelSettingsView({
           Phase 2 · Official Ollama Cloud SDK Endpoint (https://ollama.com · default model: glm-5.3-flash)
         </p>
         <h1 className="text-2xl font-bold tracking-tight text-text mt-1">
-          Ollama Cloud Provider Adapter & Per-Agent Model Preferences
+          Ollama Cloud Provider Adapter & Per-Agent Model Settings
         </h1>
         <p className="mt-2 max-w-3xl text-sm leading-relaxed text-muted">
-          Per-agent model choices and bulk routing are saved preferences shown on planned tasks. Live builds and current agent runs use the server&apos;s configured model (FORGEPILOT_MODEL, default glm-5.3-flash). The connection test and multi-model sweep below call the models you choose.
+          Saved per-agent model choices and bulk routing now apply to live builds, incremental improvements, targeted agent tasks and Auto Router runs. The Software Architect model and prompt lead new builds; the Review &amp; Repair model and prompt lead improvements; each selected agent uses its own saved settings. A value of auto falls back to the server model (FORGEPILOT_MODEL, default glm-5.3-flash). The connection test and multi-model sweep below call the models you choose.
         </p>
       </div>
 
@@ -1262,7 +1262,7 @@ export function ModelSettingsView({
         {/* Per-Agent Routing Matrix */}
         <div className="pt-4 border-t border-line">
           <h3 className="text-sm font-semibold text-text mb-3">
-            Per-Agent Model Preferences (saved for planned tasks)
+            Per-Agent Model Settings (saved for builds and agent runs)
           </h3>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             {agents.map((agent) => (
@@ -1277,7 +1277,7 @@ export function ModelSettingsView({
                   <span className="text-muted">{agent.category}</span>
                 </div>
                 <select
-                  aria-label={`Saved model preference for ${agent.name} (planned tasks)`}
+                  aria-label={`Saved model for ${agent.name}`}
                   value={agent.assignedModel}
                   onChange={(e) =>
                     onUpdateAgentModel(agent.id, e.target.value)

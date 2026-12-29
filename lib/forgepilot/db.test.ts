@@ -162,6 +162,286 @@ test('a fresh database seeds no demo projects and stored projects survive openin
   assert.equal(legacyAfter.projects.length, 0, 'no demo projects were added on reopen');
 });
 
+test('migration version 31 removes old seeded demo projects and preview.forgepilot.internal deployment records on SQLite and Postgres', { timeout: 20_000 }, async () => {
+  const postgres = (await databaseKind()) === 'postgres';
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'forgepilot-legacy-cleanup-'));
+  const file = process.env.FORGEPILOT_DB_PATH;
+  const cleanupDb = path.join(dir, 'legacy.db');
+
+  try {
+    process.env.FORGEPILOT_DB_PATH = cleanupDb;
+    await resetStoreForTests();
+    await all('SELECT 1');
+    const { LEGACY_DEMO_CLEANUP_META_KEY } = await import('./legacy-data-cleanup');
+    const { INITIAL_AGENTS } = await import('./config');
+    const { createBuildProject } = await import('./engine');
+    const now = new Date().toISOString();
+    const makeProject = (id: string, name: string) => {
+      const project = createBuildProject({
+        id,
+        name,
+        prompt: 'Build a stored project for the legacy cleanup test.',
+        projectType: 'fullstack-web-app',
+        profile: 'quick',
+        concurrencyLimit: 6,
+        agentsCatalog: INITIAL_AGENTS,
+      });
+      return {
+        ...project,
+        deployments: [
+          {
+            id: `dep-preview-${id}`,
+            environment: 'preview' as const,
+            provider: 'ForgePilot Preview Sandbox' as const,
+            status: 'ready-for-preview' as const,
+            timestamp: now,
+            userAuthorized: false,
+            credentialsConfigured: false,
+            notes: 'Old internal preview record.',
+            url: `https://preview.forgepilot.internal/${id}`,
+          },
+          {
+            id: `dep-real-${id}`,
+            environment: 'preview' as const,
+            provider: 'Cloudflare Workers' as const,
+            status: 'deployed' as const,
+            timestamp: now,
+            userAuthorized: true,
+            credentialsConfigured: true,
+            notes: 'Real preview deployment.',
+            url: `https://${id}.example.workers.dev`,
+          },
+          ...project.deployments,
+        ],
+      };
+    };
+    const insertProject = async (
+      workspaceId: string,
+      project: ReturnType<typeof makeProject>
+    ) => {
+      await run(
+        `INSERT INTO projects
+           (id, name, status, profile, updated_at, data, workspace_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        [
+          project.id,
+          project.name,
+          project.status,
+          project.profile,
+          now,
+          JSON.stringify(project),
+          workspaceId,
+        ]
+      );
+    };
+
+    // Other test cases share the Postgres schema, so this case starts with no
+    // project content rows of its own.
+    await run('DELETE FROM preview_checks');
+    await run('DELETE FROM project_review_comments').catch(() => undefined);
+    await run('DELETE FROM project_review_links');
+    await run('DELETE FROM checkpoint_snapshots');
+    await run('DELETE FROM projects');
+
+    const demo = makeProject('proj-sla-portal', 'Sentinel SLA & Incident Portal');
+    const keptLegacy = makeProject('proj-kept-legacy', 'Kept Legacy Build');
+    const keptOther = makeProject('proj-kept-other', 'Kept Other Workspace Build');
+    // A removed deployment provider from an old stored record: migration 32
+    // must remove it and leave a visible warning on the project.
+    keptLegacy.deployments = [
+      ...keptLegacy.deployments,
+      {
+        id: 'dep-cloudrun-legacy',
+        environment: 'production',
+        provider: 'Cloud Run' as never,
+        status: 'deployed',
+        timestamp: now,
+        userAuthorized: true,
+        credentialsConfigured: true,
+        notes: 'Removed provider from an old stored record.',
+      },
+    ];
+    await insertProject('ws-default', demo);
+    await insertProject('ws-default', keptLegacy);
+    await insertProject('ws-other', keptOther);
+    await run(
+      `INSERT INTO checkpoint_snapshots
+         (workspace_id, project_id, checkpoint_version, saved_at, data)
+       VALUES (?, ?, ?, ?, ?)`,
+      ['ws-default', demo.id, 1, now, JSON.stringify(demo)]
+    );
+    await run(
+      `INSERT INTO checkpoint_snapshots
+         (workspace_id, project_id, checkpoint_version, saved_at, data)
+       VALUES (?, ?, ?, ?, ?)`,
+      ['ws-default', keptLegacy.id, 1, now, JSON.stringify(keptLegacy)]
+    );
+    const insertCheck = async (
+      projectId: string,
+      deploymentId: string,
+      note: string
+    ) => {
+      await run(
+        `INSERT INTO preview_checks
+           (workspace_id, project_id, deployment_id, checked_at, verified, note, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        ['ws-default', projectId, deploymentId, now, 1, note, now]
+      );
+    };
+    await insertCheck(demo.id, `dep-preview-${demo.id}`, 'Demo preview check');
+    await insertCheck(
+      keptLegacy.id,
+      `dep-preview-${keptLegacy.id}`,
+      'Old internal preview check'
+    );
+    await insertCheck(
+      keptLegacy.id,
+      `dep-real-${keptLegacy.id}`,
+      'Real preview check'
+    );
+    await run(
+      `INSERT INTO project_review_links
+         (id, workspace_id, project_id, token_hash, checkpoint_version, build_key,
+          snapshot_data, created_by, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        'link-kept-legacy',
+        'ws-default',
+        keptLegacy.id,
+        'hash-kept-legacy',
+        1,
+        'build-key-kept-legacy',
+        JSON.stringify(keptLegacy),
+        'test-user',
+        now,
+      ]
+    );
+
+    // Put the shared schema version back to 30 and leave the old separate
+    // marker present, so opening the store runs version 31 and removes it.
+    await run(UPSERT_META, [LEGACY_DEMO_CLEANUP_META_KEY, JSON.stringify({ version: 2 })]);
+    if (postgres) {
+      await run(UPSERT_META, ['schema_version', '30']);
+    } else {
+      await resetStoreForTests();
+      const { DatabaseSync } = await import('node:sqlite');
+      const raw = new DatabaseSync(cleanupDb);
+      raw.exec('PRAGMA user_version = 30;');
+      raw.close();
+    }
+    await resetStoreForTests();
+    await all('SELECT 1');
+
+    const remaining = await all<{ id: string; data: string }>(
+      'SELECT id, data FROM projects ORDER BY id'
+    );
+    assert.deepEqual(
+      remaining.map((row) => row.id),
+      [keptLegacy.id, keptOther.id],
+      'only the old seeded demo project is deleted'
+    );
+    for (const row of remaining) {
+      const project = JSON.parse(String(row.data)) as {
+        deployments: Array<{ id?: string; url?: string }>;
+        storedDataWarnings?: string[];
+      };
+      const urls = project.deployments.map((entry) => entry.url ?? '');
+      assert.equal(
+        project.deployments.some((entry) => entry.id === 'dep-cloudrun-legacy'),
+        false,
+        'migration 32 removes a deployment from a removed provider'
+      );
+      if (row.id === keptLegacy.id) {
+        assert.match(
+          (project.storedDataWarnings ?? []).join(' '),
+          /unsupported provider "Cloud Run"/,
+          'migration 32 flags the removed provider on the project'
+        );
+      }
+      assert.equal(
+        urls.some((url) => url.includes('preview.forgepilot.internal')),
+        false,
+        `${row.id} keeps no old internal preview record`
+      );
+      assert.equal(
+        urls.some((url) => url.includes('.example.workers.dev')),
+        true,
+        `${row.id} keeps its real preview record`
+      );
+    }
+    const checks = await all<{ project_id: string; deployment_id: string }>(
+      'SELECT project_id, deployment_id FROM preview_checks ORDER BY deployment_id'
+    );
+    assert.deepEqual(
+      checks.map((row) => ({
+        projectId: row.project_id,
+        deploymentId: row.deployment_id,
+      })),
+      [
+        {
+          projectId: keptLegacy.id,
+          deploymentId: `dep-real-${keptLegacy.id}`,
+        },
+      ],
+      'checks for removed projects or old preview records are gone'
+    );
+    const snapshots = await all<{ project_id: string }>(
+      'SELECT project_id FROM checkpoint_snapshots'
+    );
+    assert.deepEqual(
+      snapshots.map((row) => row.project_id),
+      [keptLegacy.id],
+      'the demo checkpoint is deleted and the kept checkpoint stays'
+    );
+    const reviewRows = await all<{ snapshot_data: string }>(
+      'SELECT snapshot_data FROM project_review_links'
+    );
+    assert.equal(reviewRows.length, 1);
+    const reviewProject = JSON.parse(String(reviewRows[0].snapshot_data)) as {
+      deployments: Array<{ url?: string }>;
+    };
+    assert.equal(
+      reviewProject.deployments.some((entry) =>
+        (entry.url ?? '').includes('preview.forgepilot.internal')
+      ),
+      false,
+      'the shared review snapshot keeps no old internal preview record'
+    );
+    assert.equal(
+      reviewProject.deployments.some((entry) =>
+        (entry.url ?? '').includes('.example.workers.dev')
+      ),
+      true,
+      'the shared review snapshot keeps its real preview record'
+    );
+    const snapshotted = await all<{ data: string }>(
+      'SELECT data FROM checkpoint_snapshots'
+    );
+    assert.equal(
+      (JSON.parse(String(snapshotted[0].data)) as {
+        deployments: Array<{ url?: string }>;
+      }).deployments.some((entry) =>
+        (entry.url ?? '').includes('preview.forgepilot.internal')
+      ),
+      false,
+      'the kept checkpoint keeps no old internal preview record'
+    );
+    const marker = await readMeta([LEGACY_DEMO_CLEANUP_META_KEY]);
+    assert.equal(marker.length, 0, 'the old separate cleanup marker is removed');
+    if (postgres) {
+      const version = await readMeta(['schema_version']);
+      assert.equal(version[0]?.value, '32', 'Postgres records the shared migration version');
+    } else {
+      const version = await all<{ user_version: number | string }>('PRAGMA user_version');
+      assert.equal(Number(version[0]?.user_version), 32, 'SQLite records the shared migration version');
+    }
+  } finally {
+    if (file) process.env.FORGEPILOT_DB_PATH = file;
+    await resetStoreForTests();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('plan credit migration updates active paid balances and keeps pack credits', async () => {
   if ((await databaseKind()) === 'postgres') return;
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'forgepilot-plan-credits-'));

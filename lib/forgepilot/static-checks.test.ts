@@ -12,6 +12,7 @@ import {
   runVerificationPipeline,
 } from './engine';
 import { PROJECT_TYPE_CATALOG } from './config';
+import { filesFingerprint } from './sandbox-verify';
 import type { GeneratedProjectFile, ProjectType } from './types';
 
 function file(path: string, content: string): GeneratedProjectFile {
@@ -206,46 +207,123 @@ test('the gate stays blocked until the real full-stack check passes', () => {
   assert.equal(gate.fullStackMissing, true);
   assert.deepEqual(
     gate.blockingChecks.map((check) => check.id),
-    ['api-endpoint-checks', 'database-schema-checks']
+    [
+      'dependency-install',
+      'production-build',
+      'unit-tests',
+      'api-endpoint-checks',
+      'database-schema-checks',
+    ]
   );
-  assert.match(gate.reason, /run the app, apply its SQL migrations to Postgres/);
+  assert.match(gate.reason, /Promotion blocked: 5 verification check\(s\) are not passing/);
+  assert.match(gate.reason, /real full-stack check must also pass/);
 
+  const required = new Set([
+    'dependency-install',
+    'production-build',
+    'unit-tests',
+    'api-endpoint-checks',
+    'database-schema-checks',
+  ]);
   const withFullStack = checks.map((check) =>
-    check.id === 'api-endpoint-checks' || check.id === 'database-schema-checks'
-      ? { ...check, status: 'passed' as const, durationMs: 1, details: 'Full-stack check passed.' }
+    required.has(check.id)
+      ? { ...check, status: 'passed' as const, durationMs: 1, details: 'Required real check passed.' }
       : check
   );
   const open = evaluateVerificationGate(withFullStack);
   assert.equal(open.open, true);
-  assert.equal(open.notRun, 7);
+  assert.equal(open.notRun, 4);
   assert.match(open.reason, /including the real full-stack check on the current files/);
-  assert.match(open.reason, /7 check\(s\) did not run/);
+  assert.match(open.reason, /4 check\(s\) did not run/);
 });
 
-test('the preview gate opens before the full-stack check runs', () => {
-  const checks = runVerificationPipeline([file('src/app/page.tsx', CLEAN_PAGE)]);
-  const ready = evaluateVerificationGate(checks, { files: [file('src/app/page.tsx', CLEAN_PAGE)] });
-  const preview = evaluatePreviewGate(checks);
+const FAST_REQUIRED_IDS = new Set([
+  'dependency-install',
+  'production-build',
+  'unit-tests',
+]);
 
-  assert.equal(ready.open, false, 'the ready-to-deploy gate still waits');
+function withFastRequiredPassing(checks: ReturnType<typeof runVerificationPipeline>) {
+  return checks.map((check) =>
+    FAST_REQUIRED_IDS.has(check.id)
+      ? { ...check, status: 'passed' as const, durationMs: 1, details: 'Fast required check passed.' }
+      : check
+  );
+}
+
+function previewContext(
+  files: ReturnType<typeof file>[],
+  rows: ReturnType<typeof runVerificationPipeline>
+) {
+  return {
+    files,
+    sandbox: {
+      ranAt: new Date(0).toISOString(),
+      fingerprint: filesFingerprint(files),
+      rows,
+    },
+  };
+}
+
+test('the preview gate waits for the fast required checks, then opens before the full-stack check', () => {
+  const files = [file('src/app/page.tsx', CLEAN_PAGE)];
+  const checks = runVerificationPipeline(files);
+  const waiting = evaluatePreviewGate(checks, { files });
+  assert.equal(waiting.open, false, 'the preview gate waits for install, build and tests');
+  assert.deepEqual(
+    waiting.blockingChecks.map((check) => check.id),
+    ['dependency-install', 'typescript-validation', 'production-build', 'unit-tests']
+  );
+  assert.match(waiting.reason, /no real sandbox result/);
+
+  const fastPassed = withFastRequiredPassing(checks);
+  const ready = evaluateVerificationGate(fastPassed, previewContext(files, fastPassed));
+  const preview = evaluatePreviewGate(fastPassed, previewContext(files, fastPassed));
+
+  assert.equal(ready.open, false, 'the ready-to-deploy gate still waits for full-stack checks');
   assert.equal(preview.open, true, 'the preview gate does not wait for full-stack checks');
   assert.match(preview.reason, /Preview gate open/);
 });
 
+test('the preview gate stays closed for passed rows without a fresh sandbox result', () => {
+  const files = [file('src/app/page.tsx', CLEAN_PAGE)];
+  const fastPassed = withFastRequiredPassing(runVerificationPipeline(files));
+  const noSandbox = evaluatePreviewGate(fastPassed, { files });
+  assert.equal(noSandbox.open, false);
+  assert.match(noSandbox.reason, /no real sandbox result/);
+  assert.deepEqual(
+    noSandbox.blockingChecks.map((check) => check.id),
+    ['dependency-install', 'typescript-validation', 'production-build', 'unit-tests']
+  );
+
+  const oldFiles = files;
+  const edited = [file('src/app/page.tsx', `${CLEAN_PAGE}\n// edited`) ];
+  const stale = evaluatePreviewGate(
+    fastPassed,
+    { files: edited, sandbox: previewContext(oldFiles, fastPassed).sandbox }
+  );
+  assert.equal(stale.open, false);
+  assert.match(stale.reason, /ran on older files/);
+});
+
 test('the preview gate ignores a failed full-stack row but not a failed fast row', () => {
-  const checks = runVerificationPipeline([file('src/app/page.tsx', CLEAN_PAGE)]);
+  const checks = withFastRequiredPassing(
+    runVerificationPipeline([file('src/app/page.tsx', CLEAN_PAGE)])
+  );
   const withFailedFullStack = checks.map((check) =>
     check.id === 'api-endpoint-checks'
       ? { ...check, status: 'failed' as const, durationMs: 1, details: 'API check failed.' }
       : check
   );
-  assert.equal(evaluatePreviewGate(withFailedFullStack).open, true);
-  assert.equal(evaluateVerificationGate(withFailedFullStack).open, false);
+  const files = [file('src/app/page.tsx', CLEAN_PAGE)];
+  const context = previewContext(files, withFailedFullStack);
+  assert.equal(evaluatePreviewGate(withFailedFullStack, context).open, true);
+  assert.equal(evaluateVerificationGate(withFailedFullStack, context).open, false);
 
   const withFailedFast = withFailedFullStack.map((check) =>
     check.id === 'typescript-validation' ? { ...check, status: 'failed' as const } : check
   );
-  const blocked = evaluatePreviewGate(withFailedFast);
+  const blocked = evaluatePreviewGate(withFailedFast, previewContext(files, withFailedFast));
   assert.equal(blocked.open, false);
   assert.deepEqual(
     blocked.blockingChecks.map((check) => check.id),

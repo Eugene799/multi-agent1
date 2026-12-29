@@ -13,7 +13,7 @@ import {
   type ModelChatRequest,
   type ModelChatReply,
 } from './model-generation';
-import type { BuildLogEntry, BuildProject } from './types';
+import type { AgentDefinition, AgentId, BuildLogEntry, BuildProject, BuildTimingStep, BuildTimings } from './types';
 
 /**
  * Server-only build entry point.
@@ -28,6 +28,54 @@ import type { BuildLogEntry, BuildProject } from './types';
  * generation call gets a longer deadline than the interactive 45s default.
  */
 const MODEL_GENERATION_TIMEOUT_MS = 90_000;
+
+function assignedModelFor(
+  catalog: AgentDefinition[] | undefined,
+  agentId: AgentId,
+  override?: string
+): string | undefined {
+  const chosen = override?.trim();
+  if (chosen) return chosen;
+  const saved = catalog?.find((agent) => agent.id === agentId)?.assignedModel?.trim();
+  if (!saved || saved === 'auto') return undefined;
+  return saved;
+}
+
+function systemPromptFor(
+  catalog: AgentDefinition[] | undefined,
+  agentId: AgentId
+): string | undefined {
+  const prompt = catalog?.find((agent) => agent.id === agentId)?.systemPrompt?.trim();
+  return prompt || undefined;
+}
+
+function timingStep(
+  id: string,
+  label: string,
+  startedAtMs: number,
+  endedAtMs: number,
+  outcome: BuildTimingStep['outcome'],
+  detail?: string
+): BuildTimingStep {
+  return {
+    id,
+    label,
+    startedAt: new Date(startedAtMs).toISOString(),
+    endedAt: new Date(endedAtMs).toISOString(),
+    durationMs: Math.max(0, endedAtMs - startedAtMs),
+    outcome,
+    ...(detail ? { detail } : {}),
+  };
+}
+
+function buildTimings(startedAtMs: number, endedAtMs: number, steps: BuildTimingStep[]): BuildTimings {
+  return {
+    startedAt: new Date(startedAtMs).toISOString(),
+    endedAt: new Date(endedAtMs).toISOString(),
+    durationMs: Math.max(0, endedAtMs - startedAtMs),
+    steps,
+  };
+}
 
 async function ollamaModelChat(request: ModelChatRequest): Promise<ModelChatReply> {
   const call = (strict: boolean) =>
@@ -73,10 +121,19 @@ export async function createBuildProjectWithModel(
   options?: { chat?: ModelChatFn; model?: string }
 ): Promise<BuildProject> {
   const buildStartedAtMs = Date.now();
+  const steps: BuildTimingStep[] = [];
   const { feedback: rawFeedback, ...projectParams } = params;
   const feedback = rawFeedback?.trim() || '';
   const key = (process.env.OLLAMA_API_KEY ?? '').trim();
   const hasOllamaKey = Boolean(key && key !== 'MY_OLLAMA_API_KEY');
+  // The saved Software Architect settings lead the generation call: its model
+  // and system prompt are what the workspace saved in Agents & Models.
+  const generationModel = assignedModelFor(
+    params.agentsCatalog,
+    'software-architect',
+    options?.model
+  );
+  const generationSystemPrompt = systemPromptFor(params.agentsCatalog, 'software-architect');
 
   const generate = () =>
     generateProjectFilePlanWithModel(
@@ -86,9 +143,14 @@ export async function createBuildProjectWithModel(
         projectType: params.projectType,
         ...(feedback ? { feedback } : {}),
       },
-      { chat: options?.chat ?? (hasOllamaKey ? ollamaModelChat : undefined), model: options?.model }
+      {
+        chat: options?.chat ?? (hasOllamaKey ? ollamaModelChat : undefined),
+        model: generationModel,
+        systemPrompt: generationSystemPrompt,
+      }
     );
 
+  const generationStartedAtMs = Date.now();
   let outcome = await generate();
   // A provider that answers with a broken file list usually answers a second
   // request correctly, and the deadline bounds that retry. A missing key or a
@@ -96,11 +158,25 @@ export async function createBuildProjectWithModel(
   if (outcome.source !== 'model' && outcome.retryable) {
     outcome = await generate();
   }
+  const generationEndedAtMs = Date.now();
+  steps.push(
+    timingStep(
+      'model-generation',
+      'Model file plan generation',
+      generationStartedAtMs,
+      generationEndedAtMs,
+      outcome.source === 'model' ? 'ok' : 'skipped',
+      outcome.source === 'model'
+        ? `${outcome.model} returned a plan; provider call ${outcome.latencyMs}ms.`
+        : outcome.failureReason ?? 'Model generation unavailable.'
+    )
+  );
 
   // The model may write its own root layout and tsconfig, so the template copies
   // replace them. The repair then fixes the plan problems a machine can decide:
   // a package version npm cannot install, a package the plan imports but does
   // not declare, and the `@/` alias.
+  const repairStartedAtMs = Date.now();
   const repaired =
     outcome.source === 'model'
       ? repairModelBuildFiles(
@@ -108,12 +184,42 @@ export async function createBuildProjectWithModel(
           params.name
         )
       : null;
+  const repairEndedAtMs = Date.now();
+  steps.push(
+    timingStep(
+      'plan-repair',
+      'Plan repair and template scaffolding',
+      repairStartedAtMs,
+      repairEndedAtMs,
+      repaired ? 'ok' : 'skipped',
+      repaired
+        ? repaired.changes.length > 0
+          ? `${repaired.files.length} file(s); ${repaired.changes.length} repair(s).`
+          : `${repaired.files.length} file(s); no plan repair was needed.`
+        : 'No model plan to repair.'
+    )
+  );
 
+  const verificationStartedAtMs = Date.now();
   const project = createBuildProject({
     ...projectParams,
     buildStartedAtMs,
     generatedFiles: repaired ? repaired.files : undefined,
   });
+  const verificationEndedAtMs = Date.now();
+  const ranChecks = project.checks.filter((check) => check.status !== 'not-run').length;
+  steps.push(
+    timingStep(
+      'verification',
+      'Verification checks and automatic repair',
+      verificationStartedAtMs,
+      verificationEndedAtMs,
+      project.status === 'failed' ? 'failed' : 'ok',
+      `${ranChecks} of ${project.checks.length} checks ran; ${project.repairs.length} repair(s).`
+    )
+  );
+  const buildEndedAtMs = Date.now();
+  project.timings = buildTimings(buildStartedAtMs, buildEndedAtMs, steps);
 
   project.generationSource = outcome.source;
   if (outcome.source === 'model') {
@@ -143,7 +249,7 @@ export async function createBuildProjectWithModel(
       level: 'info',
       agentId: 'review-repair-agent',
       message: `Repaired the model plan before verification: ${repaired.changes.join('; ')}.`,
-      durationMs: 0,
+      durationMs: Math.max(0, repairEndedAtMs - repairStartedAtMs),
     });
   }
 
@@ -178,10 +284,18 @@ export async function improveBuildProjectWithModel(
   options?: { chat?: ModelChatFn; model?: string }
 ): Promise<{ project: BuildProject; improvedFilePaths: string[] }> {
   const buildStartedAtMs = Date.now();
+  const steps: BuildTimingStep[] = [];
   const { existingProject, feedback: rawFeedback, ...projectParams } = params;
   const feedback = rawFeedback?.trim() || '';
   const key = (process.env.OLLAMA_API_KEY ?? '').trim();
   const hasOllamaKey = Boolean(key && key !== 'MY_OLLAMA_API_KEY');
+  // Improvements use the saved Review & Repair agent settings.
+  const improvementModel = assignedModelFor(
+    params.agentsCatalog,
+    'review-repair-agent',
+    options?.model
+  );
+  const improvementSystemPrompt = systemPromptFor(params.agentsCatalog, 'review-repair-agent');
 
   const generate = () =>
     generateModelImprovementWithModel(
@@ -192,14 +306,33 @@ export async function improveBuildProjectWithModel(
         ...(feedback ? { feedback } : {}),
         files: existingProject.files,
       },
-      { chat: options?.chat ?? (hasOllamaKey ? ollamaModelChat : undefined), model: options?.model }
+      {
+        chat: options?.chat ?? (hasOllamaKey ? ollamaModelChat : undefined),
+        model: improvementModel,
+        systemPrompt: improvementSystemPrompt,
+      }
     );
 
+  const generationStartedAtMs = Date.now();
   let outcome = await generate();
   if (outcome.source !== 'model' && outcome.retryable) {
     outcome = await generate();
   }
+  const generationEndedAtMs = Date.now();
+  steps.push(
+    timingStep(
+      'model-improvement',
+      'Model improvement call',
+      generationStartedAtMs,
+      generationEndedAtMs,
+      outcome.source === 'model' ? 'ok' : 'skipped',
+      outcome.source === 'model'
+        ? `${outcome.model} returned a patch; provider call ${outcome.latencyMs}ms.`
+        : outcome.failureReason ?? 'Improvement model unavailable.'
+    )
+  );
 
+  const patchStartedAtMs = Date.now();
   const changedPaths: string[] = [];
   let files = existingProject.files;
   if (outcome.source === 'model') {
@@ -222,7 +355,21 @@ export async function improveBuildProjectWithModel(
       changedPaths.push(payload.path);
     }
   }
+  const patchEndedAtMs = Date.now();
+  steps.push(
+    timingStep(
+      'file-patch',
+      'Apply model file changes',
+      patchStartedAtMs,
+      patchEndedAtMs,
+      outcome.source === 'model' ? 'ok' : 'skipped',
+      outcome.source === 'model'
+        ? `${changedPaths.length} file(s) changed; ${files.length} file(s) kept in total.`
+        : 'Existing files were kept unchanged.'
+    )
+  );
 
+  const verificationStartedAtMs = Date.now();
   const fresh = createBuildProject({
     ...projectParams,
     id: existingProject.id,
@@ -235,6 +382,18 @@ export async function improveBuildProjectWithModel(
     buildStartedAtMs,
     generatedFiles: files,
   });
+  const verificationEndedAtMs = Date.now();
+  const ranChecks = fresh.checks.filter((check) => check.status !== 'not-run').length;
+  steps.push(
+    timingStep(
+      'verification',
+      'Verification checks and automatic repair',
+      verificationStartedAtMs,
+      verificationEndedAtMs,
+      fresh.status === 'failed' ? 'failed' : 'ok',
+      `${ranChecks} of ${fresh.checks.length} checks ran; ${fresh.repairs.length} repair(s).`
+    )
+  );
 
   const now = new Date().toISOString();
   const logs: BuildLogEntry[] = [];
@@ -280,8 +439,10 @@ export async function improveBuildProjectWithModel(
     level: 'info',
     agentId: 'testing-agent',
     message: `Re-ran ${staticChecks} of ${fresh.checks.length} verification checks on ${files.length} file(s).`,
-    durationMs: 0,
+    durationMs: Math.max(0, verificationEndedAtMs - verificationStartedAtMs),
   });
+  const buildEndedAtMs = Date.now();
+  const timings = buildTimings(buildStartedAtMs, buildEndedAtMs, steps);
 
   const existingBase: BuildProject = { ...existingProject };
   delete existingBase.sandboxVerification;
@@ -291,6 +452,7 @@ export async function improveBuildProjectWithModel(
   const project: BuildProject = {
     ...existingBase,
     ...fresh,
+    timings,
     id: existingProject.id,
     name: existingProject.name,
     prompt: params.prompt,

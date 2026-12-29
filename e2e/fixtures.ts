@@ -82,8 +82,9 @@ export function buildPlannedTestProject(): BuildProject {
     id: 'proj-playwright-planned',
     elapsedSeconds: null,
     metFastBuildTarget: null,
-    // One passed check gives status 'completed' through deriveBuildStatusFromChecks.
-    status: 'completed',
+    // Required real checks (install, build, tests and full-stack) have not run,
+    // so deriveBuildStatusFromChecks keeps the build running.
+    status: 'running',
     files: base.files.map((file) =>
       file.path === 'src/app/page.tsx'
         ? {

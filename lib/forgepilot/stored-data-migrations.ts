@@ -1,0 +1,183 @@
+import type { Db } from './db';
+import { cleanupLegacyStoredData } from './legacy-data-cleanup';
+import { repairStoredProjectTypeDrift } from './stored-record-drift';
+
+export const STORED_DATA_MIGRATION_VERSION = 32;
+const LEGACY_WORKSPACE_ID = 'ws-default';
+
+export interface StoredDataMigrationApplied {
+  version: number;
+  name: string;
+  result: Record<string, unknown>;
+}
+
+export interface StoredDataMigration {
+  version: number;
+  name: string;
+  run(tx: Db): Promise<Record<string, unknown>>;
+}
+
+function parseProject(raw: string): Record<string, unknown> | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+async function repairStoredProjectRecords(
+  tx: Db
+): Promise<Record<string, unknown>> {
+  let repairedProjects = 0;
+  let repairedSnapshots = 0;
+  let warningCount = 0;
+
+  const projects = await tx.all<{ id: string; workspace_id: string; data: string }>(
+    'SELECT id, workspace_id, data FROM projects'
+  );
+  for (const row of projects) {
+    const parsed = parseProject(String(row.data));
+    if (!parsed) continue;
+    const repaired = repairStoredProjectTypeDrift(parsed);
+    if (!repaired.changed) continue;
+    await tx.run(
+      'UPDATE projects SET data = ? WHERE workspace_id = ? AND id = ?',
+      [JSON.stringify(repaired.project), row.workspace_id, row.id]
+    );
+    repairedProjects += 1;
+    warningCount += repaired.warnings.length;
+  }
+
+  const checkpoints = await tx.all<{
+    workspace_id: string;
+    project_id: string;
+    checkpoint_version: number | string;
+    data: string;
+  }>(
+    'SELECT workspace_id, project_id, checkpoint_version, data FROM checkpoint_snapshots'
+  );
+  for (const row of checkpoints) {
+    const parsed = parseProject(String(row.data));
+    if (!parsed) continue;
+    const repaired = repairStoredProjectTypeDrift(parsed);
+    if (!repaired.changed) continue;
+    await tx.run(
+      `UPDATE checkpoint_snapshots SET data = ?
+        WHERE workspace_id = ? AND project_id = ? AND checkpoint_version = ?`,
+      [
+        JSON.stringify(repaired.project),
+        row.workspace_id,
+        row.project_id,
+        row.checkpoint_version,
+      ]
+    );
+    repairedSnapshots += 1;
+    warningCount += repaired.warnings.length;
+  }
+
+  const reviewLinks = await tx.all<{
+    id: string;
+    snapshot_data: string;
+  }>('SELECT id, snapshot_data FROM project_review_links');
+  for (const row of reviewLinks) {
+    const parsed = parseProject(String(row.snapshot_data));
+    if (!parsed) continue;
+    const repaired = repairStoredProjectTypeDrift(parsed);
+    if (!repaired.changed) continue;
+    await tx.run(
+      'UPDATE project_review_links SET snapshot_data = ? WHERE id = ?',
+      [JSON.stringify(repaired.project), row.id]
+    );
+    repairedSnapshots += 1;
+    warningCount += repaired.warnings.length;
+  }
+
+  return { repairedProjects, repairedSnapshots, warningCount };
+}
+
+/**
+ * Ordered one-time data repairs. Each entry shares the schema version number
+ * so SQLite's user_version and Postgres's schema_version record one migration
+ * order for both schema changes and stored-data repairs.
+ */
+export const STORED_DATA_MIGRATIONS: StoredDataMigration[] = [
+  {
+    version: 31,
+    name: 'legacy-demo-and-preview-cleanup',
+    run: async (tx) => {
+      const result = await cleanupLegacyStoredData(tx, LEGACY_WORKSPACE_ID);
+      // The old separate marker is replaced by the shared schema version.
+      await tx.run("DELETE FROM meta WHERE key = 'legacyDemoCleanup'");
+      return { ...result };
+    },
+  },
+  {
+    version: 32,
+    name: 'stored-record-type-drift',
+    run: repairStoredProjectRecords,
+  },
+];
+
+/** Runs every stored-data migration newer than `fromVersion`, in order. */
+export async function runStoredDataMigrations(
+  tx: Db,
+  fromVersion: number,
+  toVersion = STORED_DATA_MIGRATION_VERSION,
+  migrations: StoredDataMigration[] = STORED_DATA_MIGRATIONS
+): Promise<StoredDataMigrationApplied[]> {
+  const applied: StoredDataMigrationApplied[] = [];
+  for (const migration of migrations) {
+    if (migration.version <= fromVersion || migration.version > toVersion) continue;
+    const result = await migration.run(tx);
+    applied.push({ version: migration.version, name: migration.name, result });
+  }
+  return applied;
+}
+
+export interface VersionedUpgradeOptions {
+  lock: boolean;
+  readVersion(tx: Db): Promise<number>;
+  writeVersion(tx: Db, version: number): Promise<void>;
+  toVersion?: number;
+  /** Test hook; the real migrations are used when omitted. */
+  migrations?: StoredDataMigration[];
+}
+
+/**
+ * Runs pending stored-data migrations once under a shared lock. On Postgres
+ * `pg_advisory_xact_lock` makes two starting Workers queue; the second one
+ * reads the updated version and skips the work. SQLite serializes through its
+ * single transaction queue.
+ */
+export async function applyVersionedStoredDataUpgrade(
+  tx: Db,
+  options: VersionedUpgradeOptions
+): Promise<{
+  fromVersion: number;
+  toVersion: number;
+  applied: StoredDataMigrationApplied[];
+}> {
+  if (options.lock) {
+    await tx.run(
+      'SELECT pg_advisory_xact_lock(hashtextextended(?, 0))',
+      ['forgepilot:schema_version']
+    );
+  }
+  const target = options.toVersion ?? STORED_DATA_MIGRATION_VERSION;
+  const fromVersion = await options.readVersion(tx);
+  if (fromVersion >= target) {
+    return { fromVersion, toVersion: fromVersion, applied: [] };
+  }
+  const applied = await runStoredDataMigrations(
+    tx,
+    fromVersion,
+    target,
+    options.migrations ?? STORED_DATA_MIGRATIONS
+  );
+  await options.writeVersion(tx, target);
+  return { fromVersion, toVersion: target, applied };
+}

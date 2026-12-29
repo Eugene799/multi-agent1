@@ -11,7 +11,9 @@ import {
 } from './config';
 import {
   applyControlledFilePatch,
+  deriveBuildStatusFromChecks,
   resolveRosterAgentId,
+  runVerificationPipeline,
 } from './engine';
 import { normalizeProjectPath } from './model-generation';
 import type {
@@ -20,6 +22,7 @@ import type {
   AutoRouterDecision,
   BuildProject,
   GeneratedProjectFile,
+  OrchestrationTask,
 } from './types';
 
 const MAX_CONTEXT_FILES = 6;
@@ -72,6 +75,8 @@ export interface AgentExecutionSuccess {
   agentId: AgentId;
   model: string;
   latencyMs: number;
+  promptTokens: number;
+  completionTokens: number;
   totalTokens: number;
   changedPaths: string[];
   summary: string;
@@ -82,6 +87,14 @@ export interface AgentExecutionFailure {
   agentId: AgentId;
   statusCode: number;
   errorReason: string;
+  /** Real telemetry from the attempted call, when the provider answered. */
+  model?: string;
+  latencyMs?: number;
+  promptTokens?: number;
+  completionTokens?: number;
+  totalTokens?: number;
+  /** The project with a failed task record appended; files are unchanged. */
+  project?: BuildProject;
 }
 
 export type AgentExecutionOutcome = AgentExecutionSuccess | AgentExecutionFailure;
@@ -98,6 +111,12 @@ export interface AutoRouterExecutionFailure {
   statusCode: number;
   errorReason: string;
   completedAgentIds: AgentId[];
+  project?: BuildProject;
+  model?: string;
+  latencyMs?: number;
+  promptTokens?: number;
+  completionTokens?: number;
+  totalTokens?: number;
 }
 
 export type AutoRouterExecutionOutcome =
@@ -122,12 +141,87 @@ function stripCodeFences(raw: string): string {
   return raw.replace(/^\s*```(?:json)?\s*/i, '').replace(/\s*```\s*$/i, '').trim();
 }
 
-function agentModel(options: AgentExecutionOptions): string {
+function agentModel(options: AgentExecutionOptions, agent?: AgentDefinition): string {
+  const saved = agent?.assignedModel?.trim();
   return (
     options.model?.trim() ||
+    (saved && saved !== 'auto' ? saved : '') ||
     process.env.FORGEPILOT_MODEL?.trim() ||
     DEFAULT_OLLAMA_CLOUD_MODEL
   );
+}
+
+interface FailureTelemetry {
+  statusCode: number;
+  errorReason: string;
+  model?: string;
+  latencyMs?: number;
+  promptTokens?: number;
+  completionTokens?: number;
+  totalTokens?: number;
+}
+
+/**
+ * Appends a failed task to a copy of the project, with the real failure reason
+ * and any token counts the provider reported. The original project and its
+ * files are left as they were.
+ */
+function withFailedTask(
+  project: BuildProject,
+  agent: AgentDefinition,
+  directive: string,
+  startedAt: Date,
+  requestedModel: string,
+  failure: FailureTelemetry
+): BuildProject {
+  const completedAt = new Date();
+  const now = completedAt.toISOString();
+  const latencyMs = Math.max(
+    0,
+    failure.latencyMs ?? completedAt.getTime() - startedAt.getTime()
+  );
+  const model = failure.model || requestedModel;
+  const wave = Math.max(0, ...project.tasks.map((task) => task.wave)) + 1;
+  const task: OrchestrationTask = {
+    id: `task-failed-${agent.id}-${completedAt.getTime()}-${Math.random().toString(36).slice(2, 6)}`,
+    title: `${directive.startsWith('Auto Router') ? 'Auto Router' : 'Targeted'}: ${agent.name}`,
+    description: directive,
+    agentId: agent.id,
+    dependencies: [],
+    wave,
+    priority: 'high',
+    status: 'failed',
+    assignedModel: model,
+    startedAt: startedAt.toISOString(),
+    completedAt: now,
+    durationMs: latencyMs,
+    retryCount: 0,
+    targetFiles: agent.ownedPaths?.slice(0, 6) ?? [],
+    outputSummary: `Failed: ${failure.errorReason}`.slice(0, 600),
+    providerSource: 'ollama-cloud',
+    failureReason: failure.errorReason.slice(0, 600),
+    ...(failure.promptTokens !== undefined ? { promptTokens: failure.promptTokens } : {}),
+    ...(failure.completionTokens !== undefined
+      ? { completionTokens: failure.completionTokens }
+      : {}),
+    ...(failure.totalTokens !== undefined ? { totalTokens: failure.totalTokens } : {}),
+  };
+  return {
+    ...project,
+    tasks: [...project.tasks, task],
+    logs: [
+      ...project.logs,
+      {
+        id: `log-agent-failed-${agent.id}-${completedAt.getTime()}`,
+        timestamp: now,
+        level: 'error',
+        agentId: agent.id,
+        durationMs: latencyMs,
+        message: `${agent.name} failed via ${model} (${(latencyMs / 1000).toFixed(1)}s): ${failure.errorReason.slice(0, 260)}`,
+      },
+    ],
+    updatedAt: now,
+  };
 }
 
 function contextScore(file: GeneratedProjectFile, agent: AgentDefinition, directive: string): number {
@@ -312,10 +406,22 @@ export async function executeTargetedAgentTaskWithModel(
     customDirective?.trim() ||
     'Execute deep verification and module boundary optimization for your owned area.';
   const prompt = buildAgentTaskPrompt({ project, agent, directive });
-  const requestedModel = agentModel(options);
+  const requestedModel = agentModel(options, agent);
   const requestedTimeoutMs = resolveAgentExecutionTimeoutMs(
     options.timeoutMs ?? agent.timeoutMs
   );
+  const failure = (details: FailureTelemetry): AgentExecutionFailure => ({
+    ok: false,
+    agentId: agent.id,
+    statusCode: details.statusCode,
+    errorReason: details.errorReason,
+    model: details.model || requestedModel,
+    latencyMs: details.latencyMs,
+    promptTokens: details.promptTokens,
+    completionTokens: details.completionTokens,
+    totalTokens: details.totalTokens,
+    project: withFailedTask(project, agent, directive, startedAt, requestedModel, details),
+  });
   const chat: AgentModelChatFn =
     options.chat ??
     ((input, chatOptions) =>
@@ -335,36 +441,49 @@ export async function executeTargetedAgentTaskWithModel(
       { timeoutMs: requestedTimeoutMs }
     );
   } catch (error) {
-    return {
-      ok: false,
-      agentId: agent.id,
+    return failure({
       statusCode: 502,
       errorReason:
         error instanceof Error
           ? `Ollama request failed: ${error.message}`
           : 'Ollama request failed before a reply was returned.',
-    };
+      latencyMs: Date.now() - startedAt.getTime(),
+    });
   }
 
   if (!output.connected) {
-    return {
-      ok: false,
-      agentId: agent.id,
+    return failure({
       statusCode: output.statusCode >= 500 ? 504 : 502,
       errorReason:
         output.errorReason ??
         `${agent.name} could not complete because Ollama returned no connected reply.`,
-    };
+      model: output.model || requestedModel,
+      latencyMs: output.latencyMs,
+      ...(output.usage
+        ? {
+            promptTokens: output.usage.promptTokens,
+            completionTokens: output.usage.completionTokens,
+            totalTokens: output.usage.totalTokens,
+          }
+        : {}),
+    });
   }
 
   const plan = parseAgentExecutionPlan(output.reply);
   if (!plan.ok) {
-    return {
-      ok: false,
-      agentId: agent.id,
+    return failure({
       statusCode: 502,
       errorReason: `${agent.name} returned an unusable task result: ${plan.reason}`,
-    };
+      model: output.model || requestedModel,
+      latencyMs: output.latencyMs,
+      ...(output.usage
+        ? {
+            promptTokens: output.usage.promptTokens,
+            completionTokens: output.usage.completionTokens,
+            totalTokens: output.usage.totalTokens,
+          }
+        : {}),
+    });
   }
 
   let files = project.files;
@@ -383,6 +502,8 @@ export async function executeTargetedAgentTaskWithModel(
 
   const completedAt = new Date();
   const latencyMs = output.latencyMs;
+  const promptTokens = output.usage?.promptTokens ?? 0;
+  const completionTokens = output.usage?.completionTokens ?? 0;
   const totalTokens = output.usage?.totalTokens ?? 0;
   const now = completedAt.toISOString();
   const taskId = `task-model-${agent.id}-${completedAt.getTime()}`;
@@ -392,9 +513,15 @@ export async function executeTargetedAgentTaskWithModel(
       ? plan.summary
       : `${agent.name} completed without reporting a summary.`;
 
+  // The files changed, so old checks and the old sandbox result no longer
+  // describe this build. Re-run the in-process checks and leave the required
+  // sandbox rows not run until the sandbox runs on these files.
+  const freshChecks = runVerificationPipeline(files);
   const updatedProject: BuildProject = {
     ...project,
     files,
+    checks: freshChecks,
+    status: deriveBuildStatusFromChecks(freshChecks),
     tasks: [
       ...project.tasks,
       {
@@ -414,6 +541,9 @@ export async function executeTargetedAgentTaskWithModel(
         targetFiles: changedPaths.length > 0 ? changedPaths : agent.ownedPaths?.slice(0, 6) ?? [],
         outputSummary: summary.slice(0, 600),
         providerSource: 'ollama-cloud',
+        promptTokens,
+        completionTokens,
+        totalTokens,
       },
     ],
     logs: [
@@ -440,9 +570,60 @@ export async function executeTargetedAgentTaskWithModel(
     agentId: agent.id,
     model: output.model || requestedModel,
     latencyMs,
+    promptTokens,
+    completionTokens,
     totalTokens,
     changedPaths,
     summary,
+  };
+}
+
+/**
+ * Merges one finished agent run into the shared project. File changes are
+ * re-applied in order, so two agents that ran at the same time never overwrite
+ * each other's work. The task row and log line come from the run itself.
+ */
+function mergeExecutionIntoProject(
+  updated: BuildProject,
+  outcome: AgentExecutionOutcome
+): BuildProject {
+  if (!outcome.project) return updated;
+  const source = outcome.project;
+  let files = updated.files;
+  if (outcome.ok) {
+    for (const changedPath of outcome.changedPaths) {
+      const file = source.files.find((entry) => entry.path === changedPath);
+      if (!file) continue;
+      if (files.some((entry) => entry.path === changedPath)) {
+        files = applyControlledFilePatch(
+          files,
+          file.path,
+          outcome.agentId,
+          file.content,
+          `Auto Router change from ${outcome.agentId}`
+        ).updatedFiles;
+      } else {
+        files = [...files, file];
+      }
+    }
+  }
+  const task = source.tasks.at(-1);
+  const log = source.logs.at(-1);
+  const freshChecks = outcome.ok ? runVerificationPipeline(files) : updated.checks;
+  return {
+    ...updated,
+    files,
+    ...(outcome.ok
+      ? {
+          checks: freshChecks,
+          status: deriveBuildStatusFromChecks(freshChecks),
+          sandboxVerification: undefined,
+          checkpointVersion: updated.checkpointVersion + 1,
+        }
+      : {}),
+    tasks: task ? [...updated.tasks, task] : updated.tasks,
+    logs: log ? [...updated.logs, log] : updated.logs,
+    updatedAt: source.updatedAt,
   };
 }
 
@@ -469,9 +650,7 @@ export async function dispatchAutoRoutedTeamWithModel(
     };
   }
 
-  let updated = project;
-  const executions: AgentExecutionSuccess[] = [];
-
+  const agents: AgentDefinition[] = [];
   for (const agentId of limitedIds) {
     const agent = agentsCatalog.find((candidate) => candidate.id === agentId);
     if (!agent) {
@@ -480,26 +659,63 @@ export async function dispatchAutoRoutedTeamWithModel(
         agentId,
         statusCode: 400,
         errorReason: `Auto Router selected unknown agent "${agentId}".`,
-        completedAgentIds: executions.map((execution) => execution.agentId),
+        completedAgentIds: [],
       };
     }
-    const outcome = await executeTargetedAgentTaskWithModel(
-      updated,
-      agent,
-      `Auto Router task (${agentId}): ${jobDescription}`,
-      options
-    );
-    if (!outcome.ok) {
-      return {
-        ok: false,
-        agentId: outcome.agentId,
-        statusCode: outcome.statusCode,
-        errorReason: outcome.errorReason,
-        completedAgentIds: executions.map((execution) => execution.agentId),
-      };
+    agents.push(agent);
+  }
+
+  // Each agent calls the model against the same starting project, bounded by
+  // the project's saved concurrency limit. Results are merged in route order.
+  const concurrency = Math.max(
+    1,
+    Math.min(agents.length, Math.floor(project.concurrencyLimit) || 1)
+  );
+  const results: Array<AgentExecutionOutcome | undefined> = new Array(agents.length);
+  let nextIndex = 0;
+  let stopLaunching = false;
+  const worker = async () => {
+    while (!stopLaunching) {
+      const index = nextIndex;
+      nextIndex += 1;
+      if (index >= agents.length) return;
+      const agent = agents[index]!;
+      const outcome = await executeTargetedAgentTaskWithModel(
+        project,
+        agent,
+        `Auto Router task (${agent.id}): ${jobDescription}`,
+        options
+      );
+      results[index] = outcome;
+      if (!outcome.ok) stopLaunching = true;
     }
-    updated = outcome.project;
-    executions.push(outcome);
+  };
+  await Promise.all(Array.from({ length: concurrency }, () => worker()));
+
+  let updated = project;
+  const executions: AgentExecutionSuccess[] = [];
+  let failedOutcome: AgentExecutionFailure | undefined;
+  for (const outcome of results) {
+    if (!outcome) continue;
+    updated = mergeExecutionIntoProject(updated, outcome);
+    if (outcome.ok) executions.push(outcome);
+    else if (!failedOutcome) failedOutcome = outcome;
+  }
+
+  if (failedOutcome) {
+    return {
+      ok: false,
+      agentId: failedOutcome.agentId,
+      statusCode: failedOutcome.statusCode,
+      errorReason: failedOutcome.errorReason,
+      completedAgentIds: executions.map((execution) => execution.agentId),
+      ...(failedOutcome.project ? { project: updated } : {}),
+      model: failedOutcome.model,
+      latencyMs: failedOutcome.latencyMs,
+      promptTokens: failedOutcome.promptTokens,
+      completionTokens: failedOutcome.completionTokens,
+      totalTokens: failedOutcome.totalTokens,
+    };
   }
 
   return { ok: true, project: updated, executions };

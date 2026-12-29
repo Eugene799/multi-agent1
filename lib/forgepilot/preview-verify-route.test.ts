@@ -15,7 +15,7 @@ if (!process.env.FORGEPILOT_TEST_DATABASE_URL) {
 const { GET: pendingQueue, POST: saveCheck } = await import('@/app/api/deploy/verify/route');
 const { LEGACY_WORKSPACE_ID, readPlatformState, writePlatformState } = await import('./store');
 const { INITIAL_AGENTS, PLATFORM_CONFIG } = await import('./config');
-const { createInitialProjects } = await import('./engine');
+const { createInitialProjects } = await import('./demo-fixtures');
 const { cleanUpTestRun, dropTestSchema } = await import('./test-run');
 const { createAccount } = await import('./auth');
 const { run } = await import('./db');

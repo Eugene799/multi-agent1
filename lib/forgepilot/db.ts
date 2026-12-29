@@ -5,10 +5,15 @@ import type { AsyncLocalStorage } from 'node:async_hooks';
 import { Client } from 'pg';
 import { getCloudflareContext } from '@opennextjs/cloudflare';
 import { INITIAL_AGENTS, PLATFORM_CONFIG } from './config';
+import {
+  applyVersionedStoredDataUpgrade,
+  STORED_DATA_MIGRATION_VERSION,
+} from './stored-data-migrations';
 
 export const LEGACY_WORKSPACE_ID = 'ws-default';
 const DEFAULT_RETENTION_DAYS = 90;
-const SCHEMA_VERSION = 30;
+/** One version covers both schema migrations and stored-data repairs. */
+export const SCHEMA_VERSION = STORED_DATA_MIGRATION_VERSION;
 
 export interface Db {
   all<T = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<T[]>;
@@ -1425,7 +1430,8 @@ async function seedIfEmpty(tx: Db) {
 
   const now = new Date().toISOString();
   // Only the workspace defaults are seeded. Demo projects are not inserted into
-  // real workspaces; existing stored projects stay untouched.
+  // real workspaces; a one-time cleanup removes old seeded rows and old
+  // preview.forgepilot.internal deployment records.
   await tx.run(
     `INSERT INTO workspaces (id, name, created_at) VALUES (?, ?, ?)
      ON CONFLICT (id) DO NOTHING`,
@@ -1477,15 +1483,36 @@ async function initSqlite(): Promise<void> {
   globalForDb.__forgepilotSqlite?.close();
   const { DatabaseSync } = await import('node:sqlite');
   const db = new DatabaseSync(dbPath) as unknown as SqliteDatabase;
-  migrateSqlite(db);
-  globalForDb.__forgepilotSqlite = db;
-  globalForDb.__forgepilotSqlitePath = dbPath;
-
-  globalForDb.__forgepilotInitializing = true;
   try {
-    await transaction(seedIfEmpty);
-  } finally {
-    globalForDb.__forgepilotInitializing = false;
+    migrateSqlite(db);
+    globalForDb.__forgepilotSqlite = db;
+    globalForDb.__forgepilotSqlitePath = dbPath;
+
+    globalForDb.__forgepilotInitializing = true;
+    try {
+      await transaction(async (tx) => {
+        await seedIfEmpty(tx);
+        await applyVersionedStoredDataUpgrade(tx, {
+          lock: false,
+          readVersion: async (inner) => {
+            const versionRows = await inner.all<{ user_version?: number | string }>(
+              'PRAGMA user_version'
+            );
+            return Number(versionRows[0]?.user_version ?? 0);
+          },
+          writeVersion: async (inner, version) => {
+            await inner.run(`PRAGMA user_version = ${version}`);
+          },
+        });
+      });
+    } finally {
+      globalForDb.__forgepilotInitializing = false;
+    }
+  } catch (error) {
+    globalForDb.__forgepilotSqlite?.close();
+    globalForDb.__forgepilotSqlite = null;
+    globalForDb.__forgepilotSqlitePath = undefined;
+    throw error;
   }
 }
 
@@ -1581,11 +1608,33 @@ async function initPostgres(): Promise<void> {
             AND wb.status IN ('active', 'trialing', 'past_due')
         `);
       }
-      await client.query(
-        `INSERT INTO meta (key, value) VALUES ('schema_version', $1)
-         ON CONFLICT (key) DO UPDATE SET value = excluded.value`,
-        [String(SCHEMA_VERSION)]
-      );
+      // Stored-data repairs share this version row and run in the same
+      // transaction. The FOR UPDATE lock above and the shared advisory lock
+      // queue concurrent starts; the second one reads the updated version and
+      // skips every repair.
+      const tx: Db = {
+        all: async <R>(sql: string, params: unknown[] = []) =>
+          (await client.query(toPostgresSql(sql, params), params)).rows as R[],
+        run: async (sql, params = []) => {
+          await client.query(toPostgresSql(sql, params), params);
+        },
+      };
+      await applyVersionedStoredDataUpgrade(tx, {
+        lock: true,
+        readVersion: async (inner) => {
+          const rows = await inner.all<{ value: string }>(
+            "SELECT value FROM meta WHERE key = 'schema_version'"
+          );
+          return Number(rows[0]?.value ?? 0);
+        },
+        writeVersion: async (inner, version) => {
+          await inner.run(
+            `INSERT INTO meta (key, value) VALUES ('schema_version', ?)
+             ON CONFLICT (key) DO UPDATE SET value = excluded.value`,
+            [String(version)]
+          );
+        },
+      });
       await client.query('COMMIT');
     } catch (error) {
       await client.query('ROLLBACK').catch(() => undefined);
@@ -1596,6 +1645,9 @@ async function initPostgres(): Promise<void> {
   globalForDb.__forgepilotInitializing = true;
   try {
     await transaction(seedIfEmpty);
+  } catch (error) {
+    globalForDb.__forgepilotPgReady = false;
+    throw error;
   } finally {
     globalForDb.__forgepilotInitializing = false;
   }

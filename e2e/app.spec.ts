@@ -1,9 +1,16 @@
 import { expect, test, type Page } from '@playwright/test';
-import type { BuildProject } from '../lib/forgepilot/types';
+import type { BuildProject, VerificationCheckResult } from '../lib/forgepilot/types';
 import {
   AGENT_TASK_TIMEOUT_MAX_MS,
   AGENT_TASK_TIMEOUT_MIN_MS,
+  PLATFORM_CONFIG,
 } from '../lib/forgepilot/config';
+import {
+  BUILD_REQUIRED_CHECK_IDS,
+  FULL_STACK_CHECK_IDS,
+  FULL_STACK_CHECK_NAMES,
+} from '../lib/forgepilot/build-gates';
+import { filesFingerprint } from '../lib/forgepilot/sandbox-verify';
 import { TEST_PROJECT_NAME, buildPlannedTestProject, buildTestProject } from './fixtures';
 
 const AGENT_ERROR_MESSAGE = 'Simulated agent outage.';
@@ -14,6 +21,8 @@ type AgentExecuteRequest = {
   directive?: string;
   jobDescription?: string;
   agentTimeouts?: Record<string, number>;
+  agentModels?: Record<string, string>;
+  agentPrompts?: Record<string, string>;
   project?: { id?: string };
 };
 
@@ -140,7 +149,9 @@ test('pasting a build prompt fills the project name, template, profile, and agen
   await expect(page.getByRole('button', { name: /Advanced Build/ })).toHaveAttribute('aria-pressed', 'true');
   await expect(page.getByLabel(/Concurrent agent slots/)).toHaveValue('12');
   await expect(
-    page.getByText('Saved on the build plan only. The current build makes one model request; agents do not run in parallel.')
+    page.getByText(
+      'Saved on the workspace. Auto Router runs up to 12 routed agents at the same time; a build makes one generation request.'
+    )
   ).toBeVisible();
 });
 
@@ -213,16 +224,28 @@ test('model, prompt and concurrency controls state their scope and unmeasured bu
   await expect(meanTimeCard).toContainText('Mean build time');
   await expect(meanTimeCard).toContainText('not measured');
   await expect(meanTimeCard).toContainText('0 of 0 measured within');
+  const formula = page.getByTestId('efficiency-formula');
+  await expect(formula).toContainText('65% check pass rate');
+  await expect(formula).toContainText('minimum sample for an average: 3');
 
   await page.getByRole('button', { name: 'Agents', exact: true }).click();
   await expect(page.getByText('What these settings affect:')).toBeVisible();
-  await expect(page.getByText(/live builds and current agent runs use the server model/i)).toBeVisible();
+  await expect(
+    page.getByText(/saved per-agent models and system prompts now apply to live work/i)
+  ).toBeVisible();
+  await expect(page.getByText(/Build generation uses the Software Architect model and prompt/i)).toBeVisible();
+  await expect(page.getByText(/incremental improvements use the Review & Repair model and prompt/i)).toBeVisible();
+  await expect(
+    page.getByText(
+      new RegExp(
+        `Auto Router runs its routed agents in parallel up to ${PLATFORM_CONFIG.defaultConcurrency} saved slots`,
+        'i'
+      )
+    )
+  ).toBeVisible();
   await expect(page.getByText(/Session Tasks Processed:\s*0\s*·\s*0\/50 active/)).toBeVisible();
   await expect(page.getByText(/Recorded Slots:/)).toBeVisible();
-  await expect(page.getByText('Model Preference (planned tasks)')).toBeVisible();
-  await expect(
-    page.getByText('Saved on the build plan only. The build makes one model request; agents do not run in parallel.')
-  ).toBeVisible();
+  await expect(page.getByRole('columnheader', { name: 'Saved Agent Model' })).toBeVisible();
   const plannerRow = page
     .locator('tr')
     .filter({ has: page.getByTestId('agent-usage-product-planner') });
@@ -246,24 +269,26 @@ test('model, prompt and concurrency controls state their scope and unmeasured bu
   await expect(page.getByText(/The server clamps it to 1000–120000 ms/)).toBeVisible();
 
   await page.getByRole('button', { name: 'Models', exact: true }).click();
-  await expect(page.getByText(/saved preferences shown on planned tasks/i)).toBeVisible();
   await expect(
-    page.getByRole('heading', { name: 'Per-Agent Model Preferences (saved for planned tasks)' })
+    page.getByText(/Saved per-agent model choices and bulk routing now apply to live builds/i)
+  ).toBeVisible();
+  await expect(
+    page.getByRole('heading', { name: 'Per-Agent Model Settings (saved for builds and agent runs)' })
   ).toBeVisible();
 
   await page.getByRole('button', { name: 'Workspace', exact: true }).click();
   await expect(page.getByText(/Elapsed:/).first()).toContainText('not measured');
-  await expect(page.getByText('Recorded model & slot settings')).toBeVisible();
-  await expect(page.getByText(/agents do not run in parallel during a build/i)).toBeVisible();
-  await expect(page.getByText(/system prompts apply only to on-demand agent tasks/i)).toBeVisible();
-  await expect(page.getByText(/per-agent model choices are saved preferences shown on planned tasks/i)).toBeVisible();
-  await expect(page.getByRole('heading', { name: '5-Wave Planned Task Schedule' })).toBeVisible();
-  await expect(page.getByText('2 planned tasks across up to 5 waves')).toBeVisible();
+  await expect(page.getByText('Saved model & slot settings')).toBeVisible();
+  await expect(page.getByText(/Auto Router runs routed agents in parallel up to \d+ saved slots/i)).toBeVisible();
+  await expect(page.getByText(/Improvements use the saved Review & Repair agent model and system prompt/i)).toBeVisible();
+  await expect(page.getByText(/new builds use the saved Software Architect model and system prompt/i)).toBeVisible();
+  await expect(page.getByRole('heading', { name: '5-Wave Task Schedule' })).toBeVisible();
+  await expect(page.getByText('2 tasks across up to 5 waves (planned and real runs)')).toBeVisible();
   await expect(page.getByText('Product Scope & Acceptance Decomposition').first()).toBeVisible();
   await expect(page.getByText('Plan the product scope before any agent runs.').first()).toBeVisible();
   await expect(page.getByText('planned · not measured', { exact: true })).toHaveCount(2);
-  await expect(page.getByText('Model preference: glm-5.3-flash').first()).toBeVisible();
-  await expect(page.getByText('Model preference: kimi-k2.7-code').first()).toBeVisible();
+  await expect(page.getByText('Saved model: glm-5.3-flash').first()).toBeVisible();
+  await expect(page.getByText('Saved model: kimi-k2.7-code').first()).toBeVisible();
 });
 
 test('unmeasured builds show not measured across dashboard, history, analytics, software factory and the DAG', async ({ page }) => {
@@ -285,13 +310,16 @@ test('unmeasured builds show not measured across dashboard, history, analytics, 
   await expect(page.getByText('Build Duration').locator('..')).toContainText('not measured');
 
   await nav.getByRole('button', { name: 'Settings', exact: true }).click();
-  await expect(page.getByText('Saved per-agent model preferences')).toBeVisible();
-  await expect(page.getByText(/used on planned tasks/)).toBeVisible();
+  await expect(page.getByText('Saved per-agent model and prompt settings')).toBeVisible();
+  await expect(page.getByText(/used by builds and agent runs/)).toBeVisible();
 
   await nav.getByRole('button', { name: 'Analytics', exact: true }).click();
   const analyticsSummary = page.getByRole('region', { name: 'Build analytics summary' });
   await expect(analyticsSummary).toContainText('Average efficiency');
   await expect(analyticsSummary).toContainText('not measured');
+  const analyticsFormula = page.getByTestId('analytics-efficiency-formula');
+  await expect(analyticsFormula).toContainText('65% check pass rate');
+  await expect(analyticsFormula).toContainText('minimum average sample: 3');
   await expect(page.getByTestId('performance-metrics-table')).toContainText('not measured');
 
   await nav.getByRole('button', { name: 'Software factory', exact: true }).click();
@@ -564,3 +592,292 @@ test('Composio authorization callback returns to Integrations and checks account
   await expect(page.getByText('GitHub · octo-demo', { exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Reconnect account' })).toBeVisible();
 });
+
+function checkRow(
+  id: VerificationCheckResult['id'],
+  status: VerificationCheckResult['status']
+): VerificationCheckResult {
+  return {
+    id,
+    name: FULL_STACK_CHECK_NAMES[id] ?? id,
+    category: 'Build',
+    agentId: 'review-repair-agent',
+    status,
+    durationMs: status === 'not-run' ? 0 : 5,
+    details: status === 'passed' ? 'Real check passed.' : 'Not run in this fixture.',
+  };
+}
+
+function scoredProject(id: string, name: string, elapsedSeconds: number): BuildProject {
+  const base = buildTestProject();
+  return {
+    ...base,
+    id,
+    name,
+    elapsedSeconds,
+    status: 'completed',
+    checks: [checkRow('typescript-validation', 'passed')],
+  };
+}
+
+function gateProject(
+  id: string,
+  name: string,
+  options: {
+    fastPassed: boolean;
+    fullStackPassed: boolean;
+    sandbox: 'fresh' | 'stale' | 'missing';
+  }
+): BuildProject {
+  const base = buildTestProject();
+  const checks: VerificationCheckResult[] = [
+    ...BUILD_REQUIRED_CHECK_IDS.map((checkId) =>
+      checkRow(checkId, options.fastPassed ? 'passed' : 'not-run')
+    ),
+    ...FULL_STACK_CHECK_IDS.map((checkId) =>
+      checkRow(checkId, options.fullStackPassed ? 'passed' : 'not-run')
+    ),
+  ];
+  const project: BuildProject = { ...base, id, name, checks, status: 'completed', elapsedSeconds: 42 };
+  if (options.sandbox === 'fresh') {
+    project.sandboxVerification = {
+      ranAt: '2026-01-01T00:00:00.000Z',
+      fingerprint: filesFingerprint(project.files),
+      rows: checks,
+    };
+  } else if (options.sandbox === 'stale') {
+    const olderFiles = project.files.map((file, index) =>
+      index === 0 ? { ...file, content: `${file.content}\n// older file` } : file
+    );
+    project.sandboxVerification = {
+      ranAt: '2026-01-01T00:00:00.000Z',
+      fingerprint: filesFingerprint(olderFiles),
+      rows: checks,
+    };
+  }
+  return project;
+}
+
+async function stubDeploymentApis(page: Page) {
+  await page.route('**/api/deploy', (route) =>
+    route.fulfill({
+      status: 200,
+      json: {
+        provider: 'Cloudflare Workers',
+        cloudflareConfigured: false,
+        cloudflareAccountId: '',
+        workerName: 'multi-agent1',
+        ollamaConfigured: true,
+        maxConcurrency: 16,
+        fastBuildTargetSeconds: 180,
+        composio: {
+          configured: false,
+          cloudflareAuthConfigured: false,
+          connected: false,
+          connectionId: null,
+          accounts: [],
+          detail: 'Composio is not connected.',
+        },
+      },
+    })
+  );
+  await page.route('**/api/deploy/previews', (route) =>
+    route.fulfill({ status: 200, json: { workers: [] } })
+  );
+  await page.route('**/api/deploy/verify/rebuild', (route) =>
+    route.fulfill({ status: 200, json: { damaged: [] } })
+  );
+  await page.route('**/api/deploy/releases', (route) =>
+    route.fulfill({ status: 200, json: { releases: [], activeRelease: null } })
+  );
+  await page.route('**/api/deploy/domains', (route) =>
+    route.fulfill({ status: 200, json: { domains: [] } })
+  );
+  await page.route('**/api/deploy/app-settings', (route) =>
+    route.fulfill({ status: 200, json: { settings: [], secretKeys: [] } })
+  );
+}
+
+async function openDeployment(page: Page) {
+  const nav = page.getByRole('navigation', { name: 'Primary' });
+  await nav.getByRole('button', { name: 'Deployment', exact: true }).click();
+  await expect(page.getByTestId('preview-verification-summary')).toBeVisible();
+}
+
+test('Dashboard and Analytics explain small-sample averages with counts and the three-build minimum', async ({ page }) => {
+  await stubWorkspaceApis(page, {
+    projects: [
+      scoredProject('proj-small-a', 'Small Sample Alpha', 42),
+      scoredProject('proj-small-b', 'Small Sample Beta', 100),
+    ],
+  });
+  await signIn(page);
+
+  const fleet = page.getByRole('region', { name: 'Fleet summary' });
+  const meanTime = page.getByTestId('summary-average-build-duration');
+  await expect(meanTime).toContainText('needs 3 builds');
+  await expect(meanTime).not.toContainText('not measured');
+  await expect(meanTime).toContainText('2 of 2 measured within the 180s target');
+  await expect(meanTime).toContainText('mean shown at 3 measured builds');
+  await expect(fleet).toContainText('2 scored · 2 measured with time');
+  await expect(fleet).toContainText('average shown at 3 scored builds');
+  await expect(page.getByTestId('efficiency-formula')).toContainText(
+    'Measured builds: 2 · scored builds: 2 · minimum sample for an average: 3. Mean build time hides below 3 measured builds; mean efficiency hides below 3 scored builds.'
+  );
+
+  const nav = page.getByRole('navigation', { name: 'Primary' });
+  await nav.getByRole('button', { name: 'Analytics', exact: true }).click();
+  const averageCard = page.getByTestId('analytics-average-efficiency');
+  await expect(averageCard).toContainText('needs 3 builds');
+  await expect(averageCard).not.toContainText('not measured');
+  await expect(averageCard).toContainText('2 scored · 2 measured · average shown at 3+ scored builds');
+  await expect(page.getByTestId('analytics-efficiency-formula')).toContainText(
+    'Scored builds: 2 · measured builds: 2 · minimum average sample: 3.'
+  );
+  const section = page.getByTestId('performance-metrics-section');
+  await expect(section).toContainText(
+    'The workspace efficiency average appears at 3+ scored builds; individual build scores stay visible.'
+  );
+  await expect(section).not.toContainText('Mean build time hides');
+});
+
+test('Dashboard and Analytics show averages once three builds are scored', async ({ page }) => {
+  await stubWorkspaceApis(page, {
+    projects: [
+      scoredProject('proj-three-a', 'Three Build Alpha', 42),
+      scoredProject('proj-three-b', 'Three Build Beta', 100),
+      scoredProject('proj-three-c', 'Three Build Gamma', 180),
+    ],
+  });
+  await signIn(page);
+
+  const meanTime = page.getByTestId('summary-average-build-duration');
+  await expect(meanTime).toContainText('107');
+  await expect(meanTime).not.toContainText('mean shown at');
+  const fleet = page.getByRole('region', { name: 'Fleet summary' });
+  await expect(fleet.getByText('not measured')).toHaveCount(0);
+  await expect(fleet).not.toContainText('average shown at');
+  await expect(page.getByTestId('efficiency-formula')).toContainText(
+    'Measured builds: 3 · scored builds: 3 · minimum sample for an average: 3.'
+  );
+
+  const nav = page.getByRole('navigation', { name: 'Primary' });
+  await nav.getByRole('button', { name: 'Analytics', exact: true }).click();
+  const averageCard = page.getByTestId('analytics-average-efficiency');
+  await expect(averageCard).not.toContainText('not measured');
+  await expect(averageCard).toContainText('/100');
+  await expect(averageCard).toContainText('3 scored · 3 measured · average shown at 3+ scored builds');
+});
+
+test('Deployment names a missing sandbox result as the preview blocker', async ({ page }) => {
+  await stubWorkspaceApis(page, {
+    projects: [
+      gateProject('proj-e2e-no-sandbox', 'No Sandbox Preview', {
+        fastPassed: true,
+        fullStackPassed: true,
+        sandbox: 'missing',
+      }),
+    ],
+  });
+  await stubDeploymentApis(page);
+  await signIn(page);
+  await openDeployment(page);
+
+  await expect(page.getByTestId('preview-verification-summary')).toContainText(
+    '6/6 checks that ran passed · Preview blocked: no real sandbox result is recorded for the current files. Run the sandbox checks (install, tsc, build and tests) before publishing a preview.'
+  );
+  await expect(page.getByText('Preview blocked', { exact: true })).toBeVisible();
+  const notice = page.getByTestId('deploy-gate-notice');
+  await expect(notice).toContainText('Fix these checks before publishing a preview');
+  await expect(notice).toContainText('Preview blocked: no real sandbox result is recorded for the current files.');
+  await expect(notice).toContainText('dependency-install (not run on the current files)');
+  await expect(page.getByTestId('promotion-gate-notice')).toHaveCount(0);
+  const publishButton = page.locator('form').filter({ hasText: 'Publish a preview' }).locator('button[type="submit"]');
+  await expect(publishButton).toBeDisabled();
+});
+
+test('Deployment names a stale sandbox result as the preview blocker', async ({ page }) => {
+  await stubWorkspaceApis(page, {
+    projects: [
+      gateProject('proj-e2e-stale-sandbox', 'Stale Sandbox Preview', {
+        fastPassed: true,
+        fullStackPassed: true,
+        sandbox: 'stale',
+      }),
+    ],
+  });
+  await stubDeploymentApis(page);
+  await signIn(page);
+  await openDeployment(page);
+
+  await expect(page.getByTestId('preview-verification-summary')).toContainText(
+    '6/6 checks that ran passed · Preview blocked: the real sandbox check ran on older files. Run the sandbox checks again before publishing a preview.'
+  );
+  await expect(page.getByText('Preview blocked', { exact: true })).toBeVisible();
+  const notice = page.getByTestId('deploy-gate-notice');
+  await expect(notice).toContainText('Fix these checks before publishing a preview');
+  await expect(notice).toContainText('Preview blocked: the real sandbox check ran on older files.');
+  await expect(page.getByTestId('promotion-gate-notice')).toHaveCount(0);
+});
+
+test('Deployment keeps preview readiness separate from the promotion full-stack check', async ({ page }) => {
+  await stubWorkspaceApis(page, {
+    projects: [
+      gateProject('proj-e2e-preview-open', 'Preview Open Build', {
+        fastPassed: true,
+        fullStackPassed: false,
+        sandbox: 'fresh',
+      }),
+    ],
+  });
+  await stubDeploymentApis(page);
+  await signIn(page);
+  await openDeployment(page);
+
+  await expect(page.getByTestId('preview-verification-summary')).toContainText(
+    '4/4 checks that ran passed · 2 did not run in this environment · Preview checks passing · promotion needs the real full-stack check'
+  );
+  await expect(page.getByText('Preview checks passing', { exact: true })).toBeVisible();
+  const notice = page.getByTestId('deploy-gate-notice');
+  await expect(notice).toContainText('Ready to publish a preview');
+  await expect(notice).toContainText(
+    'Preview gate open: 4/4 verification checks that ran passed. The full-stack check is only required before the build is ready to deploy. 2 check(s) did not run in this environment and are not counted.'
+  );
+  await expect(notice).not.toContainText('Fix these checks before publishing');
+  const promotionNotice = page.getByTestId('promotion-gate-notice');
+  await expect(promotionNotice).toContainText('Production release still needs the real full-stack check');
+  await expect(promotionNotice).toContainText('Promotion blocked: the real full-stack check has not passed.');
+  await expect(promotionNotice).toContainText(
+    '7. API Endpoint Contract & Error Sanitization (not run on the current files)'
+  );
+  await expect(promotionNotice).toContainText(
+    '8. PostgreSQL Schema & Migration Integrity (not run on the current files)'
+  );
+});
+
+test('Deployment shows the open gate when sandbox and full-stack checks pass', async ({ page }) => {
+  await stubWorkspaceApis(page, {
+    projects: [
+      gateProject('proj-e2e-all-passed', 'All Checks Fresh Build', {
+        fastPassed: true,
+        fullStackPassed: true,
+        sandbox: 'fresh',
+      }),
+    ],
+  });
+  await stubDeploymentApis(page);
+  await signIn(page);
+  await openDeployment(page);
+
+  await expect(page.getByTestId('preview-verification-summary')).toContainText(
+    '6/6 checks that ran passed · Preview checks passing · promotion checks passing'
+  );
+  await expect(page.getByText('Preview checks passing', { exact: true })).toBeVisible();
+  const notice = page.getByTestId('deploy-gate-notice');
+  await expect(notice).toContainText('Ready to publish');
+  await expect(notice).toContainText(
+    'Promotion gate open: 6/6 verification checks that ran passed, including the real full-stack check on the current files.'
+  );
+  await expect(page.getByTestId('promotion-gate-notice')).toHaveCount(0);
+});
+

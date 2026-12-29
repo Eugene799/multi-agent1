@@ -102,6 +102,18 @@ export async function POST(
       { status: 400 }
     );
   }
+  if (record.install !== undefined && !isCommand(record.install)) {
+    return NextResponse.json(
+      { error: 'Send install with ok, durationMs and output.' },
+      { status: 400 }
+    );
+  }
+  if (record.tests !== undefined && !isCommand(record.tests)) {
+    return NextResponse.json(
+      { error: 'Send tests with ok, durationMs and output.' },
+      { status: 400 }
+    );
+  }
   if (record.fullStack !== undefined && !isFullStack(record.fullStack)) {
     return NextResponse.json(
       {
@@ -121,8 +133,10 @@ export async function POST(
     }
 
     const run: SandboxRunResult = {
+      ...(record.install !== undefined ? { install: record.install } : {}),
       tsc: record.tsc,
       build: record.build,
+      ...(record.tests !== undefined ? { tests: record.tests } : {}),
       ...(record.fullStack !== undefined ? { fullStack: record.fullStack } : {}),
     };
     const updated = withSandboxVerification(project, sandboxCheckRows(run));
@@ -135,6 +149,9 @@ export async function POST(
     return NextResponse.json({
       saved: true,
       fingerprint: updated.sandboxVerification?.fingerprint,
+      status: updated.status,
+      elapsedSeconds: updated.elapsedSeconds,
+      elapsedSource: updated.elapsedSource,
       rows: rows.map((row) => ({ id: row.id, status: row.status, details: row.details })),
     });
   } catch (error) {

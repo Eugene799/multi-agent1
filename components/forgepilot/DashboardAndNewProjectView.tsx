@@ -12,6 +12,7 @@ import {
   buildLastTenExecutionTrends,
   calculateCommandCenterSummary,
   calculateProjectPerformanceMetrics,
+  MIN_AVERAGE_SAMPLE,
   runAllPendingBuildsBatch,
   selectAgentGroupForBuild,
   type BatchQuickTaskExecutionSummary,
@@ -157,6 +158,9 @@ interface DashboardProps {
   onNavigate: (tab: NavigationTabId) => void;
   onRunBenchmarks: () => void;
   onUpdateProjectsBatch?: (projects: BuildProject[]) => void;
+  onMeasureProject?: (
+    projectId: string
+  ) => Promise<{ ok: boolean; notice?: string; error?: string }>;
 }
 
 type ProjectFilter = 'all' | BuildProfileId;
@@ -172,8 +176,23 @@ export function DashboardView({
   onNavigate,
   onRunBenchmarks,
   onUpdateProjectsBatch,
+  onMeasureProject,
 }: DashboardProps) {
   const [projectFilter, setProjectFilter] = useState<ProjectFilter>('all');
+  const [isMeasuring, setIsMeasuring] = useState(false);
+  const [measureNotice, setMeasureNotice] = useState<string | null>(null);
+
+  const handleMeasureProject = async (projectId: string) => {
+    if (!onMeasureProject || isMeasuring) return;
+    setIsMeasuring(true);
+    const result = await onMeasureProject(projectId);
+    setMeasureNotice(
+      result.ok
+        ? result.notice ?? 'Checks measured.'
+        : result.error ?? 'Could not measure this build.'
+    );
+    setIsMeasuring(false);
+  };
   const [isQuickTasksOpen, setIsQuickTasksOpen] = useState(false);
   const [quickTaskReport, setQuickTaskReport] =
     useState<BatchQuickTaskExecutionSummary | null>(null);
@@ -406,7 +425,13 @@ export function DashboardView({
         />
         <StatCard
           label="Mean build time"
-          value={avgDuration === null ? 'not measured' : String(avgDuration)}
+          value={
+            avgDuration !== null
+              ? String(avgDuration)
+              : commandCenterSummary.measuredProjectsCount > 0
+                ? `needs ${MIN_AVERAGE_SAMPLE} builds`
+                : 'not measured'
+          }
           unit={avgDuration === null ? undefined : 's'}
           meter={durationMeter ?? undefined}
           meterLabel={
@@ -415,14 +440,16 @@ export function DashboardView({
               : `Mean build time ${avgDuration} seconds against a ${SLA_TARGET_SECONDS} second target`
           }
           tone={durationMeter === null || durationMeter <= 100 ? 'accent' : 'warn'}
-          footer={`${commandCenterSummary.withinSlaCount} of ${commandCenterSummary.measuredProjectsCount} measured within the ${SLA_TARGET_SECONDS}s target`}
+          footer={`${commandCenterSummary.withinSlaCount} of ${commandCenterSummary.measuredProjectsCount} measured within the ${SLA_TARGET_SECONDS}s target${avgDuration === null ? ` · mean shown at ${MIN_AVERAGE_SAMPLE} measured builds` : ''}`}
           testId="summary-average-build-duration"
         />
         <StatCard
           label="Mean efficiency"
           value={
             performanceMetrics.averageEfficiencyScore === null
-              ? 'not measured'
+              ? performanceMetrics.scoredProjectsCount > 0
+                ? `needs ${MIN_AVERAGE_SAMPLE} builds`
+                : 'not measured'
               : String(performanceMetrics.averageEfficiencyScore)
           }
           unit={performanceMetrics.averageEfficiencyScore === null ? undefined : '/100'}
@@ -439,9 +466,36 @@ export function DashboardView({
                 ? 'success'
                 : 'warn'
           }
-          footer={`${performanceMetrics.totalComputeHours}h compute · ${totalGeneratedFiles} files generated`}
+          footer={`${performanceMetrics.scoredProjectsCount} scored · ${performanceMetrics.measuredProjectsCount} measured with time · ${performanceMetrics.totalComputeHours}h compute${performanceMetrics.averageEfficiencyScore === null ? ` · average shown at ${MIN_AVERAGE_SAMPLE} scored builds` : ''}`}
         />
       </section>
+
+      <div
+        data-testid="efficiency-formula"
+        className="rounded-card border border-line bg-surface-2 px-4 py-3 text-[11px] leading-relaxed text-muted"
+      >
+        <p>
+          <strong className="text-text">Efficiency score:</strong>{' '}
+          {performanceMetrics.efficiencyFormula}
+        </p>
+        <p className="mt-1 font-mono tabular-nums">
+          Measured builds: {performanceMetrics.measuredProjectsCount} · scored builds:{' '}
+          {performanceMetrics.scoredProjectsCount} · minimum sample for an average:{' '}
+          {performanceMetrics.minimumSampleForAverage}. Mean build time hides below{' '}
+          {MIN_AVERAGE_SAMPLE} measured builds; mean efficiency hides below{' '}
+          {MIN_AVERAGE_SAMPLE} scored builds.
+        </p>
+      </div>
+
+      {measureNotice && (
+        <div
+          role="status"
+          data-testid="measure-notice"
+          className="rounded-card border border-accent/25 bg-accent-soft px-4 py-3 text-xs leading-relaxed text-text"
+        >
+          {measureNotice}
+        </div>
+      )}
 
       {/* Activity + active build */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
@@ -599,6 +653,17 @@ export function DashboardView({
                 </div>
               )}
             </div>
+
+            {onMeasureProject && (
+              <button
+                type="button"
+                disabled={isMeasuring}
+                onClick={() => void handleMeasureProject(activeProject.id)}
+                className="btn-secondary mt-3 w-full disabled:opacity-50"
+              >
+                {isMeasuring ? 'Measuring checks…' : 'Measure checks & request sandbox'}
+              </button>
+            )}
 
             <dl className="mt-4 grid grid-cols-2 gap-x-4 gap-y-3 text-xs">
               <div>
@@ -769,7 +834,23 @@ export function DashboardView({
                         {project.selectedAgents.length}
                       </td>
                       <td className="text-right font-mono text-xs tabular-nums">
-                        {project.elapsedSeconds === null ? 'not measured' : `${project.elapsedSeconds}s`}
+                        {project.elapsedSeconds === null ? (
+                          <>
+                            <span className="text-muted">not measured</span>
+                            {onMeasureProject && (
+                              <button
+                                type="button"
+                                disabled={isMeasuring}
+                                onClick={() => void handleMeasureProject(project.id)}
+                                className="ml-1.5 text-[11px] font-medium text-accent hover:underline disabled:opacity-50"
+                              >
+                                Measure
+                              </button>
+                            )}
+                          </>
+                        ) : (
+                          `${project.elapsedSeconds}s`
+                        )}
                       </td>
                       <td>
                         {project.metFastBuildTarget === null ? (
@@ -1175,7 +1256,7 @@ export function NewProjectView({
 
             <div>
               <label className="field-label" htmlFor="concurrency-slider">
-                Concurrent agent slots (recorded on the plan)
+                Concurrent agent slots (Auto Router limit)
                 <span className="ml-2 font-mono text-text">{concurrency}</span>
                 <span className="text-subtle"> / {agents.length} max</span>
               </label>
@@ -1194,7 +1275,7 @@ export function NewProjectView({
                 <span>16 · full parallel</span>
               </div>
               <p className="mt-1.5 text-[11px] text-muted">
-                Saved on the build plan only. The current build makes one model request; agents do not run in parallel.
+                Saved on the workspace. Auto Router runs up to {concurrency} routed agents at the same time; a build makes one generation request.
               </p>
             </div>
           </div>
@@ -1306,7 +1387,7 @@ export function NewProjectView({
                 Planned roster · {plannedAgents.length} of {agents.length} agents
               </h2>
               <p className="mt-0.5 text-xs text-muted">
-                Planned tasks for this prompt in up to five dependency waves. Agents do not run during the build; tasks start as planned. Model names are saved preferences shown on planned tasks; live builds use the server model.
+                Planned tasks for this prompt in up to five dependency waves. Agents do not run during the build; tasks start as planned. Saved agent models and prompts apply to live builds, improvements, targeted agent tasks and Auto Router runs.
               </p>
             </div>
             <span className="font-mono text-[11px] tabular-nums text-muted">
@@ -1321,7 +1402,7 @@ export function NewProjectView({
                   {String(agent.index).padStart(2, '0')}
                 </div>
                 <div className="mt-1 truncate text-xs font-medium">{agent.name}</div>
-                <div className="mt-1 truncate font-mono text-[10px] text-muted" title="Saved model preference shown on planned tasks">
+                <div className="mt-1 truncate font-mono text-[10px] text-muted" title="Saved model for this agent. Applies to builds, improvements, targeted agent tasks and Auto Router runs.">
                   {agent.assignedModel}
                 </div>
               </div>

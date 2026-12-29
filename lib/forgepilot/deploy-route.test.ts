@@ -43,7 +43,7 @@ const {
   writePlatformState,
 } = await import('./store');
 const { INITIAL_AGENTS, PLATFORM_CONFIG } = await import('./config');
-const { createInitialProjects } = await import('./engine');
+const { createInitialProjects } = await import('./demo-fixtures');
 const { cleanUpTestRun, dropTestSchema } = await import('./test-run');
 const { isLoopbackUrl } = await import('./test-env');
 const { run } = await import('./db');
@@ -291,8 +291,20 @@ test('POST /api/deploy refuses saved failing checks even when the body claims th
 test('POST /api/deploy publishes a preview without waiting for the full-stack check', async () => {
   const [seed] = createInitialProjects(INITIAL_AGENTS);
   assert.ok(seed, 'seed project should exist');
+  const passed = withCheckStatus(seed, 'passed');
+  const fastRows: VerificationCheckResult[] = passed.checks.map((check) =>
+    check.id === 'api-endpoint-checks' || check.id === 'database-schema-checks'
+      ? { ...check, status: 'not-run', durationMs: 0, details: 'Not run in this preview test.' }
+      : check
+  );
   const staticOnly = {
-    ...withCheckStatus(seed, 'passed'),
+    ...passed,
+    checks: fastRows,
+    sandboxVerification: {
+      ranAt: new Date().toISOString(),
+      fingerprint: filesFingerprint(passed.files),
+      rows: fastRows,
+    },
     id: 'preview-fast-publish-test',
     name: 'Preview Fast Publish Test',
   };
@@ -319,6 +331,32 @@ test('POST /api/deploy publishes a preview without waiting for the full-stack ch
   assert.equal(body.record?.environment, 'preview');
   assert.equal(body.code, undefined);
   assert.equal(uploads(calls), 1, 'the preview Worker is uploaded');
+});
+
+test('POST /api/deploy refuses a preview when passed rows have no sandbox result', async () => {
+  const [seed] = createInitialProjects(INITIAL_AGENTS);
+  assert.ok(seed, 'seed project should exist');
+  const claimed = {
+    ...withCheckStatus(seed, 'passed'),
+    sandboxVerification: undefined,
+    id: 'preview-no-sandbox-test',
+    name: 'Preview No Sandbox Test',
+  };
+  await writePlatformState(LEGACY_WORKSPACE_ID, {
+    agents: INITIAL_AGENTS,
+    projects: [claimed],
+    concurrencyLimit: PLATFORM_CONFIG.defaultConcurrency,
+    retentionDays: 90,
+  });
+  await approveProject(claimed);
+  const { response, calls } = await withCloudflareStub(publishStub, () =>
+    POST(deployRequest(claimed))
+  );
+  assert.equal(response.status, 409);
+  const body = (await response.json()) as { deployed?: boolean; code?: string };
+  assert.equal(body.deployed, false);
+  assert.equal(body.code, 'verification_checks_failed');
+  assert.equal(uploads(calls), 0);
 });
 
 test('POST /api/deploy still refuses a preview when a fast check failed', async () => {
@@ -1651,7 +1689,21 @@ test('POST /api/deploy refuses a workspace with no active plan before anything i
   });
   const [seed] = createInitialProjects(INITIAL_AGENTS);
   assert.ok(seed, 'seed project should exist');
-  const savedPassing = withCheckStatus(seed, 'passed');
+  const passedSeed = withCheckStatus(seed, 'passed');
+  const fastRows: VerificationCheckResult[] = passedSeed.checks.map((check) =>
+    check.id === 'api-endpoint-checks' || check.id === 'database-schema-checks'
+      ? { ...check, status: 'not-run' as const, durationMs: 0, details: 'Not run in this plan test.' }
+      : check
+  );
+  const savedPassing = {
+    ...passedSeed,
+    checks: fastRows,
+    sandboxVerification: {
+      ranAt: new Date().toISOString(),
+      fingerprint: filesFingerprint(passedSeed.files),
+      rows: fastRows,
+    },
+  };
   await writePlatformState(unplanned.workspaceId, {
     agents: INITIAL_AGENTS,
     projects: [savedPassing],

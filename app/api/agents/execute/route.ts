@@ -5,6 +5,7 @@ import {
   dispatchAutoRoutedTeamWithModel,
   executeTargetedAgentTaskWithModel,
 } from '@/lib/forgepilot/agent-execution';
+import { resolveAgentSettings } from '@/lib/forgepilot/agent-settings';
 import { INITIAL_AGENTS } from '@/lib/forgepilot/config';
 import { routeJobWithAutoRouter } from '@/lib/forgepilot/engine';
 import { readSessionCookie, resolveSession } from '@/lib/forgepilot/auth';
@@ -93,6 +94,19 @@ export async function POST(request: Request) {
       : undefined
   );
 
+  // Saved per-agent models and system prompts apply to targeted and Auto
+  // Router runs; one shared validator keeps both routes in step.
+  const configuredAgents = resolveAgentSettings(
+    timedAgents,
+    body.agentModels,
+    body.agentPrompts
+  );
+  if (!configuredAgents) {
+    return invalidBody(
+      '"agentModels" must map known agent ids to model names of at most 200 characters, and "agentPrompts" to prompts of at most 12000 characters.'
+    );
+  }
+
   const validation = validatePlatformState({
     agents: INITIAL_AGENTS,
     projects: [project],
@@ -118,7 +132,7 @@ export async function POST(request: Request) {
   try {
     if (mode === 'targeted') {
       if (typeof agentId !== 'string') return invalidBody('"agentId" is required for targeted tasks.');
-      const canonical = timedAgents.find((agent) => agent.id === agentId);
+      const canonical = configuredAgents.find((agent) => agent.id === agentId);
       if (!canonical) return invalidBody(`Unknown agent id "${agentId}".`);
 
       const agent: AgentDefinition =
@@ -141,6 +155,7 @@ export async function POST(request: Request) {
         });
         return NextResponse.json(
           {
+            ...(outcome.project ? { project: outcome.project } : {}),
             error: {
               code: 'agent_execution_failed',
               message: outcome.errorReason,
@@ -158,6 +173,8 @@ export async function POST(request: Request) {
           agentId: outcome.agentId,
           model: outcome.model,
           latencyMs: outcome.latencyMs,
+          promptTokens: outcome.promptTokens,
+          completionTokens: outcome.completionTokens,
           totalTokens: outcome.totalTokens,
           changedPaths: outcome.changedPaths,
           summary: outcome.summary,
@@ -185,7 +202,7 @@ export async function POST(request: Request) {
       validatedProject,
       decision,
       job,
-      timedAgents,
+      configuredAgents,
       { model }
     );
 
@@ -198,6 +215,7 @@ export async function POST(request: Request) {
       });
       return NextResponse.json(
         {
+          ...(outcome.project ? { project: outcome.project } : {}),
           error: {
             code: 'agent_execution_failed',
             message: outcome.errorReason,
@@ -217,6 +235,8 @@ export async function POST(request: Request) {
         agentId: execution.agentId,
         model: execution.model,
         latencyMs: execution.latencyMs,
+        promptTokens: execution.promptTokens,
+        completionTokens: execution.completionTokens,
         totalTokens: execution.totalTokens,
         changedPaths: execution.changedPaths,
         summary: execution.summary,

@@ -25,7 +25,7 @@ import {
   SoftwareFactoryModuleId,
   spawnDynamicAgentSwarm,
 } from '@/lib/forgepilot/software-factory';
-import { calculateCommandCenterSummary } from '@/lib/forgepilot/engine';
+import { calculateCommandCenterSummary, MIN_AVERAGE_SAMPLE } from '@/lib/forgepilot/engine';
 import { Play, Search } from 'lucide-react';
 
 interface SoftwareFactoryViewProps {
@@ -682,7 +682,7 @@ export function SoftwareFactoryView({
                 : `${commandCenterSummary.averageBuildDurationSeconds}s`}
             </div>
             <div className="text-[11px] font-mono text-muted tabular-nums">
-              {commandCenterSummary.withinSlaCount}/{commandCenterSummary.measuredProjectsCount} measured within &lt;180s target
+              {commandCenterSummary.withinSlaCount}/{commandCenterSummary.measuredProjectsCount} measured within &lt;180s target · average shown at {MIN_AVERAGE_SAMPLE}+ measured builds
             </div>
           </div>
         </div>

@@ -8,6 +8,7 @@ import {
   resetStoreForTests,
   type Db,
 } from './db';
+import { sanitizeStoredProject } from './stored-record-drift';
 import { logError } from './logger';
 import type { AgentDefinition, BuildProject, DeploymentRecord } from './types';
 
@@ -63,7 +64,9 @@ export async function readPlatformState(workspaceId: string): Promise<PlatformSt
     'SELECT data FROM projects WHERE workspace_id = ? AND deleted_at IS NULL ORDER BY id ASC',
     [workspaceId]
   );
-  const projects = projectRows.map((row) => JSON.parse(String(row.data)) as BuildProject);
+  const projects = projectRows.map((row) =>
+    sanitizeStoredProject(JSON.parse(String(row.data)) as BuildProject)
+  );
 
   const updatedRows = await all<{ value: string }>(
     "SELECT value FROM settings WHERE workspace_id = ? AND key = 'updatedAt'",
@@ -146,7 +149,9 @@ export async function restoreProjectCheckpoint(workspaceId: string, projectId: s
     [workspaceId, projectId, checkpointVersion]
   );
   if (!rows[0]) return null;
-  const restored = JSON.parse(rows[0].data) as BuildProject;
+  const restored = sanitizeStoredProject(
+    JSON.parse(rows[0].data) as BuildProject
+  );
   const state = await readPlatformState(workspaceId);
   const existing = state.projects.find((project) => project.id === projectId);
   if (!existing) return null;
@@ -208,7 +213,7 @@ export async function getProjectById(
         [projectId]
       );
   if (rows.length === 0) return null;
-  return JSON.parse(String(rows[0].data)) as BuildProject;
+  return sanitizeStoredProject(JSON.parse(String(rows[0].data)) as BuildProject);
 }
 
 /**
@@ -233,7 +238,9 @@ export async function recordDeployment(
     );
     if (rows.length === 0) return null;
 
-    const project = JSON.parse(String(rows[0].data)) as BuildProject;
+    const project = sanitizeStoredProject(
+      JSON.parse(String(rows[0].data)) as BuildProject
+    );
     const updated: BuildProject = {
       ...project,
       // The record id is derived per request, so re-writing one replaces it
@@ -297,7 +304,8 @@ export async function writePlatformStateInTransaction(
     );
   }
 
-  for (const project of input.projects) {
+  for (const inputProject of input.projects) {
+    const project = sanitizeStoredProject(inputProject);
     const previous = await tx.all<{ data: string }>(
       'SELECT data FROM projects WHERE workspace_id = ? AND id = ? AND deleted_at IS NULL',
       [workspaceId, project.id]

@@ -10,6 +10,7 @@ import {
   DEDUPLICATED_EXISTING_ROSTER_MAP,
   INITIAL_AGENTS,
 } from './config';
+import type { VerificationCheckResult } from './types';
 import { validatePlatformState } from './state-validation';
 import { emptyWorkspaceContent } from './view-selection';
 import {
@@ -46,7 +47,10 @@ import {
   dispatchAutoRoutedTeamWithModel,
   executeTargetedAgentTaskWithModel,
 } from './agent-execution';
-import { createBuildProjectWithModel } from './model-build';
+import {
+  createBuildProjectWithModel,
+  improveBuildProjectWithModel,
+} from './model-build';
 import { errorSummary, logError, logWarn } from './logger';
 
 async function fakeTaskChat(input: { model?: string }) {
@@ -285,7 +289,7 @@ test('Phase 4: applyControlledFilePatch detects non-owner edits and applies cont
 });
 
 test('Phase 5: runFastBuildBenchmarkSuite reports only measured runs and leaves unmeasured durations out', async () => {
-  const { createInitialProjects } = await import('./engine');
+  const { createInitialProjects } = await import('./demo-fixtures');
   const projects = createInitialProjects(INITIAL_AGENTS);
   assert.deepEqual(runFastBuildBenchmarkSuite(INITIAL_AGENTS), []);
   const runs = runFastBuildBenchmarkSuite(INITIAL_AGENTS, projects);
@@ -394,25 +398,49 @@ test('buildTaskGraph plans tasks without completed status, canned summaries, acc
   }
 });
 
-test('build status comes from the checks that ran, and a failed check is never completed', () => {
+test('build status needs every required real check, and a failed check is never completed', () => {
+  const required = (
+    status: 'passed' | 'repaired' | 'failed' | 'running' | 'pending' | 'not-run'
+  ) =>
+    [
+      'dependency-install',
+      'typescript-validation',
+      'production-build',
+      'unit-tests',
+    ].map((id) => ({ id: id as VerificationCheckResult['id'], status }));
+
   assert.equal(deriveBuildStatusFromChecks([]), 'running');
-  assert.equal(deriveBuildStatusFromChecks([{ status: 'not-run' }]), 'running');
-  assert.equal(deriveBuildStatusFromChecks([{ status: 'pending' }]), 'running');
+  assert.equal(deriveBuildStatusFromChecks(required('not-run')), 'running');
+  assert.equal(deriveBuildStatusFromChecks(required('pending')), 'running');
   assert.equal(
-    deriveBuildStatusFromChecks([{ status: 'passed' }, { status: 'running' }]),
+    deriveBuildStatusFromChecks([
+      ...required('passed').slice(0, 3),
+      { id: 'unit-tests' as const, status: 'running' as const },
+    ]),
     'running'
   );
   assert.equal(
-    deriveBuildStatusFromChecks([{ status: 'passed' }, { status: 'failed' }]),
+    deriveBuildStatusFromChecks([
+      ...required('passed').slice(0, 3),
+      { id: 'unit-tests' as const, status: 'failed' as const },
+    ]),
     'failed'
   );
   assert.equal(
-    deriveBuildStatusFromChecks([{ status: 'failed' }, { status: 'pending' }]),
-    'failed'
+    deriveBuildStatusFromChecks([
+      ...required('passed').slice(0, 3),
+      { id: 'unit-tests' as const, status: 'pending' as const },
+    ]),
+    'running'
   );
+  assert.equal(deriveBuildStatusFromChecks(required('passed')), 'completed');
+  assert.equal(deriveBuildStatusFromChecks(required('repaired')), 'completed');
   assert.equal(
-    deriveBuildStatusFromChecks([{ status: 'passed' }, { status: 'repaired' }]),
-    'completed'
+    deriveBuildStatusFromChecks([
+      { id: 'dependency-install', status: 'passed' },
+    ]),
+    'running',
+    'one passed static row is not a complete real build'
   );
 
   const params = {
@@ -425,7 +453,11 @@ test('build status comes from the checks that ran, and a failed check is never c
     agentsCatalog: INITIAL_AGENTS,
   };
   const base = createBuildProject(params);
-  assert.equal(base.status, 'completed');
+  assert.equal(
+    base.status,
+    'running',
+    'in-process checks alone leave the required real sandbox checks unrun'
+  );
   const leakedFiles = base.files.map((file) =>
     file.path === 'src/app/page.tsx'
       ? {
@@ -454,24 +486,25 @@ test('model, prompt and concurrency controls state what they affect', () => {
     fs.readFileSync(path.join(process.cwd(), file), 'utf8');
   const agentsView = read('components/forgepilot/AgentsAndModelsView.tsx');
   assert.match(agentsView, /What these settings affect:/);
-  assert.match(agentsView, /live builds and current agent runs use the server model/i);
-  assert.match(agentsView, /System prompts apply only to targeted on-demand agent tasks/i);
-  assert.match(agentsView, /does not run agents in parallel/i);
-  assert.match(agentsView, /clamped to \{AGENT_TASK_TIMEOUT_MIN_MS\}–\{AGENT_TASK_TIMEOUT_MAX_MS\} ms/);
-  assert.match(agentsView, /Model Preference \(planned tasks\)/);
-  assert.match(agentsView, /Per-Agent Model Preferences \(saved for planned tasks\)/);
-  assert.doesNotMatch(agentsView, /Preferred Model \(on-demand tasks\)/);
+  assert.match(agentsView, /Build generation uses the Software Architect model and prompt/i);
+  assert.match(agentsView, /incremental improvements use the Review &amp; Repair model and prompt/i);
+  assert.match(agentsView, /Auto Router runs its routed agents in parallel up to \{concurrencyLimit\} saved slots/i);
+  assert.match(agentsView, /AGENT_TASK_TIMEOUT_MIN_MS\}–\{AGENT_TASK_TIMEOUT_MAX_MS\} ms/);
+  assert.match(agentsView, /Saved Agent Model/);
+  assert.match(agentsView, /Per-Agent Model Settings \(saved for builds and agent runs\)/);
+  assert.doesNotMatch(agentsView, /System prompts apply only to targeted on-demand agent tasks/i);
+  assert.doesNotMatch(agentsView, /Model Preference \(planned tasks\)/);
 
   const workspaceView = read('components/forgepilot/BuildWorkspaceView.tsx');
-  assert.match(workspaceView, /Recorded model &amp; slot settings/);
-  assert.match(workspaceView, /agents do not run in parallel during a build/i);
-  assert.match(workspaceView, /System prompts\s+apply only to on-demand agent tasks/i);
-  assert.match(workspaceView, /per-agent model\s+choices are saved preferences shown\s+on planned tasks/i);
+  assert.match(workspaceView, /Saved model &amp; slot settings/);
+  assert.match(workspaceView, /Auto Router runs routed agents in parallel up to \{project\.concurrencyLimit\} saved slots/i);
+  assert.match(workspaceView, /Improvements use the saved Review &amp; Repair agent model and system prompt/i);
+  assert.match(workspaceView, /new builds use the saved Software Architect model and system prompt/i);
 
   const newProjectView = read('components/forgepilot/DashboardAndNewProjectView.tsx');
-  assert.match(newProjectView, /Concurrent agent slots \(recorded on the plan\)/);
-  assert.match(newProjectView, /Saved on the build plan only\. The current build makes one model request; agents do not run in parallel\./);
-  assert.match(newProjectView, /Model names are saved preferences shown on planned tasks; live builds use the server model\./);
+  assert.match(newProjectView, /Concurrent agent slots \(Auto Router limit\)/);
+  assert.match(newProjectView, /Auto Router runs up to \{concurrency\} routed agents at the same time; a build makes one generation request\./);
+  assert.match(newProjectView, /Saved agent models and prompts apply to live builds, improvements, targeted agent tasks and Auto Router runs\./);
 });
 
 test('Phase 6: runVerificationPipeline and executeAutomaticRepair detect controlled error and repair it traceably', () => {
@@ -858,8 +891,8 @@ test('01 Command Center Summary Card: unmeasured builds stay out of averages, SL
     buildLastTenExecutionTrends,
     calculateCommandCenterSummary,
     calculateProjectPerformanceMetrics,
-    createInitialProjects,
   } = await import('./engine');
+  const { createInitialProjects } = await import('./demo-fixtures');
   const initialProjects = createInitialProjects(INITIAL_AGENTS);
   const unmeasuredSummary = calculateCommandCenterSummary(initialProjects);
 
@@ -869,15 +902,20 @@ test('01 Command Center Summary Card: unmeasured builds stay out of averages, SL
   assert.equal(unmeasuredSummary.totalActiveBuildTimeFormatted, 'not measured');
   assert.equal(unmeasuredSummary.averageBuildDurationSeconds, null);
   assert.equal(unmeasuredSummary.withinSlaCount, 0);
-  assert.equal(unmeasuredSummary.successfulProjectsCount, 4);
+  assert.equal(
+    unmeasuredSummary.successfulProjectsCount,
+    0,
+    'builds without the required real checks are not counted as successful'
+  );
   assert.equal(unmeasuredSummary.failedProjectsCount, 0);
-  assert.equal(unmeasuredSummary.successRatePercentage, 100);
+  assert.equal(unmeasuredSummary.successRatePercentage, 0);
+  assert.ok(initialProjects.every((project) => project.status === 'running'));
 
   const measuredProjects = [
-    { ...initialProjects[0], elapsedSeconds: 114, metFastBuildTarget: true },
-    { ...initialProjects[1], elapsedSeconds: 128, metFastBuildTarget: true },
-    { ...initialProjects[2], elapsedSeconds: 68, metFastBuildTarget: true },
-    { ...initialProjects[3], elapsedSeconds: 212, metFastBuildTarget: false },
+    { ...initialProjects[0], status: 'completed' as const, elapsedSeconds: 114, metFastBuildTarget: true },
+    { ...initialProjects[1], status: 'completed' as const, elapsedSeconds: 128, metFastBuildTarget: true },
+    { ...initialProjects[2], status: 'completed' as const, elapsedSeconds: 68, metFastBuildTarget: true },
+    { ...initialProjects[3], status: 'completed' as const, elapsedSeconds: 212, metFastBuildTarget: false },
   ];
   const summary = calculateCommandCenterSummary(measuredProjects);
   // 114 + 128 + 68 + 212 = 522 seconds total measured build time
@@ -897,7 +935,11 @@ test('01 Command Center Summary Card: unmeasured builds stay out of averages, SL
   const mixedSummary = calculateCommandCenterSummary(mixed);
   assert.equal(mixedSummary.measuredProjectsCount, 2);
   assert.equal(mixedSummary.totalActiveBuildTimeSeconds, 326);
-  assert.equal(mixedSummary.averageBuildDurationSeconds, 163);
+  assert.equal(
+    mixedSummary.averageBuildDurationSeconds,
+    null,
+    'two measured builds are below the minimum sample of three'
+  );
   assert.equal(mixedSummary.withinSlaCount, 1);
 
   const perf = calculateProjectPerformanceMetrics(initialProjects);
@@ -943,11 +985,12 @@ test('01 Command Center Summary Card: unmeasured builds stay out of averages, SL
   assert.equal(mixedScored.length, 2, 'unmeasured projects are left out of the efficiency average');
   assert.equal(
     mixedPerf.averageEfficiencyScore,
-    Math.round(
-      mixedScored.reduce((sum, row) => sum + (row.efficiencyScore ?? 0), 0) /
-        mixedScored.length
-    )
+    null,
+    'two scored builds are below the minimum sample of three'
   );
+  assert.equal(mixedPerf.scoredProjectsCount, 2);
+  assert.equal(mixedPerf.minimumSampleForAverage, 3);
+  assert.match(mixedPerf.efficiencyFormula, /65% check pass rate/);
 
   const benchmarkRuns = runFastBuildBenchmarkSuite(INITIAL_AGENTS, initialProjects);
   assert.equal(benchmarkRuns.length, initialProjects.length);
@@ -959,16 +1002,22 @@ test('01 Command Center Summary Card: unmeasured builds stay out of averages, SL
   assert.equal(trends.length, initialProjects.length, 'Uses only actual project executions');
   assert.equal(trends[0].executionLabel, 'Run #1');
   assert.equal(trends[trends.length - 1].executionLabel, `Run #${initialProjects.length}`);
-  assert.equal(trends[trends.length - 1].rollingSuccessRate, 100);
+  assert.equal(
+    trends[trends.length - 1].rollingSuccessRate,
+    0,
+    'builds still waiting for required real checks are not successful runs'
+  );
   assert.equal(trends.every((trend) => trend.durationSeconds === null && trend.efficiencyScore === null), true);
+  const measuredTrends = buildLastTenExecutionTrends(measuredProjects);
+  assert.equal(measuredTrends[measuredTrends.length - 1].rollingSuccessRate, 100);
 });
 
 test('Dashboard Quick Tasks Batch Operations: runAllPendingBuildsBatch and auditAllProjectsBatch execute pending builds and audit all projects', async () => {
   const {
     auditAllProjectsBatch,
-    createInitialProjects,
     runAllPendingBuildsBatch,
   } = await import('./engine');
+  const { createInitialProjects } = await import('./demo-fixtures');
 
   const initialProjects = createInitialProjects(INITIAL_AGENTS);
   // Simulate a project with a pending DAG task to verify runAllPendingBuildsBatch completes it
@@ -995,8 +1044,8 @@ test('Dashboard Quick Tasks Batch Operations: runAllPendingBuildsBatch and audit
   const updatedFirst = buildResult.updatedProjects[0];
   assert.equal(
     updatedFirst.status,
-    'completed',
-    'status comes from the checks that ran, not from pending planned tasks'
+    'running',
+    'required real checks have not passed, so pending tasks cannot make the build completed'
   );
   assert.equal(
     updatedFirst.tasks[updatedFirst.tasks.length - 1].status,
@@ -1004,7 +1053,7 @@ test('Dashboard Quick Tasks Batch Operations: runAllPendingBuildsBatch and audit
     'The pending task remains queued rather than being fabricated as done'
   );
   assert.equal(
-    buildResult.updatedProjects.every((p) => p.status === 'completed'),
+    buildResult.updatedProjects.every((p) => p.status === 'running'),
     true
   );
 
@@ -1196,23 +1245,33 @@ const CF_API_TOKEN_VAR = ['CF', 'API', 'TOKEN'].join('_');
 const FAKE_TOKEN = ['test', 'token', 'value'].join('-');
 
 test('Verification gate: failing checks refuse promotion and name the blockers', () => {
-  const checks = runVerificationPipeline([]).map((check) =>
-    check.id === 'api-endpoint-checks' || check.id === 'database-schema-checks'
-      ? { ...check, status: 'passed' as const, durationMs: 1, details: 'Full-stack check passed.' }
-      : check
-  );
-  const failing = checks.map((check, index) =>
-    index === 1 ? { ...check, status: 'failed' as const } : check
-  );
+  const passingRequired = new Set([
+    'dependency-install',
+    'production-build',
+    'unit-tests',
+    'api-endpoint-checks',
+    'database-schema-checks',
+  ]);
+  const checks = runVerificationPipeline([]).map((check) => {
+    if (check.id === 'typescript-validation') {
+      return { ...check, status: 'failed' as const, durationMs: 1, details: 'Type check failed.' };
+    }
+    if (passingRequired.has(check.id)) {
+      return { ...check, status: 'passed' as const, durationMs: 1, details: 'Required check passed.' };
+    }
+    return check;
+  });
 
-  const gate = evaluateVerificationGate(failing);
+  const gate = evaluateVerificationGate(checks);
 
-  const ranCount = checks.filter((c) => c.status !== 'not-run').length;
+  const passedCount = checks.filter((c) => c.status === 'passed').length;
   assert.equal(gate.open, false);
-  assert.equal(gate.passed, ranCount - 1);
+  assert.equal(gate.passed, passedCount);
   assert.equal(gate.total, checks.length);
-  assert.equal(gate.blockingChecks.length, 1);
-  assert.equal(gate.blockingChecks[0].id, checks[1].id);
+  assert.deepEqual(
+    gate.blockingChecks.map((check) => check.id),
+    ['typescript-validation']
+  );
   assert.match(gate.reason, /Promotion blocked: 1 verification check\(s\) are not passing/);
   assert.match(gate.reason, /Repair the build before promoting/);
 });
@@ -1229,14 +1288,25 @@ test('Verification gate: all passing checks open promotion', () => {
   const checks = runVerificationPipeline([]);
   const blocked = evaluateVerificationGate(checks);
   assert.equal(blocked.open, false, 'static checks alone cannot open the deploy gate');
-  assert.match(blocked.reason, /real full-stack check has not passed/);
+  assert.deepEqual(
+    blocked.blockingChecks.map((check) => check.id),
+    ['dependency-install', 'production-build', 'unit-tests', 'api-endpoint-checks', 'database-schema-checks']
+  );
+  assert.match(blocked.reason, /Promotion blocked: 5 verification check\(s\) are not passing/);
 
-  const withFullStack = checks.map((check) =>
-    check.id === 'api-endpoint-checks' || check.id === 'database-schema-checks'
-      ? { ...check, status: 'passed' as const, durationMs: 1, details: 'Full-stack check passed.' }
+  const required = new Set([
+    'dependency-install',
+    'production-build',
+    'unit-tests',
+    'api-endpoint-checks',
+    'database-schema-checks',
+  ]);
+  const withRequired = checks.map((check) =>
+    required.has(check.id)
+      ? { ...check, status: 'passed' as const, durationMs: 1, details: 'Required real check passed.' }
       : check
   );
-  const gate = evaluateVerificationGate(withFullStack);
+  const gate = evaluateVerificationGate(withRequired);
 
   assert.equal(gate.open, true);
   assert.equal(gate.blockingChecks.length, 0);
@@ -1795,6 +1865,108 @@ test('Model generation: createBuildProjectWithModel measures the build path and 
     'a new build waits for the real full-stack check before it is ready to deploy'
   );
   assert.ok(project.logs.some((log) => log.message.includes('test-model')));
+  assert.deepEqual(
+    project.timings?.steps.map((step) => step.id),
+    ['model-generation', 'plan-repair', 'verification'],
+    'generation, plan repair and verification are timed on the server'
+  );
+  assert.ok((project.timings?.durationMs ?? -1) >= 0);
+  assert.ok(
+    project.timings?.steps.every(
+      (step) =>
+        step.durationMs >= 0 &&
+        step.startedAt.length > 0 &&
+        step.endedAt.length > 0
+    )
+  );
+});
+
+test('Model settings: saved Software Architect and Review Repair model and prompt reach the build and improvement calls', async () => {
+  const catalog = INITIAL_AGENTS.map((agent) => {
+    if (agent.id === 'software-architect') {
+      return {
+        ...agent,
+        assignedModel: 'saved-architect-model',
+        systemPrompt: 'SAVED SOFTWARE ARCHITECT PROMPT',
+      };
+    }
+    if (agent.id === 'review-repair-agent') {
+      return {
+        ...agent,
+        assignedModel: 'saved-repair-model',
+        systemPrompt: 'SAVED REVIEW REPAIR PROMPT',
+      };
+    }
+    return agent;
+  });
+  const buildRequests: Array<{ model?: string; systemPrompt?: string }> = [];
+  const project = await createBuildProjectWithModel(
+    { ...modelBuildParams('proj-model-saved-settings'), agentsCatalog: catalog },
+    {
+      chat: async (request) => {
+        buildRequests.push(request);
+        return {
+          ok: true,
+          text: MODEL_GENERATED_REPLY,
+          model: request.model ?? 'missing-model',
+          latencyMs: 7,
+        };
+      },
+    }
+  );
+
+  assert.equal(buildRequests[0]?.model, 'saved-architect-model');
+  assert.ok(
+    buildRequests[0]?.systemPrompt?.startsWith('SAVED SOFTWARE ARCHITECT PROMPT'),
+    'the saved Software Architect prompt leads the generation system prompt'
+  );
+  assert.equal(project.generationModel, 'saved-architect-model');
+
+  const improvementRequests: Array<{ model?: string; systemPrompt?: string }> = [];
+  const { project: improved, improvedFilePaths } = await improveBuildProjectWithModel(
+    {
+      ...modelBuildParams(project.id),
+      agentsCatalog: catalog,
+      existingProject: project,
+      feedback: 'Tighten the README.',
+    },
+    {
+      chat: async (request) => {
+        improvementRequests.push(request);
+        return {
+          ok: true,
+          text: JSON.stringify({
+            files: [
+              {
+                path: 'README.md',
+                content: '# Model Generated Portal\n\nImproved by the saved Review Repair model.\n',
+                summary: 'Updated the README',
+              },
+            ],
+          }),
+          model: request.model ?? 'missing-model',
+          latencyMs: 9,
+        };
+      },
+    }
+  );
+
+  assert.equal(improvementRequests[0]?.model, 'saved-repair-model');
+  assert.ok(
+    improvementRequests[0]?.systemPrompt?.startsWith('SAVED REVIEW REPAIR PROMPT'),
+    'the saved Review & Repair prompt leads the improvement system prompt'
+  );
+  assert.deepEqual(improvedFilePaths, ['README.md']);
+  assert.equal(improved.generationModel, 'saved-repair-model');
+  assert.deepEqual(
+    improved.timings?.steps.map((step) => step.id),
+    ['model-improvement', 'file-patch', 'verification'],
+    'the improvement call, file patch and verification are timed on the server'
+  );
+  assert.ok(
+    improved.timings?.steps.every((step) => step.durationMs >= 0) &&
+      (improved.timings?.durationMs ?? -1) >= 0
+  );
 });
 
 test('Model generation: the template layout keeps the model CSS import', async () => {

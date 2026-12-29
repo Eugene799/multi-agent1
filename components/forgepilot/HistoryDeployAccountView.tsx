@@ -1049,21 +1049,25 @@ export function DeploymentSettingsView({
   const ranChecks = project.checks.filter((check) => check.status !== 'not-run');
   const totalChecks = ranChecks.length;
   const notRunChecks = project.checks.length - totalChecks;
-  const allChecksPass = totalChecks > 0 && passedChecks === totalChecks;
-  // Preview publish only needs the fast checks; the promotion notice still
-  // waits for the real full-stack check.
-  const previewGate = evaluatePreviewGate(project.checks);
+  // Preview publish needs the fast checks and a fresh sandbox result for the
+  // current files; the promotion notice also waits for the real full-stack
+  // check. The step 1 summary and the preview form both show the preview gate
+  // reason, so a stale or missing sandbox result is named on screen.
+  const previewGate = evaluatePreviewGate(project.checks, {
+    files: project.files,
+    sandbox: project.sandboxVerification,
+  });
   const verificationGate = evaluateVerificationGate(project.checks, {
     files: project.files,
     sandbox: project.sandboxVerification,
   });
   const notRunNote =
     notRunChecks > 0 ? ` · ${notRunChecks} did not run in this environment` : '';
-  const verificationSummary = allChecksPass
-    ? `${passedChecks}/${totalChecks} verification checks passed${notRunNote} · Isolated in-app sandbox ready`
+  const verificationSummary = previewGate.open
+    ? `${passedChecks}/${totalChecks} checks that ran passed${notRunNote} · Preview checks passing${verificationGate.open ? ' · promotion checks passing' : ' · promotion needs the real full-stack check'}`
     : totalChecks === 0
       ? 'No verification checks ran · Preview is staged, not verified'
-      : `${passedChecks}/${totalChecks} verification checks passed · ${totalChecks - passedChecks} check(s) need repair before promotion${notRunNote}`;
+      : `${passedChecks}/${totalChecks} checks that ran passed${notRunNote} · ${previewGate.reason}`;
 
   // A recorded publish that reached Cloudflare outweighs the configuration
   // probe: the ledger proves the token when the server-side env is unreadable.
@@ -1218,8 +1222,8 @@ export function DeploymentSettingsView({
             </p>
           </div>
           <div className="flex items-center gap-3">
-            <span className={`text-xs ${allChecksPass ? 'text-emerald-700' : 'text-amber-700'}`}>
-              {allChecksPass ? 'Checks passed' : 'Checks need attention'}
+            <span className={`text-xs ${previewGate.open ? 'text-emerald-700' : 'text-amber-700'}`}>
+              {previewGate.open ? 'Preview checks passing' : 'Preview blocked'}
             </span>
             <button
               type="button"
@@ -1527,28 +1531,54 @@ export function DeploymentSettingsView({
             <div
               data-testid="deploy-gate-notice"
               className={`p-3 rounded-lg border text-xs ${
-                verificationGate.open
+                previewGate.open
                   ? 'bg-[#ecfdf5] border-[#a7f3d0] text-[#065f46]'
                   : 'bg-[#fef2f2] border-[#fecaca] text-[#991b1b]'
               }`}
             >
               <div className="font-semibold">
-                {verificationGate.open
-                  ? 'Ready to publish'
-                  : 'Fix these checks before publishing'}
+                {previewGate.open
+                  ? verificationGate.open
+                    ? 'Ready to publish'
+                    : 'Ready to publish a preview'
+                  : 'Fix these checks before publishing a preview'}
               </div>
-              <div className="mt-0.5">{verificationGate.reason}</div>
-              {!verificationGate.open &&
-                verificationGate.blockingChecks.length > 0 && (
+              <div className="mt-0.5">
+                {previewGate.open && verificationGate.open
+                  ? verificationGate.reason
+                  : previewGate.reason}
+              </div>
+              {!previewGate.open && previewGate.blockingChecks.length > 0 && (
+                <ul className="mt-1 list-disc pl-4 space-y-0.5">
+                  {previewGate.blockingChecks.map((check) => (
+                    <li key={check.id}>
+                      {check.name} ({check.status === 'not-run' ? 'not run on the current files' : check.status})
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+
+            {previewGate.open && !verificationGate.open && (
+              <div
+                data-testid="promotion-gate-notice"
+                className="p-3 rounded-lg border border-[#fde68a] bg-[#fffbeb] text-xs text-[#92400e]"
+              >
+                <div className="font-semibold">
+                  Production release still needs the real full-stack check
+                </div>
+                <div className="mt-0.5">{verificationGate.reason}</div>
+                {verificationGate.blockingChecks.length > 0 && (
                   <ul className="mt-1 list-disc pl-4 space-y-0.5">
                     {verificationGate.blockingChecks.map((check) => (
                       <li key={check.id}>
-                        {check.name} ({check.status})
+                        {check.name} ({check.status === 'not-run' ? 'not run on the current files' : check.status})
                       </li>
                     ))}
                   </ul>
                 )}
-            </div>
+              </div>
+            )}
 
             <div
               data-testid="client-review-gate"
@@ -1925,11 +1955,11 @@ export function AccountSettingsView({
       ),
     },
     {
-      item: 'Saved per-agent model preferences',
+      item: 'Saved per-agent model and prompt settings',
       status:
         agents.length === 0
           ? 'No agents configured'
-          : `${agents.length} agent(s) · ${distinctModelCount} distinct preference(s) · used on planned tasks`,
+          : `${agents.length} agent(s) · ${distinctModelCount} distinct model(s) · used by builds and agent runs`,
       tone: agents.length > 0 && distinctModelCount > 0 ? 'ok' : 'pending',
     },
     {

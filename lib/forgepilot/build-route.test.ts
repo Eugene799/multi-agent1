@@ -163,6 +163,14 @@ test('POST /api/build rejects a body it cannot trust before building', async () 
       body: { ...VALID_BODY, agentModels: { 'not-an-agent': 'glm-5.3-flash' } },
       code: 'invalid_agent_models',
     },
+    {
+      body: { ...VALID_BODY, agentPrompts: { 'not-an-agent': 'Custom prompt' } },
+      code: 'invalid_agent_models',
+    },
+    {
+      body: { ...VALID_BODY, agentPrompts: { 'software-architect': '   ' } },
+      code: 'invalid_agent_models',
+    },
     { body: { ...VALID_BODY, isAdmin: true }, code: 'unknown_field' },
     { body: 'not an object', code: 'invalid_body' },
   ];
@@ -195,7 +203,11 @@ test('POST /api/build refuses a full-stack template fallback when AI generation 
 test('POST /api/build returns the model-backed build behind the 11-point gate', async () => {
   const response = await POST(
     buildRequest(
-      { ...VALID_BODY, agentModels: { 'frontend-engineer': 'kimi-k2.7-code' } },
+      {
+        ...VALID_BODY,
+        agentModels: { 'frontend-engineer': 'kimi-k2.7-code' },
+        agentPrompts: { 'software-architect': 'Saved generation prompt for the route test.' },
+      },
       cookie
     )
   );

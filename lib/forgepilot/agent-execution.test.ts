@@ -10,13 +10,16 @@ import {
   resolveAgentExecutionTimeoutMs,
   type AgentModelChatFn,
 } from './agent-execution';
+import { resolveAgentSettings } from './agent-settings';
 import { INITIAL_AGENTS } from './config';
 import {
   calculateAgentSessionStats,
   createBuildProject,
+  evaluatePreviewGate,
   resolveRosterAgentId,
   routeJobWithAutoRouter,
 } from './engine';
+import { sandboxCheckRows, withSandboxVerification } from './sandbox-verify';
 import type { OllamaCloudChatOutput } from './ollama-client';
 
 function modelReply(
@@ -48,6 +51,37 @@ function testProject() {
     agentsCatalog: INITIAL_AGENTS,
   });
 }
+
+function freshSandboxRows() {
+  return sandboxCheckRows({
+    install: { ok: true, durationMs: 10, output: "added 10 packages" },
+    tsc: { ok: true, durationMs: 20, output: "" },
+    build: { ok: true, durationMs: 30, output: "Compiled successfully" },
+    tests: { ok: true, durationMs: 40, output: "tests 3 pass 3 fail 0" },
+    fullStack: {
+      migrations: { ok: true, durationMs: 25, output: "1 migration applied." },
+      api: { ok: true, durationMs: 50, output: "GET /api/health 200" },
+    },
+  });
+}
+
+test('resolveAgentSettings applies saved models and prompts for Auto Router and rejects bad maps', () => {
+  const resolved = resolveAgentSettings(
+    INITIAL_AGENTS,
+    { "frontend-engineer": "kimi-k2.7-code" },
+    { "frontend-engineer": "Saved Auto Router prompt." }
+  );
+  assert.ok(resolved);
+  const frontend = resolved.find((agent) => agent.id === "frontend-engineer");
+  assert.equal(frontend?.assignedModel, "kimi-k2.7-code");
+  assert.equal(frontend?.systemPrompt, "Saved Auto Router prompt.");
+  assert.equal(
+    resolved.find((agent) => agent.id === "backend-engineer")?.systemPrompt,
+    INITIAL_AGENTS.find((agent) => agent.id === "backend-engineer")?.systemPrompt
+  );
+  assert.equal(resolveAgentSettings(INITIAL_AGENTS, undefined, { "gone-agent": "x" }), null);
+  assert.equal(resolveAgentSettings(INITIAL_AGENTS, { "frontend-engineer": "" }, undefined), null);
+});
 
 test('executeTargetedAgentTaskWithModel sends the agent prompt and project files to the model, applies the file change, and records a model-backed task', async () => {
   const project = testProject();
@@ -247,7 +281,7 @@ test('buildAgentTaskPrompt prioritizes the agent\'s owned paths and includes pro
 });
 
 test('dispatchAutoRoutedTeamWithModel executes every routed agent in order through the model', async () => {
-  const project = testProject();
+  const project = withSandboxVerification(testProject(), freshSandboxRows());
   const job =
     'Build a Solidity smart contract vault with Foundry invariant tests and a wallet-connected dashboard screen';
   const decision = routeJobWithAutoRouter(job);
@@ -255,6 +289,11 @@ test('dispatchAutoRoutedTeamWithModel executes every routed agent in order throu
     .map((id) => resolveRosterAgentId(id))
     .filter((id, index, ids) => ids.indexOf(id) === index)
     .slice(0, 4);
+  const savedCatalog = resolveAgentSettings(
+    INITIAL_AGENTS,
+    undefined,
+    { [expectedIds[0]]: 'Saved Auto Router prompt marker.' }
+  )!;
   const seenSystemPrompts: string[] = [];
   const chat: AgentModelChatFn = async (input) => {
     seenSystemPrompts.push(input.systemPrompt ?? '');
@@ -270,12 +309,22 @@ test('dispatchAutoRoutedTeamWithModel executes every routed agent in order throu
     project,
     decision,
     job,
-    INITIAL_AGENTS,
+    savedCatalog,
     { chat }
   );
 
   assert.equal(outcome.ok, true);
   if (!outcome.ok) return;
+  assert.match(seenSystemPrompts[0], /Saved Auto Router prompt marker/);
+  assert.equal(outcome.project.sandboxVerification, undefined);
+  assert.equal(
+    evaluatePreviewGate(outcome.project.checks, {
+      files: outcome.project.files,
+      sandbox: outcome.project.sandboxVerification,
+    }).open,
+    false,
+    'an Auto Router success invalidates the old sandbox result'
+  );
   assert.deepEqual(
     outcome.executions.map((execution) => execution.agentId),
     expectedIds
@@ -293,38 +342,114 @@ test('dispatchAutoRoutedTeamWithModel executes every routed agent in order throu
   }
 });
 
-test('dispatchAutoRoutedTeamWithModel stops and reports the failed agent without returning a partial project', async () => {
-  const project = testProject();
+test('a successful targeted edit clears the old sandbox result and blocks preview until a new run', async () => {
+  const project = withSandboxVerification(testProject(), freshSandboxRows());
+  assert.equal(
+    evaluatePreviewGate(project.checks, {
+      files: project.files,
+      sandbox: project.sandboxVerification,
+    }).open,
+    true
+  );
+  const agent = INITIAL_AGENTS.find((candidate) => candidate.id === 'frontend-engineer')!;
+  const chat: AgentModelChatFn = async () =>
+    modelReply(
+      JSON.stringify({
+        summary: "Updated the landing page.",
+        files: [
+          {
+            path: "src/app/page.tsx",
+            content: "export default function Page() { return <main>After edit</main>; }\n",
+            summary: "Updated page.",
+          },
+        ],
+      })
+    );
+  const outcome = await executeTargetedAgentTaskWithModel(
+    project,
+    agent,
+    "Change the landing page heading",
+    { chat }
+  );
+  assert.equal(outcome.ok, true);
+  if (!outcome.ok) return;
+  assert.equal(outcome.project.sandboxVerification, undefined);
+  const required = ["dependency-install", "production-build", "unit-tests"];
+  for (const id of required) {
+    assert.equal(
+      outcome.project.checks.find((check) => check.id === id)?.status,
+      "not-run",
+      `old passed row ${id} must be cleared after an edit`
+    );
+  }
+  assert.equal(outcome.project.status, "running");
+  assert.equal(
+    evaluatePreviewGate(outcome.project.checks, {
+      files: outcome.project.files,
+      sandbox: outcome.project.sandboxVerification,
+    }).open,
+    false
+  );
+});
+
+test('dispatchAutoRoutedTeamWithModel runs agents in parallel, stops launching on failure and returns failed task telemetry', async () => {
+  const project = { ...testProject(), concurrencyLimit: 2 };
   const job =
     'Build a Solidity smart contract vault with Foundry invariant tests and a wallet-connected dashboard screen';
   const decision = routeJobWithAutoRouter(job);
   const expectedFirst = resolveRosterAgentId(decision.order[0]);
   let callCount = 0;
+  let activeCalls = 0;
+  let maxActiveCalls = 0;
+  let releaseFirst: (() => void) | undefined;
+  const firstGate = new Promise<void>((resolve) => {
+    releaseFirst = resolve;
+  });
   const chat: AgentModelChatFn = async () => {
     callCount += 1;
-    if (callCount === 1) {
-      return modelReply(JSON.stringify({ summary: 'First agent finished.', files: [] }));
+    const call = callCount;
+    activeCalls += 1;
+    maxActiveCalls = Math.max(maxActiveCalls, activeCalls);
+    try {
+      if (call === 1) {
+        await firstGate;
+        return modelReply(JSON.stringify({ summary: 'First agent finished.', files: [] }));
+      }
+      return modelReply('', {
+        connected: false,
+        statusCode: 429,
+        errorReason: 'HTTP 429 Too Many Requests from https://ollama.com',
+      });
+    } finally {
+      activeCalls -= 1;
     }
-    return modelReply('', {
-      connected: false,
-      statusCode: 429,
-      errorReason: 'HTTP 429 Too Many Requests from https://ollama.com',
-    });
   };
 
-  const outcome = await dispatchAutoRoutedTeamWithModel(
+  const pending = dispatchAutoRoutedTeamWithModel(
     project,
     decision,
     job,
     INITIAL_AGENTS,
     { chat }
   );
+  while (callCount < 2) {
+    await new Promise((resolve) => setTimeout(resolve, 1));
+  }
+  releaseFirst?.();
+  const outcome = await pending;
 
+  assert.equal(maxActiveCalls, 2, 'routed agents run in parallel up to concurrencyLimit');
   assert.equal(outcome.ok, false);
   if (outcome.ok) return;
   assert.equal(outcome.agentId, resolveRosterAgentId(decision.order[1]));
   assert.deepEqual(outcome.completedAgentIds, [expectedFirst]);
   assert.match(outcome.errorReason, /429/);
-  assert.equal(callCount, 2);
-  assert.equal(project.tasks.length, testProject().tasks.length);
+  assert.equal(callCount, 2, 'a failed agent stops the worker from launching another agent');
+  assert.equal(project.tasks.length, testProject().tasks.length, 'the input project is not mutated');
+  const failedTask = outcome.project?.tasks.at(-1);
+  assert.equal(failedTask?.status, 'failed');
+  assert.equal(failedTask?.agentId, resolveRosterAgentId(decision.order[1]));
+  assert.match(failedTask?.failureReason ?? '', /429/);
+  assert.match(failedTask?.outputSummary ?? '', /^Failed:/);
+  assert.equal(failedTask?.providerSource, 'ollama-cloud');
 });

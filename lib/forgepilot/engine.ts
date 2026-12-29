@@ -13,6 +13,7 @@ import {
   BuildLogEntry,
   BuildProfileId,
   BuildProject,
+  BuildTimings,
   BuildSuccessTrendPoint,
   CommandCenterSummaryStats,
   DagForceGraphData,
@@ -32,10 +33,14 @@ import { PG_TYPES_VERSION, PG_VERSION, SANDBOX_DEPENDENCY_VERSIONS } from './san
 import type { ModelFilePayload } from './model-generation';
 import { formatIssues, lintReport, typeScriptSyntaxReport } from './static-checks';
 import {
+  BUILD_REQUIRED_CHECK_IDS,
   FULL_STACK_CHECK_IDS,
   FULL_STACK_CHECK_NAMES,
-  sandboxMatchesFiles,
-} from './sandbox-verify';
+  deriveBuildStatusFromChecks,
+} from './build-gates';
+import { sandboxMatchesFiles } from './sandbox-verify';
+
+export { deriveBuildStatusFromChecks } from './build-gates';
 
 export function normalizeSearchText(value: string): string {
   return value.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
@@ -203,22 +208,12 @@ export function selectAgentGroupForBuild(
   return ordered;
 }
 
-/**
- * Derives a build status from the checks that actually ran. With no check run,
- * the build stays in progress. Any failed check fails the build.
- */
-export function deriveBuildStatusFromChecks(
-  checks: Array<Pick<VerificationCheckResult, 'status'>>
-): 'running' | 'failed' | 'completed' {
-  if (checks.some((check) => check.status === 'failed')) return 'failed';
-  const finished = checks.filter(
-    (check) => check.status === 'passed' || check.status === 'repaired'
-  );
-  const stillRunning = checks.some(
-    (check) => check.status === 'running' || check.status === 'pending'
-  );
-  return finished.length > 0 && !stillRunning ? 'completed' : 'running';
-}
+/** Smallest sample for which an efficiency or time average is shown. */
+export const MIN_AVERAGE_SAMPLE = 3;
+
+/** Plain description of the efficiency score used on the dashboard. */
+export const EFFICIENCY_FORMULA =
+  'Efficiency = 65% check pass rate + 35% speed score (target time divided by actual time, capped at 1). A score needs measured build time and at least one check that ran.';
 
 export function buildTaskGraph(
   projectName: string,
@@ -1880,6 +1875,14 @@ function evaluateGate(
       options.sandbox &&
       !sandboxMatchesFiles(options.files, options.sandbox)
   );
+  // Preview publication needs a real sandbox result for the current files too.
+  // Passed check rows alone, an old sandbox result or a result for older files
+  // cannot open the preview gate.
+  const previewSandboxFresh = Boolean(
+    options.files &&
+      options.sandbox &&
+      sandboxMatchesFiles(options.files, options.sandbox)
+  );
   const blockingChecks = ran
     .filter(
       (check) =>
@@ -1900,16 +1903,41 @@ function evaluateGate(
     if (!row || row.status === 'not-run' || row.status === 'running' || row.status === 'pending') {
       fullStackMissing = true;
     }
-    if (requireFullStack && (!rowPassed || fullStackStale || needsSandboxContext)) {
-      if (!blockingChecks.some((check) => check.id === id)) {
-        blockingChecks.push({
-          id,
-          name: row?.name ?? FULL_STACK_CHECK_NAMES[id] ?? id,
-          status: fullStackStale || needsSandboxContext ? 'not-run' : row?.status ?? 'not-run',
-        });
-      }
-    }
   }
+
+  // Every gate now needs its real checks recorded and passing. The preview
+  // gate waits for the fast sandbox checks (install, tsc, build, tests); the
+  // promotion gate also waits for the full-stack run on the current files.
+  const requiredIds: readonly VerificationCheckResult['id'][] = requireFullStack
+    ? [...BUILD_REQUIRED_CHECK_IDS, ...FULL_STACK_CHECK_IDS]
+    : BUILD_REQUIRED_CHECK_IDS;
+  for (const id of requiredIds) {
+    const row = checks.find((check) => check.id === id);
+    const rowPassed = row?.status === 'passed' || row?.status === 'repaired';
+    const staleFullStack =
+      requireFullStack &&
+      FULL_STACK_ID_SET.has(id) &&
+      (fullStackStale || needsSandboxContext);
+    const stalePreview = !requireFullStack && !previewSandboxFresh;
+    const stale = staleFullStack || stalePreview;
+    if (rowPassed && !stale) continue;
+    if (blockingChecks.some((check) => check.id === id)) continue;
+    blockingChecks.push({
+      id,
+      name: row?.name ?? FULL_STACK_CHECK_NAMES[id] ?? id,
+      status:
+        stale || !row || row.status === 'running' || row.status === 'pending'
+          ? 'not-run'
+          : row.status,
+    });
+  }
+
+  const missingRequired = blockingChecks.filter(
+    (check) => check.status === 'not-run' || check.status === 'pending'
+  );
+  const failedRequired = blockingChecks.filter(
+    (check) => check.status !== 'not-run' && check.status !== 'pending'
+  );
 
   const notRunNote =
     notRun > 0
@@ -1943,21 +1971,39 @@ function evaluateGate(
   }
 
   if (!requireFullStack) {
+    if (!previewSandboxFresh) {
+      const previewReason = !options.files
+        ? 'Preview blocked: the current files were not supplied, so no sandbox result can match them. Run the sandbox checks before publishing a preview.'
+        : !options.sandbox
+          ? 'Preview blocked: no real sandbox result is recorded for the current files. Run the sandbox checks (install, tsc, build and tests) before publishing a preview.'
+          : 'Preview blocked: the real sandbox check ran on older files. Run the sandbox checks again before publishing a preview.';
+      return {
+        ...base,
+        open: false,
+        reason: `${previewReason}${notRunNote}`,
+      };
+    }
+    const missingNote =
+      missingRequired.length > 0
+        ? ` Required real checks have not passed yet: ${missingRequired
+            .map((check) => check.name)
+            .join('; ')}. Run the sandbox checks before publishing a preview.`
+        : '';
+    const failedNote =
+      failedRequired.length > 0
+        ? ` Failing checks: ${failedRequired.map((check) => check.name).join('; ')}. Repair the build before publishing a preview.`
+        : '';
     return {
       ...base,
       open: false,
-      reason: `Preview blocked: ${blockingChecks.length} verification check(s) are not passing (${blockingChecks
-        .map((check) => check.name)
-        .join('; ')}).${notRunNote} Repair the build before publishing a preview.`,
+      reason: `Preview blocked: ${blockingChecks.length} required verification check(s) are not passing.${missingNote}${failedNote}${notRunNote}`,
     };
   }
 
   const fullStackBlocked = blockingChecks.some((check) => FULL_STACK_ID_SET.has(check.id));
-  const failedChecks = ran.filter(
-    (check) => check.status !== 'passed' && check.status !== 'repaired'
-  );
   const fullStackOnly =
-    fullStackBlocked && failedChecks.every((check) => FULL_STACK_ID_SET.has(check.id));
+    fullStackBlocked &&
+    blockingChecks.every((check) => FULL_STACK_ID_SET.has(check.id));
 
   let reason: string;
   if (fullStackOnly) {
@@ -1986,11 +2032,16 @@ export function evaluateVerificationGate(
   return evaluateGate(checks, options, true);
 }
 
-/** Preview gate: only the fast checks block; the full-stack check can wait. */
+/**
+ * Preview gate: the fast sandbox checks on the current files must pass; the
+ * full-stack check can wait. Callers pass the build's files and saved sandbox
+ * result so an old or missing sandbox run cannot open the preview.
+ */
 export function evaluatePreviewGate(
-  checks: VerificationCheckResult[]
+  checks: VerificationCheckResult[],
+  options: VerificationGateOptions = {}
 ): VerificationGateState {
-  return evaluateGate(checks, {}, false);
+  return evaluateGate(checks, options, false);
 }
 
 export function runVerificationPipeline(
@@ -1998,7 +2049,11 @@ export function runVerificationPipeline(
   hasControlledSyntaxFault = false,
   sandbox?: SandboxVerification
 ): VerificationCheckResult[] {
+  const secretScanStarted = Date.now();
   const secretLeakFile = files.find((f) => !f.secretScanClean);
+  const secretScanDurationMs = secretLeakFile
+    ? Math.max(1, Date.now() - secretScanStarted)
+    : 0;
   const syntaxStarted = Date.now();
   const syntax = typeScriptSyntaxReport(files);
   const syntaxDurationMs = Math.max(1, Date.now() - syntaxStarted);
@@ -2113,7 +2168,7 @@ export function runVerificationPipeline(
       category: 'Security',
       agentId: 'security-agent',
       status: secretLeakFile ? 'failed' : 'not-run',
-      durationMs: secretLeakFile ? 520 : 0,
+      durationMs: secretScanDurationMs,
       details: secretLeakFile
         ? `Exposed credential pattern detected in ${secretLeakFile.path}`
         : `Not run: no secret scanner runs here. A match against 4 credential patterns over ${files.length} file(s) found nothing.`,
@@ -2184,6 +2239,7 @@ export function executeAutomaticRepair(
   }
 
   let currentFiles = [...files];
+  const repairStartedAt = Date.now();
   const addedRepairs: RepairAttemptRecord[] = [];
 
   for (const file of currentFiles) {
@@ -2215,7 +2271,7 @@ export function executeAutomaticRepair(
         targetFile: file.path,
         patchSummary: `Replaced invalid literal in ${file.path} and re-ran verification pipeline.`,
         resolved: true,
-        durationMs: 2450,
+        durationMs: Math.max(1, Date.now() - repairStartedAt),
       });
     }
   }
@@ -2289,6 +2345,7 @@ export function createBuildProject(params: {
   /** Epoch ms when the build path started; omit when nothing measured it. */
   buildStartedAtMs?: number;
   generatedFiles?: GeneratedProjectFile[];
+  buildTimings?: BuildTimings;
 }): BuildProject {
   const selectedAgents = selectAgentGroupForBuild(
     params.projectType,
@@ -2373,6 +2430,7 @@ export function createBuildProject(params: {
     elapsedSeconds,
     targetSeconds,
     metFastBuildTarget,
+    ...(params.buildTimings ? { timings: params.buildTimings } : {}),
     concurrencyLimit: params.concurrencyLimit,
     selectedAgents,
     tasks,
@@ -2394,53 +2452,6 @@ export function createBuildProject(params: {
     ],
     checkpointVersion: 1,
   };
-}
-
-export function createInitialProjects(
-  agentsCatalog: AgentDefinition[] = INITIAL_AGENTS
-): BuildProject[] {
-  return [
-    createBuildProject({
-      id: 'proj-sla-portal',
-      name: 'Sentinel SLA & Incident Portal',
-      prompt:
-        'Build a customer onboarding & SLA tracking portal with team workspaces, role-based access, PostgreSQL schema migrations, and webhook alerts.',
-      projectType: 'fullstack-web-app',
-      profile: 'quick',
-      concurrencyLimit: 6,
-      agentsCatalog,
-    }),
-    createBuildProject({
-      id: 'proj-contract-ai',
-      name: 'ClauseGuard AI Risk Analyzer',
-      prompt:
-        'Build a contract clause risk analyzer that extracts obligations into structured tables using server-side Ollama Cloud routing and redline export.',
-      projectType: 'ai-powered-app',
-      profile: 'quick',
-      concurrencyLimit: 6,
-      agentsCatalog,
-    }),
-    createBuildProject({
-      id: 'proj-apex-robotics',
-      name: 'Apex Robotics Industrial Launch',
-      prompt:
-        'Create a B2B industrial robotics product launch website with interactive spec comparison, ROI calculator, and structured JSON-LD schema.',
-      projectType: 'marketing-website',
-      profile: 'quick',
-      concurrencyLimit: 6,
-      agentsCatalog,
-    }),
-    createBuildProject({
-      id: 'proj-global-erp',
-      name: 'OmniSupply Global Procurement Suite',
-      prompt:
-        'Build a multi-region supply chain procurement & vendor reconciliation system with full 16-agent security audit, database migrations, and CI/CD packaging.',
-      projectType: 'business-ops-dashboard',
-      profile: 'advanced',
-      concurrencyLimit: 12,
-      agentsCatalog,
-    }),
-  ];
 }
 
 export function calculateAgentSessionStats(
@@ -3159,7 +3170,7 @@ export function calculateCommandCenterSummary(
 
   const measuredProjectsCount = measuredProjects.length;
   const averageBuildDurationSeconds =
-    measuredProjectsCount > 0
+    measuredProjectsCount >= MIN_AVERAGE_SAMPLE
       ? Math.round(totalActiveBuildTimeSeconds / measuredProjectsCount)
       : null;
 
@@ -3190,6 +3201,10 @@ export function calculateProjectPerformanceMetrics(
   rows: ProjectPerformanceMetricRow[];
   totalComputeHours: number;
   averageEfficiencyScore: number | null;
+  measuredProjectsCount: number;
+  scoredProjectsCount: number;
+  minimumSampleForAverage: number;
+  efficiencyFormula: string;
 } {
   const rows: ProjectPerformanceMetricRow[] = projects.map((proj) => {
     // Rows that did not run are left out, so the rate cannot read as a pass.
@@ -3240,6 +3255,8 @@ export function calculateProjectPerformanceMetrics(
       elapsedSeconds,
       targetSeconds: proj.targetSeconds,
       checkPassPercentage,
+      checksRan: ranChecks.length,
+      checksPassed: passedChecks,
       efficiencyScore,
       computeHoursConsumed,
       computeAgentMinutes,
@@ -3255,8 +3272,13 @@ export function calculateProjectPerformanceMetrics(
     (r): r is ProjectPerformanceMetricRow & { efficiencyScore: number } =>
       r.efficiencyScore !== null
   );
+  const measuredProjectsCount = rows.filter(
+    (row) => row.elapsedSeconds !== null
+  ).length;
+  // A single measured build is not a stable average, so hide it until the
+  // sample size is large enough and state the counts on screen.
   const averageEfficiencyScore =
-    scoredRows.length > 0
+    scoredRows.length >= MIN_AVERAGE_SAMPLE
       ? Math.round(
           scoredRows.reduce((acc, r) => acc + r.efficiencyScore, 0) /
             scoredRows.length
@@ -3267,6 +3289,10 @@ export function calculateProjectPerformanceMetrics(
     rows,
     totalComputeHours,
     averageEfficiencyScore,
+    measuredProjectsCount,
+    scoredProjectsCount: scoredRows.length,
+    minimumSampleForAverage: MIN_AVERAGE_SAMPLE,
+    efficiencyFormula: EFFICIENCY_FORMULA,
   };
 }
 
@@ -3360,7 +3386,11 @@ export function runAllPendingBuildsBatch(
       proj.repairs,
       maxRepairAttempts
     );
-    const freshChecks = runVerificationPipeline(repairRes.repairedFiles, false);
+    const freshChecks = runVerificationPipeline(
+      repairRes.repairedFiles,
+      false,
+      proj.sandboxVerification
+    );
     const ranChecks = freshChecks.filter((c) => c.status !== 'not-run');
     const passedChecks = ranChecks.filter(
       (c) => c.status === 'passed' || c.status === 'repaired'

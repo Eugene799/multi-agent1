@@ -37,7 +37,7 @@ const {
 } = await import('./custom-domain');
 const { LEGACY_WORKSPACE_ID, writePlatformState } = await import('./store');
 const { INITIAL_AGENTS, PLATFORM_CONFIG } = await import('./config');
-const { createInitialProjects } = await import('./engine');
+const { createInitialProjects } = await import('./demo-fixtures');
 const { cleanUpTestRun, dropTestSchema } = await import('./test-run');
 const { createAccount, createSession, sessionCookieName } = await import(
   './auth'
