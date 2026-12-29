@@ -203,11 +203,25 @@ export function selectAgentGroupForBuild(
   return ordered;
 }
 
+/**
+ * Derives a build status from the checks that actually ran. With no check run,
+ * the build stays in progress. Any failed check fails the build.
+ */
+export function deriveBuildStatusFromChecks(
+  checks: Array<Pick<VerificationCheckResult, 'status'>>
+): 'running' | 'failed' | 'completed' {
+  if (checks.some((check) => check.status === 'failed')) return 'failed';
+  const finished = checks.filter(
+    (check) => check.status === 'passed' || check.status === 'repaired'
+  );
+  const stillRunning = checks.some(
+    (check) => check.status === 'running' || check.status === 'pending'
+  );
+  return finished.length > 0 && !stillRunning ? 'completed' : 'running';
+}
+
 export function buildTaskGraph(
   projectName: string,
-  prompt: string,
-  projectType: ProjectType,
-  profile: BuildProfileId,
   agentsCatalog: AgentDefinition[],
   selectedAgentIds: AgentId[]
 ): OrchestrationTask[] {
@@ -226,14 +240,11 @@ export function buildTaskGraph(
       dependencies: [],
       wave: 1,
       priority: 'critical',
-      status: 'completed',
+      status: 'planned',
       assignedModel: agent.assignedModel,
-      durationMs: profile === 'quick' ? 4200 : 6800,
+      durationMs: 0,
       retryCount: 0,
       targetFiles: ['README.md', 'docs/product-spec.json'],
-      outputSummary:
-        'Enumerated primary user flows, data entities, and 11 verification acceptance criteria.',
-      acceptancePassed: true,
     });
     wave1Ids.push('task-product-planner');
   }
@@ -248,13 +259,11 @@ export function buildTaskGraph(
       dependencies: [],
       wave: 1,
       priority: 'normal',
-      status: 'completed',
+      status: 'planned',
       assignedModel: agent.assignedModel,
-      durationMs: 5100,
+      durationMs: 0,
       retryCount: 0,
       targetFiles: ['docs/domain-research.md'],
-      outputSummary: 'Documented API payload structures and security boundary rules.',
-      acceptancePassed: true,
     });
     wave1Ids.push('task-research-agent');
   }
@@ -270,14 +279,11 @@ export function buildTaskGraph(
       dependencies: [...wave1Ids],
       wave: 2,
       priority: 'critical',
-      status: 'completed',
+      status: 'planned',
       assignedModel: agent.assignedModel,
-      durationMs: profile === 'quick' ? 5400 : 8400,
+      durationMs: 0,
       retryCount: 0,
       targetFiles: ['src/types/index.ts', 'package.json', 'tsconfig.json'],
-      outputSummary:
-        'Locked file ownership map with zero circular dependencies and strict TypeScript config.',
-      acceptancePassed: true,
     });
     wave2Ids.push('task-software-architect');
   }
@@ -292,14 +298,11 @@ export function buildTaskGraph(
       dependencies: [...wave1Ids],
       wave: 2,
       priority: 'high',
-      status: 'completed',
+      status: 'planned',
       assignedModel: agent.assignedModel,
-      durationMs: profile === 'quick' ? 4600 : 7100,
+      durationMs: 0,
       retryCount: 0,
       targetFiles: ['src/app/globals.css'],
-      outputSummary:
-        'Configured 60-30-10 neutral slate palette, WCAG AA contrast tokens, and empty/loading/error states.',
-      acceptancePassed: true,
     });
     wave2Ids.push('task-ui-ux-designer');
   }
@@ -313,8 +316,6 @@ export function buildTaskGraph(
     description: string;
     priority: 'critical' | 'high' | 'normal';
     targetFiles: string[];
-    outputSummary: string;
-    quickMs: number;
   }> = [
     {
       agentId: 'database-engineer',
@@ -322,8 +323,6 @@ export function buildTaskGraph(
       description: 'Create normalized tables, foreign keys, and parameterized query helpers.',
       priority: 'high',
       targetFiles: ['src/db/schema.ts', 'drizzle/0001_initial.sql'],
-      outputSummary: 'Generated PostgreSQL schema and initial SQL migration with indexed keys.',
-      quickMs: 7800,
     },
     {
       agentId: 'backend-engineer',
@@ -331,8 +330,6 @@ export function buildTaskGraph(
       description: 'Implement REST endpoints with input validation and two-layer error sanitization.',
       priority: 'critical',
       targetFiles: ['src/app/api/items/route.ts', 'src/lib/server/service.ts'],
-      outputSummary: 'Built GET/POST/PATCH API routes with validation and structured error responses.',
-      quickMs: 9200,
     },
     {
       agentId: 'frontend-engineer',
@@ -340,8 +337,6 @@ export function buildTaskGraph(
       description: 'Build client views, interactive filters, form validation, and live state updates.',
       priority: 'critical',
       targetFiles: ['src/app/page.tsx', 'src/components/WorkspaceView.tsx'],
-      outputSummary: 'Implemented interactive dashboard, search/filter controls, and creation modal.',
-      quickMs: 11400,
     },
     {
       agentId: 'authentication-agent',
@@ -349,8 +344,6 @@ export function buildTaskGraph(
       description: 'Wire bearer token verification, role checks, and session isolation.',
       priority: 'high',
       targetFiles: ['src/lib/auth/guard.ts'],
-      outputSummary: 'Enforced server-side bearer verification and role-based route protection.',
-      quickMs: 5600,
     },
     {
       agentId: 'ai-integration-agent',
@@ -358,8 +351,6 @@ export function buildTaskGraph(
       description: 'Connect https://ollama.com/v1 with server-side OLLAMA_API_KEY and timeout handling.',
       priority: 'high',
       targetFiles: ['src/lib/ai/provider-adapter.ts'],
-      outputSummary: 'Created provider adapter with bearer auth, latency telemetry, and model validation.',
-      quickMs: 6900,
     },
     {
       agentId: 'content-agent',
@@ -367,8 +358,6 @@ export function buildTaskGraph(
       description: 'Author domain-specific copy and deterministic initial datasets.',
       priority: 'normal',
       targetFiles: ['src/lib/seed-data.ts'],
-      outputSummary: 'Populated 12 domain-authentic records and empty-state guidance copy.',
-      quickMs: 4900,
     },
     {
       agentId: 'seo-agent',
@@ -376,8 +365,6 @@ export function buildTaskGraph(
       description: 'Configure semantic metadata, OpenGraph social cards, and structured JSON-LD.',
       priority: 'normal',
       targetFiles: ['src/lib/seo-metadata.ts'],
-      outputSummary: 'Generated Next.js Metadata export and validated SoftwareApplication JSON-LD.',
-      quickMs: 4100,
     },
   ];
 
@@ -393,13 +380,11 @@ export function buildTaskGraph(
         dependencies: [...wave3Deps],
         wave: 3,
         priority: item.priority,
-        status: 'completed',
+        status: 'planned',
         assignedModel: agent.assignedModel,
-        durationMs: profile === 'quick' ? item.quickMs : Math.round(item.quickMs * 1.45),
+        durationMs: 0,
         retryCount: 0,
         targetFiles: item.targetFiles,
-        outputSummary: item.outputSummary,
-        acceptancePassed: true,
       });
       wave3Ids.push(taskId);
     }
@@ -414,8 +399,6 @@ export function buildTaskGraph(
     description: string;
     priority: 'critical' | 'high' | 'normal';
     targetFiles: string[];
-    outputSummary: string;
-    quickMs: number;
   }> = [
     {
       agentId: 'testing-agent',
@@ -423,8 +406,6 @@ export function buildTaskGraph(
       description: 'Execute node:test assertions, TypeScript compiler check, and API contract tests.',
       priority: 'critical',
       targetFiles: ['src/tests/app.test.ts'],
-      outputSummary: 'Executed 14 unit and route assertions with 100% pass rate.',
-      quickMs: 6400,
     },
     {
       agentId: 'security-agent',
@@ -432,8 +413,6 @@ export function buildTaskGraph(
       description: 'Verify zero exposed credentials, safe env usage, and parameterized SQL queries.',
       priority: 'critical',
       targetFiles: ['docs/security-audit.json'],
-      outputSummary: 'Verified 0 leaked secrets in frontend bundle and strict server-side key isolation.',
-      quickMs: 5200,
     },
     {
       agentId: 'performance-agent',
@@ -441,8 +420,6 @@ export function buildTaskGraph(
       description: 'Inspect component tree depth, pagination bounds, and sub-200ms interaction latency.',
       priority: 'normal',
       targetFiles: ['docs/performance-report.json'],
-      outputSummary: 'Verified zero blocking loops and optimal bundle split.',
-      quickMs: 4500,
     },
     {
       agentId: 'devops-agent',
@@ -450,8 +427,6 @@ export function buildTaskGraph(
       description: 'Generate .env.example template and preview deployment manifest.',
       priority: 'normal',
       targetFiles: ['.env.example', 'deploy/preview-manifest.json'],
-      outputSummary: 'Prepared standalone artifact manifest and verified .env.example completeness.',
-      quickMs: 4700,
     },
   ];
 
@@ -467,13 +442,11 @@ export function buildTaskGraph(
         dependencies: [...wave4Deps],
         wave: 4,
         priority: item.priority,
-        status: 'completed',
+        status: 'planned',
         assignedModel: agent.assignedModel,
-        durationMs: profile === 'quick' ? item.quickMs : Math.round(item.quickMs * 1.35),
+        durationMs: 0,
         retryCount: 0,
         targetFiles: item.targetFiles,
-        outputSummary: item.outputSummary,
-        acceptancePassed: true,
       });
       wave4Ids.push(taskId);
     }
@@ -496,15 +469,11 @@ export function buildTaskGraph(
       dependencies: [...wave4Deps],
       wave: 4,
       priority: agent.category === 'Verification' ? 'high' : 'normal',
-      status: 'completed',
+      status: 'planned',
       assignedModel: agent.assignedModel,
-      durationMs: profile === 'quick' ? 4200 : 5600,
+      durationMs: 0,
       retryCount: 0,
       targetFiles: agent.ownedPaths.slice(0, 6),
-      outputSummary: `Completed ${agent.name} work for ${projectType}: ${
-        agent.acceptanceCriteria[0] ?? agent.roleSummary
-      }`.slice(0, 280),
-      acceptancePassed: true,
     });
     wave4Ids.push(taskId);
   }
@@ -519,50 +488,15 @@ export function buildTaskGraph(
       dependencies: wave4Ids.length > 0 ? [...wave4Ids] : [...wave4Deps],
       wave: 5,
       priority: 'critical',
-      status: 'completed',
+      status: 'planned',
       assignedModel: agent.assignedModel,
-      durationMs: profile === 'quick' ? 3800 : 6200,
+      durationMs: 0,
       retryCount: 0,
       targetFiles: ['docs/repair-ledger.json'],
-      outputSummary:
-        'Parse, rule and secret checks ran; the other gates did not run in this environment.',
-      acceptancePassed: true,
     });
   }
 
   return tasks;
-}
-
-export function calculateCriticalPathSeconds(
-  tasks: OrchestrationTask[],
-  concurrencyLimit: number
-): number {
-  const waves = new Map<number, OrchestrationTask[]>();
-  for (const t of tasks) {
-    const list = waves.get(t.wave) ?? [];
-    list.push(t);
-    waves.set(t.wave, list);
-  }
-
-  let totalMs = 0;
-  for (const [, waveTasks] of waves.entries()) {
-    const sorted = [...waveTasks].sort((a, b) => b.durationMs - a.durationMs);
-    const batches = Math.ceil(sorted.length / Math.max(1, concurrencyLimit));
-    for (let b = 0; b < batches; b++) {
-      const batchSlice = sorted.slice(
-        b * concurrencyLimit,
-        (b + 1) * concurrencyLimit
-      );
-      const maxInBatch = batchSlice.reduce(
-        (acc, item) => Math.max(acc, item.durationMs),
-        0
-      );
-      totalMs += maxInBatch;
-    }
-  }
-
-  // Add deterministic build & packaging overhead (14s)
-  return Math.max(18, Math.round(totalMs / 1000) + 14);
 }
 
 /**
@@ -2332,7 +2266,10 @@ export function runFastBuildBenchmarkSuite(
       wavesCount: waves.size,
       durationSeconds: project.elapsedSeconds,
       targetSeconds: project.targetSeconds,
-      withinTarget: project.elapsedSeconds <= project.targetSeconds,
+      withinTarget:
+        project.elapsedSeconds === null
+          ? null
+          : project.elapsedSeconds <= project.targetSeconds,
       buildSuccess: project.status === 'completed' || project.status === 'repaired',
       testsPassed: passedChecks,
       testsTotal: ranChecks.length,
@@ -2349,7 +2286,8 @@ export function createBuildProject(params: {
   profile: BuildProfileId;
   concurrencyLimit: number;
   agentsCatalog: AgentDefinition[];
-  customElapsedSeconds?: number;
+  /** Epoch ms when the build path started; omit when nothing measured it. */
+  buildStartedAtMs?: number;
   generatedFiles?: GeneratedProjectFile[];
 }): BuildProject {
   const selectedAgents = selectAgentGroupForBuild(
@@ -2359,9 +2297,6 @@ export function createBuildProject(params: {
   );
   const tasks = buildTaskGraph(
     params.name,
-    params.prompt,
-    params.projectType,
-    params.profile,
     params.agentsCatalog,
     selectedAgents
   );
@@ -2369,11 +2304,18 @@ export function createBuildProject(params: {
     params.generatedFiles ??
     generateProjectFileTree(params.name, params.prompt, params.projectType);
   const checks = runVerificationPipeline(files, false);
-  const calculatedSeconds =
-    params.customElapsedSeconds ??
-    calculateCriticalPathSeconds(tasks, params.concurrencyLimit);
+  const elapsedSeconds =
+    typeof params.buildStartedAtMs === 'number' &&
+    Number.isFinite(params.buildStartedAtMs)
+      ? Math.max(
+          0,
+          Math.round(((Date.now() - params.buildStartedAtMs) / 1000) * 10) / 10
+        )
+      : null;
   const targetSeconds = PLATFORM_CONFIG.fastBuildTargetSeconds;
-  const metFastBuildTarget = calculatedSeconds <= targetSeconds;
+  const metFastBuildTarget =
+    elapsedSeconds === null ? null : elapsedSeconds <= targetSeconds;
+  const status = deriveBuildStatusFromChecks(checks);
   const now = new Date().toISOString();
 
   const logs: BuildLogEntry[] = [
@@ -2389,14 +2331,14 @@ export function createBuildProject(params: {
       timestamp: now,
       level: 'info',
       agentId: 'software-architect',
-      message: `Selected ${selectedAgents.length} of ${params.agentsCatalog.length} catalog agents across 5 dependency waves (concurrency limit: ${params.concurrencyLimit}).`,
+      message: `Planned ${selectedAgents.length} of ${params.agentsCatalog.length} catalog agents across dependency waves (recorded concurrency limit: ${params.concurrencyLimit}); this build did not run those agent tasks.`,
     },
     {
       id: `log-3-${params.id}`,
       timestamp: now,
       level: 'success',
       agentId: 'frontend-engineer',
-      message: `Generated ${files.length} structured project files with single-owner path locks and zero merge conflicts.`,
+      message: `Generated ${files.length} project files for this build.`,
     },
     {
       id: `log-4-${params.id}`,
@@ -2408,11 +2350,14 @@ export function createBuildProject(params: {
     {
       id: `log-5-${params.id}`,
       timestamp: now,
-      level: metFastBuildTarget ? 'success' : 'warn',
+      level: metFastBuildTarget === false ? 'warn' : 'info',
       agentId: 'review-repair-agent',
-      message: metFastBuildTarget
-        ? `Build verified and packaged in ${calculatedSeconds}s (within 180s fast-build target).`
-        : `Build completed in ${calculatedSeconds}s (exceeded 180s target due to full 16-agent Advanced Build scope).`,
+      message:
+        elapsedSeconds === null
+          ? 'Build time was not measured; no SLA result was recorded.'
+          : metFastBuildTarget
+            ? `Build measured ${elapsedSeconds}s, within the ${targetSeconds}s fast-build target.`
+            : `Build measured ${elapsedSeconds}s, over the ${targetSeconds}s fast-build target.`,
     },
   ];
 
@@ -2422,15 +2367,12 @@ export function createBuildProject(params: {
     prompt: params.prompt,
     projectType: params.projectType,
     profile: params.profile,
-    status: 'completed',
+    status,
     createdAt: now,
     updatedAt: now,
-    elapsedSeconds: calculatedSeconds,
+    elapsedSeconds,
     targetSeconds,
     metFastBuildTarget,
-    targetMissReason: metFastBuildTarget
-      ? undefined
-      : 'Full 16-agent Advanced Build profile requested deep multi-service inspection and non-template synthesis.',
     concurrencyLimit: params.concurrencyLimit,
     selectedAgents,
     tasks,
@@ -2439,17 +2381,6 @@ export function createBuildProject(params: {
     repairs: [],
     logs,
     deployments: [
-      {
-        id: `dep-preview-${params.id}`,
-        environment: 'preview',
-        provider: 'ForgePilot Preview Sandbox',
-        status: 'ready-for-preview',
-        url: `https://preview.forgepilot.internal/${params.id}`,
-        timestamp: now,
-        userAuthorized: true,
-        credentialsConfigured: true,
-        notes: 'Isolated sandbox preview verified and active.',
-      },
       {
         id: `dep-prod-${params.id}`,
         environment: 'production',
@@ -2478,7 +2409,6 @@ export function createInitialProjects(
       profile: 'quick',
       concurrencyLimit: 6,
       agentsCatalog,
-      customElapsedSeconds: 114,
     }),
     createBuildProject({
       id: 'proj-contract-ai',
@@ -2489,7 +2419,6 @@ export function createInitialProjects(
       profile: 'quick',
       concurrencyLimit: 6,
       agentsCatalog,
-      customElapsedSeconds: 128,
     }),
     createBuildProject({
       id: 'proj-apex-robotics',
@@ -2500,7 +2429,6 @@ export function createInitialProjects(
       profile: 'quick',
       concurrencyLimit: 6,
       agentsCatalog,
-      customElapsedSeconds: 68,
     }),
     createBuildProject({
       id: 'proj-global-erp',
@@ -2511,7 +2439,6 @@ export function createInitialProjects(
       profile: 'advanced',
       concurrencyLimit: 12,
       agentsCatalog,
-      customElapsedSeconds: 212,
     }),
   ];
 }
@@ -2524,22 +2451,33 @@ export function calculateAgentSessionStats(
 
   for (const agent of agentsCatalog) {
     const dagTasks = project.tasks.filter((t) => t.agentId === agent.id);
+    const executedTasks = dagTasks.filter(
+      (t) => t.status !== 'planned' && t.status !== 'pending' && t.status !== 'queued'
+    );
+    // Initial file materialization and import patches record file ownership,
+    // not agent work. Count only patches written by executed agent actions.
     const patchCount = project.files.reduce(
       (acc, file) =>
-        acc + file.patches.filter((p) => p.agentId === agent.id).length,
+        acc +
+        file.patches.filter(
+          (p) =>
+            p.agentId === agent.id &&
+            !p.id.startsWith('patch-init-') &&
+            !p.id.startsWith('patch-import-')
+        ).length,
       0
     );
     const checksForAgent = project.checks.filter(
-      (c) => c.agentId === agent.id
+      (c) => c.agentId === agent.id && c.status !== 'not-run'
     );
     const repairCount =
       agent.id === 'review-repair-agent' ? project.repairs.length : 0;
 
     const dagTasksCount = dagTasks.length;
     const checkCount = checksForAgent.length + repairCount;
-    const tasksProcessed = dagTasksCount + patchCount + checkCount;
+    const tasksProcessed = executedTasks.length;
 
-    const dagDuration = dagTasks.reduce((acc, t) => acc + t.durationMs, 0);
+    const dagDuration = executedTasks.reduce((acc, t) => acc + t.durationMs, 0);
     const checkDuration = checksForAgent.reduce(
       (acc, c) => acc + c.durationMs,
       0
@@ -2560,8 +2498,7 @@ export function calculateAgentSessionStats(
         dagTasks[dagTasks.length - 1]?.title ||
         checksForAgent[0]?.name ||
         undefined,
-      isActiveInSession:
-        project.selectedAgents.includes(agent.id) || tasksProcessed > 0,
+      isActiveInSession: tasksProcessed > 0,
     };
   }
 
@@ -2999,7 +2936,7 @@ export function buildDagForceGraphData(
       criticalPathTaskIds: [],
       criticalPathDurationMs: 0,
       totalTaskDurationMs: 0,
-      parallelismFactor: 1,
+      parallelismFactor: 0,
     };
   }
 
@@ -3038,6 +2975,9 @@ export function buildDagForceGraphData(
       }
     }
   }
+
+  const totalTaskDurationMs = tasks.reduce((acc, t) => acc + t.durationMs, 0);
+  const hasMeasuredDurations = totalTaskDurationMs > 0;
 
   // Sort tasks by wave then duration desc for deterministic execution ordering
   const sortedTasks = [...tasks].sort((a, b) => {
@@ -3099,16 +3039,18 @@ export function buildDagForceGraphData(
 
   const criticalPathTaskIds: string[] = [];
   const criticalEdgeSet = new Set<string>();
-  let cursor = terminalTaskId;
-  const seenInBacktrack = new Set<string>();
-  while (cursor && !seenInBacktrack.has(cursor)) {
-    seenInBacktrack.add(cursor);
-    criticalPathTaskIds.unshift(cursor);
-    const pred = bestPredecessorMap.get(cursor) ?? null;
-    if (pred) {
-      criticalEdgeSet.add(`${pred}->${cursor}`);
+  if (hasMeasuredDurations) {
+    let cursor = terminalTaskId;
+    const seenInBacktrack = new Set<string>();
+    while (cursor && !seenInBacktrack.has(cursor)) {
+      seenInBacktrack.add(cursor);
+      criticalPathTaskIds.unshift(cursor);
+      const pred = bestPredecessorMap.get(cursor) ?? null;
+      if (pred) {
+        criticalEdgeSet.add(`${pred}->${cursor}`);
+      }
+      cursor = pred;
     }
-    cursor = pred;
   }
 
   const criticalNodeSet = new Set(criticalPathTaskIds);
@@ -3160,11 +3102,11 @@ export function buildDagForceGraphData(
     }
   }
 
-  const totalTaskDurationMs = tasks.reduce((acc, t) => acc + t.durationMs, 0);
-  const criticalPathDurationMs = Math.max(1, maxFinishMs);
-  const parallelismFactor = Number(
-    (totalTaskDurationMs / criticalPathDurationMs).toFixed(2)
-  );
+  const criticalPathDurationMs = hasMeasuredDurations ? maxFinishMs : 0;
+  const parallelismFactor =
+    hasMeasuredDurations && criticalPathDurationMs > 0
+      ? Number((totalTaskDurationMs / criticalPathDurationMs).toFixed(2))
+      : 0;
 
   return {
     nodes,
@@ -3186,16 +3128,22 @@ export function calculateCommandCenterSummary(
   projects: BuildProject[]
 ): CommandCenterSummaryStats {
   const totalProjects = projects.length;
-  const totalActiveBuildTimeSeconds = projects.reduce(
+  const measuredProjects = projects.filter(
+    (p): p is BuildProject & { elapsedSeconds: number } =>
+      typeof p.elapsedSeconds === 'number'
+  );
+  const totalActiveBuildTimeSeconds = measuredProjects.reduce(
     (acc, p) => acc + Math.max(0, p.elapsedSeconds),
     0
   );
   const mins = Math.floor(totalActiveBuildTimeSeconds / 60);
   const secs = totalActiveBuildTimeSeconds % 60;
   const totalActiveBuildTimeFormatted =
-    mins > 0
-      ? `${mins}m ${secs}s (${totalActiveBuildTimeSeconds}s)`
-      : `${totalActiveBuildTimeSeconds}s`;
+    measuredProjects.length === 0
+      ? 'not measured'
+      : mins > 0
+        ? `${mins}m ${secs}s (${totalActiveBuildTimeSeconds}s)`
+        : `${totalActiveBuildTimeSeconds}s`;
 
   const successfulProjectsCount = projects.filter(
     (p) => p.status === 'completed' || p.status === 'repaired'
@@ -3209,12 +3157,15 @@ export function calculateCommandCenterSummary(
       ? Number(((successfulProjectsCount / totalProjects) * 100).toFixed(1))
       : 100;
 
+  const measuredProjectsCount = measuredProjects.length;
   const averageBuildDurationSeconds =
-    totalProjects > 0
-      ? Math.round(totalActiveBuildTimeSeconds / totalProjects)
-      : 0;
+    measuredProjectsCount > 0
+      ? Math.round(totalActiveBuildTimeSeconds / measuredProjectsCount)
+      : null;
 
-  const withinSlaCount = projects.filter((p) => p.metFastBuildTarget).length;
+  const withinSlaCount = measuredProjects.filter(
+    (p) => p.metFastBuildTarget === true
+  ).length;
 
   return {
     totalProjects,
@@ -3223,6 +3174,7 @@ export function calculateCommandCenterSummary(
     successfulProjectsCount,
     failedProjectsCount,
     successRatePercentage,
+    measuredProjectsCount,
     averageBuildDurationSeconds,
     withinSlaCount,
   };
@@ -3237,35 +3189,40 @@ export function calculateProjectPerformanceMetrics(
 ): {
   rows: ProjectPerformanceMetricRow[];
   totalComputeHours: number;
-  averageEfficiencyScore: number;
+  averageEfficiencyScore: number | null;
 } {
   const rows: ProjectPerformanceMetricRow[] = projects.map((proj) => {
     // Rows that did not run are left out, so the rate cannot read as a pass.
+    // With no ran checks the rate and the efficiency score stay unmeasured.
     const ranChecks = proj.checks.filter((c) => c.status !== 'not-run');
-    const totalChecks = Math.max(ranChecks.length, 1);
     const passedChecks = ranChecks.filter(
       (c) => c.status === 'passed' || c.status === 'repaired'
     ).length;
-    const checkPassPercentage = Number(
-      ((passedChecks / totalChecks) * 100).toFixed(1)
-    );
+    const checkPassPercentage =
+      ranChecks.length > 0
+        ? Number(((passedChecks / ranChecks.length) * 100).toFixed(1))
+        : null;
 
-    const speedRatio = Math.min(
-      1,
-      proj.targetSeconds / Math.max(proj.elapsedSeconds, 1)
-    );
-    const efficiencyScore = Math.min(
-      100,
-      Math.round(checkPassPercentage * 0.65 + speedRatio * 100 * 0.35)
-    );
+    const elapsedSeconds = proj.elapsedSeconds;
+    const speedRatio =
+      elapsedSeconds === null
+        ? null
+        : Math.min(1, proj.targetSeconds / Math.max(elapsedSeconds, 1));
+    const efficiencyScore =
+      speedRatio === null || checkPassPercentage === null
+        ? null
+        : Math.min(
+            100,
+            Math.round(checkPassPercentage * 0.65 + speedRatio * 100 * 0.35)
+          );
 
     const taskComputeSeconds = proj.tasks.reduce(
-      (acc, t) => acc + Math.max(1, t.durationMs / 1000),
+      (acc, t) => acc + t.durationMs / 1000,
       0
     );
     const agentParallelSeconds =
       taskComputeSeconds +
-      proj.elapsedSeconds * Math.max(1, proj.selectedAgents.length) * 0.65;
+      (elapsedSeconds ?? 0) * Math.max(1, proj.selectedAgents.length) * 0.65;
     const computeHoursConsumed = Number(
       (agentParallelSeconds / 3600).toFixed(3)
     );
@@ -3280,7 +3237,7 @@ export function calculateProjectPerformanceMetrics(
       profile: proj.profile,
       status: proj.status,
       agentsCount: proj.selectedAgents.length,
-      elapsedSeconds: proj.elapsedSeconds,
+      elapsedSeconds,
       targetSeconds: proj.targetSeconds,
       checkPassPercentage,
       efficiencyScore,
@@ -3294,12 +3251,17 @@ export function calculateProjectPerformanceMetrics(
       .reduce((acc, r) => acc + r.computeHoursConsumed, 0)
       .toFixed(3)
   );
+  const scoredRows = rows.filter(
+    (r): r is ProjectPerformanceMetricRow & { efficiencyScore: number } =>
+      r.efficiencyScore !== null
+  );
   const averageEfficiencyScore =
-    rows.length > 0
+    scoredRows.length > 0
       ? Math.round(
-          rows.reduce((acc, r) => acc + r.efficiencyScore, 0) / rows.length
+          scoredRows.reduce((acc, r) => acc + r.efficiencyScore, 0) /
+            scoredRows.length
         )
-      : 100;
+      : null;
 
   return {
     rows,
@@ -3390,12 +3352,6 @@ export function runAllPendingBuildsBatch(
   const projectDetails: BatchQuickTaskExecutionSummary['projectDetails'] = [];
 
   const updatedProjects = projects.map((proj) => {
-    const hadPendingOrFailed =
-      proj.status !== 'completed' ||
-      proj.tasks.some((t) => t.status !== 'completed') ||
-      proj.checks.some((c) => c.status === 'failed');
-
-    const completedTasks = proj.tasks;
     const pendingTasksRemaining = proj.tasks.filter((t) => t.status !== 'completed').length;
 
     const repairRes = executeAutomaticRepair(
@@ -3420,11 +3376,7 @@ export function runAllPendingBuildsBatch(
 
     const nextCheckpoint = proj.checkpointVersion;
     const nextStatus: BuildProject['status'] =
-      pendingTasksRemaining > 0
-        ? proj.status
-        : passedChecks === ranChecks.length
-          ? 'completed'
-          : 'failed';
+      deriveBuildStatusFromChecks(freshChecks);
 
     const note =
       pendingTasksRemaining > 0
@@ -3445,7 +3397,6 @@ export function runAllPendingBuildsBatch(
       ...proj,
       status: nextStatus,
       updatedAt: now,
-      tasks: completedTasks,
       files: repairRes.repairedFiles,
       checks: freshChecks,
       repairs: repairRes.newRepairs,
@@ -3455,7 +3406,12 @@ export function runAllPendingBuildsBatch(
         {
           id: `log-batch-run-${Date.now()}-${proj.id}`,
           timestamp: now,
-          level: 'success' as const,
+          level:
+            nextStatus === 'completed'
+              ? ('success' as const)
+              : nextStatus === 'failed'
+                ? ('warn' as const)
+                : ('info' as const),
           agentId: 'review-repair-agent' as const,
           message: `[Quick Tasks · Verify & Repair Checks] ${note}`,
         },
@@ -3514,9 +3470,13 @@ export function auditAllProjectsBatch(projects: BuildProject[]): {
     ).length;
 
     const nextStatus: BuildProject['status'] =
-      passedChecks === ranChecks.length ? 'completed' : 'failed';
+      deriveBuildStatusFromChecks(auditedChecks);
+    const slaSummary =
+      proj.elapsedSeconds === null
+        ? 'not measured'
+        : `${proj.elapsedSeconds}s/${proj.targetSeconds}s`;
 
-    const note = `11-Point Audit: ${passedChecks}/${ranChecks.length} ran checks passed (${auditedChecks.length - ranChecks.length} not run) · Secret scan: ${secretCleanCount}/${proj.files.length} files clean · SLA: ${proj.elapsedSeconds}s/${proj.targetSeconds}s`;
+    const note = `11-Point Audit: ${passedChecks}/${ranChecks.length} ran checks passed (${auditedChecks.length - ranChecks.length} not run) · Secret scan: ${secretCleanCount}/${proj.files.length} files clean · SLA: ${slaSummary}`;
 
     projectDetails.push({
       projectId: proj.id,
@@ -3539,9 +3499,11 @@ export function auditAllProjectsBatch(projects: BuildProject[]): {
           id: `log-batch-audit-${Date.now()}-${proj.id}`,
           timestamp: now,
           level:
-            passedChecks === ranChecks.length
+            nextStatus === 'completed'
               ? ('success' as const)
-              : ('warn' as const),
+              : nextStatus === 'failed'
+                ? ('warn' as const)
+                : ('info' as const),
           agentId: 'security-agent' as const,
           message: `[Quick Tasks · Audit All Projects] ${note}`,
         },

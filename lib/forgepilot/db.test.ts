@@ -121,6 +121,47 @@ test('the store opens the database its configuration names', async () => {
   }
 });
 
+test('a fresh database seeds no demo projects and stored projects survive opening it again', async () => {
+  const { LEGACY_WORKSPACE_ID } = await import('./db');
+  const { readPlatformState, writePlatformState } = await import('./store');
+  const { INITIAL_AGENTS } = await import('./config');
+  const { createBuildProject } = await import('./engine');
+
+  await resetStoreForTests();
+  const legacy = await readPlatformState(LEGACY_WORKSPACE_ID);
+  assert.equal(
+    legacy.projects.length,
+    0,
+    'the legacy workspace is not seeded with demo projects'
+  );
+
+  const project = createBuildProject({
+    id: 'proj-stored-projects',
+    name: 'Stored Project Test App',
+    prompt: 'Build an app to check that stored projects are kept.',
+    projectType: 'fullstack-web-app',
+    profile: 'quick',
+    concurrencyLimit: 6,
+    agentsCatalog: INITIAL_AGENTS,
+  });
+  await writePlatformState('ws-stored-projects', {
+    agents: INITIAL_AGENTS,
+    projects: [project],
+    concurrencyLimit: 6,
+    retentionDays: 30,
+  });
+
+  await resetStoreForTests();
+  const reopened = await readPlatformState('ws-stored-projects');
+  assert.deepEqual(
+    reopened.projects.map((entry) => entry.id),
+    [project.id],
+    'a stored project survives opening the database again'
+  );
+  const legacyAfter = await readPlatformState(LEGACY_WORKSPACE_ID);
+  assert.equal(legacyAfter.projects.length, 0, 'no demo projects were added on reopen');
+});
+
 test('plan credit migration updates active paid balances and keeps pack credits', async () => {
   if ((await databaseKind()) === 'postgres') return;
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'forgepilot-plan-credits-'));

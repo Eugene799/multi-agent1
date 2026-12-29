@@ -41,7 +41,7 @@ export function AnalyticsView({
       </header>
       <section className="grid gap-3 sm:grid-cols-3" aria-label="Build analytics summary">
         <div className="surface p-5"><p className="eyebrow">Builds tracked</p><p className="mt-2 font-mono text-3xl tabular-nums">{metrics.rows.length}</p></div>
-        <div className="surface p-5"><p className="eyebrow">Average efficiency</p><p className="mt-2 font-mono text-3xl tabular-nums">{metrics.averageEfficiencyScore}<span className="text-sm text-muted">/100</span></p></div>
+        <div className="surface p-5"><p className="eyebrow">Average efficiency</p><p className="mt-2 font-mono text-3xl tabular-nums">{metrics.averageEfficiencyScore === null ? <span className="text-lg">not measured</span> : <>{metrics.averageEfficiencyScore}<span className="text-sm text-muted">/100</span></>}</p></div>
         <div className="surface p-5"><p className="eyebrow">Compute used</p><p className="mt-2 font-mono text-3xl tabular-nums">{metrics.totalComputeHours}<span className="text-sm text-muted">h</span></p></div>
       </section>
       <section className="surface overflow-hidden" aria-label="Build efficiency by project" data-testid="performance-metrics-section">
@@ -59,8 +59,8 @@ export function AnalyticsView({
                 <tr key={row.projectId}>
                   <td className="max-w-[280px]"><button type="button" onClick={() => onSelectProject(row.projectId, 'workspace')} className="block max-w-full truncate text-left font-medium hover:text-accent">{row.projectName}</button></td>
                   <td className="font-mono text-[11px] uppercase text-muted">{row.profile}</td>
-                  <td className="text-right font-mono text-xs tabular-nums">{row.checkPassPercentage}%</td>
-                  <td className="text-right"><span className="font-mono text-xs tabular-nums">{row.efficiencyScore}/100</span><span className="ml-2 inline-block h-1.5 w-14 overflow-hidden rounded-full bg-line align-middle"><span className={`block h-full rounded-full ${row.efficiencyScore >= 80 ? 'bg-success' : 'bg-warn'}`} style={{ width: `${row.efficiencyScore}%` }} /></span></td>
+                  <td className="text-right font-mono text-xs tabular-nums">{row.checkPassPercentage === null ? <span className="text-muted">not measured</span> : `${row.checkPassPercentage}%`}</td>
+                  <td className="text-right">{row.efficiencyScore === null ? <span className="font-mono text-xs text-muted">not measured</span> : <><span className="font-mono text-xs tabular-nums">{row.efficiencyScore}/100</span><span className="ml-2 inline-block h-1.5 w-14 overflow-hidden rounded-full bg-line align-middle"><span className={`block h-full rounded-full ${row.efficiencyScore >= 80 ? 'bg-success' : 'bg-warn'}`} style={{ width: `${row.efficiencyScore}%` }} /></span></>}</td>
                   <td className="text-right font-mono text-xs tabular-nums">{row.computeHoursConsumed}h</td>
                   <td><StatusPill status={row.status} /></td>
                 </tr>

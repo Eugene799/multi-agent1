@@ -21,13 +21,14 @@ import {
 } from './deploy-credentials';
 import {
   applyControlledFilePatch,
+  auditAllProjectsBatch,
   buildDagForceGraphData,
   buildTaskGraph,
   calculateAgentSessionStats,
-  calculateCriticalPathSeconds,
   computeFileDiffSummary,
   containsHardcodedSecret,
   createBuildProject,
+  deriveBuildStatusFromChecks,
   executeAutomaticRepair,
   evaluateVerificationGate,
   generateProjectFileTree,
@@ -35,6 +36,7 @@ import {
   repairModelBuildFiles,
   resolveRosterAgentId,
   routeJobWithAutoRouter,
+  runAllPendingBuildsBatch,
   runFastBuildBenchmarkSuite,
   SPECIALIST_BUILD_KEYWORDS,
   runVerificationPipeline,
@@ -128,9 +130,6 @@ test('all 50 catalog agents are selectable, routed, and present in the build tas
 
     const tasks = buildTaskGraph(
       'Catalog Audit',
-      prompt,
-      'fullstack-web-app',
-      'advanced',
       INITIAL_AGENTS,
       selected
     );
@@ -139,7 +138,10 @@ test('all 50 catalog agents are selectable, routed, and present in the build tas
     if (agent.id !== 'product-planner' && agent.id !== 'research-agent') {
       assert.ok(task.dependencies.length > 0, `${agent.id} task should have dependencies`);
     }
-    assert.equal(task.status, 'completed');
+    assert.equal(task.status, 'planned');
+    assert.equal(task.durationMs, 0);
+    assert.equal(task.outputSummary, undefined);
+    assert.equal('acceptancePassed' in task, false);
 
     if (SPECIALIST_BUILD_KEYWORDS[agent.id]) {
       const decision = routeJobWithAutoRouter(prompt);
@@ -187,9 +189,6 @@ test('Phase 3: buildTaskGraph constructs valid DAG waves where dependent tasks w
   );
   const tasks = buildTaskGraph(
     'Test Fullstack App',
-    'Build a fullstack app with database and auth',
-    'fullstack-web-app',
-    'quick',
     INITIAL_AGENTS,
     selected
   );
@@ -285,7 +284,7 @@ test('Phase 4: applyControlledFilePatch detects non-owner edits and applies cont
   assert.equal(nonOwnerResult.resolutionStrategy, 'ast-clean-merge');
 });
 
-test('Phase 5: runFastBuildBenchmarkSuite measures only actual workspace projects and never pads fake runs', async () => {
+test('Phase 5: runFastBuildBenchmarkSuite reports only measured runs and leaves unmeasured durations out', async () => {
   const { createInitialProjects } = await import('./engine');
   const projects = createInitialProjects(INITIAL_AGENTS);
   assert.deepEqual(runFastBuildBenchmarkSuite(INITIAL_AGENTS), []);
@@ -297,9 +296,182 @@ test('Phase 5: runFastBuildBenchmarkSuite measures only actual workspace project
     assert.equal(run.projectType, project.projectType);
     assert.equal(run.profile, project.profile);
     assert.equal(run.durationSeconds, project.elapsedSeconds);
+    assert.equal(run.durationSeconds, null, 'no fabricated timing when no build measured it');
+    assert.equal(run.withinTarget, null, 'no SLA claim without a measurement');
     assert.equal(run.buildSuccess, project.status === 'completed');
   }
-  assert.ok(calculateCriticalPathSeconds([], 6) >= 18);
+});
+
+test('createBuildProject measures real elapsed time only when a build start time exists', () => {
+  const params = {
+    id: 'proj-elapsed-measured',
+    name: 'Elapsed Measurement App',
+    prompt: 'Build an app to verify measured elapsed time.',
+    projectType: 'fullstack-web-app' as const,
+    profile: 'quick' as const,
+    concurrencyLimit: 6,
+    agentsCatalog: INITIAL_AGENTS,
+  };
+  const unmeasured = createBuildProject(params);
+  assert.equal(unmeasured.elapsedSeconds, null);
+  assert.equal(unmeasured.metFastBuildTarget, null);
+  assert.equal(
+    validatePlatformState({
+      agents: INITIAL_AGENTS,
+      projects: [unmeasured],
+      concurrencyLimit: 6,
+      retentionDays: 30,
+    }).ok,
+    true,
+    'an unmeasured build passes state validation'
+  );
+  assert.match(unmeasured.logs.at(-1)?.message ?? '', /not measured/);
+  assert.equal(
+    unmeasured.logs.some((log) => /within 180s fast-build target/.test(log.message)),
+    false,
+    'an unmeasured build makes no fast-build SLA claim'
+  );
+
+  const measured = createBuildProject({
+    ...params,
+    id: 'proj-elapsed-measured-live',
+    buildStartedAtMs: Date.now() - 4200,
+  });
+  assert.ok(
+    measured.elapsedSeconds !== null &&
+      measured.elapsedSeconds >= 4.2 &&
+      measured.elapsedSeconds < 30,
+    'elapsed time comes from the measured build path'
+  );
+  assert.equal(
+    measured.metFastBuildTarget,
+    measured.elapsedSeconds <= measured.targetSeconds
+  );
+  assert.match(measured.logs.at(-1)?.message ?? '', /Build measured/);
+});
+
+test('createBuildProject records no preview.forgepilot.internal deployment', () => {
+  const project = createBuildProject({
+    id: 'proj-deployment-record-test',
+    name: 'Deployment Record Test App',
+    prompt: 'Build an app to check deployment records.',
+    projectType: 'fullstack-web-app',
+    profile: 'quick',
+    concurrencyLimit: 6,
+    agentsCatalog: INITIAL_AGENTS,
+  });
+  assert.equal(
+    project.deployments.some((deployment) => deployment.environment === 'preview'),
+    false
+  );
+  assert.equal(
+    project.deployments.some((deployment) =>
+      (deployment.url ?? '').includes('preview.forgepilot.internal')
+    ),
+    false
+  );
+  assert.equal(project.deployments.length, 1);
+  assert.equal(project.deployments[0].environment, 'production');
+  assert.equal(project.deployments[0].status, 'awaiting-authorization');
+});
+
+test('buildTaskGraph plans tasks without completed status, canned summaries, acceptance flags, or durations', () => {
+  const project = createBuildProject({
+    id: 'proj-planned-tasks-test',
+    name: 'Planned Task Test App',
+    prompt: 'Build an app to check planned task records.',
+    projectType: 'fullstack-web-app',
+    profile: 'quick',
+    concurrencyLimit: 6,
+    agentsCatalog: INITIAL_AGENTS,
+  });
+  assert.ok(project.tasks.length > 0);
+  for (const task of project.tasks) {
+    assert.equal(task.status, 'planned');
+    assert.equal(task.durationMs, 0);
+    assert.equal(task.outputSummary, undefined);
+    assert.equal('acceptancePassed' in task, false);
+  }
+});
+
+test('build status comes from the checks that ran, and a failed check is never completed', () => {
+  assert.equal(deriveBuildStatusFromChecks([]), 'running');
+  assert.equal(deriveBuildStatusFromChecks([{ status: 'not-run' }]), 'running');
+  assert.equal(deriveBuildStatusFromChecks([{ status: 'pending' }]), 'running');
+  assert.equal(
+    deriveBuildStatusFromChecks([{ status: 'passed' }, { status: 'running' }]),
+    'running'
+  );
+  assert.equal(
+    deriveBuildStatusFromChecks([{ status: 'passed' }, { status: 'failed' }]),
+    'failed'
+  );
+  assert.equal(
+    deriveBuildStatusFromChecks([{ status: 'failed' }, { status: 'pending' }]),
+    'failed'
+  );
+  assert.equal(
+    deriveBuildStatusFromChecks([{ status: 'passed' }, { status: 'repaired' }]),
+    'completed'
+  );
+
+  const params = {
+    id: 'proj-check-status-base',
+    name: 'Check Status App',
+    prompt: 'Build an app to check derived build status.',
+    projectType: 'fullstack-web-app' as const,
+    profile: 'quick' as const,
+    concurrencyLimit: 6,
+    agentsCatalog: INITIAL_AGENTS,
+  };
+  const base = createBuildProject(params);
+  assert.equal(base.status, 'completed');
+  const leakedFiles = base.files.map((file) =>
+    file.path === 'src/app/page.tsx'
+      ? {
+          ...file,
+          content: `${file.content}\nconst leaked = 'HARDCODED_SECRET_TOKEN_LEAK';\n`,
+          secretScanClean: false,
+        }
+      : file
+  );
+  const failed = createBuildProject({
+    ...params,
+    id: 'proj-check-status-failed',
+    generatedFiles: leakedFiles,
+  });
+  assert.equal(failed.checks.some((check) => check.status === 'failed'), true);
+  assert.equal(failed.status, 'failed', 'a build with a failed check is not completed');
+
+  const batch = runAllPendingBuildsBatch([failed], 0);
+  assert.equal(batch.updatedProjects[0].status, 'failed');
+  const audit = auditAllProjectsBatch([failed]);
+  assert.equal(audit.updatedProjects[0].status, 'failed');
+});
+
+test('model, prompt and concurrency controls state what they affect', () => {
+  const read = (file: string) =>
+    fs.readFileSync(path.join(process.cwd(), file), 'utf8');
+  const agentsView = read('components/forgepilot/AgentsAndModelsView.tsx');
+  assert.match(agentsView, /What these settings affect:/);
+  assert.match(agentsView, /live builds and current agent runs use the server model/i);
+  assert.match(agentsView, /System prompts apply only to targeted on-demand agent tasks/i);
+  assert.match(agentsView, /does not run agents in parallel/i);
+  assert.match(agentsView, /clamped to \{AGENT_TASK_TIMEOUT_MIN_MS\}–\{AGENT_TASK_TIMEOUT_MAX_MS\} ms/);
+  assert.match(agentsView, /Model Preference \(planned tasks\)/);
+  assert.match(agentsView, /Per-Agent Model Preferences \(saved for planned tasks\)/);
+  assert.doesNotMatch(agentsView, /Preferred Model \(on-demand tasks\)/);
+
+  const workspaceView = read('components/forgepilot/BuildWorkspaceView.tsx');
+  assert.match(workspaceView, /Recorded model &amp; slot settings/);
+  assert.match(workspaceView, /agents do not run in parallel during a build/i);
+  assert.match(workspaceView, /System prompts\s+apply only to on-demand agent tasks/i);
+  assert.match(workspaceView, /per-agent model\s+choices are saved preferences shown\s+on planned tasks/i);
+
+  const newProjectView = read('components/forgepilot/DashboardAndNewProjectView.tsx');
+  assert.match(newProjectView, /Concurrent agent slots \(recorded on the plan\)/);
+  assert.match(newProjectView, /Saved on the build plan only\. The current build makes one model request; agents do not run in parallel\./);
+  assert.match(newProjectView, /Model names are saved preferences shown on planned tasks; live builds use the server model\./);
 });
 
 test('Phase 6: runVerificationPipeline and executeAutomaticRepair detect controlled error and repair it traceably', () => {
@@ -360,7 +532,23 @@ test('Session Telemetry & Follow-Up Features: calculateAgentSessionStats and exe
 
   const initialStats = calculateAgentSessionStats(project, INITIAL_AGENTS);
   const beforeCount = initialStats['frontend-engineer'].tasksProcessed;
-  assert.ok(beforeCount >= 2, 'Frontend engineer processes initial DAG task and file generation patch');
+  const plannerStats = initialStats['product-planner'];
+  assert.ok(plannerStats.dagTasksCount > 0);
+  assert.equal(beforeCount, 0, 'a fresh build counts no processed agent tasks');
+  assert.equal(
+    initialStats['frontend-engineer'].patchCount,
+    0,
+    'initial file ownership patches are not counted as agent patches'
+  );
+  assert.equal(plannerStats.tasksProcessed, 0);
+  assert.equal(plannerStats.isActiveInSession, false);
+  assert.equal(initialStats['review-repair-agent'].tasksProcessed, 0);
+  assert.equal(initialStats['review-repair-agent'].isActiveInSession, false);
+  assert.equal(
+    Object.values(initialStats).filter((stat) => stat.isActiveInSession).length,
+    0,
+    'an agent that never ran is not active in the session'
+  );
 
   const frontendAgent = INITIAL_AGENTS.find((a) => a.id === 'frontend-engineer')!;
   const outcome = await executeTargetedAgentTaskWithModel(
@@ -458,7 +646,7 @@ test('Specialist Roster Deduplication & Auto Router: adds only the 24 agents not
   assert.equal(stats['web3'].tasksProcessed, 1, 'Web3 specialist counter incremented after Auto dispatch');
 });
 
-test('D3 Force-Directed DAG Graph Builder: buildDagForceGraphData computes nodes, directed dependency edges, critical path, and parallelism factor', async () => {
+test('D3 Force-Directed DAG Graph Builder: buildDagForceGraphData computes nodes and directed edges, and leaves the critical path unmeasured for planned tasks', async () => {
   const project = createBuildProject({
     id: 'proj-dag-test',
     name: 'DAG Force Graph Verification',
@@ -472,24 +660,16 @@ test('D3 Force-Directed DAG Graph Builder: buildDagForceGraphData computes nodes
   const graph = buildDagForceGraphData(project.tasks, INITIAL_AGENTS);
   assert.equal(graph.nodes.length, project.tasks.length);
   assert.ok(graph.links.length > 0, 'DAG should contain directed dependency links between waves');
+  assert.equal(graph.totalTaskDurationMs, 0, 'planned tasks have no measured duration');
+  assert.equal(graph.criticalPathDurationMs, 0);
+  assert.deepEqual(graph.criticalPathTaskIds, []);
+  assert.equal(graph.parallelismFactor, 0);
   assert.equal(
-    graph.criticalPathTaskIds[0],
-    'task-product-planner',
-    'Critical path starts at Wave 1 Product Planner'
-  );
-  assert.equal(
-    graph.criticalPathTaskIds[graph.criticalPathTaskIds.length - 1],
-    'task-review-repair-agent',
-    'Critical path terminates at Wave 5 Review & Repair Agent'
-  );
-  assert.ok(
     graph.links.some((l) => l.isCriticalEdge),
-    'Critical path edges are flagged'
+    false,
+    'no critical path is claimed without measured durations'
   );
-  assert.ok(
-    graph.parallelismFactor > 1.2,
-    'Concurrent tasks across waves yield a parallelism factor > 1.2x'
-  );
+  assert.ok(graph.nodes.every((node) => node.status === 'planned'));
 
   // Verify on-demand dispatched task links cleanly into the DAG
   const web3Agent = INITIAL_AGENTS.find((a) => a.id === 'web3')!;
@@ -506,6 +686,9 @@ test('D3 Force-Directed DAG Graph Builder: buildDagForceGraphData computes nodes
   const web3Node = expandedGraph.nodes.find((n) => n.agentId === 'web3');
   assert.ok(web3Node, 'Newly dispatched specialist task appears as a node in the DAG');
   assert.ok(web3Node.inDegree >= 1, 'Newly dispatched task is linked to an upstream DAG anchor');
+  assert.ok(expandedGraph.totalTaskDurationMs > 0, 'a real agent run supplies a measured task duration');
+  assert.ok(expandedGraph.criticalPathTaskIds.length > 0);
+  assert.ok(expandedGraph.links.some((l) => l.isCriticalEdge));
 });
 
 test('Ollama Cloud SDK Client: configures https://ollama.com host, glm-5.3-flash default model, and multi-model suite', async () => {
@@ -650,6 +833,19 @@ test('AI Software Factory: 60 features, 8 product modules, P0-P3 priority tiers,
   const score = calculateBuildQualityScore(project);
   assert.ok(score.completeness >= 0 && score.completeness <= 100);
   assert.ok(score.security >= 0 && score.security <= 100);
+  const uncheckedScore = calculateBuildQualityScore({
+    ...project,
+    checks: [],
+    elapsedSeconds: null,
+    metFastBuildTarget: null,
+  });
+  assert.equal(uncheckedScore.performance, null, 'unmeasured elapsed time gives no performance score');
+  assert.match(
+    uncheckedScore.summary,
+    /no verification checks that ran/,
+    'a build with no ran check does not report a 0/1 check count'
+  );
+  assert.doesNotMatch(uncheckedScore.summary, /0\/1/);
   const swarm = spawnDynamicAgentSwarm('Test ephemeral swarm', INITIAL_AGENTS);
   assert.equal(swarm.length, 4);
   assert.ok(swarm.every((s) => INITIAL_AGENTS.some((a) => a.id === s.parentSpecialistId)));
@@ -657,49 +853,114 @@ test('AI Software Factory: 60 features, 8 product modules, P0-P3 priority tiers,
   assert.deepEqual(arena, [], 'No winner is invented without a live model competition');
 });
 
-test('01 Command Center Summary Card: calculateCommandCenterSummary computes total active build time, success rate percentage, and average build duration across all projects', async () => {
-  const { calculateCommandCenterSummary, createInitialProjects } = await import(
-    './engine'
-  );
-  const initialProjects = createInitialProjects(INITIAL_AGENTS);
-  const summary = calculateCommandCenterSummary(initialProjects);
-
-  assert.equal(summary.totalProjects, 4);
-  // 114 + 128 + 68 + 212 = 522 seconds total active build time
-  assert.equal(summary.totalActiveBuildTimeSeconds, 522);
-  assert.equal(summary.totalActiveBuildTimeFormatted, '8m 42s (522s)');
-  assert.equal(summary.successfulProjectsCount, 4);
-  assert.equal(summary.failedProjectsCount, 0);
-  assert.equal(summary.successRatePercentage, 100);
-  // Math.round(522 / 4) = 131s average build duration across all projects
-  assert.equal(summary.averageBuildDurationSeconds, 131);
-  assert.equal(summary.withinSlaCount, 3);
-
+test('01 Command Center Summary Card: unmeasured builds stay out of averages, SLA, and efficiency', async () => {
   const {
     buildLastTenExecutionTrends,
+    calculateCommandCenterSummary,
     calculateProjectPerformanceMetrics,
-    runFastBuildBenchmarkSuite,
+    createInitialProjects,
   } = await import('./engine');
+  const initialProjects = createInitialProjects(INITIAL_AGENTS);
+  const unmeasuredSummary = calculateCommandCenterSummary(initialProjects);
+
+  assert.equal(unmeasuredSummary.totalProjects, 4);
+  assert.equal(unmeasuredSummary.measuredProjectsCount, 0);
+  assert.equal(unmeasuredSummary.totalActiveBuildTimeSeconds, 0);
+  assert.equal(unmeasuredSummary.totalActiveBuildTimeFormatted, 'not measured');
+  assert.equal(unmeasuredSummary.averageBuildDurationSeconds, null);
+  assert.equal(unmeasuredSummary.withinSlaCount, 0);
+  assert.equal(unmeasuredSummary.successfulProjectsCount, 4);
+  assert.equal(unmeasuredSummary.failedProjectsCount, 0);
+  assert.equal(unmeasuredSummary.successRatePercentage, 100);
+
+  const measuredProjects = [
+    { ...initialProjects[0], elapsedSeconds: 114, metFastBuildTarget: true },
+    { ...initialProjects[1], elapsedSeconds: 128, metFastBuildTarget: true },
+    { ...initialProjects[2], elapsedSeconds: 68, metFastBuildTarget: true },
+    { ...initialProjects[3], elapsedSeconds: 212, metFastBuildTarget: false },
+  ];
+  const summary = calculateCommandCenterSummary(measuredProjects);
+  // 114 + 128 + 68 + 212 = 522 seconds total measured build time
+  assert.equal(summary.totalActiveBuildTimeSeconds, 522);
+  assert.equal(summary.totalActiveBuildTimeFormatted, '8m 42s (522s)');
+  // Math.round(522 / 4) = 131s average build duration across measured projects
+  assert.equal(summary.averageBuildDurationSeconds, 131);
+  assert.equal(summary.withinSlaCount, 3);
+  assert.equal(summary.measuredProjectsCount, 4);
+
+  const mixed = [
+    measuredProjects[0],
+    { ...initialProjects[1], elapsedSeconds: null, metFastBuildTarget: null },
+    measuredProjects[3],
+    initialProjects[2],
+  ];
+  const mixedSummary = calculateCommandCenterSummary(mixed);
+  assert.equal(mixedSummary.measuredProjectsCount, 2);
+  assert.equal(mixedSummary.totalActiveBuildTimeSeconds, 326);
+  assert.equal(mixedSummary.averageBuildDurationSeconds, 163);
+  assert.equal(mixedSummary.withinSlaCount, 1);
+
   const perf = calculateProjectPerformanceMetrics(initialProjects);
   assert.equal(perf.rows.length, 4);
-  assert.ok(perf.totalComputeHours > 0);
-  assert.ok(perf.averageEfficiencyScore >= 85 && perf.averageEfficiencyScore <= 100);
-  assert.ok(
-    perf.rows.every(
-      (r) =>
-        r.efficiencyScore >= 80 &&
-        r.computeHoursConsumed > 0 &&
-        r.computeAgentMinutes > 0
+  assert.equal(
+    perf.rows.every((row) => row.elapsedSeconds === null && row.efficiencyScore === null),
+    true
+  );
+  assert.equal(perf.averageEfficiencyScore, null);
+  assert.equal(perf.totalComputeHours, 0);
+
+  const measuredPerf = calculateProjectPerformanceMetrics(measuredProjects);
+  const scored = measuredPerf.rows.filter((row) => row.efficiencyScore !== null);
+  assert.equal(scored.length, 4);
+
+  const noCheckMeasured = {
+    ...initialProjects[0],
+    checks: [],
+    elapsedSeconds: 20,
+    metFastBuildTarget: true,
+  };
+  const noCheckPerf = calculateProjectPerformanceMetrics([noCheckMeasured]);
+  assert.equal(
+    noCheckPerf.rows[0].checkPassPercentage,
+    null,
+    'with no ran check the pass rate is not measured, not 0/1'
+  );
+  assert.equal(noCheckPerf.rows[0].efficiencyScore, null);
+  assert.equal(noCheckPerf.averageEfficiencyScore, null);
+  const noCheckTrends = buildLastTenExecutionTrends([noCheckMeasured]);
+  assert.equal(noCheckTrends[0].verificationScore, null);
+  assert.equal(noCheckTrends[0].efficiencyScore, null);
+  assert.equal(
+    measuredPerf.averageEfficiencyScore,
+    Math.round(
+      scored.reduce((sum, row) => sum + (row.efficiencyScore ?? 0), 0) / scored.length
+    )
+  );
+  assert.ok(measuredPerf.totalComputeHours > 0);
+
+  const mixedPerf = calculateProjectPerformanceMetrics(mixed);
+  const mixedScored = mixedPerf.rows.filter((row) => row.efficiencyScore !== null);
+  assert.equal(mixedScored.length, 2, 'unmeasured projects are left out of the efficiency average');
+  assert.equal(
+    mixedPerf.averageEfficiencyScore,
+    Math.round(
+      mixedScored.reduce((sum, row) => sum + (row.efficiencyScore ?? 0), 0) /
+        mixedScored.length
     )
   );
 
   const benchmarkRuns = runFastBuildBenchmarkSuite(INITIAL_AGENTS, initialProjects);
   assert.equal(benchmarkRuns.length, initialProjects.length);
+  assert.equal(
+    benchmarkRuns.every((run) => run.durationSeconds === null && run.withinTarget === null),
+    true
+  );
   const trends = buildLastTenExecutionTrends(initialProjects);
   assert.equal(trends.length, initialProjects.length, 'Uses only actual project executions');
   assert.equal(trends[0].executionLabel, 'Run #1');
   assert.equal(trends[trends.length - 1].executionLabel, `Run #${initialProjects.length}`);
   assert.equal(trends[trends.length - 1].rollingSuccessRate, 100);
+  assert.equal(trends.every((trend) => trend.durationSeconds === null && trend.efficiencyScore === null), true);
 });
 
 test('Dashboard Quick Tasks Batch Operations: runAllPendingBuildsBatch and auditAllProjectsBatch execute pending builds and audit all projects', async () => {
@@ -732,16 +993,18 @@ test('Dashboard Quick Tasks Batch Operations: runAllPendingBuildsBatch and audit
     'Pending agent tasks are not marked complete without running a model'
   );
   const updatedFirst = buildResult.updatedProjects[0];
-  assert.equal(updatedFirst.status, 'running');
+  assert.equal(
+    updatedFirst.status,
+    'completed',
+    'status comes from the checks that ran, not from pending planned tasks'
+  );
   assert.equal(
     updatedFirst.tasks[updatedFirst.tasks.length - 1].status,
     'queued',
     'The pending task remains queued rather than being fabricated as done'
   );
   assert.equal(
-    buildResult.updatedProjects
-      .slice(1)
-      .every((p) => p.status === 'completed'),
+    buildResult.updatedProjects.every((p) => p.status === 'completed'),
     true
   );
 
@@ -826,6 +1089,12 @@ test('Advanced labs expose real census, ER schema, security, resilience, frontie
   assert.equal(ingest.entries.length, 1);
   assert.equal(ingest.entries[0].method, 'GET');
   assert.equal(ingest.mappedModules.length, 1);
+  assert.equal('readinessScore' in ingest, false, 'no invented ingest readiness score');
+  const treeIngest = parseExternalIngest(
+    'src/app/page.tsx\nsrc/lib/util.ts',
+    'github-repo-tree'
+  );
+  assert.equal('readinessScore' in treeIngest, false);
 
   const erGraph = parseErSchemaFromProject(project);
   assert.ok(erGraph.tables.some((t) => t.tableName === 'workspace_items'));
@@ -1459,7 +1728,7 @@ test('Model generation: the parser accepts fenced JSON and rejects unsafe paths 
   assert.equal(notJson.ok, false);
 });
 
-test('Model generation: createBuildProjectWithModel ships the model file plan through the 11-point gate', async () => {
+test('Model generation: createBuildProjectWithModel measures the build path and ships the model file plan through the checks', async () => {
   const chat = async () => ({
     ok: true,
     text: MODEL_GENERATED_REPLY,
@@ -1474,6 +1743,14 @@ test('Model generation: createBuildProjectWithModel ships the model file plan th
 
   assert.equal(project.generationSource, 'model');
   assert.equal(project.generationModel, 'test-model');
+  assert.ok(
+    project.elapsedSeconds !== null && project.elapsedSeconds >= 0,
+    'the model build path records real elapsed time'
+  );
+  assert.equal(
+    project.metFastBuildTarget,
+    project.elapsedSeconds <= project.targetSeconds
+  );
   // The 6 model files plus the two template scaffold files the model may skip.
   assert.equal(project.files.length, 8);
   const templateLayout = generateProjectFileTree(
@@ -1578,6 +1855,7 @@ test('Model generation: a model-proposed secret closes the gate instead of shipp
   const secretCheck = project.checks.find((check) => check.id === 'secret-scanning');
   assert.equal(secretCheck?.status, 'failed');
   assert.match(secretCheck?.diagnostics ?? '', /src\/app\/page\.tsx/);
+  assert.equal(project.status, 'failed', 'a model build with a failed check is not completed');
   assert.equal(evaluateVerificationGate(project.checks).open, false);
 });
 

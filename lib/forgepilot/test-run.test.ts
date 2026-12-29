@@ -3,7 +3,6 @@ import test, { after, before } from 'node:test';
 import { Client } from 'pg';
 
 const { all, databaseKind, getDatabaseUrl, resolvePostgresConnection, run } = await import('./db');
-const { createInitialProjects } = await import('./engine');
 const { isLoopbackUrl } = await import('./test-env');
 const { cleanUpTestRun, dropTestSchema, testSchema } = await import('./test-run');
 
@@ -68,8 +67,8 @@ test('a start-of-file cleanup replaces the rows a crashed run left', { skip }, a
   assert.equal(await count('FROM audit_log WHERE workspace_id = ?', ['ws_leftover']), 0);
   assert.equal(
     await count('FROM projects'),
-    createInitialProjects().length,
-    'the fresh schema holds just the seed'
+    0,
+    'the fresh schema seeds no demo projects'
   );
 });
 
@@ -137,8 +136,8 @@ test('the end-of-file cleanup drops the run schema and everything in it', { skip
   const seeded = await all<{ n: string | number }>('SELECT COUNT(*) AS n FROM projects');
   assert.equal(
     Number(seeded[0]?.n),
-    createInitialProjects().length,
-    'a fresh schema seeds its own builds'
+    0,
+    'a fresh schema seeds no demo projects'
   );
 });
 

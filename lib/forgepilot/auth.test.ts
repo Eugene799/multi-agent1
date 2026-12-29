@@ -40,7 +40,7 @@ after(async () => {
 describe('workspace isolation', () => {
   test('a second account cannot read the first account state', async () => {
     // The file's own schema is fresh, so this account is the first one and
-    // adopts the seeded workspace without resetting any rows.
+    // adopts the legacy workspace; no demo projects are seeded into it.
     const alice = await createAccount({
       email: 'alice@team.dev',
       password: 'correct horse battery',
@@ -53,17 +53,25 @@ describe('workspace isolation', () => {
     assert.notEqual(alice.workspaceId, bob.workspaceId);
 
     const aliceState = await readPlatformState(alice.workspaceId);
-    assert.ok(
-      aliceState.projects.length > 0,
-      'the first account of a fresh schema inherits the seeded builds'
+    assert.equal(
+      aliceState.projects.length,
+      0,
+      'a fresh schema does not seed demo projects into the first account workspace'
     );
-    const aliceProjects = aliceState.projects;
-
+    const { createBuildProject } = await import('./engine');
+    const { INITIAL_AGENTS } = await import('./config');
+    const aliceProject = createBuildProject({
+      id: 'proj-alice-private',
+      name: 'Alice Private Build',
+      prompt: 'Build a private workspace portal for Alice.',
+      projectType: 'fullstack-web-app',
+      profile: 'quick',
+      concurrencyLimit: 6,
+      agentsCatalog: INITIAL_AGENTS,
+    });
     const renamed = {
       ...aliceState,
-      projects: aliceProjects.map((project, index) =>
-        index === 0 ? { ...project, name: 'Alice Private Build' } : project
-      ),
+      projects: [{ ...aliceProject, name: 'Alice Private Build Updated' }],
     };
     await writePlatformState(alice.workspaceId, renamed);
     await recordAudit(alice.workspaceId, alice.id, 'state.saved', 'isolation test');
@@ -75,7 +83,7 @@ describe('workspace isolation', () => {
     );
 
     const rereadAlice = await readPlatformState(alice.workspaceId);
-    assert.equal(rereadAlice.projects[0].name, 'Alice Private Build');
+    assert.equal(rereadAlice.projects[0].name, 'Alice Private Build Updated');
 
     const bobAudit = await listAudit(bob.workspaceId);
     assert.equal(

@@ -2,7 +2,10 @@
 
 import React, { useState } from 'react';
 import {
+  AGENT_TASK_TIMEOUT_MAX_MS,
+  AGENT_TASK_TIMEOUT_MIN_MS,
   AUTO_ROUTER_CONFIG,
+  clampAgentTimeoutMs,
   CONFIGURABLE_OLLAMA_MODELS,
   DEDUPLICATED_EXISTING_ROSTER_MAP,
   PLATFORM_CONFIG,
@@ -106,7 +109,7 @@ export function AgentControlCenterView({
     0
   );
   const activeAgentsInSession = Object.values(sessionStats).filter(
-    (s) => s.tasksProcessed > 0
+    (s) => s.isActiveInSession
   ).length;
   const newlyAddedCount = agents.filter((a) => a.isNewlyAddedSpecialist).length;
   const coreExistingCount = agents.length - newlyAddedCount;
@@ -129,7 +132,9 @@ export function AgentControlCenterView({
 
   const handleSaveSpec = (e: React.FormEvent) => {
     e.preventDefault();
-    onUpdateAgentPrompt(selectedAgent.id, promptDraft, timeoutDraft);
+    const safeTimeout = clampAgentTimeoutMs(timeoutDraft);
+    setTimeoutDraft(safeTimeout);
+    onUpdateAgentPrompt(selectedAgent.id, promptDraft, safeTimeout);
     setSaveFeedback(`Saved specification for ${selectedAgent.name}.`);
   };
 
@@ -190,7 +195,7 @@ export function AgentControlCenterView({
     if (categoryFilter === 'newly-added') return Boolean(a.isNewlyAddedSpecialist);
     if (categoryFilter === 'core-existing') return !a.isNewlyAddedSpecialist;
     if (categoryFilter === 'active-session') {
-      return (sessionStats[a.id]?.tasksProcessed ?? 0) > 0;
+      return sessionStats[a.id]?.isActiveInSession === true;
     }
     return a.rosterCategory === categoryFilter;
   });
@@ -230,8 +235,8 @@ export function AgentControlCenterView({
             </span>
           </div>
           <div className="px-3.5 py-2 rounded-lg bg-surface border border-line text-xs font-mono tabular-nums">
-            Max Concurrency:{' '}
-            <strong className="text-blue-700">{concurrencyLimit} / 16 slots</strong>
+            Recorded Slots:{' '}
+            <strong className="text-blue-700">{concurrencyLimit} / {PLATFORM_CONFIG.maxConcurrency} slots</strong>
           </div>
           <button
             type="button"
@@ -242,6 +247,10 @@ export function AgentControlCenterView({
             Reset Defaults
           </button>
         </div>
+      </div>
+
+      <div className="rounded-lg border border-line bg-surface-2 px-4 py-3 text-[11px] leading-relaxed text-muted">
+        <strong className="text-text">What these settings affect:</strong> per-agent model choices are saved preferences shown on planned tasks; live builds and current agent runs use the server model (<span className="font-mono">FORGEPILOT_MODEL</span>, default glm-5.3-flash). System prompts apply only to targeted on-demand agent tasks; builds do not use them. Parallel slots are recorded on the next build plan; the build does not run agents in parallel. Task timeouts apply to on-demand agent calls and are clamped to {AGENT_TASK_TIMEOUT_MIN_MS}–{AGENT_TASK_TIMEOUT_MAX_MS} ms.
       </div>
 
       {/* Auto Router ('auto') Specialist Selector & Deduplication Summary */}
@@ -434,25 +443,30 @@ export function AgentControlCenterView({
           ))}
         </div>
 
-        <div className="flex items-center gap-3">
-          <label
-            htmlFor="agent-concurrency-range"
-            className="text-xs font-medium text-text whitespace-nowrap"
-          >
-            Parallel Agent Slots:
-          </label>
-          <input
-            id="agent-concurrency-range"
-            type="range"
-            min={1}
-            max={16}
-            value={concurrencyLimit}
-            onChange={(e) => onUpdateConcurrency(Number(e.target.value))}
-            className="w-36 accent-blue-600"
-          />
-          <span className="font-mono text-xs font-semibold text-text tabular-nums w-12">
-            {concurrencyLimit} slots
-          </span>
+        <div>
+          <div className="flex items-center gap-3">
+            <label
+              htmlFor="agent-concurrency-range"
+              className="text-xs font-medium text-text whitespace-nowrap"
+            >
+              Parallel Agent Slots (recorded on the next plan):
+            </label>
+            <input
+              id="agent-concurrency-range"
+              type="range"
+              min={1}
+              max={PLATFORM_CONFIG.maxConcurrency}
+              value={concurrencyLimit}
+              onChange={(e) => onUpdateConcurrency(Number(e.target.value))}
+              className="w-36 accent-blue-600"
+            />
+            <span className="font-mono text-xs font-semibold text-text tabular-nums w-12">
+              {concurrencyLimit} slots
+            </span>
+          </div>
+          <p className="mt-1 text-[11px] text-muted">
+            Saved on the build plan only. The build makes one model request; agents do not run in parallel.
+          </p>
         </div>
       </div>
 
@@ -467,7 +481,7 @@ export function AgentControlCenterView({
                   <th className="py-2 pr-2">#</th>
                   <th className="py-2 px-2">Specialized Agent & Role</th>
                   <th className="py-2 px-2">Session Usage Counter</th>
-                  <th className="py-2 px-2">Ollama Model</th>
+                  <th className="py-2 px-2">Model Preference (planned tasks)</th>
                   <th className="py-2 pl-2 text-right">Action</th>
                 </tr>
               </thead>
@@ -529,7 +543,9 @@ export function AgentControlCenterView({
                         >
                           {stat.tasksProcessed}{' '}
                           {stat.tasksProcessed === 1 ? 'task' : 'tasks'} ·{' '}
-                          {(stat.totalDurationMs / 1000).toFixed(1)}s
+                          {stat.totalDurationMs > 0
+                            ? `${(stat.totalDurationMs / 1000).toFixed(1)}s`
+                            : 'duration not measured'}
                         </div>
                         <div className="text-muted whitespace-nowrap mt-0.5">
                           {stat.dagTasksCount} DAG · {stat.patchCount} patch ·{' '}
@@ -541,7 +557,7 @@ export function AgentControlCenterView({
                         onClick={(e) => e.stopPropagation()}
                       >
                         <select
-                          aria-label={`Model for ${agent.name}`}
+                          aria-label={`Saved model preference for ${agent.name} (planned tasks)`}
                           value={agent.assignedModel}
                           onChange={(e) =>
                             onUpdateAgentModel(agent.id, e.target.value)
@@ -660,7 +676,7 @@ export function AgentControlCenterView({
                 htmlFor="agent-system-prompt"
                 className="block text-xs font-semibold text-text mb-1"
               >
-                System Prompt Directive
+                System Prompt Directive (targeted on-demand tasks)
               </label>
               <textarea
                 id="agent-system-prompt"
@@ -669,6 +685,9 @@ export function AgentControlCenterView({
                 onChange={(e) => setPromptDraft(e.target.value)}
                 className="w-full rounded-lg border border-line-strong p-2.5 text-xs font-mono text-text"
               />
+              <p className="mt-1 text-[11px] text-muted">
+                Used when you dispatch this agent directly. Builds use the build prompt in the Build Workspace, not this system prompt.
+              </p>
             </div>
 
             <div className="grid grid-cols-2 gap-3 text-xs">
@@ -677,15 +696,21 @@ export function AgentControlCenterView({
                   htmlFor="agent-timeout-input"
                   className="block font-semibold text-text mb-1"
                 >
-                  Task Timeout (ms)
+                  Task Timeout (ms, on-demand tasks)
                 </label>
                 <input
                   id="agent-timeout-input"
                   type="number"
+                  min={AGENT_TASK_TIMEOUT_MIN_MS}
+                  max={AGENT_TASK_TIMEOUT_MAX_MS}
+                  step={1000}
                   value={timeoutDraft}
                   onChange={(e) => setTimeoutDraft(Number(e.target.value))}
                   className="w-full rounded border border-line-strong px-2.5 py-1.5 font-mono tabular-nums"
                 />
+                <p className="mt-1 text-[11px] text-muted">
+                  Applied to targeted and Auto Router agent calls. The server clamps it to {AGENT_TASK_TIMEOUT_MIN_MS}–{AGENT_TASK_TIMEOUT_MAX_MS} ms.
+                </p>
               </div>
               <div>
                 <span className="block font-semibold text-text mb-1">
@@ -734,7 +759,7 @@ export function AgentControlCenterView({
                 Dispatch On-Demand Session Task
               </span>
               <span className="font-mono text-muted">
-                {selectedAgent.assignedModel}
+                Preferred: {selectedAgent.assignedModel}
               </span>
             </div>
             <input
@@ -918,8 +943,11 @@ export function ModelSettingsView({
           Phase 2 · Official Ollama Cloud SDK Endpoint (https://ollama.com · default model: glm-5.3-flash)
         </p>
         <h1 className="text-2xl font-bold tracking-tight text-text mt-1">
-          Ollama Cloud Provider Adapter & Per-Agent Model Routing
+          Ollama Cloud Provider Adapter & Per-Agent Model Preferences
         </h1>
+        <p className="mt-2 max-w-3xl text-sm leading-relaxed text-muted">
+          Per-agent model choices and bulk routing are saved preferences shown on planned tasks. Live builds and current agent runs use the server&apos;s configured model (FORGEPILOT_MODEL, default glm-5.3-flash). The connection test and multi-model sweep below call the models you choose.
+        </p>
       </div>
 
       {/* Server-Side Connection Verification Panel */}
@@ -1234,7 +1262,7 @@ export function ModelSettingsView({
         {/* Per-Agent Routing Matrix */}
         <div className="pt-4 border-t border-line">
           <h3 className="text-sm font-semibold text-text mb-3">
-            Per-Agent Model Routing Matrix (Editable Without Source Code Changes)
+            Per-Agent Model Preferences (saved for planned tasks)
           </h3>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             {agents.map((agent) => (
@@ -1249,7 +1277,7 @@ export function ModelSettingsView({
                   <span className="text-muted">{agent.category}</span>
                 </div>
                 <select
-                  aria-label={`Model routing for ${agent.name}`}
+                  aria-label={`Saved model preference for ${agent.name} (planned tasks)`}
                   value={agent.assignedModel}
                   onChange={(e) =>
                     onUpdateAgentModel(agent.id, e.target.value)

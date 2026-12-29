@@ -5,7 +5,6 @@ import type { AsyncLocalStorage } from 'node:async_hooks';
 import { Client } from 'pg';
 import { getCloudflareContext } from '@opennextjs/cloudflare';
 import { INITIAL_AGENTS, PLATFORM_CONFIG } from './config';
-import { createInitialProjects } from './engine';
 
 export const LEGACY_WORKSPACE_ID = 'ws-default';
 const DEFAULT_RETENTION_DAYS = 90;
@@ -1425,8 +1424,8 @@ async function seedIfEmpty(tx: Db) {
   if (seeded.length > 0) return;
 
   const now = new Date().toISOString();
-  const projects = createInitialProjects(INITIAL_AGENTS);
-
+  // Only the workspace defaults are seeded. Demo projects are not inserted into
+  // real workspaces; existing stored projects stay untouched.
   await tx.run(
     `INSERT INTO workspaces (id, name, created_at) VALUES (?, ?, ?)
      ON CONFLICT (id) DO NOTHING`,
@@ -1438,25 +1437,6 @@ async function seedIfEmpty(tx: Db) {
       `INSERT INTO agents (workspace_id, id, data) VALUES (?, ?, ?)
        ON CONFLICT (workspace_id, id) DO UPDATE SET data = excluded.data`,
       [LEGACY_WORKSPACE_ID, agent.id, JSON.stringify(agent)]
-    );
-  }
-
-  for (const project of projects) {
-    await tx.run(
-      `INSERT INTO projects (id, name, status, profile, updated_at, data, workspace_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT (id) DO UPDATE SET
-         name = excluded.name, status = excluded.status, profile = excluded.profile,
-         updated_at = excluded.updated_at, data = excluded.data, workspace_id = excluded.workspace_id`,
-      [
-        project.id,
-        project.name,
-        project.status,
-        project.profile,
-        now,
-        JSON.stringify(project),
-        LEGACY_WORKSPACE_ID,
-      ]
     );
   }
 

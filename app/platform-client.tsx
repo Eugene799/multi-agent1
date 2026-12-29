@@ -4,11 +4,13 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   BUILD_PROMPT_MAX_CHARS,
   CONFIGURABLE_OLLAMA_MODELS,
+  clampAgentTimeoutMs,
   INITIAL_AGENTS,
   PLATFORM_CONFIG,
 } from '@/lib/forgepilot/config';
 import {
   applyControlledFilePatch,
+  deriveBuildStatusFromChecks,
   executeAutomaticRepair,
   runFastBuildBenchmarkSuite,
   runVerificationPipeline,
@@ -790,9 +792,10 @@ export default function ForgePilotPlatformPage({
     newPrompt: string,
     timeoutMs: number
   ) => {
+    const safeTimeoutMs = clampAgentTimeoutMs(timeoutMs);
     const nextAgents = agents.map((a) =>
       a.id === agentId
-        ? { ...a, systemPrompt: newPrompt, timeoutMs }
+        ? { ...a, systemPrompt: newPrompt, timeoutMs: safeTimeoutMs }
         : a
     );
     setAgents(nextAgents);
@@ -829,7 +832,13 @@ export default function ForgePilotPlatformPage({
       const response = await fetch('/api/agents/execute', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...payload, project: latestProject }),
+        body: JSON.stringify({
+          ...payload,
+          project: latestProject,
+          agentTimeouts: Object.fromEntries(
+            agents.map((agent) => [agent.id, clampAgentTimeoutMs(agent.timeoutMs)])
+          ),
+        }),
       });
       const data = (await response.json().catch(() => null)) as
         | {
@@ -938,7 +947,6 @@ export default function ForgePilotPlatformPage({
       patchRes.updatedFiles,
       false
     );
-    const hasFailure = reVerifiedChecks.some((c) => c.status === 'failed');
 
     const updatedProject: BuildProject = {
       ...activeProject,
@@ -946,7 +954,7 @@ export default function ForgePilotPlatformPage({
       checks: reVerifiedChecks,
       // The files changed, so the old sandbox result no longer fits them.
       sandboxVerification: undefined,
-      status: hasFailure ? 'failed' : 'completed',
+      status: deriveBuildStatusFromChecks(reVerifiedChecks),
       checkpointVersion: activeProject.checkpointVersion + 1,
     };
 
@@ -1008,9 +1016,20 @@ export default function ForgePilotPlatformPage({
       PLATFORM_CONFIG.maxRepairAttempts
     );
 
+    const derivedStatus = deriveBuildStatusFromChecks(repairOutcome.updatedChecks);
+    const repairedAnyCheck = repairOutcome.updatedChecks.some(
+      (check) => check.status === 'repaired'
+    );
     const updatedProject: BuildProject = {
       ...activeProject,
-      status: repairOutcome.allResolved ? 'repaired' : 'failed',
+      status:
+        derivedStatus === 'failed'
+          ? 'failed'
+          : derivedStatus === 'running'
+            ? 'running'
+            : repairedAnyCheck
+              ? 'repaired'
+              : 'completed',
       files: repairOutcome.repairedFiles,
       checks: repairOutcome.updatedChecks,
       // The repair patched files, so the old sandbox result no longer fits them.
@@ -1045,11 +1064,10 @@ export default function ForgePilotPlatformPage({
       false,
       activeProject.sandboxVerification
     );
-    const hasFailure = freshChecks.some((c) => c.status === 'failed');
     const updatedProject: BuildProject = {
       ...activeProject,
       checks: freshChecks,
-      status: hasFailure ? 'failed' : 'completed',
+      status: deriveBuildStatusFromChecks(freshChecks),
     };
     const nextProjects = projects.map((p) =>
       p.id === activeProject.id ? updatedProject : p

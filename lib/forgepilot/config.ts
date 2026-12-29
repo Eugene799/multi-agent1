@@ -26,6 +26,25 @@ export const BUILD_PROMPT_MAX_CHARS = 20_000;
 // the model prompt, so one noisy pull request cannot fill the context window.
 export const BUILD_FEEDBACK_MAX_CHARS = 8_000;
 
+// Agent task timeouts are user settings, so the server clamps them to a safe
+// range before each Ollama Cloud request.
+export const AGENT_TASK_TIMEOUT_MIN_MS = 1_000;
+export const AGENT_TASK_TIMEOUT_MAX_MS = 120_000;
+
+/**
+ * Clamps a saved or requested agent timeout to the safe range. A missing or
+ * non-finite value uses the maximum; client and server share this one rule.
+ */
+export function clampAgentTimeoutMs(value: number | null | undefined): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return AGENT_TASK_TIMEOUT_MAX_MS;
+  }
+  return Math.min(
+    AGENT_TASK_TIMEOUT_MAX_MS,
+    Math.max(AGENT_TASK_TIMEOUT_MIN_MS, Math.round(value))
+  );
+}
+
 
 export const AUTO_ROUTER_CONFIG: AutoRouterConfig = {
   id: 'auto',

@@ -617,6 +617,10 @@ test('each of the 100 Founding apps builds its own working app and reads its BYO
       for (const target of task.targetFiles) {
         assert.ok(filePaths.has(target), `${app.name} task ${task.id} targets existing file ${target}`);
       }
+      assert.equal(task.status, 'planned', `${app.name} task ${task.id} is planned, not completed`);
+      assert.equal(task.durationMs, 0, `${app.name} task ${task.id} has no invented duration`);
+      assert.equal(task.outputSummary, undefined, `${app.name} task ${task.id} has no canned summary`);
+      assert.equal('acceptancePassed' in task, false, `${app.name} task ${task.id} has no acceptance flag`);
     }
     assert.equal(
       project.tasks.some((task) => task.targetFiles.includes('src/lib/auth/guard.ts')),
@@ -1774,6 +1778,7 @@ test('POST /api/founding/claim builds one free app, saves BYOK keys encrypted, a
       prompt?: string;
       generationSource?: string;
       generationNote?: string;
+      elapsedSeconds?: number | null;
       files?: Array<{ path?: string; content?: string }>;
       tasks?: unknown[];
       checks?: unknown[];
@@ -1788,6 +1793,12 @@ test('POST /api/founding/claim builds one free app, saves BYOK keys encrypted, a
   assert.equal(body.claim?.projectId, body.project?.id);
   assert.equal(body.project?.name, app.name);
   assert.equal(body.project?.prompt, app.prompt);
+  assert.equal(
+    typeof body.project?.elapsedSeconds,
+    'number',
+    'the founding build records measured elapsed time'
+  );
+  assert.ok((body.project?.elapsedSeconds ?? -1) >= 0);
   assert.ok(Array.isArray(body.project?.files) && body.project.files.length > 0);
   assert.ok(Array.isArray(body.project?.tasks) && body.project.tasks.length > 0);
   const deliveredPaths = new Set((body.project?.files ?? []).map((file) => file.path));

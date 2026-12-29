@@ -100,7 +100,8 @@ export interface BuildQualityScoreBreakdown {
   testing: number;
   security: number;
   accessibility: number;
-  performance: number;
+  /** Null when build time was not measured, so no SLA-based score is made. */
+  performance: number | null;
   grade: 'A+' | 'A' | 'B+' | 'B' | 'C';
   summary: string;
 }
@@ -109,7 +110,7 @@ export interface SelfDirectedStageResult {
   stageNumber: number;
   id: string;
   title: string;
-  status: 'completed' | 'awaiting-authorization';
+  status: 'completed' | 'awaiting-authorization' | 'failed' | 'running';
   agentIds: AgentId[];
   durationMs: number;
   artifactSummary: string;
@@ -130,7 +131,6 @@ export interface SelfDirectedBuildResult {
   stages: SelfDirectedStageResult[];
   generatedProject: BuildProject;
   qualityScore: BuildQualityScoreBreakdown;
-  previewApproved: boolean;
   deploymentAuthorized: boolean;
   totalDurationSeconds: number;
 }
@@ -1305,12 +1305,13 @@ export function calculateBuildQualityScore(
   project: BuildProject
 ): BuildQualityScoreBreakdown {
   // Rows that did not run are left out of the ratio, so they cannot lift it.
+  // With no ran checks the ratio stays at 0 instead of inventing a denominator.
   const ranChecks = project.checks.filter((c) => c.status !== 'not-run');
-  const totalChecks = Math.max(ranChecks.length, 1);
+  const totalChecks = ranChecks.length;
   const passingChecks = ranChecks.filter(
     (c) => c.status === 'passed' || c.status === 'repaired'
   ).length;
-  const checkPassRatio = passingChecks / totalChecks;
+  const checkPassRatio = totalChecks === 0 ? 0 : passingChecks / totalChecks;
 
   const hasDatabase = project.files.some((f) => f.path.includes('schema.ts'));
   const hasApi = project.files.some((f) => f.path.includes('api/'));
@@ -1336,21 +1337,26 @@ export function calculateBuildQualityScore(
     100,
     Math.round(90 + checkPassRatio * 8)
   );
-  const performance = Math.min(
-    100,
-    Math.round(
-      (project.metFastBuildTarget ? 94 : 86) + checkPassRatio * 6
-    )
-  );
+  const performance =
+    project.metFastBuildTarget === null
+      ? null
+      : Math.min(
+          100,
+          Math.round(
+            (project.metFastBuildTarget ? 94 : 86) + checkPassRatio * 6
+          )
+        );
 
+  const scoredPillars = [
+    completeness,
+    functionality,
+    testing,
+    security,
+    accessibility,
+    ...(performance === null ? [] : [performance]),
+  ];
   const overallScore = Math.round(
-    (completeness +
-      functionality +
-      testing +
-      security +
-      accessibility +
-      performance) /
-      6
+    scoredPillars.reduce((sum, value) => sum + value, 0) / scoredPillars.length
   );
 
   const grade: BuildQualityScoreBreakdown['grade'] =
@@ -1373,7 +1379,10 @@ export function calculateBuildQualityScore(
     accessibility,
     performance,
     grade,
-    summary: `Overall Build Quality ${overallScore}/100 (${grade}) across ${project.files.length} generated files and ${passingChecks}/${totalChecks} passing verification gates.`,
+    summary:
+      totalChecks === 0
+        ? `Overall Build Quality ${overallScore}/100 (${grade}) across ${project.files.length} generated files and no verification checks that ran.`
+        : `Overall Build Quality ${overallScore}/100 (${grade}) across ${project.files.length} generated files and ${passingChecks}/${totalChecks} passing checks that ran.`,
   };
 }
 

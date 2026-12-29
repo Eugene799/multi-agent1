@@ -2,10 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+  applyAgentTimeouts,
   buildAgentTaskPrompt,
   dispatchAutoRoutedTeamWithModel,
   executeTargetedAgentTaskWithModel,
   parseAgentExecutionPlan,
+  resolveAgentExecutionTimeoutMs,
   type AgentModelChatFn,
 } from './agent-execution';
 import { INITIAL_AGENTS } from './config';
@@ -51,8 +53,10 @@ test('executeTargetedAgentTaskWithModel sends the agent prompt and project files
   const project = testProject();
   const agent = INITIAL_AGENTS.find((candidate) => candidate.id === 'frontend-engineer')!;
   const calls: Parameters<AgentModelChatFn>[0][] = [];
-  const chat: AgentModelChatFn = async (input) => {
+  const timeouts: Array<number | undefined> = [];
+  const chat: AgentModelChatFn = async (input, options) => {
     calls.push(input);
+    timeouts.push(options?.timeoutMs);
     return modelReply(
       JSON.stringify({
         summary: 'Replaced the landing page heading with a verified status message.',
@@ -94,7 +98,8 @@ test('executeTargetedAgentTaskWithModel sends the agent prompt and project files
   assert.equal(task?.agentId, 'frontend-engineer');
   assert.equal(task?.providerSource, 'ollama-cloud');
   assert.equal(task?.assignedModel, 'glm-5.3-flash');
-  assert.equal(task?.acceptancePassed, true);
+  assert.equal('acceptancePassed' in (task ?? {}), false);
+  assert.equal(timeouts[0], agent.timeoutMs, 'the agent timeout setting reaches the model call');
   assert.equal(calculateAgentSessionStats(outcome.project, INITIAL_AGENTS)['frontend-engineer'].tasksProcessed > 0, true);
 
   const log = outcome.project.logs.at(-1);
@@ -126,6 +131,40 @@ test('all 50 catalog agents execute through the model-backed targeted task path'
 
   assert.equal(seenAgents.length, 50);
   assert.equal(project.tasks.length, testProject().tasks.length + 50);
+});
+
+test('agent timeouts are passed to the model call and clamped to a safe range', async () => {
+  const project = testProject();
+  const base = INITIAL_AGENTS.find((candidate) => candidate.id === 'frontend-engineer')!;
+  const seen: Array<number | undefined> = [];
+  const chat: AgentModelChatFn = async (_input, options) => {
+    seen.push(options?.timeoutMs);
+    return modelReply(JSON.stringify({ summary: 'No change needed.', files: [] }));
+  };
+
+  const results = [
+    await executeTargetedAgentTaskWithModel(project, { ...base, timeoutMs: 5000 }, 'Check timeout', { chat }),
+    await executeTargetedAgentTaskWithModel(project, { ...base, timeoutMs: 999_999 }, 'Check timeout', { chat }),
+    await executeTargetedAgentTaskWithModel(project, { ...base, timeoutMs: 1 }, 'Check timeout', { chat }),
+    await executeTargetedAgentTaskWithModel(project, base, 'Check timeout', { chat, timeoutMs: 250_000 }),
+  ];
+  assert.ok(results.every((result) => result.ok));
+  assert.deepEqual(seen, [5000, 120_000, 1_000, 120_000]);
+
+  assert.equal(resolveAgentExecutionTimeoutMs(undefined), 120_000);
+  assert.equal(resolveAgentExecutionTimeoutMs(-5), 120_000);
+  const timed = applyAgentTimeouts(INITIAL_AGENTS, {
+    'frontend-engineer': 500,
+    'backend-engineer': 500_000,
+  });
+  assert.equal(timed.find((agent) => agent.id === 'frontend-engineer')?.timeoutMs, 1_000);
+  assert.equal(timed.find((agent) => agent.id === 'backend-engineer')?.timeoutMs, 120_000);
+  assert.equal(
+    timed.find((agent) => agent.id === 'testing-agent')?.timeoutMs,
+    base.id === 'testing-agent'
+      ? base.timeoutMs
+      : INITIAL_AGENTS.find((agent) => agent.id === 'testing-agent')?.timeoutMs
+  );
 });
 
 test('executeTargetedAgentTaskWithModel surfaces missing credentials and does not fabricate a completed task', async () => {

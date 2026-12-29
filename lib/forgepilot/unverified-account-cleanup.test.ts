@@ -20,7 +20,7 @@ const {
   createPasswordResetToken,
   createSession,
 } = await import('./auth');
-const { recordAudit } = await import('./store');
+const { readPlatformState, recordAudit, writePlatformState } = await import('./store');
 const { all, run, isPostgres, LEGACY_WORKSPACE_ID } = await import('./db');
 const {
   runUnverifiedAccountCleanup,
@@ -67,12 +67,33 @@ async function setCreatedAt(userId: string, createdAt: string): Promise<void> {
   await run('UPDATE users SET created_at = ? WHERE id = ?', [createdAt, userId]);
 }
 
-test('an old unverified account in the legacy workspace is removed and the seeded workspace stays', async () => {
+test('an old unverified account in the legacy workspace is removed and stored projects stay', async () => {
   const legacy = await createAccount({
     email: 'legacy-unverified@example.test',
     password: PASSWORD,
   });
   assert.equal(legacy.workspaceId, LEGACY_WORKSPACE_ID);
+  const legacyState = await readPlatformState(LEGACY_WORKSPACE_ID);
+  assert.equal(
+    legacyState.projects.length,
+    0,
+    'a fresh legacy workspace does not seed demo projects'
+  );
+  const { createBuildProject } = await import('./engine');
+  const { INITIAL_AGENTS } = await import('./config');
+  const storedProject = createBuildProject({
+    id: 'proj-stored-legacy',
+    name: 'Stored Legacy Build',
+    prompt: 'Build a stored project that existed before this cleanup.',
+    projectType: 'fullstack-web-app',
+    profile: 'quick',
+    concurrencyLimit: 6,
+    agentsCatalog: INITIAL_AGENTS,
+  });
+  await writePlatformState(LEGACY_WORKSPACE_ID, {
+    ...legacyState,
+    projects: [storedProject],
+  });
   await setCreatedAt(legacy.id, OLD);
   await createPasswordResetToken(legacy.email);
   assert.ok(await createEmailVerificationToken(legacy.email));
@@ -92,9 +113,10 @@ test('an old unverified account in the legacy workspace is removed and the seede
   assert.equal(await countRows('users', 'id = ?', [legacy.id]), 0);
   assert.equal(await countRows('workspaces', 'id = ?', [LEGACY_WORKSPACE_ID]), 1);
   assert.equal(await countRows('memberships', 'user_id = ?', [legacy.id]), 0);
-  assert.ok(
-    (await countRows('projects', 'workspace_id = ?', [LEGACY_WORKSPACE_ID])) > 0,
-    'seeded legacy projects stay'
+  assert.equal(
+    await countRows('projects', 'workspace_id = ?', [LEGACY_WORKSPACE_ID]),
+    1,
+    'the existing stored legacy project stays and no demo projects were seeded'
   );
   assert.equal(await countRows('password_reset_tokens', 'user_id = ?', [legacy.id]), 0);
   assert.equal(await countRows('email_verification_tokens', 'user_id = ?', [legacy.id]), 0);

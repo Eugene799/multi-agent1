@@ -326,6 +326,7 @@ export async function POST(request: Request) {
     // Each claim gets a verified app with its own fields, records, standalone
     // styles and server-side BYOK action and status routes, so no two
     // delivered apps are the same.
+    const buildStartedAtMs = Date.now();
     const foundingFiles = buildFoundingProjectFiles(app);
     project = createBuildProject({
       id: projectId,
@@ -336,6 +337,7 @@ export async function POST(request: Request) {
       concurrencyLimit: PLATFORM_CONFIG.defaultConcurrency,
       agentsCatalog: INITIAL_AGENTS,
       generatedFiles: foundingFiles,
+      buildStartedAtMs,
     });
     alignFoundingTasks(project, app, spec);
     project.generationSource = 'deterministic-fallback';

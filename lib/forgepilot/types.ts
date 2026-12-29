@@ -133,6 +133,7 @@ export interface AgentDefinition {
 }
 
 export type TaskStatus =
+  | 'planned'
   | 'pending'
   | 'queued'
   | 'running'
@@ -157,7 +158,6 @@ export interface OrchestrationTask {
   retryCount: number;
   targetFiles: string[];
   outputSummary?: string;
-  acceptancePassed: boolean;
   providerSource?: 'ollama-cloud' | 'deterministic-engine';
 }
 
@@ -296,10 +296,11 @@ export interface BuildProject {
   status: 'completed' | 'running' | 'failed' | 'repaired' | 'cancelled';
   createdAt: string;
   updatedAt: string;
-  elapsedSeconds: number;
+  /** Real measured build time in seconds, or null when nothing measured it. */
+  elapsedSeconds: number | null;
   targetSeconds: number;
-  metFastBuildTarget: boolean;
-  targetMissReason?: string;
+  /** Null when elapsed time was not measured, so no SLA claim is made. */
+  metFastBuildTarget: boolean | null;
   concurrencyLimit: number;
   selectedAgents: AgentId[];
   tasks: OrchestrationTask[];
@@ -373,9 +374,9 @@ export interface FastBuildBenchmarkRun {
   profile: BuildProfileId;
   agentsUsed: number;
   wavesCount: number;
-  durationSeconds: number;
+  durationSeconds: number | null;
   targetSeconds: number;
-  withinTarget: boolean;
+  withinTarget: boolean | null;
   buildSuccess: boolean;
   testsPassed: number;
   testsTotal: number;
@@ -454,7 +455,8 @@ export interface CommandCenterSummaryStats {
   successfulProjectsCount: number;
   failedProjectsCount: number;
   successRatePercentage: number;
-  averageBuildDurationSeconds: number;
+  measuredProjectsCount: number;
+  averageBuildDurationSeconds: number | null;
   withinSlaCount: number;
 }
 
@@ -463,9 +465,9 @@ export interface BuildSuccessTrendPoint {
   executionLabel: string;
   projectName: string;
   rollingSuccessRate: number;
-  verificationScore: number;
-  efficiencyScore: number;
-  durationSeconds: number;
+  verificationScore: number | null;
+  efficiencyScore: number | null;
+  durationSeconds: number | null;
   targetSeconds: number;
   succeeded: boolean;
 }
@@ -477,10 +479,10 @@ export interface ProjectPerformanceMetricRow {
   profile: BuildProfileId;
   status: BuildProject['status'];
   agentsCount: number;
-  elapsedSeconds: number;
+  elapsedSeconds: number | null;
   targetSeconds: number;
-  checkPassPercentage: number;
-  efficiencyScore: number;
+  checkPassPercentage: number | null;
+  efficiencyScore: number | null;
   computeHoursConsumed: number;
   computeAgentMinutes: number;
 }

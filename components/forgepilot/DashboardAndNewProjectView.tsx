@@ -113,27 +113,32 @@ function StatCard({
   label: string;
   value: string;
   unit?: string;
-  meter: number;
-  meterLabel: string;
+  meter?: number;
+  meterLabel?: string;
   tone?: 'accent' | 'success' | 'warn';
   footer: string;
   testId?: string;
 }) {
   return (
-    <div className="bg-surface p-5">
+    <div className="bg-surface p-5" data-testid={testId}>
       <div className="flex items-center justify-between gap-2">
         <span className="eyebrow">{label}</span>
-        {testId && <span className="sr-only" data-testid={testId} />}
       </div>
       <div className="mt-2 flex items-baseline gap-1.5">
-        <span className="font-mono text-[30px] leading-none font-semibold tabular-nums tracking-tight">
+        <span
+          className={`font-mono leading-none font-semibold tabular-nums tracking-tight ${
+            value.length > 6 ? 'text-[18px]' : 'text-[30px]'
+          }`}
+        >
           {value}
         </span>
         {unit && <span className="font-mono text-xs uppercase text-muted">{unit}</span>}
       </div>
-      <div className="mt-4">
-        <Meter value={meter} tone={tone} label={meterLabel} />
-      </div>
+      {meter !== undefined && (
+        <div className="mt-4">
+          <Meter value={meter} tone={tone} label={meterLabel ?? ''} />
+        </div>
+      )}
       <p className="mt-2 text-[12px] leading-snug text-muted">{footer}</p>
     </div>
   );
@@ -200,15 +205,23 @@ export function DashboardView({
     0
   );
   const totalRepairs = projects.reduce((acc, p) => acc + p.repairs.length, 0);
-  const checkPassRate = totalChecks > 0 ? Math.round((passedChecks / totalChecks) * 100) : 0;
+  const checkPassRate =
+    totalChecks > 0 ? Math.round((passedChecks / totalChecks) * 100) : null;
   const avgDuration = commandCenterSummary.averageBuildDurationSeconds;
-  const durationMeter = Math.min(100, Math.round((avgDuration / SLA_TARGET_SECONDS) * 100));
-  const activeProgress = Math.min(
-    100,
-    Math.round(
-      (activeProject.elapsedSeconds / Math.max(activeProject.targetSeconds, 1)) * 100
-    )
-  );
+  const durationMeter =
+    avgDuration === null
+      ? null
+      : Math.min(100, Math.round((avgDuration / SLA_TARGET_SECONDS) * 100));
+  const activeElapsed = activeProject.elapsedSeconds;
+  const activeProgress =
+    activeElapsed === null
+      ? null
+      : Math.min(
+          100,
+          Math.round(
+            (activeElapsed / Math.max(activeProject.targetSeconds, 1)) * 100
+          )
+        );
 
   const modelDistribution = useMemo(() => {
     const counts = new Map<string, number>();
@@ -393,21 +406,39 @@ export function DashboardView({
         />
         <StatCard
           label="Mean build time"
-          value={String(avgDuration)}
-          unit="s"
-          meter={durationMeter}
-          meterLabel={`Mean build time ${avgDuration} seconds against a ${SLA_TARGET_SECONDS} second target`}
-          tone={durationMeter <= 100 ? 'accent' : 'warn'}
-          footer={`${commandCenterSummary.withinSlaCount} of ${commandCenterSummary.totalProjects} within the ${SLA_TARGET_SECONDS}s target`}
+          value={avgDuration === null ? 'not measured' : String(avgDuration)}
+          unit={avgDuration === null ? undefined : 's'}
+          meter={durationMeter ?? undefined}
+          meterLabel={
+            durationMeter === null
+              ? undefined
+              : `Mean build time ${avgDuration} seconds against a ${SLA_TARGET_SECONDS} second target`
+          }
+          tone={durationMeter === null || durationMeter <= 100 ? 'accent' : 'warn'}
+          footer={`${commandCenterSummary.withinSlaCount} of ${commandCenterSummary.measuredProjectsCount} measured within the ${SLA_TARGET_SECONDS}s target`}
           testId="summary-average-build-duration"
         />
         <StatCard
           label="Mean efficiency"
-          value={String(performanceMetrics.averageEfficiencyScore)}
-          unit="/100"
-          meter={performanceMetrics.averageEfficiencyScore}
-          meterLabel={`Average efficiency score ${performanceMetrics.averageEfficiencyScore} out of 100`}
-          tone={performanceMetrics.averageEfficiencyScore >= 80 ? 'success' : 'warn'}
+          value={
+            performanceMetrics.averageEfficiencyScore === null
+              ? 'not measured'
+              : String(performanceMetrics.averageEfficiencyScore)
+          }
+          unit={performanceMetrics.averageEfficiencyScore === null ? undefined : '/100'}
+          meter={performanceMetrics.averageEfficiencyScore ?? undefined}
+          meterLabel={
+            performanceMetrics.averageEfficiencyScore === null
+              ? undefined
+              : `Average efficiency score ${performanceMetrics.averageEfficiencyScore} out of 100`
+          }
+          tone={
+            performanceMetrics.averageEfficiencyScore === null
+              ? 'accent'
+              : performanceMetrics.averageEfficiencyScore >= 80
+                ? 'success'
+                : 'warn'
+          }
           footer={`${performanceMetrics.totalComputeHours}h compute · ${totalGeneratedFiles} files generated`}
         />
       </section>
@@ -508,7 +539,14 @@ export function DashboardView({
             <div className="bg-surface px-5 py-3">
               <dt className="eyebrow">Checks passing</dt>
               <dd className="mt-1 font-mono text-sm tabular-nums">
-                {checkPassRate}% <span className="text-muted">({passedChecks}/{totalChecks})</span>
+                {checkPassRate === null ? (
+                  <span className="text-xs text-muted">not measured</span>
+                ) : (
+                  <>
+                    {checkPassRate}%{' '}
+                    <span className="text-muted">({passedChecks}/{totalChecks})</span>
+                  </>
+                )}
               </dd>
             </div>
             <div className="bg-surface px-5 py-3">
@@ -538,20 +576,28 @@ export function DashboardView({
             <div className="mt-4">
               <div className="flex items-baseline justify-between font-mono text-[11px] text-muted">
                 <span>
-                  {activeProject.elapsedSeconds}s elapsed
-                  <span className="text-subtle"> / {activeProject.targetSeconds}s target</span>
+                  {activeElapsed === null ? (
+                    'Build time not measured'
+                  ) : (
+                    <>
+                      {activeElapsed}s elapsed
+                      <span className="text-subtle"> / {activeProject.targetSeconds}s target</span>
+                    </>
+                  )}
                 </span>
-                <span className={activeProgress > 100 ? 'text-warn' : 'text-text'}>
-                  {activeProgress}%
+                <span className={activeProgress !== null && activeProgress > 100 ? 'text-warn' : 'text-text'}>
+                  {activeProgress === null ? '' : `${activeProgress}%`}
                 </span>
               </div>
-              <div className="mt-1.5">
-                <Meter
-                  value={activeProgress}
-                  tone={activeProgress > 100 ? 'warn' : 'accent'}
-                  label={`${activeProgress}% of build target time used`}
-                />
-              </div>
+              {activeProgress !== null && (
+                <div className="mt-1.5">
+                  <Meter
+                    value={activeProgress}
+                    tone={activeProgress > 100 ? 'warn' : 'accent'}
+                    label={`${activeProgress}% of build target time used`}
+                  />
+                </div>
+              )}
             </div>
 
             <dl className="mt-4 grid grid-cols-2 gap-x-4 gap-y-3 text-xs">
@@ -601,7 +647,9 @@ export function DashboardView({
           <section className="surface p-5" aria-label="Verification gate">
             <div className="flex items-center justify-between">
               <span className="eyebrow">Verification gate</span>
-              <span className="font-mono text-xs tabular-nums text-muted">{checkPassRate}% passing</span>
+              <span className="font-mono text-xs tabular-nums text-muted">
+                {checkPassRate === null ? 'not measured' : `${checkPassRate}% passing`}
+              </span>
             </div>
             <ul className="mt-3 space-y-2">
               {recentChecks.length > 0 ? (
@@ -721,10 +769,12 @@ export function DashboardView({
                         {project.selectedAgents.length}
                       </td>
                       <td className="text-right font-mono text-xs tabular-nums">
-                        {project.elapsedSeconds}s
+                        {project.elapsedSeconds === null ? 'not measured' : `${project.elapsedSeconds}s`}
                       </td>
                       <td>
-                        {project.metFastBuildTarget ? (
+                        {project.metFastBuildTarget === null ? (
+                          <span className="text-[11px] text-muted">not measured</span>
+                        ) : project.metFastBuildTarget ? (
                           <span className="inline-flex items-center gap-1 text-[11px] text-success">
                             <Check className="h-3 w-3" strokeWidth={3} /> met
                           </span>
@@ -787,12 +837,12 @@ export function DashboardView({
             <span className="text-xs text-muted">agents on the roster</span>
           </div>
           <p className="mt-1.5 text-xs leading-relaxed text-muted">
-            {activeProject.selectedAgents.length} assigned to the active build across{' '}
+            {activeProject.selectedAgents.length} planned for the active build across{' '}
             {new Set(activeProject.tasks.map((task) => task.wave)).size} pipeline waves.
           </p>
 
           <div className="mt-4 border-t border-line pt-4">
-            <p className="eyebrow">Model routing</p>
+            <p className="eyebrow">Saved model preferences</p>
             <ul className="mt-2 space-y-2">
               {modelDistribution.map(([model, count]) => (
                 <li key={model} className="flex items-center gap-2 text-xs">
@@ -829,7 +879,7 @@ export function DashboardView({
       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line pt-4 text-[11px] text-subtle">
         <span className="inline-flex items-center gap-1.5">
           <Clock className="h-3.5 w-3.5" />
-          Target {SLA_TARGET_SECONDS}s per build · {commandCenterSummary.withinSlaCount} currently within target
+          Target {SLA_TARGET_SECONDS}s per build · {commandCenterSummary.withinSlaCount} of {commandCenterSummary.measuredProjectsCount} measured within target
         </span>
         <span className="inline-flex items-center gap-1.5">
           <FileCode2 className="h-3.5 w-3.5" />
@@ -1032,7 +1082,7 @@ export function NewProjectView({
         </h1>
         <p className="mt-1.5 max-w-2xl text-sm leading-relaxed text-muted">
           {mode === 'new'
-            ? 'One prompt becomes a planned, generated and verified codebase. Choose an architecture template and the execution profile, then start the pipeline.'
+            ? 'One prompt becomes a generated codebase with planned agent tasks and the verification checks that apply. Choose an architecture template and the execution profile, then start the pipeline.'
             : 'Load an existing repository into ForgePilot, then describe changes in the workspace. The imported files stay linked to GitHub, so you can push improvements back as a branch or pull request.'}
         </p>
       </header>
@@ -1125,7 +1175,7 @@ export function NewProjectView({
 
             <div>
               <label className="field-label" htmlFor="concurrency-slider">
-                Concurrent agent slots
+                Concurrent agent slots (recorded on the plan)
                 <span className="ml-2 font-mono text-text">{concurrency}</span>
                 <span className="text-subtle"> / {agents.length} max</span>
               </label>
@@ -1143,6 +1193,9 @@ export function NewProjectView({
                 <span>6 · recommended</span>
                 <span>16 · full parallel</span>
               </div>
+              <p className="mt-1.5 text-[11px] text-muted">
+                Saved on the build plan only. The current build makes one model request; agents do not run in parallel.
+              </p>
             </div>
           </div>
 
@@ -1253,7 +1306,7 @@ export function NewProjectView({
                 Planned roster · {plannedAgents.length} of {agents.length} agents
               </h2>
               <p className="mt-0.5 text-xs text-muted">
-                The orchestrator schedules only what this prompt needs, in five dependency waves.
+                Planned tasks for this prompt in up to five dependency waves. Agents do not run during the build; tasks start as planned. Model names are saved preferences shown on planned tasks; live builds use the server model.
               </p>
             </div>
             <span className="font-mono text-[11px] tabular-nums text-muted">
@@ -1268,7 +1321,7 @@ export function NewProjectView({
                   {String(agent.index).padStart(2, '0')}
                 </div>
                 <div className="mt-1 truncate text-xs font-medium">{agent.name}</div>
-                <div className="mt-1 truncate font-mono text-[10px] text-muted">
+                <div className="mt-1 truncate font-mono text-[10px] text-muted" title="Saved model preference shown on planned tasks">
                   {agent.assignedModel}
                 </div>
               </div>
@@ -1278,8 +1331,8 @@ export function NewProjectView({
           <div className="flex items-center justify-between gap-3 border-t border-line px-5 py-4">
             <p className="text-[11px] text-muted">
               {isCreatingProject
-                ? 'Generating the file plan and contents with the model, then running the verification gate…'
-                : 'The build starts immediately and runs through verification gates.'}
+                ? 'Generating the file plan and contents, then running the verification checks that apply…'
+                : 'The build starts immediately and runs the verification checks that apply.'}
             </p>
             <button
               type="submit"

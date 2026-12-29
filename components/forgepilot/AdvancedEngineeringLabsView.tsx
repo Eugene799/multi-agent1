@@ -641,7 +641,6 @@ export function AdvancedEngineeringLabsView({
           {ingestResult && (
             <div className="text-xs border border-line rounded-lg p-3 space-y-2">
               <div className="font-semibold text-text">{ingestResult.note}</div>
-              <div className="font-mono text-[11px]">Readiness heuristics: {ingestResult.readinessScore}/100</div>
               <ul className="list-disc pl-4 space-y-0.5">
                 {ingestResult.mappedModules.map((m) => (
                   <li key={m}>{m}</li>

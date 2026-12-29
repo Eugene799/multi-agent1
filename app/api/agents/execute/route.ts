@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 
 import {
+  applyAgentTimeouts,
   dispatchAutoRoutedTeamWithModel,
   executeTargetedAgentTaskWithModel,
 } from '@/lib/forgepilot/agent-execution';
@@ -9,7 +10,7 @@ import { routeJobWithAutoRouter } from '@/lib/forgepilot/engine';
 import { readSessionCookie, resolveSession } from '@/lib/forgepilot/auth';
 import { logError } from '@/lib/forgepilot/logger';
 import { validatePlatformState } from '@/lib/forgepilot/state-validation';
-import type { AgentDefinition, BuildProject } from '@/lib/forgepilot/types';
+import type { AgentDefinition, AgentId, BuildProject } from '@/lib/forgepilot/types';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -68,6 +69,29 @@ export async function POST(request: Request) {
   if (body.model !== undefined && (typeof body.model !== 'string' || body.model.length > 200)) {
     return invalidBody('"model" must be a string of at most 200 characters.');
   }
+  if (body.agentTimeouts !== undefined) {
+    if (!isRecord(body.agentTimeouts)) {
+      return invalidBody('"agentTimeouts" must map agent ids to timeout milliseconds.');
+    }
+    const entries = Object.entries(body.agentTimeouts);
+    if (entries.length > INITIAL_AGENTS.length) {
+      return invalidBody('"agentTimeouts" lists too many agents.');
+    }
+    for (const [agentId, value] of entries) {
+      if (!INITIAL_AGENTS.some((agent) => agent.id === agentId)) {
+        return invalidBody(`Unknown agent id "${agentId}" in "agentTimeouts".`);
+      }
+      if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
+        return invalidBody(`"agentTimeouts.${agentId}" must be a positive number.`);
+      }
+    }
+  }
+  const timedAgents = applyAgentTimeouts(
+    INITIAL_AGENTS,
+    isRecord(body.agentTimeouts)
+      ? (body.agentTimeouts as Partial<Record<AgentId, number>>)
+      : undefined
+  );
 
   const validation = validatePlatformState({
     agents: INITIAL_AGENTS,
@@ -94,7 +118,7 @@ export async function POST(request: Request) {
   try {
     if (mode === 'targeted') {
       if (typeof agentId !== 'string') return invalidBody('"agentId" is required for targeted tasks.');
-      const canonical = INITIAL_AGENTS.find((agent) => agent.id === agentId);
+      const canonical = timedAgents.find((agent) => agent.id === agentId);
       if (!canonical) return invalidBody(`Unknown agent id "${agentId}".`);
 
       const agent: AgentDefinition =
@@ -161,7 +185,7 @@ export async function POST(request: Request) {
       validatedProject,
       decision,
       job,
-      INITIAL_AGENTS,
+      timedAgents,
       { model }
     );
 

@@ -232,7 +232,11 @@ function ActiveBuildCard({
       </div>
     );
   }
-  const pct = Math.min(100, Math.round((project.elapsedSeconds / Math.max(project.targetSeconds, 1)) * 100));
+  const elapsed = project.elapsedSeconds;
+  const pct =
+    elapsed === null
+      ? 0
+      : Math.min(100, Math.round((elapsed / Math.max(project.targetSeconds, 1)) * 100));
   return (
     <div className="rounded-card border border-white/10 bg-white/[0.04] p-3">
       <div className="flex items-center justify-between gap-2">
@@ -246,14 +250,16 @@ function ActiveBuildCard({
       </div>
       <div className="mt-1.5 truncate text-[13px] font-medium text-white">{project.name}</div>
       <div className="mt-2 h-1 w-full overflow-hidden rounded-full bg-white/10">
-        <div
-          className="h-full rounded-full bg-accent"
-          style={{ width: `${Math.max(4, pct)}%` }}
-        />
+        {elapsed !== null && (
+          <div
+            className="h-full rounded-full bg-accent"
+            style={{ width: `${Math.max(4, pct)}%` }}
+          />
+        )}
       </div>
       <div className="mt-2 flex items-center justify-between font-mono text-[10px] text-white/45 tabular-nums">
         <span>
-          {project.elapsedSeconds}s / {project.targetSeconds}s
+          {elapsed === null ? 'not measured' : `${elapsed}s`} / {project.targetSeconds}s
         </span>
         <span>{agentCount} agents</span>
       </div>

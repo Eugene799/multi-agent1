@@ -79,14 +79,14 @@ export function BuildWorkspaceView({
         : w === 2
           ? 'Wave 2 · System Architecture & Design Tokens'
           : w === 3
-            ? 'Wave 3 · Concurrent Code & Schema Synthesis'
+            ? 'Wave 3 · Code & Schema Tasks'
             : w === 4
-              ? 'Wave 4 · Automated Testing, Security & Packaging'
-              : 'Wave 5 · Review, Conflict Merge & Repair Gate',
+              ? 'Wave 4 · Testing, Security & Packaging Tasks'
+              : 'Wave 5 · Review & Repair Tasks',
     tasks: project.tasks.filter((t) => t.wave === w),
   }));
 
-  const displayedSeconds = isRunningBuild
+  const displayedSeconds: number | null = isRunningBuild
     ? liveElapsedSeconds
     : project.elapsedSeconds;
 
@@ -127,23 +127,33 @@ export function BuildWorkspaceView({
           <div className="px-3.5 py-2 rounded-lg bg-surface-2 border border-line text-xs font-mono tabular-nums flex items-center gap-2">
             <Clock className="w-3.5 h-3.5 text-muted" />
             <span>
-              Elapsed: <strong className="text-text">{displayedSeconds}s</strong> /{' '}
-              {project.targetSeconds}s Target
+              {displayedSeconds === null ? (
+                <>Elapsed: <strong className="text-text">not measured</strong></>
+              ) : (
+                <>
+                  Elapsed: <strong className="text-text">{displayedSeconds}s</strong> /{' '}
+                  {project.targetSeconds}s target
+                </>
+              )}
             </span>
-            <span className="text-subtle">|</span>
-            <span
-              className={
-                displayedSeconds <= project.targetSeconds
-                  ? 'text-emerald-700 font-semibold'
-                  : 'text-amber-700 font-semibold'
-              }
-            >
-              {isRunningBuild
-                ? 'Executing DAG...'
-                : displayedSeconds <= project.targetSeconds
-                  ? 'SLA Met (<180s)'
-                  : 'Complex Scope (>180s)'}
-            </span>
+            {displayedSeconds !== null && (
+              <>
+                <span className="text-subtle">|</span>
+                <span
+                  className={
+                    displayedSeconds <= project.targetSeconds
+                      ? 'text-emerald-700 font-semibold'
+                      : 'text-amber-700 font-semibold'
+                  }
+                >
+                  {isRunningBuild
+                    ? 'Build running...'
+                    : displayedSeconds <= project.targetSeconds
+                      ? `Within ${project.targetSeconds}s target`
+                      : `Over ${project.targetSeconds}s target`}
+                </span>
+              </>
+            )}
           </div>
 
           <button
@@ -244,12 +254,11 @@ export function BuildWorkspaceView({
 
           <div>
             <span className="block text-xs font-semibold text-text mb-1">
-              Ollama Cloud Model Routing
+              Recorded model &amp; slot settings
             </span>
             <div className="flex items-center justify-between rounded-lg border border-line bg-surface-2 px-3 py-2 text-xs">
               <span className="font-mono text-text truncate">
-                {project.selectedAgents.length} agents · concurrency{' '}
-                {project.concurrencyLimit}
+                {project.selectedAgents.length} planned agents · {project.concurrencyLimit} recorded slots
               </span>
               <button
                 type="button"
@@ -259,6 +268,9 @@ export function BuildWorkspaceView({
                 Configure Models
               </button>
             </div>
+            <p className="mt-1 text-[11px] text-muted">
+              Saved on the plan. Live builds use the server&apos;s configured build model; agents do not run in parallel during a build.
+            </p>
           </div>
         </div>
 
@@ -301,7 +313,9 @@ export function BuildWorkspaceView({
           </div>
           <p className="mt-1 text-[11px] text-muted">
             ForgePilot patches only the files the model changes. Other files in this project stay
-            unchanged.
+            unchanged. This prompt is sent to the server&apos;s configured build model. System prompts
+            apply only to on-demand agent tasks; per-agent model choices are saved preferences shown
+            on planned tasks.
           </p>
         </div>
       </div>
@@ -378,10 +392,10 @@ export function BuildWorkspaceView({
             <div className="space-y-4 pt-2 border-t border-line">
               <div className="flex items-center justify-between">
                 <h2 className="text-sm font-bold text-text">
-                  5-Wave Concurrent Execution Schedule
+                  5-Wave Planned Task Schedule
                 </h2>
                 <span className="text-xs font-mono text-muted tabular-nums">
-                  {project.tasks.length} scheduled tasks across 5 waves
+                  {project.tasks.length} planned tasks across up to 5 waves
                 </span>
               </div>
               {waves.map((wave) => {
@@ -396,7 +410,7 @@ export function BuildWorkspaceView({
                       {wave.waveLabel}
                     </span>
                     <span className="text-xs font-mono text-muted tabular-nums">
-                      {wave.tasks.length} concurrent task(s) in wave
+                      {wave.tasks.length} planned task(s) in wave
                     </span>
                   </div>
                   <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 mt-3">
@@ -421,7 +435,10 @@ export function BuildWorkspaceView({
                                       : 'text-muted'
                                 }`}
                               >
-                                {task.status} · {(task.durationMs / 1000).toFixed(1)}s
+                                {task.status} ·{' '}
+                                {task.durationMs > 0
+                                  ? `${(task.durationMs / 1000).toFixed(1)}s`
+                                  : 'not measured'}
                               </span>
                             </div>
                             <div className="text-xs font-medium text-text mt-1">
@@ -434,7 +451,7 @@ export function BuildWorkspaceView({
 
                           <div className="mt-3 pt-2 border-t border-line/80 text-xs text-muted font-mono space-y-0.5">
                             <div className="truncate">
-                              Model: {task.assignedModel}
+                              Model preference: {task.assignedModel}
                             </div>
                             <div className="truncate">
                               Files: {task.targetFiles.join(', ')}

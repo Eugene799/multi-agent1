@@ -25,11 +25,11 @@ In scope (Phase 1, this run):
 - Rebuilt command center: KPI band with SLA meters, build-activity chart, active-build panel
   with real progress, recent builds table, fleet readiness, efficiency table.
 - Durable state in SQLite (`node:sqlite`) with schema migrations, transactional writes,
-  first-run seeding, and payload validation on the server.
+  first-run workspace/agent seeding, and payload validation on the server.
 - Honest loading skeleton, load-failure screen with retry, and save-failure feedback.
 
 Out of scope for now: redesigning the other ten screens beyond shared tokens, accounts/auth,
-hosted Postgres, billing, and CI deployment. Demo projects stay as first-run seed data.
+hosted Postgres, billing, and CI deployment. Demo projects are not seeded into real workspaces; `createInitialProjects` remains a test helper.
 
 ## Architecture
 
@@ -54,8 +54,8 @@ hosted Postgres, billing, and CI deployment. Demo projects stay as first-run see
 
 - SQLite on a serverless host is ephemeral; Phase 4 moves to hosted Postgres using
   `DATABASE_URL`. The store interface is already isolated behind `lib/forgepilot/store.ts`.
-- Seed data (`createInitialProjects`) is realistic sample content, not live customer data. It is
-  inserted only when the database is empty and the UI still has an empty state.
+- Sample data (`createInitialProjects`) is realistic test content, not live customer data. It is
+  not inserted into real workspaces; only workspace defaults and agents are seeded.
 - No authentication exists yet; every visitor sees the same workspace. Phase 3 adds accounts.
 - Assumed: the product stays light-theme only until it has a theme toggle; tokens are ready
   for a dark set.
@@ -67,7 +67,7 @@ Goal: a credible, fast, accessible dashboard backed by a validated SQLite API.
 - [x] Design tokens, self-hosted fonts, root layout metadata.
 - [x] Application shell with grouped navigation, mobile drawer and save status.
 - [x] Rebuilt command center with KPI band, activity chart, active build and recent builds.
-- [x] SQLite store with migrations, transactions and seed-on-empty.
+- [x] SQLite store with migrations, transactions and default workspace/agent seeding.
 - [x] Server-side payload validation and hardened `/api/projects`.
 - [x] Loading skeleton, load-error retry, save-failure feedback, empty workspace state.
 - [x] Verified with engine tests, production build, API round-trip and browser checks.
@@ -103,8 +103,9 @@ Goal: each team's builds, agents and settings are private.
 - Acceptance: a second account cannot read the first account's projects.
 
 Completed 2026-12-01: email/password accounts (`scrypt`), HttpOnly cookie sessions (30 days),
-one personal workspace per account with an `owner` role. The first account adopts the seeded
-`ws-default` workspace; later accounts get a fresh workspace with agents but zero projects.
+one personal workspace per account with an `owner` role. The first account adopts the default
+`ws-default` workspace; later accounts get a fresh workspace with agents. No demo projects are
+seeded; existing stored projects stay untouched.
 Migration v2 adds `users`, `sessions`, `workspaces`, `memberships` and `audit_log`, and adds
 `workspace_id` to projects, agents and settings. `/api/projects` returns 401 without a session
 and 403 `forbidden` for viewers; reads and writes are scoped to the caller's workspace and every
@@ -142,11 +143,14 @@ Completed 2026-12-01: `lib/forgepilot/db.ts` selects Postgres when `DATABASE_URL
 otherwise, with the same async `all`/`run`/`transaction` interface behind `lib/forgepilot/store.ts`
 and `lib/forgepilot/auth.ts`. SQLite migrations are versioned through `PRAGMA user_version`;
 Postgres gets an idempotent schema on first connect and records `schema_version` in `meta`. The
-seed runs once, guarded by a `seeded` meta row. `npm run backup` writes `pg_dump | gzip` when
+defaults seed once, guarded by a `seeded` meta row, and insert 50 agents without demo projects.
+`npm run backup` writes `pg_dump | gzip` when
 `DATABASE_URL` is set and a SQLite `.backup` otherwise (both verified). `.env.example` documents
-`DATABASE_URL`. Verified against local Postgres 18: seed (4 builds, 50 agents), a rename written
-through `POST /api/projects`, an audit row, then a full `next start` restart with the same cookie
-returned the renamed build and `GET /api/health` reported `{"status":"ok","database":"postgres"}`.
+`DATABASE_URL`. The SQLite tests cover the seed change (0 demo builds, 50 agents); the Postgres-backed
+tests need a local Postgres and were skipped here, so the Postgres seed change was not re-verified.
+An earlier run against local Postgres 18 verified the old 4-build seed: a rename written through
+`POST /api/projects`, an audit row, then a full `next start` restart with the same cookie returned
+the renamed build and `GET /api/health` reported `{"status":"ok","database":"postgres"}`.
 SQLite tests: 29 pass.
 
 Phase 4 status 2026-12-01 (second pass):

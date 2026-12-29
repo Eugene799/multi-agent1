@@ -188,46 +188,37 @@ export async function POST(request: Request) {
     project.tasks = [
       {
         id: importedTaskIds[0],
-        title: 'Load repository files from GitHub',
-        description: `Imported ${files.length} text file(s) from ${repo.fullName} at ${branch} (${commitLabel}).`,
+        title: 'Review imported repository structure',
+        description: `Review ${files.length} imported text file(s) from ${repo.fullName} at ${branch} (${commitLabel}).`,
         agentId: 'software-architect',
         dependencies: [],
         wave: 1,
         priority: 'critical',
-        status: 'completed',
+        status: 'planned',
         assignedModel: modelFor('software-architect'),
-        startedAt: now,
-        completedAt: now,
         durationMs: 0,
         retryCount: 0,
         targetFiles: files.slice(0, 8).map((file) => file.path),
-        outputSummary: `${files.length} text file(s) ready to improve in the workspace.`,
-        acceptancePassed: true,
-        providerSource: 'deterministic-engine',
       },
       {
         id: importedTaskIds[1],
-        title: 'Run local repository checks',
+        title: 'Review imported repository checks',
         description:
-          'Static checks ran on the imported files. Sandbox checks run separately when configured.',
+          'Review the static checks that ran during import. Sandbox checks run separately when configured.',
         agentId: 'testing-agent',
         dependencies: [importedTaskIds[0]],
         wave: 2,
         priority: 'high',
-        status: 'completed',
+        status: 'planned',
         assignedModel: modelFor('testing-agent'),
-        startedAt: now,
-        completedAt: now,
         durationMs: 0,
         retryCount: 0,
         targetFiles: files.slice(0, 8).map((file) => file.path),
-        outputSummary: `${project.checks.filter((check) => check.status !== 'not-run').length} static check(s) ran on the imported files.`,
-        acceptancePassed: true,
-        providerSource: 'deterministic-engine',
       },
     ];
     project.selectedAgents = ['software-architect', 'testing-agent'];
-    project.elapsedSeconds = 0;
+    project.elapsedSeconds = null;
+    project.metFastBuildTarget = null;
     project.logs = logs;
     project.repairs = [];
     project.generationNote = `Imported ${files.length} text file(s) from ${repo.fullName} at ${branch} (${commitLabel}).`;

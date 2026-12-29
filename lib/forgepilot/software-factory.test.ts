@@ -1,5 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import { INITIAL_AGENTS } from './config';
 import {
   runDynamicSwarmSequentially,
@@ -80,6 +82,19 @@ test('Dynamic Agent Swarm runs one task at a time and marks failures', async () 
       ],
     ]
   );
+});
+
+test('the software factory result has no preview approval without a real approval record', () => {
+  const viewSource = fs.readFileSync(
+    path.join(process.cwd(), 'components/forgepilot/SoftwareFactoryView.tsx'),
+    'utf8'
+  );
+  const typeSource = fs.readFileSync(
+    path.join(process.cwd(), 'lib/forgepilot/software-factory.ts'),
+    'utf8'
+  );
+  assert.doesNotMatch(viewSource, /previewApproved/);
+  assert.doesNotMatch(typeSource, /previewApproved/);
 });
 
 test('Dynamic Agent Swarm marks an unavailable specialist as failed without calling a model', async () => {

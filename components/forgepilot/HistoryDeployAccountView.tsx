@@ -325,7 +325,7 @@ export function BuildHistoryView({
                 <div>
                   <span className="text-subtle block">Build Duration</span>
                   <strong className="text-text">
-                    {proj.elapsedSeconds}s
+                    {proj.elapsedSeconds === null ? 'not measured' : `${proj.elapsedSeconds}s`}
                   </strong>{' '}
                   (Target {proj.targetSeconds}s)
                 </div>
@@ -1857,25 +1857,28 @@ export function AccountSettingsView({
   const finishedProjects = projects.filter(
     (project) => project.status !== 'running'
   );
-  const withinFastBuildTargetCount = finishedProjects.filter(
-    (project) => project.metFastBuildTarget
+  const measuredFinishedProjects = finishedProjects.filter(
+    (project) => project.elapsedSeconds !== null
+  );
+  const withinFastBuildTargetCount = measuredFinishedProjects.filter(
+    (project) => project.metFastBuildTarget === true
   ).length;
 
-  // Quick-build timings come from recorded projects, not a benchmark suite this
-  // view never ran.
+  // Quick-build timings come from measured projects only, not a benchmark suite
+  // this view never ran.
   const quickProjects = projects.filter(
-    (project) => project.profile === 'quick'
+    (project) => project.profile === 'quick' && project.elapsedSeconds !== null
   );
   const quickDurations = quickProjects.map(
-    (project) => project.elapsedSeconds
+    (project) => project.elapsedSeconds as number
   );
   const quickWithinTargetCount = quickProjects.filter(
-    (project) => project.metFastBuildTarget
+    (project) => project.metFastBuildTarget === true
   ).length;
   const quickDurationRange =
     quickDurations.length > 0
       ? `${Math.min(...quickDurations)}s–${Math.max(...quickDurations)}s`
-      : 'no runs recorded';
+      : 'no measured runs recorded';
   const advancedBuildCount = projects.filter(
     (project) => project.profile === 'advanced'
   ).length;
@@ -1890,9 +1893,11 @@ export function AccountSettingsView({
       status:
         allChecks.length === 0
           ? 'No checks recorded'
-          : `${passedCheckCount}/${ranChecks.length} passed${
-              failedCheckCount > 0 ? ` · ${failedCheckCount} failed` : ''
-            }${notRunCheckCount > 0 ? ` · ${notRunCheckCount} did not run` : ''}`,
+          : ranChecks.length === 0
+            ? `No checks ran · ${notRunCheckCount} did not run`
+            : `${passedCheckCount}/${ranChecks.length} passed${
+                failedCheckCount > 0 ? ` · ${failedCheckCount} failed` : ''
+              }${notRunCheckCount > 0 ? ` · ${notRunCheckCount} did not run` : ''}`,
       tone: toneFor(passedCheckCount, ranChecks.length, failedCheckCount),
     },
     {
@@ -1920,32 +1925,35 @@ export function AccountSettingsView({
       ),
     },
     {
-      item: 'Per-agent model assignment',
+      item: 'Saved per-agent model preferences',
       status:
         agents.length === 0
           ? 'No agents configured'
-          : `${agents.length} agent(s) · ${distinctModelCount} distinct model(s)`,
+          : `${agents.length} agent(s) · ${distinctModelCount} distinct preference(s) · used on planned tasks`,
       tone: agents.length > 0 && distinctModelCount > 0 ? 'ok' : 'pending',
     },
     {
-      item: 'DAG waves & concurrency control',
+      item: 'DAG waves & recorded slots',
       status:
         maxWave === 0
           ? 'No orchestration runs recorded'
-          : `${maxWave}-wave DAG · ${concurrencyCeiling} concurrent slot(s)`,
+          : `${maxWave}-wave DAG · ${concurrencyCeiling} recorded slot(s)`,
       tone: maxWave > 0 ? 'ok' : 'pending',
     },
     {
       item: `Fast-build target (${fastBuildTargetSeconds}s)`,
       status:
-        finishedProjects.length === 0
-          ? 'No finished builds yet'
-          : `${withinFastBuildTargetCount}/${finishedProjects.length} finished build(s) within target`,
-      tone: toneFor(
-        withinFastBuildTargetCount,
-        finishedProjects.length,
-        finishedProjects.length - withinFastBuildTargetCount
-      ),
+        measuredFinishedProjects.length === 0
+          ? 'No measured finished builds yet'
+          : `${withinFastBuildTargetCount}/${measuredFinishedProjects.length} measured finished build(s) within target`,
+      tone:
+        measuredFinishedProjects.length === 0
+          ? 'pending'
+          : toneFor(
+              withinFastBuildTargetCount,
+              measuredFinishedProjects.length,
+              measuredFinishedProjects.length - withinFastBuildTargetCount
+            ),
     },
     {
       item: 'Server-side Ollama Cloud (ollama.com/v1)',
@@ -2057,7 +2065,7 @@ export function AccountSettingsView({
                 2. Performance & Security Findings
               </div>
               <p className="text-muted mt-0.5">
-                {quickWithinTargetCount}/{quickProjects.length} recorded Quick Build(s) met the {fastBuildTargetSeconds}s target ({quickDurationRange}). {advancedBuildCount} Advanced Build(s) recorded. Secret scan: {cleanFileCount}/{allFiles.length} generated file(s) clean across {projects.length} project(s) and {agents.length} agent configuration(s).
+                {quickWithinTargetCount}/{quickProjects.length} measured Quick Build(s) met the {fastBuildTargetSeconds}s target ({quickDurationRange}). {advancedBuildCount} Advanced Build(s) recorded. Secret scan: {cleanFileCount}/{allFiles.length} generated file(s) clean across {projects.length} project(s) and {agents.length} agent configuration(s).
               </p>
             </div>
 

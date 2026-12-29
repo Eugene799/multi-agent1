@@ -250,7 +250,6 @@ export interface ParsedIngestResult {
   sourceType: 'openapi-3.1' | 'github-repo-tree';
   mappedModules: string[];
   entries: Array<{ name: string; method?: string; summary?: string }>;
-  readinessScore: number;
   note: string;
 }
 
@@ -264,7 +263,6 @@ export function parseExternalIngest(
       sourceType,
       mappedModules: [],
       entries: [],
-      readinessScore: 0,
       note: 'Provide an OpenAPI document or a repository file list.',
     };
   }
@@ -296,7 +294,6 @@ export function parseExternalIngest(
       sourceType,
       mappedModules: modules,
       entries,
-      readinessScore: entries.length === 0 ? 0 : Math.min(100, 40 + entries.length * 10),
       note:
         entries.length > 0
           ? `Parsed ${entries.length} operation(s) across ${modules.length} module(s).`
@@ -320,7 +317,6 @@ export function parseExternalIngest(
     sourceType,
     mappedModules: modules,
     entries: files.map((f) => ({ name: f })),
-    readinessScore: files.length === 0 ? 0 : Math.min(100, 30 + modules.length * 10),
     note:
       files.length > 0
         ? `Found ${files.length} file(s) across ${modules.length} module(s).`

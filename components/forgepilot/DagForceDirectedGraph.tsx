@@ -413,11 +413,16 @@ export function DagForceDirectedGraph({
             <span aria-hidden="true">·</span>
             <span className="font-mono tabular-nums text-blue-800 font-medium">
               Critical Path:{' '}
-              {(graphData.criticalPathDurationMs / 1000).toFixed(1)}s
+              {graphData.criticalPathDurationMs > 0
+                ? `${(graphData.criticalPathDurationMs / 1000).toFixed(1)}s`
+                : 'not measured'}
             </span>
             <span aria-hidden="true">·</span>
             <span className="font-mono tabular-nums text-emerald-800 font-medium">
-              Parallel Speedup: {graphData.parallelismFactor}x
+              Parallel Speedup:{' '}
+              {graphData.parallelismFactor > 0
+                ? `${graphData.parallelismFactor}x`
+                : 'not measured'}
             </span>
           </div>
           <p className="text-xs text-slate-700">
@@ -880,7 +885,9 @@ export function DagForceDirectedGraph({
                         fontFamily="monospace"
                         fontWeight="600"
                       >
-                        {(node.durationMs / 1000).toFixed(1)}s
+                        {node.durationMs > 0
+                          ? `${(node.durationMs / 1000).toFixed(1)}s`
+                          : 'not measured'}
                       </text>
 
                       {/* Bottom Row: Agent Name */}
@@ -963,15 +970,18 @@ export function DagForceDirectedGraph({
                 <div className="bg-white border border-slate-200 rounded-md p-2.5">
                   <div className="text-slate-500">Task Duration</div>
                   <div className="font-mono font-semibold text-slate-900 tabular-nums mt-0.5">
-                    {(selectedNode.durationMs / 1000).toFixed(1)}s (
-                    {selectedNode.status})
+                    {selectedNode.durationMs > 0
+                      ? `${(selectedNode.durationMs / 1000).toFixed(1)}s`
+                      : 'not measured'}{' '}
+                    ({selectedNode.status})
                   </div>
                 </div>
                 <div className="bg-white border border-slate-200 rounded-md p-2.5">
                   <div className="text-slate-500">Execution Window</div>
                   <div className="font-mono font-semibold text-slate-900 tabular-nums mt-0.5">
-                    {(selectedNode.earliestStartMs / 1000).toFixed(1)}s →{' '}
-                    {(selectedNode.earliestFinishMs / 1000).toFixed(1)}s
+                    {selectedNode.durationMs > 0 || selectedNode.earliestFinishMs > 0
+                      ? `${(selectedNode.earliestStartMs / 1000).toFixed(1)}s → ${(selectedNode.earliestFinishMs / 1000).toFixed(1)}s`
+                      : 'not measured'}
                   </div>
                 </div>
               </div>

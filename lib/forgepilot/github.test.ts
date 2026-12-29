@@ -560,7 +560,7 @@ test('importing a repository saves a linked project with only safe text files', 
       id: string;
       name: string;
       files: Array<{ path: string; content: string; gitMode?: string }>;
-      tasks: Array<{ targetFiles: string[] }>;
+      tasks: Array<{ targetFiles: string[]; status?: string; outputSummary?: string }>;
       logs: Array<{ message: string }>;
       importedFromGithub?: { owner: string; name: string; commitSha?: string };
       preservePackageManifest?: boolean;
@@ -598,6 +598,14 @@ test('importing a repository saves a linked project with only safe text files', 
     body.project.tasks.every((task) =>
       task.targetFiles.includes('scripts/deploy.sh')
     )
+  );
+  assert.ok(
+    body.project.tasks.every((task) => task.status === 'planned'),
+    'import tasks for agents that did not run stay planned'
+  );
+  assert.ok(
+    body.project.tasks.every((task) => task.outputSummary === undefined),
+    'import tasks carry no canned agent summaries'
   );
   assert.match(body.project.importWarnings?.[0] ?? '', /skipped/);
   assert.equal(body.summary.importedFiles, 4);

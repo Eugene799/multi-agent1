@@ -1068,92 +1068,78 @@ function taskCopy(
   agentId: AgentId,
   app: FoundingAppBlueprint,
   spec: FoundingAppSpec
-): { title: string; description: string; summary: string } | null {
+): { title: string; description: string } | null {
   const keys = app.integrations.map((integration) => integration.envVar).join(', ');
   switch (agentId) {
     case 'product-planner':
       return {
         title: 'Product Scope & App README',
         description: `Document ${app.name} as a ${spec.archetype} workspace for ${spec.plural} with fields ${spec.fields.join(', ')} and statuses ${spec.statuses.join(' -> ')}.`,
-        summary: `Wrote README with ${spec.entity} fields, workflow and BYOK setup.`,
       };
     case 'research-agent':
       return {
         title: 'Domain Workflow & Provider Key Research',
         description: `Map the ${spec.plural} workflow and the server-side boundary for ${keys}.`,
-        summary: 'Documented workflow rules and server-only key boundaries.',
       };
     case 'software-architect':
       return {
         title: 'Types, Build & Style Configuration',
         description: `Define ${spec.entity} types and lock Next.js, TypeScript and Tailwind CSS configuration.`,
-        summary: 'Defined AppRecord types and standalone build config.',
       };
     case 'ui-ux-designer':
       return {
         title: 'Tailwind Setup & Workspace Styles',
         description: `Configure Tailwind v4 and base styles for the ${spec.archetype} workspace.`,
-        summary: 'Added globals.css and PostCSS config for standalone styling.',
       };
     case 'database-engineer':
       return {
         title: 'Optional PostgreSQL Records Schema',
         description: `Describe and seed the ${tableNameFor(app)} table for ${spec.plural} when DATABASE_URL is set.`,
-        summary: 'Defined the optional PostgreSQL schema types and seed migration.',
       };
     case 'backend-engineer':
       return {
         title: 'Records Route, Keyed Action Route & BYOK Status Route',
         description: `Serve ${spec.plural} from PostgreSQL when DATABASE_URL is set, run ${spec.action} with ${keys}, and return only a short provider status.`,
-        summary: 'Built /api/records, POST /api/actions plus GET and POST /api/integrations/status.',
       };
     case 'frontend-engineer':
       return {
         title: `Interactive ${spec.archetype} Workspace`,
         description: `Build the ${app.name} page with ${spec.fields.join(', ')} fields, ${spec.plural} data from PostgreSQL or local browser state, and the ${spec.statuses.join(' -> ')} workflow.`,
-        summary: `Built ${app.name} page and layout with PostgreSQL records and browser fallback.`,
       };
     case 'ai-integration-agent':
       return {
         title: 'Server-Side Provider Actions & Key Checks',
         description: `Use ${keys} on the server for the main action and key checks without exposing key values.`,
-        summary: `Added server-only provider actions for ${app.integrations.map((integration) => integration.label).join(', ')}.`,
       };
     case 'content-agent':
       return {
         title: 'Domain Copy & Sample Data',
         description: `Populate ${app.name} with its own ${spec.plural} sample records, labels and copy.`,
-        summary: `Added three ${spec.plural} sample rows and domain copy.`,
       };
     case 'seo-agent':
       return {
         title: 'Page Metadata & Title',
         description: `Set the ${app.name} page title and description metadata.`,
-        summary: 'Set standalone metadata from the app title and tagline.',
       };
     case 'testing-agent':
       return {
         title: 'Domain Workflow Test',
         description: `Test ${app.name} labels, statuses and sample ${spec.plural}.`,
-        summary: 'Added node:test coverage for app labels and status workflow.',
       };
     case 'security-agent':
       return {
         title: 'BYOK Secret Isolation Review',
         description: `Confirm ${keys} stay server-side in .env.example and README.`,
-        summary: 'Verified key names are documented without values and never enter browser code.',
       };
     case 'devops-agent':
       return {
         title: 'Standalone Build, Optional Database & BYOK Environment Setup',
         description: `List DATABASE_URL and ${keys} in .env.example and prepare the standalone Next.js build.`,
-        summary: 'Prepared .env.example with optional DATABASE_URL and Tailwind-enabled package config.',
       };
     case 'review-repair-agent':
       return {
         title: 'Final Verification Gate',
         description: `Review ${app.name} files, tests and key isolation before delivery.`,
-        summary: 'Ran the ForgePilot verification gate on the generated app files.',
       };
     default:
       return null;
@@ -1183,8 +1169,6 @@ export function alignFoundingTasks(
       title: copy.title,
       description: copy.description,
       targetFiles: targets,
-      outputSummary: copy.summary,
-      acceptancePassed: true,
     });
   }
   const keptIds = new Set(tasks.map((task) => task.id));
@@ -1196,7 +1180,7 @@ export function alignFoundingTasks(
   project.selectedAgents = project.selectedAgents.filter((agentId) => activeAgents.has(agentId));
   const selectedLog = project.logs.find((log) => log.id === `log-2-${project.id}`);
   if (selectedLog) {
-    selectedLog.message = `Selected ${project.selectedAgents.length} specialized agents for the ${spec.archetype} workspace (concurrency limit: ${project.concurrencyLimit}).`;
+    selectedLog.message = `Planned ${project.selectedAgents.length} specialized agent tasks for the ${spec.archetype} workspace (recorded concurrency limit: ${project.concurrencyLimit}); this build did not run those agent tasks.`;
   }
 }
 

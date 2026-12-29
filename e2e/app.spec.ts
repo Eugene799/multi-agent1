@@ -1,6 +1,10 @@
 import { expect, test, type Page } from '@playwright/test';
 import type { BuildProject } from '../lib/forgepilot/types';
-import { TEST_PROJECT_NAME, buildTestProject } from './fixtures';
+import {
+  AGENT_TASK_TIMEOUT_MAX_MS,
+  AGENT_TASK_TIMEOUT_MIN_MS,
+} from '../lib/forgepilot/config';
+import { TEST_PROJECT_NAME, buildPlannedTestProject, buildTestProject } from './fixtures';
 
 const AGENT_ERROR_MESSAGE = 'Simulated agent outage.';
 
@@ -9,6 +13,7 @@ type AgentExecuteRequest = {
   agentId?: string;
   directive?: string;
   jobDescription?: string;
+  agentTimeouts?: Record<string, number>;
   project?: { id?: string };
 };
 
@@ -134,6 +139,9 @@ test('pasting a build prompt fills the project name, template, profile, and agen
   await expect(page.getByRole('button', { name: /Multi-Tenant SaaS Starter/ })).toHaveAttribute('aria-pressed', 'true');
   await expect(page.getByRole('button', { name: /Advanced Build/ })).toHaveAttribute('aria-pressed', 'true');
   await expect(page.getByLabel(/Concurrent agent slots/)).toHaveValue('12');
+  await expect(
+    page.getByText('Saved on the build plan only. The current build makes one model request; agents do not run in parallel.')
+  ).toBeVisible();
 });
 
 test('pasting an operations prompt selects the operations template and standard profile', async ({ page }) => {
@@ -189,6 +197,118 @@ test('Agents error notices show mocked failures only in the matching form and se
   expect(executeRequests[1]?.agentId).toBeUndefined();
   expect(executeRequests[1]?.jobDescription?.length).toBeGreaterThan(0);
   expect(executeRequests[1]?.project?.id).toBe(project.id);
+  const fullstackTimeout = executeRequests[0]?.agentTimeouts?.['fullstack'];
+  expect(typeof fullstackTimeout).toBe('number');
+  expect(fullstackTimeout).toBeGreaterThanOrEqual(AGENT_TASK_TIMEOUT_MIN_MS);
+  expect(fullstackTimeout).toBeLessThanOrEqual(AGENT_TASK_TIMEOUT_MAX_MS);
+});
+
+test('model, prompt and concurrency controls state their scope and unmeasured builds show not measured', async ({ page }) => {
+  const project = buildPlannedTestProject();
+  await stubWorkspaceApis(page, { projects: [project] });
+  await signIn(page);
+
+  await page.getByRole('button', { name: 'Dashboard', exact: true }).click();
+  const meanTimeCard = page.getByTestId('summary-average-build-duration');
+  await expect(meanTimeCard).toContainText('Mean build time');
+  await expect(meanTimeCard).toContainText('not measured');
+  await expect(meanTimeCard).toContainText('0 of 0 measured within');
+
+  await page.getByRole('button', { name: 'Agents', exact: true }).click();
+  await expect(page.getByText('What these settings affect:')).toBeVisible();
+  await expect(page.getByText(/live builds and current agent runs use the server model/i)).toBeVisible();
+  await expect(page.getByText(/Session Tasks Processed:\s*0\s*·\s*0\/50 active/)).toBeVisible();
+  await expect(page.getByText(/Recorded Slots:/)).toBeVisible();
+  await expect(page.getByText('Model Preference (planned tasks)')).toBeVisible();
+  await expect(
+    page.getByText('Saved on the build plan only. The build makes one model request; agents do not run in parallel.')
+  ).toBeVisible();
+  const plannerRow = page
+    .locator('tr')
+    .filter({ has: page.getByTestId('agent-usage-product-planner') });
+  await expect(plannerRow).toContainText('0 tasks');
+  await expect(plannerRow).toContainText('duration not measured');
+  const frontendRow = page
+    .locator('tr')
+    .filter({ has: page.getByTestId('agent-usage-frontend-engineer') });
+  await expect(frontendRow).toContainText('0 tasks');
+  await expect(frontendRow).toContainText('0 patch');
+  await expect(frontendRow).toContainText('duration not measured');
+  const reviewRow = page
+    .locator('tr')
+    .filter({ has: page.getByTestId('agent-usage-review-repair-agent') });
+  await expect(reviewRow).toContainText('0 tasks');
+  await expect(reviewRow).toContainText('1 check');
+  const timeoutInput = page.getByLabel('Task Timeout (ms, on-demand tasks)');
+  await expect(timeoutInput).toBeVisible();
+  await expect(timeoutInput).toHaveAttribute('min', String(AGENT_TASK_TIMEOUT_MIN_MS));
+  await expect(timeoutInput).toHaveAttribute('max', String(AGENT_TASK_TIMEOUT_MAX_MS));
+  await expect(page.getByText(/The server clamps it to 1000–120000 ms/)).toBeVisible();
+
+  await page.getByRole('button', { name: 'Models', exact: true }).click();
+  await expect(page.getByText(/saved preferences shown on planned tasks/i)).toBeVisible();
+  await expect(
+    page.getByRole('heading', { name: 'Per-Agent Model Preferences (saved for planned tasks)' })
+  ).toBeVisible();
+
+  await page.getByRole('button', { name: 'Workspace', exact: true }).click();
+  await expect(page.getByText(/Elapsed:/).first()).toContainText('not measured');
+  await expect(page.getByText('Recorded model & slot settings')).toBeVisible();
+  await expect(page.getByText(/agents do not run in parallel during a build/i)).toBeVisible();
+  await expect(page.getByText(/system prompts apply only to on-demand agent tasks/i)).toBeVisible();
+  await expect(page.getByText(/per-agent model choices are saved preferences shown on planned tasks/i)).toBeVisible();
+  await expect(page.getByRole('heading', { name: '5-Wave Planned Task Schedule' })).toBeVisible();
+  await expect(page.getByText('2 planned tasks across up to 5 waves')).toBeVisible();
+  await expect(page.getByText('Product Scope & Acceptance Decomposition').first()).toBeVisible();
+  await expect(page.getByText('Plan the product scope before any agent runs.').first()).toBeVisible();
+  await expect(page.getByText('planned · not measured', { exact: true })).toHaveCount(2);
+  await expect(page.getByText('Model preference: glm-5.3-flash').first()).toBeVisible();
+  await expect(page.getByText('Model preference: kimi-k2.7-code').first()).toBeVisible();
+});
+
+test('unmeasured builds show not measured across dashboard, history, analytics, software factory and the DAG', async ({ page }) => {
+  const project = buildPlannedTestProject();
+  await stubWorkspaceApis(page, { projects: [project] });
+  await signIn(page);
+
+  const fleet = page.getByRole('region', { name: 'Fleet summary' });
+  await expect(fleet).toContainText('Mean efficiency');
+  await expect(fleet.getByText('not measured')).toHaveCount(2);
+  await expect(page.getByRole('region', { name: 'Active build' })).toContainText('Build time not measured');
+  const recentBuilds = page.getByRole('region', { name: 'Recent builds' });
+  await expect(recentBuilds).toContainText(TEST_PROJECT_NAME);
+  await expect(recentBuilds).toContainText('not measured');
+
+  const nav = page.getByRole('navigation', { name: 'Primary' });
+  await nav.getByRole('button', { name: 'Build history', exact: true }).click();
+  await expect(page.getByText(TEST_PROJECT_NAME).first()).toBeVisible();
+  await expect(page.getByText('Build Duration').locator('..')).toContainText('not measured');
+
+  await nav.getByRole('button', { name: 'Settings', exact: true }).click();
+  await expect(page.getByText('Saved per-agent model preferences')).toBeVisible();
+  await expect(page.getByText(/used on planned tasks/)).toBeVisible();
+
+  await nav.getByRole('button', { name: 'Analytics', exact: true }).click();
+  const analyticsSummary = page.getByRole('region', { name: 'Build analytics summary' });
+  await expect(analyticsSummary).toContainText('Average efficiency');
+  await expect(analyticsSummary).toContainText('not measured');
+  await expect(page.getByTestId('performance-metrics-table')).toContainText('not measured');
+
+  await nav.getByRole('button', { name: 'Software factory', exact: true }).click();
+  const factorySummary = page.getByTestId('factory-command-center-summary');
+  await expect(factorySummary).toContainText('not measured');
+  await expect(factorySummary).toContainText('0/1 projects measured');
+  const qualityBreakdown = page
+    .locator('section')
+    .filter({ has: page.getByText('60. Build Quality Score Breakdown') });
+  await expect(
+    qualityBreakdown.getByText('Performance', { exact: true }).locator('..')
+  ).toContainText('not measured');
+
+  await nav.getByRole('button', { name: 'Workspace', exact: true }).click();
+  const dag = page.getByTestId('dag-force-container');
+  await expect(dag).toContainText(/Critical Path:\s*not measured/);
+  await expect(dag).toContainText(/Parallel Speedup:\s*not measured/);
 });
 
 test('Dynamic Agent Swarm shows measured Running, Done, and Failed durations and starts once on double-click', async ({ page }) => {

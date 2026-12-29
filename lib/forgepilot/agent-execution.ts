@@ -5,7 +5,9 @@ import {
   type OllamaCloudChatOutput,
 } from './ollama-client';
 import {
+  AGENT_TASK_TIMEOUT_MAX_MS,
   INITIAL_AGENTS,
+  clampAgentTimeoutMs,
 } from './config';
 import {
   applyControlledFilePatch,
@@ -27,13 +29,41 @@ const MAX_TASK_FILES = 8;
 const MAX_TASK_FILE_CHARS = 40_000;
 const MAX_TASK_TOTAL_CHARS = 80_000;
 const MAX_AUTO_ROUTED_AGENTS = 4;
-export const AGENT_EXECUTION_OLLAMA_TIMEOUT_MS = 120_000;
 
-export type AgentModelChatFn = (input: OllamaCloudChatInput) => Promise<OllamaCloudChatOutput>;
+/**
+ * Clamps an agent timeout to a safe range. A missing or invalid value uses the
+ * maximum, so a bad saved setting cannot hang a request or abort it at once.
+ */
+export function resolveAgentExecutionTimeoutMs(timeoutMs?: number | null): number {
+  if (typeof timeoutMs !== 'number' || !Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+    return AGENT_TASK_TIMEOUT_MAX_MS;
+  }
+  return clampAgentTimeoutMs(timeoutMs);
+}
+
+/** Applies per-agent timeout settings from a request to the trusted catalog. */
+export function applyAgentTimeouts(
+  catalog: AgentDefinition[],
+  timeouts: Partial<Record<AgentId, number>> | undefined
+): AgentDefinition[] {
+  if (!timeouts) return catalog;
+  return catalog.map((agent) => {
+    const requested = timeouts[agent.id];
+    if (requested === undefined) return agent;
+    return { ...agent, timeoutMs: resolveAgentExecutionTimeoutMs(requested) };
+  });
+}
+
+export type AgentModelChatFn = (
+  input: OllamaCloudChatInput,
+  options?: { timeoutMs: number }
+) => Promise<OllamaCloudChatOutput>;
 
 export interface AgentExecutionOptions {
   chat?: AgentModelChatFn;
   model?: string;
+  /** Overrides the agent's own timeout for this run; still clamped. */
+  timeoutMs?: number;
 }
 
 export interface AgentExecutionSuccess {
@@ -283,18 +313,27 @@ export async function executeTargetedAgentTaskWithModel(
     'Execute deep verification and module boundary optimization for your owned area.';
   const prompt = buildAgentTaskPrompt({ project, agent, directive });
   const requestedModel = agentModel(options);
+  const requestedTimeoutMs = resolveAgentExecutionTimeoutMs(
+    options.timeoutMs ?? agent.timeoutMs
+  );
   const chat: AgentModelChatFn =
     options.chat ??
-    ((input) => chatWithOllamaCloud(input, { timeoutMs: AGENT_EXECUTION_OLLAMA_TIMEOUT_MS }));
+    ((input, chatOptions) =>
+      chatWithOllamaCloud(input, {
+        timeoutMs: chatOptions?.timeoutMs ?? requestedTimeoutMs,
+      }));
 
   let output: OllamaCloudChatOutput;
   try {
-    output = await chat({
-      model: requestedModel,
-      systemPrompt: agent.systemPrompt,
-      prompt,
-      format: 'json',
-    });
+    output = await chat(
+      {
+        model: requestedModel,
+        systemPrompt: agent.systemPrompt,
+        prompt,
+        format: 'json',
+      },
+      { timeoutMs: requestedTimeoutMs }
+    );
   } catch (error) {
     return {
       ok: false,
@@ -374,7 +413,6 @@ export async function executeTargetedAgentTaskWithModel(
         retryCount: 0,
         targetFiles: changedPaths.length > 0 ? changedPaths : agent.ownedPaths?.slice(0, 6) ?? [],
         outputSummary: summary.slice(0, 600),
-        acceptancePassed: true,
         providerSource: 'ollama-cloud',
       },
     ],

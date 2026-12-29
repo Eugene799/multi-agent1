@@ -147,7 +147,7 @@ export function OperationsView({ projects, agents, activeProject, onCreateTempla
           <h2 className="text-sm font-semibold">Build usage estimate</h2>
           <p className="text-xs text-muted">A rough prompt-size estimate, not provider billing or a token-meter reading.</p>
           <div className="font-mono text-lg font-semibold text-text">{estimatedTokens.toLocaleString()} estimated tokens</div>
-          <p className="text-xs text-muted">{activeProject ? `${modelCount} agents · ${activeProject.tasks.length} tasks · ${activeProject.elapsedSeconds}s recorded` : 'Select a project to see its estimate.'}</p>
+          <p className="text-xs text-muted">{activeProject ? `${modelCount} agents · ${activeProject.tasks.length} tasks · ${activeProject.elapsedSeconds === null ? 'build time not measured' : `${activeProject.elapsedSeconds}s recorded`}` : 'Select a project to see its estimate.'}</p>
           <p className="text-[11px] text-muted">Across workspace: {totalTasks} recorded tasks. No cost is charged or inferred.</p>
         </article>
 

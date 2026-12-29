@@ -91,8 +91,14 @@ function collectProjectIssues(
       }
     }
   }
-  if (!isFiniteNumber(project.elapsedSeconds) || project.elapsedSeconds < 0) {
-    issues.push({ path: `${path}.elapsedSeconds`, message: 'must be a non-negative number' });
+  if (
+    project.elapsedSeconds !== null &&
+    (!isFiniteNumber(project.elapsedSeconds) || project.elapsedSeconds < 0)
+  ) {
+    issues.push({
+      path: `${path}.elapsedSeconds`,
+      message: 'must be null or a non-negative number',
+    });
   }
   if (!isFiniteNumber(project.targetSeconds) || project.targetSeconds <= 0) {
     issues.push({ path: `${path}.targetSeconds`, message: 'must be greater than 0' });

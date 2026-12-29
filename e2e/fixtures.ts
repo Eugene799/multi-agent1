@@ -1,4 +1,4 @@
-import type { BuildProject } from '../lib/forgepilot/types';
+import type { BuildProject, VerificationCheckResult } from '../lib/forgepilot/types';
 import { buildFixtureProject } from '../lib/forgepilot/fixture-project';
 
 export const TEST_PROJECT_NAME = 'Playwright Test Project';
@@ -48,4 +48,90 @@ export function buildTestProject(): BuildProject {
     tableName: 'playwright_checks',
     pageTsx: PAGE_TSX,
   });
+}
+
+/**
+ * A build with no measured elapsed time, planned agent tasks, an initial file
+ * ownership patch and one ran check. It matches the shape the new engine makes,
+ * so browser checks see real planned and unmeasured states.
+ */
+export function buildPlannedTestProject(): BuildProject {
+  const base = buildTestProject();
+  const checkedAt = '2026-01-01T00:00:00.000Z';
+  const ranCheck: VerificationCheckResult = {
+    id: 'typescript-validation',
+    name: 'TypeScript / JavaScript syntax validation',
+    category: 'Build',
+    agentId: 'review-repair-agent',
+    status: 'passed',
+    durationMs: 12,
+    details: 'One fixture check ran and passed.',
+  };
+  const notRunCheck: VerificationCheckResult = {
+    id: 'production-build',
+    name: 'Production build verification',
+    category: 'Build',
+    agentId: 'review-repair-agent',
+    status: 'not-run',
+    durationMs: 0,
+    details: 'Not run in this fixture.',
+  };
+
+  return {
+    ...base,
+    id: 'proj-playwright-planned',
+    elapsedSeconds: null,
+    metFastBuildTarget: null,
+    // One passed check gives status 'completed' through deriveBuildStatusFromChecks.
+    status: 'completed',
+    files: base.files.map((file) =>
+      file.path === 'src/app/page.tsx'
+        ? {
+            ...file,
+            patches: [
+              {
+                id: 'patch-init-1',
+                agentId: 'frontend-engineer',
+                timestamp: checkedAt,
+                operation: 'create',
+                summary: 'Initial page materialization.',
+                conflictDetected: false,
+              },
+              ...file.patches,
+            ],
+          }
+        : file
+    ),
+    checks: [ranCheck, notRunCheck],
+    tasks: [
+      {
+        id: 'task-product-planner',
+        title: 'Product Scope & Acceptance Decomposition',
+        description: 'Plan the product scope before any agent runs.',
+        agentId: 'product-planner',
+        dependencies: [],
+        wave: 1,
+        priority: 'critical',
+        status: 'planned',
+        assignedModel: 'glm-5.3-flash',
+        durationMs: 0,
+        retryCount: 0,
+        targetFiles: ['src/app/page.tsx'],
+      },
+      {
+        id: 'task-frontend-engineer',
+        title: 'Frontend Implementation',
+        description: 'Build the page after the plan is ready.',
+        agentId: 'frontend-engineer',
+        dependencies: ['task-product-planner'],
+        wave: 3,
+        priority: 'high',
+        status: 'planned',
+        assignedModel: 'kimi-k2.7-code',
+        durationMs: 0,
+        retryCount: 0,
+        targetFiles: ['src/app/page.tsx'],
+      },
+    ],
+  };
 }
