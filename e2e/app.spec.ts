@@ -331,9 +331,10 @@ test('unmeasured builds show not measured across dashboard, history, analytics, 
   const qualityBreakdown = page
     .locator('section')
     .filter({ has: page.getByText('60. Build Quality Score Breakdown') });
-  await expect(
-    qualityBreakdown.getByText('Performance', { exact: true }).locator('..')
-  ).toContainText('not measured');
+  for (const pillar of ['Completeness', 'Functionality', 'Testing', 'Security', 'Accessibility']) {
+    await expect(qualityBreakdown.getByText(pillar, { exact: true })).toBeVisible();
+  }
+  await expect(qualityBreakdown.getByText('Performance', { exact: true })).toHaveCount(0);
 
   await nav.getByRole('button', { name: 'Workspace', exact: true }).click();
   const dag = page.getByTestId('dag-force-container');

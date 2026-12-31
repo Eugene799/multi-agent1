@@ -2938,6 +2938,25 @@ export function routeJobWithAutoRouter(jobDescription: string): AutoRouterDecisi
 }
 
 /**
+ * A task duration counts only when a real run recorded its start and end.
+ * The timestamp difference wins over a saved value so a stale preset cannot
+ * show as measured. Saved latency is used only when both timestamps match.
+ */
+export function measuredTaskDurationMs(task: OrchestrationTask): number {
+  if (!task.startedAt || !task.completedAt) return 0;
+  const started = Date.parse(task.startedAt);
+  const completed = Date.parse(task.completedAt);
+  if (!Number.isFinite(started) || !Number.isFinite(completed) || completed < started) {
+    return 0;
+  }
+  const wallMs = completed - started;
+  if (wallMs > 0) return wallMs;
+  return Number.isFinite(task.durationMs) && task.durationMs > 0
+    ? Math.round(task.durationMs)
+    : 0;
+}
+
+/**
  * Builds deterministic D3 force-directed DAG nodes, directed links, and critical-path
  * execution metrics from a project's OrchestrationTask list.
  */
@@ -2958,6 +2977,9 @@ export function buildDagForceGraphData(
 
   const agentMap = new Map(agentsCatalog.map((a) => [a.id, a]));
   const taskMap = new Map(tasks.map((t) => [t.id, t]));
+  const measuredDurationMs = new Map(
+    tasks.map((task) => [task.id, measuredTaskDurationMs(task)])
+  );
 
   // Normalize valid dependencies and build adjacency map
   const validDepsMap = new Map<string, string[]>();
@@ -2992,13 +3014,18 @@ export function buildDagForceGraphData(
     }
   }
 
-  const totalTaskDurationMs = tasks.reduce((acc, t) => acc + t.durationMs, 0);
+  const totalTaskDurationMs = tasks.reduce(
+    (acc, task) => acc + (measuredDurationMs.get(task.id) ?? 0),
+    0
+  );
   const hasMeasuredDurations = totalTaskDurationMs > 0;
 
-  // Sort tasks by wave then duration desc for deterministic execution ordering
+  // Sort tasks by wave then measured duration desc for deterministic execution ordering
   const sortedTasks = [...tasks].sort((a, b) => {
     if (a.wave !== b.wave) return a.wave - b.wave;
-    return b.durationMs - a.durationMs;
+    return (
+      (measuredDurationMs.get(b.id) ?? 0) - (measuredDurationMs.get(a.id) ?? 0)
+    );
   });
 
   // Compute earliestStartMs, earliestFinishMs, and critical predecessor via dynamic programming over DAG
@@ -3031,7 +3058,8 @@ export function buildDagForceGraphData(
       }
     }
 
-    const earliestFinish = maxPredFinish + task.durationMs;
+    const earliestFinish =
+      maxPredFinish + (measuredDurationMs.get(taskId) ?? 0);
     earliestStartMap.set(taskId, maxPredFinish);
     earliestFinishMap.set(taskId, earliestFinish);
     bestPredecessorMap.set(taskId, bestPred);
@@ -3085,7 +3113,7 @@ export function buildDagForceGraphData(
       wave: task.wave,
       status: task.status,
       priority: task.priority,
-      durationMs: task.durationMs,
+      durationMs: measuredDurationMs.get(task.id) ?? 0,
       assignedModel: task.assignedModel,
       targetFiles: task.targetFiles,
       outputSummary: task.outputSummary || task.description,
@@ -3095,7 +3123,8 @@ export function buildDagForceGraphData(
       outDegree: dependents.length,
       isOnCriticalPath: criticalNodeSet.has(task.id),
       earliestStartMs: earliestStartMap.get(task.id) ?? 0,
-      earliestFinishMs: earliestFinishMap.get(task.id) ?? task.durationMs,
+      earliestFinishMs:
+        earliestFinishMap.get(task.id) ?? measuredDurationMs.get(task.id) ?? 0,
       executionOrder: idx + 1,
     };
   });

@@ -555,7 +555,7 @@ export function SoftwareFactoryView({
               AI Software Factory & Autonomous Product Studio
             </h1>
             <p className="text-sm text-muted max-w-3xl">
-              Plan, build, test, launch, improve, and maintain complete digital products across 8 unified modules and P0–P3 engineering priorities powered by the 40-specialist roster and Ollama Cloud.
+              Plan, build, test, launch, improve, and maintain complete digital products across 8 unified modules and P0–P3 engineering priorities powered by the 50-agent roster and Ollama Cloud.
             </p>
           </div>
 
@@ -1126,7 +1126,7 @@ Describe an entire business or SaaS product in one prompt. This runs the build p
             </div>
           </div>
 
-          {/* Feature #60: Build Quality Score 6-Pillar Breakdown */}
+          {/* Feature #60: Build Quality Score 5-Pillar Breakdown */}
           <div className="pt-3 border-t border-line space-y-2.5">
             <div className="flex items-center justify-between">
               <span className="text-xs font-semibold text-text">
@@ -1143,7 +1143,6 @@ Describe an entire business or SaaS product in one prompt. This runs the build p
                 { label: 'Testing', val: activeQualityScore.testing },
                 { label: 'Security', val: activeQualityScore.security },
                 { label: 'Accessibility', val: activeQualityScore.accessibility },
-                { label: 'Performance', val: activeQualityScore.performance },
               ].map((pillar) => (
                 <div
                   key={pillar.label}

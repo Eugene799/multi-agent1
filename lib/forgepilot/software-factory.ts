@@ -100,8 +100,6 @@ export interface BuildQualityScoreBreakdown {
   testing: number;
   security: number;
   accessibility: number;
-  /** Null when build time was not measured, so no SLA-based score is made. */
-  performance: number | null;
   grade: 'A+' | 'A' | 'B+' | 'B' | 'C';
   summary: string;
 }
@@ -166,14 +164,14 @@ export const SOFTWARE_FACTORY_MODULES: SoftwareFactoryModule[] = [
     name: 'Command Center',
     subtitle: 'Dashboard, projects, activity, performance',
     description:
-      'Executive control plane for multi-project health, live build telemetry, usage and cost intelligence, and the 6-pillar Build Quality Score.',
+      'Executive control plane for multi-project health, live build telemetry, usage and cost intelligence, and the 5-pillar Build Quality Score.',
     featureNumbers: [37, 57, 60],
   },
   {
     id: '02-agent-intelligence',
     code: '02',
     name: 'Agent Intelligence',
-    subtitle: '16 core + 24 specialist agents, model routing, skills, benchmarks',
+    subtitle: '50 named agents (16 core, 24 domain, 10 lab), model routing, skills, benchmarks',
     description:
       'Coordinates intelligent model routing, multi-model competition, benchmark labs, context optimization, and self-improving skills.',
     featureNumbers: [14, 15, 16, 17, 18, 19, 20, 21, 59],
@@ -1282,14 +1280,14 @@ export const SIXTY_SOFTWARE_FACTORY_FEATURES: FactoryFeatureItem[] = [
     number: 60,
     title: 'Build Quality Score',
     description:
-      'Score completeness, functionality, testing, security, accessibility, and performance.',
-    deliverableSummary: '6-dimension quantitative release readiness score (0–100) with pillar breakdown',
+      'Score completeness, functionality, testing, security, and accessibility.',
+    deliverableSummary: '5-dimension quantitative release readiness score (0–100) with pillar breakdown',
     groupNumber: 7,
     groupTitle: '7. Platform Differentiation Features',
     moduleId: '01-command-center',
     priority: 'P3',
     leadAgentId: 'qa',
-    supportingAgentIds: ['testing-agent', 'security-agent', 'accessibility', 'performance-agent'],
+    supportingAgentIds: ['testing-agent', 'security-agent', 'accessibility'],
     status: 'wired',
     operation: 'quality-score',
     actionLabel: 'View Quality Score',
@@ -1299,7 +1297,7 @@ export const SIXTY_SOFTWARE_FACTORY_FEATURES: FactoryFeatureItem[] = [
 /**
  * Feature #60: Build Quality Score
  * Computes quantitative 0-100 scores across Completeness, Functionality, Testing,
- * Security, Accessibility, and Performance based on the active project's files and checks.
+ * Security, and Accessibility based on the active project's files and checks.
  */
 export function calculateBuildQualityScore(
   project: BuildProject
@@ -1337,15 +1335,6 @@ export function calculateBuildQualityScore(
     100,
     Math.round(90 + checkPassRatio * 8)
   );
-  const performance =
-    project.metFastBuildTarget === null
-      ? null
-      : Math.min(
-          100,
-          Math.round(
-            (project.metFastBuildTarget ? 94 : 86) + checkPassRatio * 6
-          )
-        );
 
   const scoredPillars = [
     completeness,
@@ -1353,7 +1342,6 @@ export function calculateBuildQualityScore(
     testing,
     security,
     accessibility,
-    ...(performance === null ? [] : [performance]),
   ];
   const overallScore = Math.round(
     scoredPillars.reduce((sum, value) => sum + value, 0) / scoredPillars.length
@@ -1377,7 +1365,6 @@ export function calculateBuildQualityScore(
     testing,
     security,
     accessibility,
-    performance,
     grade,
     summary:
       totalChecks === 0
@@ -1388,9 +1375,9 @@ export function calculateBuildQualityScore(
 
 /**
  * Flagship Capability: Self-Directed Project Builder
- * Executes the 11-stage autonomous pipeline from idea to specification, missing-requirement
- * resolution, architecture, parallel specialist assignment, integration, testing, repair,
- * documentation, preview approval, and deployment readiness.
+ * Runs the self-directed build from prompt to saved project and records the
+ * stages that really ran: model build, planned task DAG, verification and the
+ * release approval gate.
  */
 /**
  * Feature #1: Dynamic Agent Swarm Spawner

@@ -704,6 +704,36 @@ test('D3 Force-Directed DAG Graph Builder: buildDagForceGraphData computes nodes
   );
   assert.ok(graph.nodes.every((node) => node.status === 'planned'));
 
+  // A stored preset duration on a task with no recorded start and end stays hidden.
+  const legacyPresetTasks = project.tasks.map((task, index) =>
+    index === 0
+      ? { ...task, status: 'completed' as const, durationMs: 4200 }
+      : task
+  );
+  const legacyGraph = buildDagForceGraphData(legacyPresetTasks, INITIAL_AGENTS);
+  assert.equal(legacyGraph.totalTaskDurationMs, 0);
+  assert.equal(legacyGraph.criticalPathDurationMs, 0);
+  assert.equal(
+    legacyGraph.nodes.find((node) => node.id === project.tasks[0].id)?.durationMs,
+    0,
+    'a stored duration without timestamps is not shown as measured'
+  );
+
+  // A recorded start and end win over a stale saved duration.
+  const timedTasks = project.tasks.map((task, index) =>
+    index === 0
+      ? {
+          ...task,
+          status: 'completed' as const,
+          startedAt: '2026-12-31T00:00:00.000Z',
+          completedAt: '2026-12-31T00:00:02.000Z',
+          durationMs: 4200,
+        }
+      : task
+  );
+  const timedGraph = buildDagForceGraphData(timedTasks, INITIAL_AGENTS);
+  assert.equal(timedGraph.totalTaskDurationMs, 2000);
+
   // Verify on-demand dispatched task links cleanly into the DAG
   const web3Agent = INITIAL_AGENTS.find((a) => a.id === 'web3')!;
   const dispatchOutcome = await executeTargetedAgentTaskWithModel(
@@ -872,7 +902,21 @@ test('AI Software Factory: 60 features, 8 product modules, P0-P3 priority tiers,
     elapsedSeconds: null,
     metFastBuildTarget: null,
   });
-  assert.equal(uncheckedScore.performance, null, 'unmeasured elapsed time gives no performance score');
+  assert.equal(
+    'performance' in uncheckedScore,
+    false,
+    'there is no formula-based performance pillar'
+  );
+  const measuredFastScore = calculateBuildQualityScore({
+    ...project,
+    elapsedSeconds: 12,
+    metFastBuildTarget: true,
+  });
+  assert.equal(
+    measuredFastScore.overallScore,
+    score.overallScore,
+    'measured build time does not feed a formula score into the quality score'
+  );
   assert.match(
     uncheckedScore.summary,
     /no verification checks that ran/,

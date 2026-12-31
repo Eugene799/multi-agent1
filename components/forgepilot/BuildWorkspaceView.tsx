@@ -6,6 +6,7 @@ import {
   BUILD_PROMPT_MAX_CHARS,
   PROJECT_TYPE_CATALOG,
 } from '@/lib/forgepilot/config';
+import { measuredTaskDurationMs } from '@/lib/forgepilot/engine';
 import type {
   AgentDefinition,
   BuildProfileId,
@@ -519,8 +520,8 @@ export function BuildWorkspaceView({
                                 }`}
                               >
                                 {task.status} ·{' '}
-                                {task.durationMs > 0
-                                  ? `${(task.durationMs / 1000).toFixed(1)}s`
+                                {measuredTaskDurationMs(task) > 0
+                                  ? `${(measuredTaskDurationMs(task) / 1000).toFixed(1)}s`
                                   : 'not measured'}
                               </span>
                             </div>
