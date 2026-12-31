@@ -34,6 +34,7 @@ import type { ModelFilePayload } from './model-generation';
 import { formatIssues, lintReport, typeScriptSyntaxReport } from './static-checks';
 import {
   BUILD_REQUIRED_CHECK_IDS,
+  BUILD_REQUIRED_CHECK_NAMES,
   FULL_STACK_CHECK_IDS,
   FULL_STACK_CHECK_NAMES,
   deriveBuildStatusFromChecks,
@@ -1924,7 +1925,11 @@ function evaluateGate(
     if (blockingChecks.some((check) => check.id === id)) continue;
     blockingChecks.push({
       id,
-      name: row?.name ?? FULL_STACK_CHECK_NAMES[id] ?? id,
+      name:
+        row?.name ??
+        FULL_STACK_CHECK_NAMES[id] ??
+        BUILD_REQUIRED_CHECK_NAMES[id as keyof typeof BUILD_REQUIRED_CHECK_NAMES] ??
+        id,
       status:
         stale || !row || row.status === 'running' || row.status === 'pending'
           ? 'not-run'

@@ -14,6 +14,7 @@
     "lint": "eslint .",
     "test": "bun test lib/forgepilot/*.test.ts",
     "test:e2e": "playwright test",
+    "test:e2e:prod": "next build && playwright test --config playwright.production.config.ts",
     "smoke:live": "bun scripts/live-smoke.ts",
     "clean": "next clean",
     "preview": "bun run build:worker && opennextjs-cloudflare preview",

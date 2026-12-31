@@ -89,6 +89,7 @@ export function AgentControlCenterView({
   const [promptDraft, setPromptDraft] = useState(selectedAgent.systemPrompt);
   const [timeoutDraft, setTimeoutDraft] = useState(selectedAgent.timeoutMs);
   const [saveFeedback, setSaveFeedback] = useState('');
+  const [saveError, setSaveError] = useState('');
   const [taskDirectiveDraft, setTaskDirectiveDraft] = useState(
     'Execute deep verification & module boundary optimization pass'
   );
@@ -119,6 +120,7 @@ export function AgentControlCenterView({
     setPromptDraft(agent.systemPrompt);
     setTimeoutDraft(agent.timeoutMs);
     setSaveFeedback('');
+    setSaveError('');
     setTaskRunNotice('');
   };
 
@@ -132,6 +134,14 @@ export function AgentControlCenterView({
 
   const handleSaveSpec = (e: React.FormEvent) => {
     e.preventDefault();
+    if (promptDraft.trim().length === 0) {
+      setSaveFeedback('');
+      setSaveError(
+        'Enter a system prompt before saving, or select Reset Defaults to restore the catalog prompt.'
+      );
+      return;
+    }
+    setSaveError('');
     const safeTimeout = clampAgentTimeoutMs(timeoutDraft);
     setTimeoutDraft(safeTimeout);
     onUpdateAgentPrompt(selectedAgent.id, promptDraft, safeTimeout);
@@ -682,7 +692,10 @@ export function AgentControlCenterView({
                 id="agent-system-prompt"
                 rows={5}
                 value={promptDraft}
-                onChange={(e) => setPromptDraft(e.target.value)}
+                onChange={(e) => {
+                  setPromptDraft(e.target.value);
+                  if (saveError) setSaveError('');
+                }}
                 className="w-full rounded-lg border border-line-strong p-2.5 text-xs font-mono text-text"
               />
               <p className="mt-1 text-[11px] text-muted">
@@ -739,6 +752,11 @@ export function AgentControlCenterView({
               <div className="text-xs font-medium text-emerald-700">
                 {saveFeedback}
               </div>
+            )}
+            {saveError && (
+              <p role="alert" className="text-xs font-medium text-red-700">
+                {saveError}
+              </p>
             )}
 
             <button

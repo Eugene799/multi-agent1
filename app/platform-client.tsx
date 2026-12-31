@@ -1578,7 +1578,16 @@ export default function ForgePilotPlatformPage({
               onUpdateAgentPrompt={handleUpdateAgentPrompt}
               onUpdateConcurrency={(slots) => {
                 setConcurrencyLimit(slots);
-                persistPlatformState({ concurrencyLimit: slots });
+                // Auto Router reads the active project's concurrency limit, so
+                // the saved slot value from this page must reach that project.
+                const nextProjects = projectsRef.current.map((project) =>
+                  project.id === activeProject?.id && project.concurrencyLimit !== slots
+                    ? { ...project, concurrencyLimit: slots }
+                    : project
+                );
+                projectsRef.current = nextProjects;
+                setProjects(nextProjects);
+                persistPlatformState({ concurrencyLimit: slots, projects: nextProjects });
               }}
               onResetAgents={() => {
                 setAgents(INITIAL_AGENTS);

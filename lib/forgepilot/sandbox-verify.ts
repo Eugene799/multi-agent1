@@ -1,5 +1,6 @@
 import {
   BUILD_REQUIRED_CHECK_IDS,
+  BUILD_REQUIRED_CHECK_NAMES,
   FULL_STACK_CHECK_IDS,
   FULL_STACK_CHECK_NAMES,
   SANDBOX_REQUIRED_CHECK_IDS,
@@ -171,7 +172,7 @@ export function sandboxCheckRows(run: SandboxRunResult): VerificationCheckResult
   return [
     {
       id: 'dependency-install',
-      name: '1. Dependency Installation & Lockfile Resolution',
+      name: BUILD_REQUIRED_CHECK_NAMES['dependency-install'],
       category: 'Build',
       agentId: 'devops-agent',
       status: installSkipped ? 'not-run' : run.install!.ok ? 'passed' : 'failed',
@@ -194,7 +195,7 @@ export function sandboxCheckRows(run: SandboxRunResult): VerificationCheckResult
     },
     {
       id: 'typescript-validation',
-      name: '2. TypeScript Type Checker (tsc --noEmit)',
+      name: BUILD_REQUIRED_CHECK_NAMES['typescript-validation'],
       category: 'Build',
       agentId: 'testing-agent',
       status: tscSkipped ? 'not-run' : tscOk ? 'passed' : 'failed',
@@ -224,7 +225,7 @@ export function sandboxCheckRows(run: SandboxRunResult): VerificationCheckResult
     },
     {
       id: 'production-build',
-      name: '4. Production Bundle Compilation',
+      name: BUILD_REQUIRED_CHECK_NAMES['production-build'],
       category: 'Build',
       agentId: 'devops-agent',
       status: buildSkipped ? 'not-run' : buildOk ? 'passed' : 'failed',
@@ -240,7 +241,7 @@ export function sandboxCheckRows(run: SandboxRunResult): VerificationCheckResult
     },
     {
       id: 'unit-tests',
-      name: '5. Unit Test Runner (npm test)',
+      name: BUILD_REQUIRED_CHECK_NAMES['unit-tests'],
       category: 'Quality',
       agentId: 'testing-agent',
       status: testsSkipped ? 'not-run' : run.tests!.ok ? 'passed' : 'failed',

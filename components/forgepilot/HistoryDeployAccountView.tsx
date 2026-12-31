@@ -10,6 +10,7 @@ import type {
   BuildProject,
   NavigationTabId,
 } from '@/lib/forgepilot/types';
+import { gateCheckStatusLabel } from '@/lib/forgepilot/build-gates';
 import {
   evaluatePreviewGate,
   evaluateVerificationGate,
@@ -1529,7 +1530,10 @@ export function DeploymentSettingsView({
             )}
 
             <div
+              id="deploy-gate-notice"
               data-testid="deploy-gate-notice"
+              role="status"
+              aria-live="polite"
               className={`p-3 rounded-lg border text-xs ${
                 previewGate.open
                   ? 'bg-[#ecfdf5] border-[#a7f3d0] text-[#065f46]'
@@ -1552,7 +1556,7 @@ export function DeploymentSettingsView({
                 <ul className="mt-1 list-disc pl-4 space-y-0.5">
                   {previewGate.blockingChecks.map((check) => (
                     <li key={check.id}>
-                      {check.name} ({check.status === 'not-run' ? 'not run on the current files' : check.status})
+                      {check.name} ({gateCheckStatusLabel(check.status)})
                     </li>
                   ))}
                 </ul>
@@ -1561,7 +1565,10 @@ export function DeploymentSettingsView({
 
             {previewGate.open && !verificationGate.open && (
               <div
+                id="promotion-gate-notice"
                 data-testid="promotion-gate-notice"
+                role="status"
+                aria-live="polite"
                 className="p-3 rounded-lg border border-[#fde68a] bg-[#fffbeb] text-xs text-[#92400e]"
               >
                 <div className="font-semibold">
@@ -1572,7 +1579,7 @@ export function DeploymentSettingsView({
                   <ul className="mt-1 list-disc pl-4 space-y-0.5">
                     {verificationGate.blockingChecks.map((check) => (
                       <li key={check.id}>
-                        {check.name} ({check.status === 'not-run' ? 'not run on the current files' : check.status})
+                        {check.name} ({gateCheckStatusLabel(check.status)})
                       </li>
                     ))}
                   </ul>
@@ -1581,7 +1588,10 @@ export function DeploymentSettingsView({
             )}
 
             <div
+              id="client-review-gate"
               data-testid="client-review-gate"
+              role="status"
+              aria-live="polite"
               className={`p-3 rounded-lg border text-xs ${
                 clientApproved
                   ? 'bg-[#ecfdf5] border-[#a7f3d0] text-[#065f46]'
@@ -1619,6 +1629,13 @@ export function DeploymentSettingsView({
 
             <button
               type="submit"
+              aria-describedby={
+                !previewGate.open
+                  ? 'deploy-gate-notice'
+                  : !clientApproved
+                    ? 'client-review-gate'
+                    : undefined
+              }
               disabled={
                 isDeploying ||
                 !previewGate.open ||

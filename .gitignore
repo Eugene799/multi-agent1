@@ -1,6 +1,7 @@
 node_modules/
 .next/
 coverage/
+multi-agent1-cleaned.zip
 playwright-report/
 test-results/
 

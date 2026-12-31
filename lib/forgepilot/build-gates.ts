@@ -22,11 +22,32 @@ export const FULL_STACK_CHECK_NAMES: Record<string, string> = {
   'database-schema-checks': '8. PostgreSQL Schema & Migration Integrity',
 };
 
+/** Names of the real sandbox rows for the fast build checks. */
+export const BUILD_REQUIRED_CHECK_NAMES: Record<
+  (typeof BUILD_REQUIRED_CHECK_IDS)[number],
+  string
+> = {
+  'dependency-install': '1. Dependency Installation & Lockfile Resolution',
+  'typescript-validation': '2. TypeScript Type Checker (tsc --noEmit)',
+  'production-build': '4. Production Bundle Compilation',
+  'unit-tests': '5. Unit Test Runner (npm test)',
+};
+
 /** Every row a complete sandbox run must record, including the full-stack run. */
 export const SANDBOX_REQUIRED_CHECK_IDS = [
   ...BUILD_REQUIRED_CHECK_IDS,
   ...FULL_STACK_CHECK_IDS,
 ] as const;
+
+/**
+ * One label for a check status in every gate list, so the preview, promotion
+ * and production release notices never show raw values such as `not-run`.
+ */
+export function gateCheckStatusLabel(
+  status: VerificationCheckResult['status'] | string
+): string {
+  return status === 'not-run' ? 'not run on the current files' : status;
+}
 
 const REQUIRED_SET = new Set<string>(BUILD_REQUIRED_CHECK_IDS);
 
