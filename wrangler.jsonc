@@ -21,6 +21,10 @@
 		"APP_URL": "https://network-x-ai.win",
 		"STRIPE_PUBLISHABLE_KEY": "pk_live_51UoVLWL59bSLtQXox3pJrOB79RB8CqVyoi4VI0SE5cHqQtTfuxsYiFp8EHy5JaDOZECXvxYHqbT1cvV9sLK8Cvyj00pezqYSaP"
 	},
+	// Pull request branches run `npx wrangler preview` in Workers Builds, and that
+	// command needs a `previews` block. Keep it empty and keep preview hosts off:
+	// previews get no production vars, secrets or service bindings.
+	"previews": {},
 	// The periodic sandbox refresh starts here and not in GitHub: GitHub drops
 	// scheduled runs under load, while this Worker's cron is delivered.
 	"triggers": { "crons": ["*/15 * * * *"] },
