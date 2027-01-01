@@ -159,6 +159,12 @@ export interface OrchestrationTask {
   targetFiles: string[];
   outputSummary?: string;
   providerSource?: 'ollama-cloud' | 'deterministic-engine';
+  /** Why a task run failed; unset on a planned task. */
+  failureReason?: string;
+  /** Real provider token usage for this task run, when the provider reported it. */
+  promptTokens?: number;
+  completionTokens?: number;
+  totalTokens?: number;
 }
 
 export interface FilePatchRecord {
@@ -216,6 +222,8 @@ export interface VerificationCheckResult {
   durationMs: number;
   details: string;
   diagnostics?: string;
+  /** True when the sandbox runner skipped this command on purpose (ran === false). */
+  skipped?: boolean;
 }
 
 export interface RepairAttemptRecord {
@@ -287,6 +295,23 @@ export interface BuildLogEntry {
   durationMs?: number;
 }
 
+export interface BuildTimingStep {
+  id: string;
+  label: string;
+  startedAt: string;
+  endedAt: string;
+  durationMs: number;
+  outcome: 'ok' | 'failed' | 'skipped';
+  detail?: string;
+}
+
+export interface BuildTimings {
+  startedAt: string;
+  endedAt: string;
+  durationMs: number;
+  steps: BuildTimingStep[];
+}
+
 export interface BuildProject {
   id: string;
   name: string;
@@ -298,9 +323,15 @@ export interface BuildProject {
   updatedAt: string;
   /** Real measured build time in seconds, or null when nothing measured it. */
   elapsedSeconds: number | null;
+  /** Where elapsedSeconds came from: the build path or sandbox timings. */
+  elapsedSource?: 'measured-build' | 'sandbox-command-time';
   targetSeconds: number;
   /** Null when elapsed time was not measured, so no SLA claim is made. */
   metFastBuildTarget: boolean | null;
+  /** Real server-side start, end and duration of each build step. */
+  timings?: BuildTimings;
+  /** Old stored values repaired or flagged when the record was loaded. */
+  storedDataWarnings?: string[];
   concurrencyLimit: number;
   selectedAgents: AgentId[];
   tasks: OrchestrationTask[];
@@ -454,7 +485,8 @@ export interface CommandCenterSummaryStats {
   totalActiveBuildTimeFormatted: string;
   successfulProjectsCount: number;
   failedProjectsCount: number;
-  successRatePercentage: number;
+  /** Null when the workspace has no builds to score. */
+  successRatePercentage: number | null;
   measuredProjectsCount: number;
   averageBuildDurationSeconds: number | null;
   withinSlaCount: number;
@@ -482,6 +514,10 @@ export interface ProjectPerformanceMetricRow {
   elapsedSeconds: number | null;
   targetSeconds: number;
   checkPassPercentage: number | null;
+  /** Checks that actually ran on this build. */
+  checksRan: number;
+  /** Checks among those that ran that passed or were repaired. */
+  checksPassed: number;
   efficiencyScore: number | null;
   computeHoursConsumed: number;
   computeAgentMinutes: number;

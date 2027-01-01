@@ -14,7 +14,7 @@ import {
   type MigrationClient,
 } from './published-db';
 import { INITIAL_AGENTS } from './config';
-import { createInitialProjects } from './engine';
+import { createInitialProjects } from './demo-fixtures';
 import { publishedAppEnvToken } from './app-settings';
 
 test('a stylesheet with no bytes is empty', () => {

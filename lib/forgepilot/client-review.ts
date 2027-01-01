@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { all, isPostgres, transaction } from './db';
 import { deployFingerprint } from './deploy-publish';
+import { sanitizeStoredProject } from './stored-record-drift';
 import type { BuildProject } from './types';
 
 /** Review tokens are 32 random bytes written as 64 lowercase hex characters. */
@@ -233,7 +234,7 @@ export async function createClientReviewLink(input: {
   const token = randomBytes(32).toString('hex');
   const buildKey = deployFingerprint(input.project);
   const checkpointVersion = input.project.checkpointVersion;
-  const snapshot = JSON.stringify(input.project);
+  const snapshot = JSON.stringify(sanitizeStoredProject(input.project));
 
   await transaction(async (tx) => {
     const lock = (await isPostgres()) ? ' FOR UPDATE' : '';
@@ -356,7 +357,9 @@ export async function getClientReviewByToken(token: string): Promise<ClientRevie
 
   let project: BuildProject;
   try {
-    project = JSON.parse(String(row.snapshot_data)) as BuildProject;
+    project = sanitizeStoredProject(
+      JSON.parse(String(row.snapshot_data)) as BuildProject
+    );
   } catch {
     throw new ClientReviewError(
       'The shared build could not be read.',

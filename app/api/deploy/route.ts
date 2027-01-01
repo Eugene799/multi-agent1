@@ -361,7 +361,10 @@ export async function POST(request: Request) {
       );
     }
 
-    const gate = evaluatePreviewGate(project.checks);
+    const gate = evaluatePreviewGate(project.checks, {
+      files: project.files,
+      sandbox: project.sandboxVerification,
+    });
     if (!gate.open) {
       return NextResponse.json(
         {

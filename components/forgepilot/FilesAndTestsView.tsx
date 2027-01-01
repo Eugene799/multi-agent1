@@ -18,6 +18,7 @@ import {
   type SandboxRowsNote,
   type SandboxSetup,
 } from '@/lib/forgepilot/sandbox-verify';
+import { PLATFORM_CONFIG } from '@/lib/forgepilot/config';
 import { InteractiveProjectPreview } from './InteractiveProjectPreview';
 import {
   AlertTriangle,
@@ -464,8 +465,13 @@ export function ProjectFilesView({
 interface TestResultsViewProps {
   project: BuildProject;
   onInjectControlledError: () => void;
-  onRunAutoRepair: () => void;
+  onRunAutoRepair: () =>
+    | Promise<{ ok: boolean; notice?: string; error?: string } | void>
+    | void;
   onReRunChecks: () => void;
+  onMeasureProject?: (
+    projectId: string
+  ) => Promise<{ ok: boolean; notice?: string; error?: string }>;
   /** Which sandbox secrets are set, or null while the panel does not know yet. */
   sandboxSetup?: SandboxSetup | null;
 }
@@ -475,6 +481,7 @@ export function TestResultsView({
   onInjectControlledError,
   onRunAutoRepair,
   onReRunChecks,
+  onMeasureProject,
   sandboxSetup,
 }: TestResultsViewProps) {
   const passedCount = project.checks.filter(
@@ -496,8 +503,54 @@ export function TestResultsView({
     const timer = setInterval(() => setNow(Date.now()), 60_000);
     return () => clearInterval(timer);
   }, []);
-  const sandboxRowNames = new Set(['typescript-validation', 'production-build']);
-  // One note for these two rows: waiting for a run, or why it cannot run.
+  const sandboxRowNames = new Set([
+    'dependency-install',
+    'typescript-validation',
+    'production-build',
+    'unit-tests',
+    'api-endpoint-checks',
+    'database-schema-checks',
+  ]);
+  // One note for the sandbox-backed rows: waiting for a run, or why it cannot run.
+  const [isMeasuring, setIsMeasuring] = useState(false);
+  const [measureNotice, setMeasureNotice] = useState<string | null>(null);
+  const [isRepairing, setIsRepairing] = useState(false);
+  const [repairNotice, setRepairNotice] = useState<{
+    tone: 'ok' | 'error';
+    text: string;
+  } | null>(null);
+  const handleRepair = async () => {
+    if (isRepairing) return;
+    setIsRepairing(true);
+    try {
+      const result = await onRunAutoRepair();
+      if (result) {
+        setRepairNotice(
+          result.ok
+            ? { tone: 'ok', text: result.notice ?? 'Repair finished.' }
+            : { tone: 'error', text: result.error ?? 'Repair failed.' }
+        );
+      }
+    } catch (error) {
+      setRepairNotice({
+        tone: 'error',
+        text: error instanceof Error ? error.message : 'Repair failed.',
+      });
+    } finally {
+      setIsRepairing(false);
+    }
+  };
+  const handleMeasure = async () => {
+    if (!onMeasureProject || isMeasuring) return;
+    setIsMeasuring(true);
+    const result = await onMeasureProject(project.id);
+    setMeasureNotice(
+      result.ok
+        ? result.notice ?? 'Checks measured.'
+        : result.error ?? 'Could not measure this build.'
+    );
+    setIsMeasuring(false);
+  };
   const pendingText = sandboxPendingLabel(project, now);
   const rowsNote: SandboxRowsNote | null = sandboxSetup
     ? sandboxRowsNote(sandboxSetup, project, now)
@@ -525,6 +578,16 @@ export function TestResultsView({
           >
             Re-Run All 11 Checks
           </button>
+          {onMeasureProject && (
+            <button
+              type="button"
+              disabled={isMeasuring}
+              onClick={() => void handleMeasure()}
+              className="px-3.5 py-2 text-xs font-medium text-text bg-surface border border-line-strong rounded-lg hover:bg-surface-2 transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
+            >
+              {isMeasuring ? 'Measuring…' : 'Measure Checks & Request Sandbox'}
+            </button>
+          )}
           <button
             type="button"
             onClick={onInjectControlledError}
@@ -534,14 +597,52 @@ export function TestResultsView({
           </button>
           <button
             type="button"
-            onClick={onRunAutoRepair}
-            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-blue-600 rounded-lg hover:bg-blue-700 transition-colors whitespace-nowrap shrink-0"
+            disabled={isRepairing}
+            onClick={() => void handleRepair()}
+            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-blue-600 rounded-lg hover:bg-blue-700 transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
           >
             <Wrench className="w-3.5 h-3.5" />
-            Run Review & Repair Agent
+            {isRepairing ? 'Repairing…' : 'Run Review & Repair Agent'}
           </button>
         </div>
       </div>
+
+      {measureNotice && (
+        <div
+          role="status"
+          data-testid="measure-notice"
+          className="rounded-lg border border-blue-200 bg-blue-50 p-4 text-xs leading-relaxed text-blue-950"
+        >
+          {measureNotice}
+        </div>
+      )}
+
+      {repairNotice && (
+        <div
+          role={repairNotice.tone === 'error' ? 'alert' : 'status'}
+          data-testid="repair-notice"
+          className={`rounded-lg border p-4 text-xs leading-relaxed ${
+            repairNotice.tone === 'error'
+              ? 'border-red-200 bg-red-50 text-red-950'
+              : 'border-emerald-200 bg-emerald-50 text-emerald-950'
+          }`}
+        >
+          {repairNotice.text}
+        </div>
+      )}
+
+      {project.storedDataWarnings && project.storedDataWarnings.length > 0 && (
+        <div
+          role="status"
+          data-testid="stored-data-warnings"
+          className="rounded-lg border border-amber-200 bg-amber-50 p-4 text-xs leading-relaxed text-amber-950"
+        >
+          <p className="font-semibold">Stored record repairs and flags</p>
+          {project.storedDataWarnings.map((warning, index) => (
+            <p key={index}>{warning}</p>
+          ))}
+        </div>
+      )}
 
       {/* Verification Status Summary Banner */}
       <div
@@ -563,12 +664,14 @@ export function TestResultsView({
           </div>
           <p className="text-xs mt-1 opacity-90">
             {failedCount > 0
-              ? 'Click "Run Review & Repair Agent" to inspect failing diagnostics, patch the root cause, and re-run affected checks.'
-              : 'All dependency, TypeScript, ESLint, unit test, route, API, PostgreSQL schema, secret scan, and security checks passed.'}
+              ? 'Click "Run Review & Repair Agent". The two injected demo faults are fixed locally; other failed checks go to the saved Review & Repair agent model.'
+              : notRunCount > 0
+                ? `${passedCount} check(s) passed and ${notRunCount} have not run yet. Use "Measure Checks & Request Sandbox" to run the in-process checks with measured timing and ask for the real sandbox checks.`
+                : 'All dependency, TypeScript, build, unit test, route, API, PostgreSQL schema, secret scan, and security checks passed.'}
           </p>
         </div>
         <div className="font-mono text-xs font-semibold tabular-nums shrink-0">
-          Repair Attempts Used: {project.repairs.length} / 3 Max
+          Repair Attempts Used: {project.repairs.length} / {PLATFORM_CONFIG.maxRepairAttempts} Max
         </div>
       </div>
 
@@ -657,7 +760,7 @@ export function TestResultsView({
               Review & Repair Agent · Traceable Patch Ledger
             </h2>
             <p className="text-xs text-muted mt-0.5">
-              Records every automated diagnostic analysis, root cause, surgical file patch, and re-verification outcome
+              Records every repair attempt: the failure symptom, the patch applied, and the re-verification outcome
             </p>
           </div>
           <span className="font-mono text-xs text-muted tabular-nums">
@@ -667,9 +770,11 @@ export function TestResultsView({
 
         {project.repairs.length === 0 ? (
           <div className="py-6 text-xs text-muted">
-            No repair attempts needed yet for this build. Use{' '}
+            No repair attempts yet for this build. Use{' '}
             <strong>Inject Controlled Build Error</strong> followed by{' '}
-            <strong>Run Review & Repair Agent</strong> to test the Phase 6 acceptance gate.
+            <strong>Run Review & Repair Agent</strong> to test the local
+            controlled-fault repair. Other failed checks go to the saved Review &
+            Repair agent model.
           </div>
         ) : (
           <div className="mt-4 space-y-3">

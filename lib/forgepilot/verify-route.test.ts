@@ -18,10 +18,17 @@ const { POST: saveState } = await import('@/app/api/projects/route');
 const { createAccount, createSession, sessionCookieName } = await import('./auth');
 const { LEGACY_WORKSPACE_ID, readPlatformState, writePlatformState } = await import('./store');
 const { INITIAL_AGENTS, PLATFORM_CONFIG } = await import('./config');
-const { createInitialProjects } = await import('./engine');
+const { createInitialProjects } = await import('./demo-fixtures');
 const { sandboxCheckRows, sandboxPendingLabel, sandboxRowsNote, withSandboxVerification } =
   await import('./sandbox-verify');
 const { SANDBOX_DEPENDENCY_VERSIONS } = await import('./sandbox-manifest');
+const {
+  consumeBuildCredit,
+  readCreditBalance,
+  recordBuildCreditCharge,
+  refundBuildCreditForFailedProject,
+} = await import('./credits');
+const { all, run } = await import('./db');
 const { cleanUpTestRun, dropTestSchema } = await import('./test-run');
 
 function request(url: string, init: RequestInit = {}, token = TOKEN): Request {
@@ -52,10 +59,14 @@ async function saveEmptyProject(id: string): Promise<void> {
   });
 }
 
-async function saveProject(id: string, updatedAt = '2026-01-01T00:00:00.000Z'): Promise<void> {
+async function saveProject(
+  id: string,
+  updatedAt = '2026-01-01T00:00:00.000Z',
+  overrides: Partial<BuildProject> = {}
+): Promise<void> {
   const [seed] = createInitialProjects(INITIAL_AGENTS);
   assert.ok(seed, 'seed project should exist');
-  const project = { ...seed, id, name: `Verified ${id}`, updatedAt };
+  const project = { ...seed, id, name: `Verified ${id}`, updatedAt, ...overrides };
   // Every save writes the whole workspace, so keep the list here.
   saved = [...saved.filter((entry) => entry.id !== id), project];
   await writePlatformState(LEGACY_WORKSPACE_ID, {
@@ -155,12 +166,14 @@ test('the runner can read one build and save its real results', async () => {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
+        install: { ok: true, durationMs: 800, output: 'Dependencies installed.' },
         tsc: {
           ok: false,
           durationMs: 1200,
           output: "src/app/page.tsx(3,5): error TS2322: Type 'string' is not assignable to type 'number'.",
         },
         build: { ok: false, durationMs: 4000, output: "Module not found: Can't resolve 'pg'" },
+        tests: { ok: true, durationMs: 450, output: 'All tests passed.' },
         fullStack: {
           migrations: { ok: false, durationMs: 12, output: 'PostgreSQL migration check failed: syntax error' },
           api: { ok: false, durationMs: 0, output: 'The app was not started because migrations failed.' },
@@ -434,4 +447,248 @@ test('a result without command fields is refused', async () => {
   );
 
   assert.equal(response.status, 400);
+});
+
+async function setCredits(
+  planCredits: number,
+  packCredits: number,
+  stripeLivemode = false
+): Promise<void> {
+  const now = new Date().toISOString();
+  await run(
+    `INSERT INTO workspace_credits
+       (workspace_id, stripe_livemode, plan_credits, pack_credits, period_end, updated_at)
+     VALUES (?, ?, ?, ?, NULL, ?)
+     ON CONFLICT (workspace_id, stripe_livemode) DO UPDATE SET
+       plan_credits = excluded.plan_credits,
+       pack_credits = excluded.pack_credits,
+       updated_at = excluded.updated_at`,
+    [LEGACY_WORKSPACE_ID, stripeLivemode ? 1 : 0, planCredits, packCredits, now]
+  );
+}
+
+function sandboxBody(ok: boolean): string {
+  return JSON.stringify({
+    install: { ok, durationMs: 100, output: ok ? 'Installed.' : 'Install failed.' },
+    tsc: {
+      ok,
+      durationMs: 100,
+      output: ok ? '' : 'src/app/page.tsx(1,1): error TS2322: Bad type.',
+    },
+    build: { ok, durationMs: 200, output: ok ? 'Compiled.' : 'Build failed.' },
+    tests: { ok, durationMs: 50, output: ok ? 'Passed.' : 'Failed.' },
+    fullStack: {
+      migrations: { ok, durationMs: 10, output: ok ? 'Applied.' : 'Migration failed.' },
+      api: { ok, durationMs: 20, output: ok ? 'HTTP 200.' : 'API failed.' },
+    },
+  });
+}
+
+async function saveSandboxResult(id: string, ok: boolean): Promise<Response> {
+  return saveResult(
+    request(`http://localhost/api/verify/${id}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: sandboxBody(ok),
+    }),
+    params(id)
+  );
+}
+
+test('sandbox verification refunds a failed model build credit once', async () => {
+  const projectId = 'proj-verify-refund-plan';
+  await setCredits(2, 0, false);
+  const spent = await consumeBuildCredit(LEGACY_WORKSPACE_ID, false);
+  assert.equal(spent.allowed, true);
+  assert.equal(spent.spentFrom, 'plan');
+  await recordBuildCreditCharge(LEGACY_WORKSPACE_ID, projectId, false, 'plan');
+  await saveProject(projectId, '2026-01-01T00:00:00.000Z', {
+    status: 'running',
+    generationSource: 'model',
+  });
+  assert.equal((await readCreditBalance(LEGACY_WORKSPACE_ID, false)).planCredits, 1);
+
+  const passed = await saveSandboxResult(projectId, true);
+  assert.equal(passed.status, 200);
+  let stored = (await readPlatformState(LEGACY_WORKSPACE_ID)).projects.find(
+    (entry) => entry.id === projectId
+  );
+  assert.notEqual(stored?.status, 'failed');
+  assert.equal(
+    (await readCreditBalance(LEGACY_WORKSPACE_ID, false)).planCredits,
+    1,
+    'a passing sandbox run does not refund the build credit'
+  );
+  let charges = await all<{ refunded_at: string | null }>(
+    'SELECT refunded_at FROM build_credit_charges WHERE workspace_id = ? AND project_id = ?',
+    [LEGACY_WORKSPACE_ID, projectId]
+  );
+  assert.equal(charges[0]?.refunded_at, null);
+
+  const failed = await saveSandboxResult(projectId, false);
+  assert.equal(failed.status, 200);
+  const failedBody = (await failed.json()) as { status?: string };
+  assert.equal(failedBody.status, 'failed');
+  stored = (await readPlatformState(LEGACY_WORKSPACE_ID)).projects.find(
+    (entry) => entry.id === projectId
+  );
+  assert.equal(stored?.status, 'failed');
+  assert.equal(
+    (await readCreditBalance(LEGACY_WORKSPACE_ID, false)).planCredits,
+    2,
+    'the failed model build gets its plan credit back'
+  );
+  charges = await all<{ refunded_at: string | null }>(
+    'SELECT refunded_at FROM build_credit_charges WHERE workspace_id = ? AND project_id = ?',
+    [LEGACY_WORKSPACE_ID, projectId]
+  );
+  assert.ok(charges[0]?.refunded_at, 'the charge row is marked refunded');
+
+  const failedAgain = await saveSandboxResult(projectId, false);
+  assert.equal(failedAgain.status, 200);
+  assert.equal(
+    (await readCreditBalance(LEGACY_WORKSPACE_ID, false)).planCredits,
+    2,
+    'a repeated failed result does not refund again'
+  );
+
+  await saveSandboxResult(projectId, true);
+  const failedThird = await saveSandboxResult(projectId, false);
+  assert.equal(failedThird.status, 200);
+  assert.equal(
+    (await readCreditBalance(LEGACY_WORKSPACE_ID, false)).planCredits,
+    2,
+    'a later failed result for the same charge does not refund twice'
+  );
+});
+
+test('sandbox verification refunds a pack credit from the bucket that paid', async () => {
+  const projectId = 'proj-verify-refund-pack';
+  await setCredits(0, 1, false);
+  const spent = await consumeBuildCredit(LEGACY_WORKSPACE_ID, false);
+  assert.equal(spent.allowed, true);
+  assert.equal(spent.spentFrom, 'pack');
+  await recordBuildCreditCharge(LEGACY_WORKSPACE_ID, projectId, false, 'pack');
+  await saveProject(projectId, '2026-01-01T00:00:01.000Z', {
+    status: 'running',
+    generationSource: 'model',
+  });
+
+  const failed = await saveSandboxResult(projectId, false);
+  assert.equal(failed.status, 200);
+  assert.deepEqual(await readCreditBalance(LEGACY_WORKSPACE_ID, false), {
+    planCredits: 0,
+    packCredits: 1,
+    totalCredits: 1,
+  });
+});
+
+test('sandbox verification refunds only the Stripe mode the build charge used', async () => {
+  const projectId = 'proj-verify-refund-live';
+  await setCredits(0, 0, false);
+  await setCredits(0, 1, true);
+  const spent = await consumeBuildCredit(LEGACY_WORKSPACE_ID, true);
+  assert.equal(spent.allowed, true);
+  assert.equal(spent.spentFrom, 'pack');
+  await recordBuildCreditCharge(LEGACY_WORKSPACE_ID, projectId, true, 'pack');
+  await saveProject(projectId, '2026-01-01T00:00:02.000Z', {
+    status: 'running',
+    generationSource: 'model',
+  });
+
+  const failed = await saveSandboxResult(projectId, false);
+  assert.equal(failed.status, 200);
+  assert.deepEqual(await readCreditBalance(LEGACY_WORKSPACE_ID, true), {
+    planCredits: 0,
+    packCredits: 1,
+    totalCredits: 1,
+  });
+  assert.deepEqual(await readCreditBalance(LEGACY_WORKSPACE_ID, false), {
+    planCredits: 0,
+    packCredits: 0,
+    totalCredits: 0,
+  });
+});
+
+test('sandbox verification does not refund a fallback build or an already failed build', async () => {
+  const fallbackId = 'proj-verify-refund-fallback';
+  await setCredits(2, 0, false);
+  await consumeBuildCredit(LEGACY_WORKSPACE_ID, false);
+  await recordBuildCreditCharge(LEGACY_WORKSPACE_ID, fallbackId, false, 'plan');
+  await saveProject(fallbackId, '2026-01-01T00:00:03.000Z', {
+    status: 'running',
+    generationSource: 'deterministic-fallback',
+  });
+  const fallbackFailed = await saveSandboxResult(fallbackId, false);
+  assert.equal(fallbackFailed.status, 200);
+  assert.equal(
+    (await readCreditBalance(LEGACY_WORKSPACE_ID, false)).planCredits,
+    1,
+    'a deterministic fallback build does not get a model build refund'
+  );
+  const fallbackCharges = await all<{ refunded_at: string | null }>(
+    'SELECT refunded_at FROM build_credit_charges WHERE workspace_id = ? AND project_id = ?',
+    [LEGACY_WORKSPACE_ID, fallbackId]
+  );
+  assert.equal(fallbackCharges[0]?.refunded_at, null);
+
+  const failedId = 'proj-verify-refund-already-failed';
+  await setCredits(2, 0, false);
+  await consumeBuildCredit(LEGACY_WORKSPACE_ID, false);
+  await recordBuildCreditCharge(LEGACY_WORKSPACE_ID, failedId, false, 'plan');
+  await saveProject(failedId, '2026-01-01T00:00:04.000Z', {
+    status: 'failed',
+    generationSource: 'model',
+  });
+  const alreadyFailed = await saveSandboxResult(failedId, false);
+  assert.equal(alreadyFailed.status, 200);
+  assert.equal(
+    (await readCreditBalance(LEGACY_WORKSPACE_ID, false)).planCredits,
+    1,
+    'sandbox verification that does not change the status to failed refunds nothing'
+  );
+});
+
+test('a build credit charge refunds once across concurrent claims', async () => {
+  const projectId = 'proj-verify-refund-race';
+  await setCredits(1, 0, false);
+  await consumeBuildCredit(LEGACY_WORKSPACE_ID, false);
+  await recordBuildCreditCharge(LEGACY_WORKSPACE_ID, projectId, false, 'plan');
+
+  const results = await Promise.all([
+    refundBuildCreditForFailedProject(LEGACY_WORKSPACE_ID, projectId),
+    refundBuildCreditForFailedProject(LEGACY_WORKSPACE_ID, projectId),
+  ]);
+  assert.equal(
+    results.filter((result) => result.refunded).length,
+    1,
+    'only one concurrent claim gives the credit back'
+  );
+  assert.equal((await readCreditBalance(LEGACY_WORKSPACE_ID, false)).planCredits, 1);
+});
+
+test('a newer model build charge supersedes older charges for the same project', async () => {
+  const projectId = 'proj-verify-refund-superseded';
+  await setCredits(3, 0, false);
+  await consumeBuildCredit(LEGACY_WORKSPACE_ID, false);
+  await consumeBuildCredit(LEGACY_WORKSPACE_ID, false);
+  await recordBuildCreditCharge(LEGACY_WORKSPACE_ID, projectId, false, 'plan');
+  await recordBuildCreditCharge(LEGACY_WORKSPACE_ID, projectId, false, 'plan');
+
+  const first = await refundBuildCreditForFailedProject(LEGACY_WORKSPACE_ID, projectId);
+  const second = await refundBuildCreditForFailedProject(LEGACY_WORKSPACE_ID, projectId);
+  assert.equal(first.refunded, true);
+  assert.equal(second.refunded, false, 'the older charge cannot be refunded later');
+  assert.equal((await readCreditBalance(LEGACY_WORKSPACE_ID, false)).planCredits, 2);
+  const rows = await all<{ refunded_at: string | null; superseded_at: string | null }>(
+    `SELECT refunded_at, superseded_at FROM build_credit_charges
+     WHERE workspace_id = ? AND project_id = ? ORDER BY created_at, id`,
+    [LEGACY_WORKSPACE_ID, projectId]
+  );
+  assert.equal(rows.length, 2);
+  assert.equal(rows.filter((row) => row.refunded_at !== null).length, 1);
+  assert.equal(
+    rows.filter((row) => row.refunded_at === null && row.superseded_at !== null).length,
+    1
+  );
 });

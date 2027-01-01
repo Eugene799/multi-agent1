@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useState } from 'react';
+import { gateCheckStatusLabel } from '@/lib/forgepilot/build-gates';
 import {
   CheckCircle2,
   ExternalLink,
@@ -273,6 +274,13 @@ export function ProductionReleasePanel({
   const verificationOpen = Boolean(data?.gates.verification.open);
   const clientApproved = Boolean(data?.gates.clientApproved);
   const currentIsActive = Boolean(data?.currentBuild.isActive);
+  const releaseGateDescribedBy =
+    [
+      !verificationOpen ? 'release-verification-gate' : '',
+      !clientApproved ? 'release-client-approval-gate' : '',
+    ]
+      .filter(Boolean)
+      .join(' ') || undefined;
 
   return (
     <section className="surface p-6 space-y-4" data-testid="production-release-panel">
@@ -410,7 +418,10 @@ export function ProductionReleasePanel({
 
           <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
             <div
+              id="release-verification-gate"
               data-testid="release-verification-gate"
+              role="status"
+              aria-live="polite"
               className={`rounded-lg border p-3 text-xs ${
                 verificationOpen
                   ? 'border-[#a7f3d0] bg-[#ecfdf5] text-[#065f46]'
@@ -433,7 +444,7 @@ export function ProductionReleasePanel({
                   <ul className="mt-1 list-disc space-y-0.5 pl-4">
                     {data.gates.verification.blockingChecks.map((check) => (
                       <li key={check.id}>
-                        {check.name} ({check.status})
+                        {check.name} ({gateCheckStatusLabel(check.status)})
                       </li>
                     ))}
                   </ul>
@@ -441,7 +452,10 @@ export function ProductionReleasePanel({
             </div>
 
             <div
+              id="release-client-approval-gate"
               data-testid="release-client-approval-gate"
+              role="status"
+              aria-live="polite"
               className={`rounded-lg border p-3 text-xs ${
                 clientApproved
                   ? 'border-[#a7f3d0] bg-[#ecfdf5] text-[#065f46]'
@@ -499,6 +513,7 @@ export function ProductionReleasePanel({
               <button
                 type="submit"
                 data-testid="create-production-release"
+                aria-describedby={releaseGateDescribedBy}
                 disabled={
                   busy !== '' ||
                   !authorized ||

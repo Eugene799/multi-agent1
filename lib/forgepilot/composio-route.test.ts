@@ -22,7 +22,7 @@ const {
   verifyComposioConnectState,
 } = await import('./composio');
 const { resetCloudflareTokenCheckCacheForTests } = await import('./composio-cloudflare');
-const { createInitialProjects } = await import('./engine');
+const { createInitialProjects } = await import('./demo-fixtures');
 const { INITIAL_AGENTS, PLATFORM_CONFIG } = await import('./config');
 const { listAudit, recordAudit, writePlatformState } = await import('./store');
 const { GET: auditGET } = await import('@/app/api/audit/route');

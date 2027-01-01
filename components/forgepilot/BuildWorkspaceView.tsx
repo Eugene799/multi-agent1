@@ -6,6 +6,7 @@ import {
   BUILD_PROMPT_MAX_CHARS,
   PROJECT_TYPE_CATALOG,
 } from '@/lib/forgepilot/config';
+import { measuredTaskDurationMs } from '@/lib/forgepilot/engine';
 import type {
   AgentDefinition,
   BuildProfileId,
@@ -36,6 +37,9 @@ interface BuildWorkspaceViewProps {
   }) => void;
   onCancelBuild: () => void;
   onRetryBuild: () => void;
+  onMeasureProject?: (
+    projectId: string
+  ) => Promise<{ ok: boolean; notice?: string; error?: string }>;
   onNavigate: (tab: NavigationTabId) => void;
 }
 
@@ -49,8 +53,11 @@ export function BuildWorkspaceView({
   onRunBuildFromWorkspace,
   onCancelBuild,
   onRetryBuild,
+  onMeasureProject,
   onNavigate,
 }: BuildWorkspaceViewProps) {
+  const [isMeasuring, setIsMeasuring] = useState(false);
+  const [measureNotice, setMeasureNotice] = useState<string | null>(null);
   const [promptDraft, setPromptDraft] = useState(project.prompt);
   const [selectedType, setSelectedType] = useState<ProjectType>(
     project.projectType
@@ -89,6 +96,18 @@ export function BuildWorkspaceView({
   const displayedSeconds: number | null = isRunningBuild
     ? liveElapsedSeconds
     : project.elapsedSeconds;
+
+  const handleMeasure = async () => {
+    if (!onMeasureProject || isMeasuring) return;
+    setIsMeasuring(true);
+    const result = await onMeasureProject(project.id);
+    setMeasureNotice(
+      result.ok
+        ? result.notice ?? 'Checks measured.'
+        : result.error ?? 'Could not measure this build.'
+    );
+    setIsMeasuring(false);
+  };
 
   return (
     <div className="space-y-6">
@@ -165,6 +184,17 @@ export function BuildWorkspaceView({
             Retry Build
           </button>
 
+          {onMeasureProject && (
+            <button
+              type="button"
+              disabled={isMeasuring}
+              onClick={() => void handleMeasure()}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-text bg-surface border border-line-strong rounded-lg hover:bg-surface-2 transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
+            >
+              {isMeasuring ? 'Measuring…' : 'Measure checks'}
+            </button>
+          )}
+
           {isRunningBuild && (
             <button
               type="button"
@@ -184,6 +214,29 @@ export function BuildWorkspaceView({
           className="space-y-1 rounded-card border border-amber-200 bg-amber-50 p-4 text-xs leading-relaxed text-amber-950"
         >
           {project.importWarnings.map((warning, index) => (
+            <p key={index}>{warning}</p>
+          ))}
+        </div>
+      )}
+
+      {measureNotice && (
+        <div
+          role="status"
+          data-testid="measure-notice"
+          className="rounded-card border border-accent/25 bg-accent-soft p-4 text-xs leading-relaxed text-text"
+        >
+          {measureNotice}
+        </div>
+      )}
+
+      {project.storedDataWarnings && project.storedDataWarnings.length > 0 && (
+        <div
+          role="status"
+          data-testid="stored-data-warnings"
+          className="space-y-1 rounded-card border border-amber-200 bg-amber-50 p-4 text-xs leading-relaxed text-amber-950"
+        >
+          <p className="font-semibold">Stored record repairs and flags</p>
+          {project.storedDataWarnings.map((warning, index) => (
             <p key={index}>{warning}</p>
           ))}
         </div>
@@ -254,11 +307,11 @@ export function BuildWorkspaceView({
 
           <div>
             <span className="block text-xs font-semibold text-text mb-1">
-              Recorded model &amp; slot settings
+              Saved model &amp; slot settings
             </span>
             <div className="flex items-center justify-between rounded-lg border border-line bg-surface-2 px-3 py-2 text-xs">
               <span className="font-mono text-text truncate">
-                {project.selectedAgents.length} planned agents · {project.concurrencyLimit} recorded slots
+                {project.selectedAgents.length} planned agents · {project.concurrencyLimit} Auto Router slots
               </span>
               <button
                 type="button"
@@ -269,7 +322,7 @@ export function BuildWorkspaceView({
               </button>
             </div>
             <p className="mt-1 text-[11px] text-muted">
-              Saved on the plan. Live builds use the server&apos;s configured build model; agents do not run in parallel during a build.
+              Auto Router runs routed agents in parallel up to {project.concurrencyLimit} saved slots. A build makes one generation call; the saved Software Architect model and system prompt lead generation.
             </p>
           </div>
         </div>
@@ -313,12 +366,41 @@ export function BuildWorkspaceView({
           </div>
           <p className="mt-1 text-[11px] text-muted">
             ForgePilot patches only the files the model changes. Other files in this project stay
-            unchanged. This prompt is sent to the server&apos;s configured build model. System prompts
-            apply only to on-demand agent tasks; per-agent model choices are saved preferences shown
-            on planned tasks.
+            unchanged. Improvements use the saved Review &amp; Repair agent model and system prompt;
+            new builds use the saved Software Architect model and system prompt. Targeted agent tasks
+            use each agent&apos;s saved model and prompt. Auto Router runs routed agents in parallel up
+            to the saved concurrency limit. Planned tasks stay a plan until an agent task runs.
           </p>
         </div>
       </div>
+
+      {project.timings && (
+        <div className="surface p-4" data-testid="build-timings">
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <h2 className="text-xs font-semibold text-text">Measured server build timing</h2>
+            <span className="font-mono text-[11px] text-muted tabular-nums">
+              total {project.timings.durationMs} ms
+            </span>
+          </div>
+          <ul className="mt-2 grid gap-1.5 sm:grid-cols-2 lg:grid-cols-4">
+            {project.timings.steps.map((step) => (
+              <li
+                key={step.id}
+                className="rounded-lg border border-line bg-surface-2 px-3 py-2 text-[11px]"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-medium text-text">{step.label}</span>
+                  <span className="font-mono tabular-nums text-muted">{step.durationMs} ms</span>
+                </div>
+                <div className="mt-0.5 text-muted">
+                  {step.outcome}
+                  {step.detail ? ` · ${step.detail}` : ''}
+                </div>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
 
       {/* Workspace Mode Switcher: Task Dependency DAG | Live Application Preview | Build Logs */}
       <div className="surface p-6">
@@ -392,10 +474,10 @@ export function BuildWorkspaceView({
             <div className="space-y-4 pt-2 border-t border-line">
               <div className="flex items-center justify-between">
                 <h2 className="text-sm font-bold text-text">
-                  5-Wave Planned Task Schedule
+                  5-Wave Task Schedule
                 </h2>
                 <span className="text-xs font-mono text-muted tabular-nums">
-                  {project.tasks.length} planned tasks across up to 5 waves
+                  {project.tasks.length} tasks across up to 5 waves (planned and real runs)
                 </span>
               </div>
               {waves.map((wave) => {
@@ -430,14 +512,16 @@ export function BuildWorkspaceView({
                                 className={`font-mono tabular-nums ${
                                   task.status === 'completed'
                                     ? 'text-emerald-700 font-medium'
-                                    : task.status === 'running'
-                                      ? 'text-blue-700 font-medium'
-                                      : 'text-muted'
+                                    : task.status === 'failed'
+                                      ? 'text-red-700 font-medium'
+                                      : task.status === 'running'
+                                        ? 'text-blue-700 font-medium'
+                                        : 'text-muted'
                                 }`}
                               >
                                 {task.status} ·{' '}
-                                {task.durationMs > 0
-                                  ? `${(task.durationMs / 1000).toFixed(1)}s`
+                                {measuredTaskDurationMs(task) > 0
+                                  ? `${(measuredTaskDurationMs(task) / 1000).toFixed(1)}s`
                                   : 'not measured'}
                               </span>
                             </div>
@@ -447,14 +531,26 @@ export function BuildWorkspaceView({
                             <p className="text-xs text-muted mt-1">
                               {task.outputSummary || task.description}
                             </p>
+                            {task.failureReason && (
+                              <p className="mt-1 rounded border border-red-200 bg-red-50 p-1.5 text-[11px] text-red-800">
+                                Failure: {task.failureReason}
+                              </p>
+                            )}
                           </div>
 
                           <div className="mt-3 pt-2 border-t border-line/80 text-xs text-muted font-mono space-y-0.5">
                             <div className="truncate">
-                              Model preference: {task.assignedModel}
+                              Saved model: {task.assignedModel}
+                              {task.providerSource ? ` · ${task.providerSource}` : ' · planned only'}
                             </div>
+                            {task.totalTokens !== undefined && (
+                              <div className="truncate">
+                                Tokens: {task.promptTokens ?? 0} prompt + {task.completionTokens ?? 0}{' '}
+                                completion = {task.totalTokens} total
+                              </div>
+                            )}
                             <div className="truncate">
-                              Files: {task.targetFiles.join(', ')}
+                              Files: {task.targetFiles.length > 0 ? task.targetFiles.join(', ') : 'none recorded'}
                             </div>
                             <div className="truncate">
                               Prereqs:{' '}

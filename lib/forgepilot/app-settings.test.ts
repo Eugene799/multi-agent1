@@ -39,7 +39,7 @@ const {
 const { all, run, transaction } = await import('./db');
 const { cleanUpTestRun, dropTestSchema } = await import('./test-run');
 const { createAccount, createSession, sessionCookieName } = await import('./auth');
-const { createInitialProjects } = await import('./engine');
+const { createInitialProjects } = await import('./demo-fixtures');
 const { INITIAL_AGENTS, PLATFORM_CONFIG } = await import('./config');
 const { writePlatformState } = await import('./store');
 const { deleteWorkspaceData } = await import('./account-data');

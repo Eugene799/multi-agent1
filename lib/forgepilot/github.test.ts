@@ -38,7 +38,7 @@ const {
   createSession,
   sessionCookieName,
 } = await import('./auth');
-const { createInitialProjects } = await import('./engine');
+const { createInitialProjects } = await import('./demo-fixtures');
 const { INITIAL_AGENTS, PLATFORM_CONFIG } = await import('./config');
 const { listAudit, readPlatformState, writePlatformState } = await import('./store');
 const { cleanUpTestRun, dropTestSchema } = await import('./test-run');

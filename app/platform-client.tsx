@@ -481,6 +481,9 @@ export default function ForgePilotPlatformPage({
           agentModels: Object.fromEntries(
             agents.map((agent) => [agent.id, agent.assignedModel])
           ),
+          agentPrompts: Object.fromEntries(
+            agents.map((agent) => [agent.id, agent.systemPrompt])
+          ),
         }),
       });
     } catch {
@@ -838,6 +841,12 @@ export default function ForgePilotPlatformPage({
           agentTimeouts: Object.fromEntries(
             agents.map((agent) => [agent.id, clampAgentTimeoutMs(agent.timeoutMs)])
           ),
+          agentModels: Object.fromEntries(
+            agents.map((agent) => [agent.id, agent.assignedModel])
+          ),
+          agentPrompts: Object.fromEntries(
+            agents.map((agent) => [agent.id, agent.systemPrompt])
+          ),
         }),
       });
       const data = (await response.json().catch(() => null)) as
@@ -848,6 +857,8 @@ export default function ForgePilotPlatformPage({
               agentId: AgentId;
               model: string;
               latencyMs: number;
+              promptTokens?: number;
+              completionTokens?: number;
               totalTokens: number;
               changedPaths: string[];
             };
@@ -855,11 +866,24 @@ export default function ForgePilotPlatformPage({
               agentId: AgentId;
               model: string;
               latencyMs: number;
+              promptTokens?: number;
+              completionTokens?: number;
               totalTokens: number;
               changedPaths: string[];
             }>;
           }
         | null;
+
+      // Even a failed run can return the project with its failed task record.
+      // Save it, so the failure reason and token counts stay on the task card.
+      if (data?.project) {
+        const updatedProject = data.project;
+        commitProjects((current) =>
+          current.map((project) =>
+            project.id === updatedProject.id ? updatedProject : project
+          )
+        );
+      }
 
       if (!response.ok || !data?.project) {
         return {
@@ -870,33 +894,29 @@ export default function ForgePilotPlatformPage({
         };
       }
 
-      const updatedProject = data.project;
-      commitProjects((current) =>
-        current.map((project) =>
-          project.id === updatedProject.id ? updatedProject : project
-        )
-      );
-
       if (data.execution) {
         const execution = data.execution;
         return {
           ok: true,
           notice: `${execution.agentId} completed with ${execution.model} (${(
             execution.latencyMs / 1000
-          ).toFixed(1)}s, ${execution.totalTokens} tokens, ${
-            execution.changedPaths.length
-          } file(s) updated).`,
+          ).toFixed(1)}s, ${execution.totalTokens} tokens: ${execution.promptTokens ?? 0} prompt + ${
+            execution.completionTokens ?? 0
+          } completion, ${execution.changedPaths.length} file(s) updated).`,
         };
       }
 
       const executions = data.executions ?? [];
       return {
         ok: true,
-        notice: `Auto Router executed ${executions
+        notice: `Auto Router ran ${executions
           .map((execution) => execution.agentId)
-          .join(' → ')} with ${executions[0]?.model ?? 'the configured model'} (${
-          executions.reduce((sum, execution) => sum + execution.changedPaths.length, 0)
-        } file(s) updated).`,
+          .join(', ')} in parallel up to the project concurrency limit with ${
+          executions[0]?.model ?? 'the configured model'
+        } (${executions.reduce(
+          (sum, execution) => sum + execution.changedPaths.length,
+          0
+        )} file(s) updated).`,
       };
     } catch (error) {
       return {
@@ -905,6 +925,103 @@ export default function ForgePilotPlatformPage({
           error instanceof Error
             ? `Could not reach /api/agents/execute: ${error.message}`
             : 'Could not reach /api/agents/execute.',
+      };
+    }
+  };
+
+  // Re-runs the in-process checks with measured timing and asks for a real
+  // sandbox run. The route writes the project on the server, so this replaces
+  // the local copy without a second state save.
+  const measureProjectOnServer = async (
+    projectId: string
+  ): Promise<{ ok: boolean; notice?: string; error?: string }> => {
+    try {
+      const response = await fetch(
+        `/api/projects/${encodeURIComponent(projectId)}/measure`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: '{}',
+        }
+      );
+      const data = (await response.json().catch(() => null)) as
+        | {
+            project?: BuildProject;
+            notice?: string;
+            error?: string | { message?: string };
+          }
+        | null;
+      if (data?.project && data.project.id === projectId) {
+        const updatedProject = data.project;
+        const nextProjects = projectsRef.current.map((project) =>
+          project.id === updatedProject.id ? updatedProject : project
+        );
+        projectsRef.current = nextProjects;
+        setProjects(nextProjects);
+        setSaveStatus('saved');
+      }
+      if (!response.ok || !data?.project) {
+        return {
+          ok: false,
+          error:
+            (typeof data?.error === 'string'
+              ? data.error
+              : data?.error?.message) ??
+            `Could not measure this build (HTTP ${response.status}).`,
+        };
+      }
+      return { ok: true, notice: data.notice };
+    } catch (error) {
+      return {
+        ok: false,
+        error:
+          error instanceof Error
+            ? `Could not reach the measure endpoint: ${error.message}`
+            : 'Could not reach the measure endpoint.',
+      };
+    }
+  };
+
+  const handleRestoreCheckpoint = async (
+    projectId: string,
+    checkpointVersion: number
+  ): Promise<{ ok: boolean; error?: string }> => {
+    try {
+      const response = await fetch(
+        `/api/projects/${encodeURIComponent(projectId)}/checkpoints`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ checkpointVersion }),
+        }
+      );
+      const data = (await response.json().catch(() => null)) as
+        | { project?: BuildProject; error?: string }
+        | null;
+      if (!response.ok || !data?.project) {
+        return {
+          ok: false,
+          error:
+            typeof data?.error === 'string'
+              ? data.error
+              : `Could not restore checkpoint (HTTP ${response.status}).`,
+        };
+      }
+      const restored = data.project;
+      const nextProjects = projectsRef.current.map((project) =>
+        project.id === restored.id ? restored : project
+      );
+      projectsRef.current = nextProjects;
+      setProjects(nextProjects);
+      setSaveStatus('saved');
+      return { ok: true };
+    } catch (error) {
+      return {
+        ok: false,
+        error:
+          error instanceof Error
+            ? `Could not reach the checkpoint service: ${error.message}`
+            : 'Could not reach the checkpoint service.',
       };
     }
   };
@@ -1007,54 +1124,119 @@ export default function ForgePilotPlatformPage({
     persistPlatformState({ projects: nextProjects });
   };
 
-  const handleRunAutoRepair = () => {
-    if (!activeProject) return;
+  const handleRunAutoRepair = async (): Promise<{
+    ok: boolean;
+    notice?: string;
+    error?: string;
+  }> => {
+    const currentProject = activeProject
+      ? projectsRef.current.find((project) => project.id === activeProject.id) ??
+        activeProject
+      : undefined;
+    if (!currentProject) {
+      return { ok: false, error: 'Create or open a project before repairing checks.' };
+    }
+    const failedChecks = currentProject.checks.filter(
+      (check) => check.status === 'failed'
+    );
+    if (failedChecks.length === 0) {
+      return { ok: true, notice: 'No failed checks to repair.' };
+    }
+    if (currentProject.repairs.length >= PLATFORM_CONFIG.maxRepairAttempts) {
+      return {
+        ok: false,
+        error: `Repair limit reached (${PLATFORM_CONFIG.maxRepairAttempts} attempts). Inspect the failed checks and edit the files manually.`,
+      };
+    }
+
     const repairOutcome = executeAutomaticRepair(
-      activeProject.files,
-      activeProject.checks,
-      activeProject.repairs,
+      currentProject.files,
+      currentProject.checks,
+      currentProject.repairs,
       PLATFORM_CONFIG.maxRepairAttempts
     );
 
-    const derivedStatus = deriveBuildStatusFromChecks(repairOutcome.updatedChecks);
-    const repairedAnyCheck = repairOutcome.updatedChecks.some(
-      (check) => check.status === 'repaired'
-    );
-    const updatedProject: BuildProject = {
-      ...activeProject,
-      status:
-        derivedStatus === 'failed'
-          ? 'failed'
-          : derivedStatus === 'running'
-            ? 'running'
-            : repairedAnyCheck
-              ? 'repaired'
-              : 'completed',
-      files: repairOutcome.repairedFiles,
-      checks: repairOutcome.updatedChecks,
-      // The repair patched files, so the old sandbox result no longer fits them.
-      sandboxVerification: undefined,
-      repairs: repairOutcome.newRepairs,
-      checkpointVersion: activeProject.checkpointVersion + 1,
-      logs: [
-        ...activeProject.logs,
-        {
-          id: `log-rep-${Date.now()}`,
-          timestamp: new Date().toISOString(),
-          level: repairOutcome.allResolved ? 'success' : 'warn',
-          agentId: 'review-repair-agent',
-          message: repairOutcome.allResolved
-            ? 'Review & Repair Agent synthesized a targeted patch; every check that ran passes.'
-            : 'Repair limit reached; manual inspection required.',
-        },
-      ],
-    };
+    if (repairOutcome.appliedCount > 0) {
+      const derivedStatus = deriveBuildStatusFromChecks(repairOutcome.updatedChecks);
+      const repairedAnyCheck = repairOutcome.updatedChecks.some(
+        (check) => check.status === 'repaired'
+      );
+      const updatedProject: BuildProject = {
+        ...currentProject,
+        status:
+          derivedStatus === 'failed'
+            ? 'failed'
+            : derivedStatus === 'running'
+              ? 'running'
+              : repairedAnyCheck
+                ? 'repaired'
+                : 'completed',
+        files: repairOutcome.repairedFiles,
+        checks: repairOutcome.updatedChecks,
+        // The repair patched files, so the old sandbox result no longer fits them.
+        sandboxVerification: undefined,
+        repairs: repairOutcome.newRepairs,
+        checkpointVersion: currentProject.checkpointVersion + 1,
+        logs: [
+          ...currentProject.logs,
+          {
+            id: `log-rep-${Date.now()}`,
+            timestamp: new Date().toISOString(),
+            level: repairOutcome.allResolved ? 'success' : 'warn',
+            agentId: 'review-repair-agent',
+            message: repairOutcome.allResolved
+              ? `Local controlled-fault repair patched ${repairOutcome.appliedCount} file(s); every check that ran passes. No model call was made.`
+              : `Local controlled-fault repair patched ${repairOutcome.appliedCount} file(s); some checks still fail and need manual or model-backed repair.`,
+          },
+        ],
+      };
 
-    const nextProjects = projects.map((p) =>
-      p.id === activeProject.id ? updatedProject : p
-    );
-    setProjects(nextProjects);
-    persistPlatformState({ projects: nextProjects });
+      const nextProjects = projectsRef.current.map((project) =>
+        project.id === updatedProject.id ? updatedProject : project
+      );
+      projectsRef.current = nextProjects;
+      setProjects(nextProjects);
+      persistPlatformState({ projects: nextProjects });
+      return repairOutcome.allResolved
+        ? {
+            ok: true,
+            notice: `Local controlled-fault repair patched ${repairOutcome.appliedCount} file(s). Every check that ran passes.`,
+          }
+        : {
+            ok: false,
+            error: `Local controlled-fault repair patched ${repairOutcome.appliedCount} file(s), but some checks still fail.`,
+          };
+    }
+
+    // No controlled demo fault matched. Ask the real Review & Repair agent
+    // model, using its saved model, system prompt and timeout settings.
+    const repairDirective = [
+      'Repair the failing verification checks in this build and return the corrected files in the JSON response.',
+      'Failed checks:',
+      ...failedChecks.map(
+        (check) =>
+          `- ${check.name}: ${(check.diagnostics || check.details || '')
+            .replace(/\s+/g, ' ')
+            .trim()}`
+      ),
+    ]
+      .join('\n')
+      .slice(0, 3000);
+    const outcome = await runServerAgentTask({
+      mode: 'targeted',
+      agentId: 'review-repair-agent',
+      directive: repairDirective,
+    });
+    if (!outcome.ok) {
+      return {
+        ok: false,
+        error: outcome.error ?? 'The Review & Repair agent could not repair this build.',
+      };
+    }
+    return {
+      ok: true,
+      notice: outcome.notice ?? 'Review & Repair agent finished.',
+    };
   };
 
   const handleReRunChecks = () => {
@@ -1325,7 +1507,11 @@ export default function ForgePilotPlatformPage({
             onFixGithubFeedback={handleFixGithubFeedback}
           />
         ) : emptyWorkspaceContent(activeTab) === 'analytics' ? (
-          <AnalyticsView projects={projects} onSelectProject={handleSelectProject} />
+          <AnalyticsView
+            projects={projects}
+            onSelectProject={handleSelectProject}
+            onMeasureProject={measureProjectOnServer}
+          />
         ) : emptyWorkspaceContent(activeTab) === 'admin' && authUser?.isAdmin === true ? (
           <AdminDashboardView />
         ) : emptyWorkspaceContent(activeTab) === 'founding-100' ? (
@@ -1362,7 +1548,11 @@ export default function ForgePilotPlatformPage({
             </div>
           )}
           {activeTab === 'analytics' && (
-            <AnalyticsView projects={projects} onSelectProject={handleSelectProject} />
+            <AnalyticsView
+              projects={projects}
+              onSelectProject={handleSelectProject}
+              onMeasureProject={measureProjectOnServer}
+            />
           )}
 
           {activeTab === 'integrations' && (
@@ -1381,6 +1571,7 @@ export default function ForgePilotPlatformPage({
               benchmarkRuns={benchmarkRuns}
               onSelectProject={handleSelectProject}
               onNavigate={handleNavigate}
+              onMeasureProject={measureProjectOnServer}
               onRunBenchmarks={() =>
                 setBenchmarkRuns(runFastBuildBenchmarkSuite(agents, projects))
               }
@@ -1481,6 +1672,7 @@ export default function ForgePilotPlatformPage({
               onRunBuildFromWorkspace={handleRunBuildFromWorkspace}
               onCancelBuild={handleCancelBuild}
               onRetryBuild={handleRetryBuild}
+              onMeasureProject={measureProjectOnServer}
               onNavigate={handleNavigate}
             />
           )}
@@ -1495,7 +1687,16 @@ export default function ForgePilotPlatformPage({
               onUpdateAgentPrompt={handleUpdateAgentPrompt}
               onUpdateConcurrency={(slots) => {
                 setConcurrencyLimit(slots);
-                persistPlatformState({ concurrencyLimit: slots });
+                // Auto Router reads the active project's concurrency limit, so
+                // the saved slot value from this page must reach that project.
+                const nextProjects = projectsRef.current.map((project) =>
+                  project.id === activeProject?.id && project.concurrencyLimit !== slots
+                    ? { ...project, concurrencyLimit: slots }
+                    : project
+                );
+                projectsRef.current = nextProjects;
+                setProjects(nextProjects);
+                persistPlatformState({ concurrencyLimit: slots, projects: nextProjects });
               }}
               onResetAgents={() => {
                 setAgents(INITIAL_AGENTS);
@@ -1525,6 +1726,8 @@ export default function ForgePilotPlatformPage({
               projects={projects}
               activeProject={activeProject}
               retentionDays={retentionDays}
+              role={authUser?.role}
+              onRestoreCheckpoint={handleRestoreCheckpoint}
               onSelectProject={handleSelectProject}
               onUpdateRetention={(days) => {
                 setRetentionDays(days);
@@ -1565,6 +1768,7 @@ export default function ForgePilotPlatformPage({
               onInjectControlledError={handleInjectControlledError}
               onRunAutoRepair={handleRunAutoRepair}
               onReRunChecks={handleReRunChecks}
+              onMeasureProject={measureProjectOnServer}
               sandboxSetup={sandboxSetup}
             />
           )}

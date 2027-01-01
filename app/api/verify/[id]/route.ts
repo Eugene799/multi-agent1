@@ -1,5 +1,7 @@
 import { NextResponse } from 'next/server';
 
+import { transaction } from '@/lib/forgepilot/db';
+import { refundBuildCreditForFailedProjectInTransaction } from '@/lib/forgepilot/credits';
 import { logError } from '@/lib/forgepilot/logger';
 import {
   sandboxCheckRows,
@@ -8,7 +10,7 @@ import {
   type SandboxFullStackResult,
   type SandboxRunResult,
 } from '@/lib/forgepilot/sandbox-verify';
-import { readPlatformState, writePlatformState } from '@/lib/forgepilot/store';
+import { readPlatformState, writePlatformStateInTransaction } from '@/lib/forgepilot/store';
 import { verifyAuth, verifyWorkspace } from '@/lib/forgepilot/verify-api';
 
 export const dynamic = 'force-dynamic';
@@ -102,6 +104,18 @@ export async function POST(
       { status: 400 }
     );
   }
+  if (record.install !== undefined && !isCommand(record.install)) {
+    return NextResponse.json(
+      { error: 'Send install with ok, durationMs and output.' },
+      { status: 400 }
+    );
+  }
+  if (record.tests !== undefined && !isCommand(record.tests)) {
+    return NextResponse.json(
+      { error: 'Send tests with ok, durationMs and output.' },
+      { status: 400 }
+    );
+  }
   if (record.fullStack !== undefined && !isFullStack(record.fullStack)) {
     return NextResponse.json(
       {
@@ -121,20 +135,35 @@ export async function POST(
     }
 
     const run: SandboxRunResult = {
+      ...(record.install !== undefined ? { install: record.install } : {}),
       tsc: record.tsc,
       build: record.build,
+      ...(record.tests !== undefined ? { tests: record.tests } : {}),
       ...(record.fullStack !== undefined ? { fullStack: record.fullStack } : {}),
     };
     const updated = withSandboxVerification(project, sandboxCheckRows(run));
-    await writePlatformState(workspaceId, {
-      ...state,
-      projects: state.projects.map((entry) => (entry.id === id ? updated : entry)),
+    const becameFailed = project.status !== 'failed' && updated.status === 'failed';
+    await transaction(async (tx) => {
+      if (becameFailed && project.generationSource === 'model') {
+        // The refund and the failed status commit together. A retry after a
+        // failure sees no unrefunded charge and never refunds twice.
+        await refundBuildCreditForFailedProjectInTransaction(tx, workspaceId, project.id);
+      }
+      await writePlatformStateInTransaction(tx, workspaceId, {
+        agents: state.agents,
+        projects: state.projects.map((entry) => (entry.id === id ? updated : entry)),
+        concurrencyLimit: state.concurrencyLimit,
+        retentionDays: state.retentionDays,
+      });
     });
 
     const rows = updated.sandboxVerification?.rows ?? [];
     return NextResponse.json({
       saved: true,
       fingerprint: updated.sandboxVerification?.fingerprint,
+      status: updated.status,
+      elapsedSeconds: updated.elapsedSeconds,
+      elapsedSource: updated.elapsedSource,
       rows: rows.map((row) => ({ id: row.id, status: row.status, details: row.details })),
     });
   } catch (error) {

@@ -5,7 +5,10 @@ import {
   filesFingerprint,
   mergeSandboxRows,
   parseTscOutput,
+  projectNeedsSandboxRun,
+  reusedInstallResult,
   sandboxCheckRows,
+  sandboxHasFullStackResult,
   sandboxMatchesFiles,
   sandboxPendingLabel,
   sandboxRowsNote,
@@ -33,6 +36,8 @@ const PAGE: GeneratedProjectFile = {
 };
 
 const PASS = { ok: true, durationMs: 2100, output: '' };
+const PASS_INSTALL = { ok: true, durationMs: 5000, output: 'added 120 packages' };
+const PASS_TESTS = { ok: true, durationMs: 1400, output: 'tests 3 pass 3 fail 0' };
 const FAIL_TSC = {
   ok: false,
   durationMs: 3200,
@@ -81,12 +86,24 @@ test('tsc output is read line by line with the code and the place', () => {
   assert.match(issues[0]?.message ?? '', /not assignable/);
 });
 
-test('a clean run reports both rows as passed with the real durations', () => {
-  const [tsc, build] = sandboxCheckRows({
+test('a clean run reports the install, tsc, build and test rows with the real durations', () => {
+  const rows = sandboxCheckRows({
+    install: PASS_INSTALL,
     tsc: PASS,
     build: { ok: true, durationMs: 45_000, output: 'Compiled successfully' },
+    tests: PASS_TESTS,
   });
+  const install = rows.find((row) => row.id === 'dependency-install');
+  const tsc = rows.find((row) => row.id === 'typescript-validation');
+  const build = rows.find((row) => row.id === 'production-build');
+  const tests = rows.find((row) => row.id === 'unit-tests');
 
+  assert.equal(install?.status, 'passed');
+  assert.equal(install?.durationMs, 5000);
+  assert.match(install?.details ?? '', /npm install finished/);
+  assert.equal(tests?.status, 'passed');
+  assert.equal(tests?.durationMs, 1400);
+  assert.match(tests?.details ?? '', /npm test finished/);
   assert.equal(tsc?.id, 'typescript-validation');
   assert.equal(tsc?.status, 'passed');
   assert.equal(tsc?.durationMs, 2100);
@@ -100,11 +117,17 @@ test('a clean run reports both rows as passed with the real durations', () => {
   assert.match(build?.details ?? '', /next build finished/);
   assert.equal(build?.diagnostics, undefined);
 
-  const rows = sandboxCheckRows({ tsc: PASS, build: { ok: true, durationMs: 100, output: '' } });
-  const api = rows.find((row) => row.id === 'api-endpoint-checks');
-  const database = rows.find((row) => row.id === 'database-schema-checks');
+  const partial = sandboxCheckRows({ tsc: PASS, build: { ok: true, durationMs: 100, output: '' } });
+  const api = partial.find((row) => row.id === 'api-endpoint-checks');
+  const database = partial.find((row) => row.id === 'database-schema-checks');
   assert.equal(api?.status, 'not-run', 'no full-stack result means the API row did not run');
   assert.equal(database?.status, 'not-run');
+  assert.equal(
+    partial.find((row) => row.id === 'dependency-install')?.status,
+    'not-run',
+    'an old runner with no install result keeps the install row not run'
+  );
+  assert.equal(partial.find((row) => row.id === 'unit-tests')?.status, 'not-run');
 });
 
 test('a full-stack run reports the API and database rows with real durations', () => {
@@ -139,7 +162,9 @@ test('a failed full-stack run fails both rows and keeps the cause', () => {
 });
 
 test('a failed run keeps the tool words in the row diagnostics', () => {
-  const [tsc, build] = sandboxCheckRows({ tsc: FAIL_TSC, build: FAIL_BUILD });
+  const rows = sandboxCheckRows({ install: PASS_INSTALL, tsc: FAIL_TSC, build: FAIL_BUILD });
+  const tsc = rows.find((row) => row.id === 'typescript-validation');
+  const build = rows.find((row) => row.id === 'production-build');
 
   assert.equal(tsc?.status, 'failed');
   assert.match(tsc?.details ?? '', /2 type error\(s\)/);
@@ -259,7 +284,7 @@ test('a requested run with no runner secret says one thing, not two', () => {
     shortlyAfter
   );
   assert.equal(waiting?.tone, 'waiting');
-  assert.match(waiting?.text ?? '', /arrives in a minute or two/);
+  assert.match(waiting?.text ?? '', /arrive in a minute or two/);
 });
 
 test('a refused dispatch shows GitHub\'s words on the rows, then goes away', () => {
@@ -299,7 +324,7 @@ test('a project with no sandbox run has no label', () => {
 });
 
 test('a tsc that could not run says that, not "0 errors"', () => {
-  const [tsc] = sandboxCheckRows({
+  const tsc = sandboxCheckRows({
     tsc: {
       ok: false,
       durationMs: 0,
@@ -307,7 +332,7 @@ test('a tsc that could not run says that, not "0 errors"', () => {
       code: null,
     },
     build: PASS,
-  });
+  }).find((row) => row.id === 'typescript-validation');
 
   assert.equal(tsc?.status, 'failed');
   assert.match(tsc?.details ?? '', /did not finish cleanly/);
@@ -316,10 +341,10 @@ test('a tsc that could not run says that, not "0 errors"', () => {
 });
 
 test('a tsc that fails without printable errors still fails the row', () => {
-  const [tsc] = sandboxCheckRows({
+  const tsc = sandboxCheckRows({
     tsc: { ok: false, durationMs: 500, output: 'error TS5042: Option build must be the first argument.' },
     build: PASS,
-  });
+  }).find((row) => row.id === 'typescript-validation');
 
   assert.equal(tsc?.status, 'failed');
 });
@@ -329,30 +354,104 @@ test('the sandbox rows replace the old rows and leave the rest alone', () => {
     { id: 'dependency-install', name: '1. Dependency Installation', category: 'Build', agentId: 'devops-agent', status: 'not-run', durationMs: 0, details: 'Not run: ...' },
     { id: 'typescript-validation', name: '2. TypeScript Syntax Check (real parser)', category: 'Build', agentId: 'testing-agent', status: 'passed', durationMs: 1, details: '5 files parsed' },
   ];
-  const rows = sandboxCheckRows({ tsc: FAIL_TSC, build: FAIL_BUILD });
+  const rows = sandboxCheckRows({ install: PASS_INSTALL, tsc: FAIL_TSC, build: FAIL_BUILD });
   const merged = mergeSandboxRows(old, rows);
 
-  assert.equal(merged.length, 5);
-  assert.equal(merged[0]?.status, 'not-run');
+  assert.equal(merged.length, 6);
+  assert.equal(merged[0]?.status, 'passed');
   assert.equal(merged[1]?.status, 'failed');
   assert.match(merged[1]?.name ?? '', /tsc --noEmit/);
   assert.equal(merged[2]?.id, 'production-build');
   assert.equal(merged[2]?.status, 'failed');
-  assert.equal(merged[3]?.id, 'api-endpoint-checks');
-  assert.equal(merged[4]?.id, 'database-schema-checks');
+  assert.equal(merged[3]?.id, 'unit-tests');
   assert.equal(merged[3]?.status, 'not-run');
+  assert.equal(merged[4]?.id, 'api-endpoint-checks');
+  assert.equal(merged[5]?.id, 'database-schema-checks');
   assert.equal(merged[4]?.status, 'not-run');
+  assert.equal(merged[5]?.status, 'not-run');
+});
+
+test('a skipped install or test command is recorded as not run, not as a pass', () => {
+  const pipelineRows = runVerificationPipeline([PAGE]);
+  const rows = sandboxCheckRows({
+    install: { ok: false, durationMs: 0, output: 'npm install is not available on this runner.', ran: false },
+    tsc: PASS,
+    build: { ok: true, durationMs: 30_000, output: 'Compiled successfully' },
+    tests: { ok: false, durationMs: 0, output: 'the project has no test script.', ran: false },
+    fullStack: FULL_STACK_PASS,
+  });
+  const install = rows.find((row) => row.id === 'dependency-install');
+  const tests = rows.find((row) => row.id === 'unit-tests');
+  assert.equal(install?.status, 'not-run');
+  assert.match(install?.details ?? '', /Not run: npm install is not available/);
+  assert.equal(tests?.status, 'not-run');
+  assert.match(tests?.details ?? '', /Not run: the project has no test script/);
+
+  const gate = evaluateVerificationGate(mergeSandboxRows(pipelineRows, rows));
+  assert.equal(gate.open, false);
+  assert.deepEqual(
+    gate.blockingChecks.map((check) => check.id),
+    ['dependency-install', 'unit-tests']
+  );
+  assert.equal(
+    withSandboxVerification(projectWith([PAGE]), rows).status,
+    'running',
+    'skipped required rows keep the build running'
+  );
+});
+
+test('a clean sandbox result fills a missing build time from the real command durations', () => {
+  const project = { ...projectWith([PAGE]), elapsedSeconds: null, metFastBuildTarget: null };
+  const rows = sandboxCheckRows({
+    install: { ok: true, durationMs: 1000, output: 'installed' },
+    tsc: { ok: true, durationMs: 2000, output: '' },
+    build: { ok: true, durationMs: 3000, output: 'Compiled successfully' },
+    tests: { ok: true, durationMs: 500, output: 'passed' },
+    fullStack: {
+      migrations: { ok: true, durationMs: 500, output: 'migrated' },
+      api: { ok: true, durationMs: 300, output: 'HTTP 200' },
+    },
+  });
+  const verified = withSandboxVerification(project, rows);
+
+  assert.equal(verified.status, 'completed');
+  assert.equal(verified.elapsedSeconds, 7.3);
+  assert.equal(verified.elapsedSource, 'sandbox-command-time');
+  assert.equal(verified.metFastBuildTarget, true);
+});
+
+test('a sandbox result keeps an elapsed time the build path already measured', () => {
+  const project = { ...projectWith([PAGE]), elapsedSeconds: 45, elapsedSource: 'measured-build' as const };
+  const verified = withSandboxVerification(
+    project,
+    sandboxCheckRows({
+      install: PASS_INSTALL,
+      tsc: PASS,
+      build: { ok: true, durationMs: 3000, output: 'Compiled successfully' },
+      tests: PASS_TESTS,
+      fullStack: FULL_STACK_PASS,
+    })
+  );
+
+  assert.equal(verified.elapsedSeconds, 45);
+  assert.equal(verified.elapsedSource, 'measured-build');
 });
 
 test('a failed sandbox run blocks the gate through the same rows', () => {
   const pipelineRows = runVerificationPipeline([PAGE]);
-  const rows = sandboxCheckRows({ tsc: FAIL_TSC, build: FAIL_BUILD });
+  const rows = sandboxCheckRows({ install: PASS_INSTALL, tsc: FAIL_TSC, build: FAIL_BUILD });
   const gate = evaluateVerificationGate(mergeSandboxRows(pipelineRows, rows));
 
   assert.equal(gate.open, false);
   assert.deepEqual(
     gate.blockingChecks.map((check) => check.id),
-    ['typescript-validation', 'production-build', 'api-endpoint-checks', 'database-schema-checks']
+    [
+      'typescript-validation',
+      'production-build',
+      'unit-tests',
+      'api-endpoint-checks',
+      'database-schema-checks',
+    ]
   );
   assert.match(gate.reason, /tsc --noEmit/);
   assert.match(gate.reason, /Production Bundle Compilation/);
@@ -363,8 +462,10 @@ test('a clean sandbox run opens the gate only with the full-stack rows passing',
   const withoutFullStack = mergeSandboxRows(
     pipelineRows,
     sandboxCheckRows({
+      install: PASS_INSTALL,
       tsc: PASS,
       build: { ok: true, durationMs: 30_000, output: 'Compiled successfully' },
+      tests: PASS_TESTS,
     })
   );
   const blocked = evaluateVerificationGate(withoutFullStack);
@@ -373,22 +474,26 @@ test('a clean sandbox run opens the gate only with the full-stack rows passing',
   assert.match(blocked.reason, /real full-stack check has not passed/);
 
   const rows = sandboxCheckRows({
+    install: PASS_INSTALL,
     tsc: PASS,
     build: { ok: true, durationMs: 30_000, output: 'Compiled successfully' },
+    tests: PASS_TESTS,
     fullStack: FULL_STACK_PASS,
   });
   const gate = evaluateVerificationGate(mergeSandboxRows(pipelineRows, rows));
 
   assert.equal(gate.open, true);
-  assert.equal(gate.passed, 5);
-  assert.equal(gate.notRun, 6);
+  assert.equal(gate.passed, 7);
+  assert.equal(gate.notRun, 4);
 });
 
 test('a full-stack failure closes the gate and names the API and database rows', () => {
   const pipelineRows = runVerificationPipeline([PAGE]);
   const rows = sandboxCheckRows({
+    install: PASS_INSTALL,
     tsc: PASS,
     build: { ok: true, durationMs: 30_000, output: 'Compiled successfully' },
+    tests: PASS_TESTS,
     fullStack: FULL_STACK_FAIL,
   });
   const gate = evaluateVerificationGate(mergeSandboxRows(pipelineRows, rows));
@@ -404,8 +509,10 @@ test('a full-stack failure closes the gate and names the API and database rows',
 test('a full-stack result for older files is not fresh enough for the gate', () => {
   const pipelineRows = runVerificationPipeline([PAGE]);
   const rows = sandboxCheckRows({
+    install: PASS_INSTALL,
     tsc: PASS,
     build: { ok: true, durationMs: 30_000, output: 'Compiled successfully' },
+    tests: PASS_TESTS,
     fullStack: FULL_STACK_PASS,
   });
   const checks = mergeSandboxRows(pipelineRows, rows);
@@ -449,10 +556,11 @@ test('a re-run of the checks keeps the saved sandbox rows', () => {
   const project = projectWith([PAGE]);
   const verified = withSandboxVerification(
     project,
-    sandboxCheckRows({ tsc: FAIL_TSC, build: FAIL_BUILD })
+    sandboxCheckRows({ install: PASS_INSTALL, tsc: FAIL_TSC, build: FAIL_BUILD })
   );
 
-  assert.ok(verified.sandboxVerification?.rows.length === 4);
+  assert.equal(verified.sandboxVerification?.rows.length, 6);
+  assert.equal(verified.status, 'failed', 'saved sandbox failures update the build status');
 
   const rerun = runVerificationPipeline(
     verified.files,
@@ -508,6 +616,59 @@ test('a re-run without a saved result falls back to the parse rows', () => {
 
   assert.match(tsc?.name ?? '', /real parser/);
   assert.equal(build?.status, 'not-run');
+});
+
+test('a reused node_modules satisfies install and lets the rest of the run continue', () => {
+  const rows = sandboxCheckRows({
+    install: reusedInstallResult(),
+    tsc: PASS,
+    build: { ok: true, durationMs: 30_000, output: 'Compiled successfully' },
+    tests: PASS_TESTS,
+    fullStack: FULL_STACK_PASS,
+  });
+  const install = rows.find((row) => row.id === 'dependency-install');
+  assert.equal(install?.status, 'passed');
+  assert.equal(install?.skipped, undefined);
+  assert.match(install?.details ?? '', /reused/);
+  const verified = withSandboxVerification(projectWith([PAGE]), rows);
+  assert.equal(projectNeedsSandboxRun(verified), false);
+});
+
+test('a failed install or an explicit skipped tsc leaves the sandbox queue', () => {
+  const failedInstall = withSandboxVerification(
+    projectWith([PAGE]),
+    sandboxCheckRows({
+      install: { ok: false, durationMs: 120, output: 'npm ERR! code E404', code: 1 },
+      tsc: { ok: false, ran: false, durationMs: 0, output: 'install failed' },
+      build: { ok: false, ran: false, durationMs: 0, output: 'install failed' },
+    })
+  );
+  assert.equal(
+    failedInstall.checks.find((row) => row.id === 'dependency-install')?.status,
+    'failed'
+  );
+  assert.equal(sandboxHasFullStackResult(failedInstall.sandboxVerification), true);
+  assert.equal(
+    projectNeedsSandboxRun(failedInstall),
+    false,
+    'a failed install must not requeue forever'
+  );
+
+  const skippedTsc = withSandboxVerification(
+    projectWith([PAGE]),
+    sandboxCheckRows({
+      install: PASS_INSTALL,
+      tsc: { ok: false, ran: false, durationMs: 0, output: 'typescript is not installed' },
+      build: { ok: true, durationMs: 30_000, output: 'Compiled successfully' },
+      tests: PASS_TESTS,
+      fullStack: FULL_STACK_PASS,
+    })
+  );
+  assert.equal(
+    skippedTsc.checks.find((row) => row.id === 'typescript-validation')?.skipped,
+    true
+  );
+  assert.equal(projectNeedsSandboxRun(skippedTsc), false);
 });
 
 test('a build failure summary lists the error lines', () => {

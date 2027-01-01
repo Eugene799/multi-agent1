@@ -233,7 +233,7 @@ test('health counts a publish whose note no longer matches its kept check', asyn
   const { savePreviewCheck } = await import('./preview-checks');
   const { writePlatformState } = await import('./store');
   const { INITIAL_AGENTS, PLATFORM_CONFIG } = await import('./config');
-  const { createInitialProjects } = await import('./engine');
+  const { createInitialProjects } = await import('./demo-fixtures');
 
   const [seed] = createInitialProjects(INITIAL_AGENTS);
   assert.ok(seed, 'a seed build exists');

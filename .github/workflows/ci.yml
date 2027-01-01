@@ -345,6 +345,11 @@ jobs:
       - name: Run Playwright E2E tests
         run: bun run test:e2e
 
+      # The dev server hides build and start-up errors. This script builds the
+      # production app, then runs the small smoke spec against `next start`.
+      - name: Run Playwright production smoke test
+        run: bun run test:e2e:prod
+
       - name: Upload Playwright failure traces
         if: failure()
         uses: actions/upload-artifact@v4

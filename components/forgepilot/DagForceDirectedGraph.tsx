@@ -965,7 +965,7 @@ export function DagForceDirectedGraph({
                 </p>
               </div>
 
-              {/* Execution Window & Model Metrics */}
+              {/* Derived DAG schedule & Model Metrics */}
               <div className="grid grid-cols-2 gap-2.5 text-xs">
                 <div className="bg-white border border-slate-200 rounded-md p-2.5">
                   <div className="text-slate-500">Task Duration</div>
@@ -977,7 +977,7 @@ export function DagForceDirectedGraph({
                   </div>
                 </div>
                 <div className="bg-white border border-slate-200 rounded-md p-2.5">
-                  <div className="text-slate-500">Execution Window</div>
+                  <div className="text-slate-500">DAG schedule (derived)</div>
                   <div className="font-mono font-semibold text-slate-900 tabular-nums mt-0.5">
                     {selectedNode.durationMs > 0 || selectedNode.earliestFinishMs > 0
                       ? `${(selectedNode.earliestStartMs / 1000).toFixed(1)}s → ${(selectedNode.earliestFinishMs / 1000).toFixed(1)}s`

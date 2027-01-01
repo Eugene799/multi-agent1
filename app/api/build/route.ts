@@ -16,8 +16,13 @@ import {
   loadBillingConfig,
   testBillingBlockedForRequest,
 } from '@/lib/forgepilot/billing';
-import { consumeBuildCredit, refundBuildCredit } from '@/lib/forgepilot/credits';
+import {
+  consumeBuildCredit,
+  recordBuildCreditCharge,
+  refundBuildCredit,
+} from '@/lib/forgepilot/credits';
 import { isEmailSuppressed } from '@/lib/forgepilot/email-delivery';
+import { resolveAgentSettings } from '@/lib/forgepilot/agent-settings';
 import { logError, logWarn } from '@/lib/forgepilot/logger';
 import { isWorkspacePlatformAdmin } from '@/lib/forgepilot/platform-admin';
 import {
@@ -39,6 +44,7 @@ const ACCEPTED_FIELDS = [
   'profile',
   'concurrencyLimit',
   'agentModels',
+  'agentPrompts',
 ];
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -54,33 +60,6 @@ function invalid(code: string, message: string, details?: unknown) {
     { error: { code, message, ...(details === undefined ? {} : { details }) } },
     { status: 400 }
   );
-}
-
-/**
- * Applies the client's per-agent model choices onto the server's trusted agent
- * definitions. Only the model name is taken from the request; prompts, timeouts,
- * ownership paths and every other field stay server-side.
- */
-function resolveAgentCatalog(raw: unknown): AgentDefinition[] | null {
-  if (raw === undefined) return INITIAL_AGENTS;
-  if (!isRecord(raw)) return null;
-
-  const entries = Object.entries(raw);
-  if (entries.length > INITIAL_AGENTS.length) return null;
-
-  const modelByAgent = new Map<string, string>();
-  for (const [agentId, model] of entries) {
-    if (!INITIAL_AGENTS.some((agent) => agent.id === agentId)) return null;
-    if (typeof model !== 'string') return null;
-    const trimmed = model.trim();
-    if (trimmed.length === 0 || trimmed.length > 200) return null;
-    modelByAgent.set(agentId, trimmed);
-  }
-
-  return INITIAL_AGENTS.map((agent) => {
-    const model = modelByAgent.get(agent.id);
-    return model ? { ...agent, assignedModel: model } : agent;
-  });
 }
 
 export async function POST(request: Request) {
@@ -171,11 +150,15 @@ export async function POST(request: Request) {
       ? requestedId
       : `proj-${Date.now().toString(36)}`;
 
-  const agentsCatalog = resolveAgentCatalog(rawBody.agentModels);
+  const agentsCatalog = resolveAgentSettings(
+    INITIAL_AGENTS,
+    rawBody.agentModels,
+    rawBody.agentPrompts
+  );
   if (!agentsCatalog) {
     return invalid(
       'invalid_agent_models',
-      '"agentModels" must map known agent ids to model names of at most 200 characters.'
+      '"agentModels" must map known agent ids to model names of at most 200 characters, and "agentPrompts" to prompts of at most 12000 characters.'
     );
   }
 
@@ -239,6 +222,19 @@ export async function POST(request: Request) {
         userId: user.id,
       });
     }
+  };
+  // A successful model build keeps the credit charge so sandbox verification
+  // can refund it if the build later changes to failed.
+  const recordChargedModelBuild = async (projectId: string) => {
+    if (!chargedCredit) return;
+    const charge = chargedCredit;
+    await recordBuildCreditCharge(
+      user.workspaceId,
+      projectId,
+      charge.livemode,
+      charge.spentFrom
+    );
+    chargedCredit = null;
   };
 
   if (!complimentaryWorkspace) {
@@ -323,6 +319,8 @@ export async function POST(request: Request) {
       // Without a model the improvement is a no-op, so give the credit back.
       if (project.generationSource !== 'model') {
         await refundChargedCredit();
+      } else {
+        await recordChargedModelBuild(project.id);
       }
 
       return NextResponse.json(
@@ -360,6 +358,9 @@ export async function POST(request: Request) {
         },
         { status: 503, headers: { 'Cache-Control': 'no-store' } }
       );
+    }
+    if (project.generationSource === 'model') {
+      await recordChargedModelBuild(project.id);
     }
 
     return NextResponse.json(

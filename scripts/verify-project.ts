@@ -1,10 +1,10 @@
 /**
  * Runs every saved build that needs it in a sandbox: writes its files to a temp
- * folder, installs the dependencies, runs `tsc --noEmit` and `npm run build`,
- * then runs the real full-stack check (apply SQL migrations to Postgres, start
- * the built app, call its API against Postgres), and posts all real results
- * back. The app saves them on the build with the hash of the files they
- * describe.
+ * folder, installs the dependencies, runs `tsc --noEmit`, `npm run build` and
+ * `npm test`, then runs the real full-stack check (apply SQL migrations to
+ * Postgres, start the built app, call its API against Postgres), and posts all
+ * real results back. The app saves them on the build with the hash of the files
+ * they describe.
  *
  * Usage:
  *   bun scripts/verify-project.ts --all [--base https://...]
@@ -35,9 +35,10 @@ import {
 import { resolvePostgresConnection } from '../lib/forgepilot/db';
 import { pinManifestContent, planUsesPg } from '../lib/forgepilot/sandbox-manifest';
 import type { GeneratedProjectFile } from '../lib/forgepilot/types';
-import type {
-  SandboxCommandResult,
-  SandboxFullStackResult,
+import {
+  reusedInstallResult,
+  type SandboxCommandResult,
+  type SandboxFullStackResult,
 } from '../lib/forgepilot/sandbox-verify';
 
 interface Args {
@@ -519,34 +520,72 @@ async function verifyOne(args: Args, id: string): Promise<boolean> {
   console.log(`verify: ${id} (${files.length} files) in ${root}`);
   pinSavedVersions(root, files);
 
-  if (!args.reuse || !existsSync(join(root, 'node_modules'))) {
-    const install = run('npm', ['install', '--no-audit', '--no-fund', '--loglevel=error'], root, 420_000);
-    console.log(`verify: install ${install.ok ? 'ok' : 'failed'} in ${install.durationMs}ms`);
-    if (!install.ok) {
-      console.log(install.output.slice(-1500));
-      return false;
+  const skipped = (note: string): SandboxCommandResult => ({
+    ok: false,
+    durationMs: 0,
+    output: note,
+    code: null,
+    ran: false,
+  });
+
+  // Reusing node_modules means the dependencies are already present from the
+  // last sandbox run. Mark the install as satisfied (with the real note) so
+  // tsc, build, tests and the full-stack check still run and save results.
+  const install: SandboxCommandResult =
+    args.reuse && existsSync(join(root, 'node_modules'))
+      ? reusedInstallResult()
+      : run('npm', ['install', '--no-audit', '--no-fund', '--loglevel=error'], root, 420_000);
+  console.log(`verify: install ${install.ok ? 'ok' : 'failed'} in ${install.durationMs}ms`);
+
+  if (!install.ok) {
+    console.log(install.output.slice(-1500));
+    if (install.ran !== false) {
+      const failedResponse = await fetch(`${args.base}/api/verify/${id}`, {
+        method: 'POST',
+        headers: { ...headers(args), 'content-type': 'application/json' },
+        body: JSON.stringify({
+          install,
+          tsc: skipped('npm install failed, so tsc did not run.'),
+          build: skipped('npm install failed, so next build did not run.'),
+        }),
+      });
+      if (!failedResponse.ok) {
+        throw new Error(`POST /api/verify/${id} returned ${failedResponse.status}.`);
+      }
+      const savedFailed = (await failedResponse.json()) as {
+        rows?: Array<{ id: string; status: string; details: string }>;
+      };
+      for (const row of savedFailed.rows ?? []) {
+        console.log(`verify: ${row.status.toUpperCase()} ${row.id} — ${row.details}`);
+      }
     }
+    return false;
   }
 
   const tscCommand = join(root, 'node_modules', '.bin', 'tsc');
   const tsc = existsSync(tscCommand)
     ? run(tscCommand, ['--noEmit'], root, 240_000)
-    : {
-        ok: false,
-        durationMs: 0,
-        output:
-          'tsc is not installed in the generated project: package.json has no typescript dependency.',
-        code: null,
-      };
+    : skipped(
+        'tsc is not installed in the generated project: package.json has no typescript dependency.'
+      );
   const build = run('npm', ['run', 'build'], root, 600_000);
-  // Only a successful build can start the app. When the build failed, the old
-  // rows show why the full-stack check did not run yet.
+  // Unit tests, the app start and the full-stack check need the built app.
+  const tests = build.ok
+    ? run('npm', ['test'], root, 240_000)
+    : skipped('next build failed, so npm test did not run.');
   const fullStack = build.ok ? await runFullStackCheck(root, id, files) : undefined;
+  console.log(`verify: tsc ${tsc.ok ? 'ok' : 'failed'}, build ${build.ok ? 'ok' : 'failed'}, tests ${tests.ok ? 'ok' : 'failed'} in ${tests.durationMs}ms`);
 
   const response = await fetch(`${args.base}/api/verify/${id}`, {
     method: 'POST',
     headers: { ...headers(args), 'content-type': 'application/json' },
-    body: JSON.stringify({ tsc, build, ...(fullStack ? { fullStack } : {}) }),
+    body: JSON.stringify({
+      install,
+      tsc,
+      build,
+      tests,
+      ...(fullStack ? { fullStack } : {}),
+    }),
   });
   if (!response.ok) {
     throw new Error(`POST /api/verify/${id} returned ${response.status}.`);

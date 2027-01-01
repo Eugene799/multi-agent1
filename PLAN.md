@@ -29,7 +29,7 @@ In scope (Phase 1, this run):
 - Honest loading skeleton, load-failure screen with retry, and save-failure feedback.
 
 Out of scope for now: redesigning the other ten screens beyond shared tokens, accounts/auth,
-hosted Postgres, billing, and CI deployment. Demo projects are not seeded into real workspaces; `createInitialProjects` remains a test helper.
+hosted Postgres, billing, and CI deployment. Demo projects are not seeded into real workspaces; `createInitialProjects` now lives only in the test-only `lib/forgepilot/demo-fixtures.ts` module, outside runtime code.
 
 ## Architecture
 
@@ -54,8 +54,9 @@ hosted Postgres, billing, and CI deployment. Demo projects are not seeded into r
 
 - SQLite on a serverless host is ephemeral; Phase 4 moves to hosted Postgres using
   `DATABASE_URL`. The store interface is already isolated behind `lib/forgepilot/store.ts`.
-- Sample data (`createInitialProjects`) is realistic test content, not live customer data. It is
-  not inserted into real workspaces; only workspace defaults and agents are seeded.
+- Sample data (`createInitialProjects` in `lib/forgepilot/demo-fixtures.ts`) is test-only content,
+  not live customer data. It is not imported by runtime code or inserted into real workspaces;
+  only workspace defaults and agents are seeded.
 - No authentication exists yet; every visitor sees the same workspace. Phase 3 adds accounts.
 - Assumed: the product stays light-theme only until it has a theme toggle; tokens are ready
   for a dark set.
@@ -105,7 +106,17 @@ Goal: each team's builds, agents and settings are private.
 Completed 2026-12-01: email/password accounts (`scrypt`), HttpOnly cookie sessions (30 days),
 one personal workspace per account with an `owner` role. The first account adopts the default
 `ws-default` workspace; later accounts get a fresh workspace with agents. No demo projects are
-seeded; existing stored projects stay untouched.
+seeded. Stored-data migration version 31 deletes the four old seeded demo projects from
+`ws-default` and removes old `preview.forgepilot.internal` deployment records from every stored
+project, checkpoint and review snapshot; other stored projects and deployments stay. Migration
+version 32 repairs stored-record type drift, removes deployments with removed providers, and
+records visible `storedDataWarnings` on the affected projects and snapshots. Migration
+version 33 re-runs the demo cleanup for `ws-default`, flags matching demo records outside it,
+clears legacy task/check/time claims, removes preview checks tied to old internal preview
+deployments, flags release rows with that old preview host, and repairs invalid durations;
+`bun run migration:report` prints a dry-run report without writing to the source database;
+`FORGEPILOT_DB_PATH` selects SQLite over `DATABASE_URL`, and SQLite files and sidecars are
+copied to a temp folder before reading.
 Migration v2 adds `users`, `sessions`, `workspaces`, `memberships` and `audit_log`, and adds
 `workspace_id` to projects, agents and settings. `/api/projects` returns 401 without a session
 and 403 `forbidden` for viewers; reads and writes are scoped to the caller's workspace and every
@@ -144,6 +155,16 @@ otherwise, with the same async `all`/`run`/`transaction` interface behind `lib/f
 and `lib/forgepilot/auth.ts`. SQLite migrations are versioned through `PRAGMA user_version`;
 Postgres gets an idempotent schema on first connect and records `schema_version` in `meta`. The
 defaults seed once, guarded by a `seeded` meta row, and insert 50 agents without demo projects.
+Opening the store runs the shared versioned stored-data migrations (SQLite `PRAGMA user_version`,
+Postgres `meta.schema_version`), currently version 34: versions 31 and 32 remove the old seeded
+demo projects and internal preview deployment records and repair type drift; version 33 clears
+legacy claims and timings, flags demo-like records outside `ws-default`, removes preview checks
+for old preview deployments, and keeps release rows with a visible note; version 34 adds the
+`build_credit_charges` ledger used to refund failed model builds once. The old
+`legacyDemoCleanup` marker is deleted by version 31 and is no longer a separate gate.
+`bun run migration:report` prints what pending stored-data work would change without writing to the
+source database, including previews for migrations 31 and 32. Set `FORGEPILOT_DB_PATH` to select SQLite even when `DATABASE_URL` is set;
+SQLite files and sidecars are copied to a temp folder before reading.
 `npm run backup` writes `pg_dump | gzip` when
 `DATABASE_URL` is set and a SQLite `.backup` otherwise (both verified). `.env.example` documents
 `DATABASE_URL`. The SQLite tests cover the seed change (0 demo builds, 50 agents); the Postgres-backed

@@ -25,7 +25,7 @@ import {
   SoftwareFactoryModuleId,
   spawnDynamicAgentSwarm,
 } from '@/lib/forgepilot/software-factory';
-import { calculateCommandCenterSummary } from '@/lib/forgepilot/engine';
+import { calculateCommandCenterSummary, MIN_AVERAGE_SAMPLE } from '@/lib/forgepilot/engine';
 import { Play, Search } from 'lucide-react';
 
 interface SoftwareFactoryViewProps {
@@ -555,7 +555,7 @@ export function SoftwareFactoryView({
               AI Software Factory & Autonomous Product Studio
             </h1>
             <p className="text-sm text-muted max-w-3xl">
-              Plan, build, test, launch, improve, and maintain complete digital products across 8 unified modules and P0–P3 engineering priorities powered by the 40-specialist roster and Ollama Cloud.
+              Plan, build, test, launch, improve, and maintain complete digital products across 8 unified modules and P0–P3 engineering priorities powered by the 50-agent roster and Ollama Cloud.
             </p>
           </div>
 
@@ -664,8 +664,16 @@ export function SoftwareFactoryView({
             <div className="text-xs text-muted">
               01 Command Center · Success Rate Percentage
             </div>
-            <div className="mt-1 text-lg font-bold font-mono text-emerald-700 tabular-nums">
-              {commandCenterSummary.successRatePercentage}%
+            <div
+              className={`mt-1 text-lg font-bold font-mono tabular-nums ${
+                commandCenterSummary.successRatePercentage === null
+                  ? 'text-muted'
+                  : 'text-emerald-700'
+              }`}
+            >
+              {commandCenterSummary.successRatePercentage === null
+                ? 'no builds yet'
+                : `${commandCenterSummary.successRatePercentage}%`}
             </div>
             <div className="text-[11px] font-mono text-muted tabular-nums">
               {commandCenterSummary.successfulProjectsCount} passed · {commandCenterSummary.failedProjectsCount} failed
@@ -682,7 +690,7 @@ export function SoftwareFactoryView({
                 : `${commandCenterSummary.averageBuildDurationSeconds}s`}
             </div>
             <div className="text-[11px] font-mono text-muted tabular-nums">
-              {commandCenterSummary.withinSlaCount}/{commandCenterSummary.measuredProjectsCount} measured within &lt;180s target
+              {commandCenterSummary.withinSlaCount}/{commandCenterSummary.measuredProjectsCount} measured within &lt;180s target · average shown at {MIN_AVERAGE_SAMPLE}+ measured builds
             </div>
           </div>
         </div>
@@ -1126,7 +1134,7 @@ Describe an entire business or SaaS product in one prompt. This runs the build p
             </div>
           </div>
 
-          {/* Feature #60: Build Quality Score 6-Pillar Breakdown */}
+          {/* Feature #60: Build Quality Score 5-Pillar Breakdown */}
           <div className="pt-3 border-t border-line space-y-2.5">
             <div className="flex items-center justify-between">
               <span className="text-xs font-semibold text-text">
@@ -1143,7 +1151,6 @@ Describe an entire business or SaaS product in one prompt. This runs the build p
                 { label: 'Testing', val: activeQualityScore.testing },
                 { label: 'Security', val: activeQualityScore.security },
                 { label: 'Accessibility', val: activeQualityScore.accessibility },
-                { label: 'Performance', val: activeQualityScore.performance },
               ].map((pillar) => (
                 <div
                   key={pillar.label}

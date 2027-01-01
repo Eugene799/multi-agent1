@@ -1,9 +1,19 @@
-import { expect, test, type Page } from '@playwright/test';
-import type { BuildProject } from '../lib/forgepilot/types';
+import { expect, test, type Locator, type Page } from '@playwright/test';
+import type { BuildProject, VerificationCheckResult } from '../lib/forgepilot/types';
+import type { WorkspaceRole } from '../lib/forgepilot/store';
 import {
   AGENT_TASK_TIMEOUT_MAX_MS,
   AGENT_TASK_TIMEOUT_MIN_MS,
+  PLATFORM_CONFIG,
 } from '../lib/forgepilot/config';
+import {
+  BUILD_REQUIRED_CHECK_IDS,
+  BUILD_REQUIRED_CHECK_NAMES,
+  FULL_STACK_CHECK_IDS,
+  FULL_STACK_CHECK_NAMES,
+} from '../lib/forgepilot/build-gates';
+import { evaluateVerificationGate } from '../lib/forgepilot/engine';
+import { filesFingerprint } from '../lib/forgepilot/sandbox-verify';
 import { TEST_PROJECT_NAME, buildPlannedTestProject, buildTestProject } from './fixtures';
 
 const AGENT_ERROR_MESSAGE = 'Simulated agent outage.';
@@ -14,6 +24,8 @@ type AgentExecuteRequest = {
   directive?: string;
   jobDescription?: string;
   agentTimeouts?: Record<string, number>;
+  agentModels?: Record<string, string>;
+  agentPrompts?: Record<string, string>;
   project?: { id?: string };
 };
 
@@ -23,12 +35,16 @@ const user = {
   name: 'Browser Test',
   workspaceId: 'browser-test-workspace',
   workspaceName: 'Browser Test Workspace',
-  role: 'owner' as const,
+  role: 'owner' as WorkspaceRole,
 };
 
 async function stubWorkspaceApis(
   page: Page,
-  options: { composioConnected?: boolean; projects?: BuildProject[] } = {}
+  options: {
+    composioConnected?: boolean;
+    projects?: BuildProject[];
+    role?: WorkspaceRole;
+  } = {}
 ) {
   await page.route('**/api/auth/me', (route) => route.fulfill({ status: 401, json: {} }));
   await page.route('**/api/auth/login', async (route) => {
@@ -37,7 +53,10 @@ async function stubWorkspaceApis(
       await route.fulfill({ status: 401, json: { error: 'Email or password is incorrect.' } });
       return;
     }
-    await route.fulfill({ status: 200, json: { user } });
+    await route.fulfill({
+      status: 200,
+      json: { user: { ...user, role: options.role ?? user.role } },
+    });
   });
   const projects = options.projects ?? [];
   await page.route('**/api/projects', async (route) => {
@@ -98,6 +117,52 @@ async function signIn(page: Page) {
   await expect(page.getByRole('button', { name: 'Build studio' })).toBeVisible();
 }
 
+async function openBuildHistoryCheckpoints(page: Page): Promise<Locator> {
+  await signIn(page);
+  await page
+    .getByRole('navigation', { name: 'Primary' })
+    .getByRole('button', { name: 'Build history', exact: true })
+    .click();
+  await page.getByRole('button', { name: 'Checkpoints', exact: true }).click();
+  return page.getByTestId('checkpoint-panel');
+}
+
+type CheckpointRequest = {
+  method: string;
+  path: string;
+  checkpointVersion?: number;
+};
+
+async function stubCheckpointRoute(
+  page: Page,
+  respond: (request: CheckpointRequest & { getCount: number }) => {
+    status?: number;
+    json: unknown;
+  }
+): Promise<CheckpointRequest[]> {
+  const requests: CheckpointRequest[] = [];
+  await page.route('**/api/projects/*/checkpoints', async (route) => {
+    const request = route.request();
+    const method = request.method();
+    const entry: CheckpointRequest = {
+      method,
+      path: new URL(request.url()).pathname,
+    };
+    if (method === 'POST') {
+      const body = request.postDataJSON() as { checkpointVersion?: number };
+      entry.checkpointVersion = Number(body.checkpointVersion);
+    }
+    requests.push(entry);
+    const getCount = requests.filter((item) => item.method === 'GET').length;
+    const response = respond({ ...entry, getCount });
+    await route.fulfill({
+      status: response.status ?? 200,
+      json: response.json,
+    });
+  });
+  return requests;
+}
+
 async function pastePrompt(page: Page, prompt: string) {
   const promptField = page.getByLabel('Architecture prompt');
   await promptField.evaluate((element, text) => {
@@ -140,7 +205,9 @@ test('pasting a build prompt fills the project name, template, profile, and agen
   await expect(page.getByRole('button', { name: /Advanced Build/ })).toHaveAttribute('aria-pressed', 'true');
   await expect(page.getByLabel(/Concurrent agent slots/)).toHaveValue('12');
   await expect(
-    page.getByText('Saved on the build plan only. The current build makes one model request; agents do not run in parallel.')
+    page.getByText(
+      'Saved on the workspace. Auto Router runs up to 12 routed agents at the same time; a build makes one generation request.'
+    )
   ).toBeVisible();
 });
 
@@ -213,16 +280,28 @@ test('model, prompt and concurrency controls state their scope and unmeasured bu
   await expect(meanTimeCard).toContainText('Mean build time');
   await expect(meanTimeCard).toContainText('not measured');
   await expect(meanTimeCard).toContainText('0 of 0 measured within');
+  const formula = page.getByTestId('efficiency-formula');
+  await expect(formula).toContainText('65% check pass rate');
+  await expect(formula).toContainText('minimum sample for an average: 3');
 
   await page.getByRole('button', { name: 'Agents', exact: true }).click();
   await expect(page.getByText('What these settings affect:')).toBeVisible();
-  await expect(page.getByText(/live builds and current agent runs use the server model/i)).toBeVisible();
+  await expect(
+    page.getByText(/saved per-agent models and system prompts now apply to live work/i)
+  ).toBeVisible();
+  await expect(page.getByText(/Build generation uses the Software Architect model and prompt/i)).toBeVisible();
+  await expect(page.getByText(/incremental improvements use the Review & Repair model and prompt/i)).toBeVisible();
+  await expect(
+    page.getByText(
+      new RegExp(
+        `Auto Router runs its routed agents in parallel up to ${PLATFORM_CONFIG.defaultConcurrency} saved slots`,
+        'i'
+      )
+    )
+  ).toBeVisible();
   await expect(page.getByText(/Session Tasks Processed:\s*0\s*·\s*0\/50 active/)).toBeVisible();
   await expect(page.getByText(/Recorded Slots:/)).toBeVisible();
-  await expect(page.getByText('Model Preference (planned tasks)')).toBeVisible();
-  await expect(
-    page.getByText('Saved on the build plan only. The build makes one model request; agents do not run in parallel.')
-  ).toBeVisible();
+  await expect(page.getByRole('columnheader', { name: 'Saved Agent Model' })).toBeVisible();
   const plannerRow = page
     .locator('tr')
     .filter({ has: page.getByTestId('agent-usage-product-planner') });
@@ -246,24 +325,26 @@ test('model, prompt and concurrency controls state their scope and unmeasured bu
   await expect(page.getByText(/The server clamps it to 1000–120000 ms/)).toBeVisible();
 
   await page.getByRole('button', { name: 'Models', exact: true }).click();
-  await expect(page.getByText(/saved preferences shown on planned tasks/i)).toBeVisible();
   await expect(
-    page.getByRole('heading', { name: 'Per-Agent Model Preferences (saved for planned tasks)' })
+    page.getByText(/Saved per-agent model choices and bulk routing now apply to live builds/i)
+  ).toBeVisible();
+  await expect(
+    page.getByRole('heading', { name: 'Per-Agent Model Settings (saved for builds and agent runs)' })
   ).toBeVisible();
 
   await page.getByRole('button', { name: 'Workspace', exact: true }).click();
   await expect(page.getByText(/Elapsed:/).first()).toContainText('not measured');
-  await expect(page.getByText('Recorded model & slot settings')).toBeVisible();
-  await expect(page.getByText(/agents do not run in parallel during a build/i)).toBeVisible();
-  await expect(page.getByText(/system prompts apply only to on-demand agent tasks/i)).toBeVisible();
-  await expect(page.getByText(/per-agent model choices are saved preferences shown on planned tasks/i)).toBeVisible();
-  await expect(page.getByRole('heading', { name: '5-Wave Planned Task Schedule' })).toBeVisible();
-  await expect(page.getByText('2 planned tasks across up to 5 waves')).toBeVisible();
+  await expect(page.getByText('Saved model & slot settings')).toBeVisible();
+  await expect(page.getByText(/Auto Router runs routed agents in parallel up to \d+ saved slots/i)).toBeVisible();
+  await expect(page.getByText(/Improvements use the saved Review & Repair agent model and system prompt/i)).toBeVisible();
+  await expect(page.getByText(/new builds use the saved Software Architect model and system prompt/i)).toBeVisible();
+  await expect(page.getByRole('heading', { name: '5-Wave Task Schedule' })).toBeVisible();
+  await expect(page.getByText('2 tasks across up to 5 waves (planned and real runs)')).toBeVisible();
   await expect(page.getByText('Product Scope & Acceptance Decomposition').first()).toBeVisible();
   await expect(page.getByText('Plan the product scope before any agent runs.').first()).toBeVisible();
   await expect(page.getByText('planned · not measured', { exact: true })).toHaveCount(2);
-  await expect(page.getByText('Model preference: glm-5.3-flash').first()).toBeVisible();
-  await expect(page.getByText('Model preference: kimi-k2.7-code').first()).toBeVisible();
+  await expect(page.getByText('Saved model: glm-5.3-flash').first()).toBeVisible();
+  await expect(page.getByText('Saved model: kimi-k2.7-code').first()).toBeVisible();
 });
 
 test('unmeasured builds show not measured across dashboard, history, analytics, software factory and the DAG', async ({ page }) => {
@@ -285,13 +366,16 @@ test('unmeasured builds show not measured across dashboard, history, analytics, 
   await expect(page.getByText('Build Duration').locator('..')).toContainText('not measured');
 
   await nav.getByRole('button', { name: 'Settings', exact: true }).click();
-  await expect(page.getByText('Saved per-agent model preferences')).toBeVisible();
-  await expect(page.getByText(/used on planned tasks/)).toBeVisible();
+  await expect(page.getByText('Saved per-agent model and prompt settings')).toBeVisible();
+  await expect(page.getByText(/used by builds and agent runs/)).toBeVisible();
 
   await nav.getByRole('button', { name: 'Analytics', exact: true }).click();
   const analyticsSummary = page.getByRole('region', { name: 'Build analytics summary' });
   await expect(analyticsSummary).toContainText('Average efficiency');
   await expect(analyticsSummary).toContainText('not measured');
+  const analyticsFormula = page.getByTestId('analytics-efficiency-formula');
+  await expect(analyticsFormula).toContainText('65% check pass rate');
+  await expect(analyticsFormula).toContainText('minimum average sample: 3');
   await expect(page.getByTestId('performance-metrics-table')).toContainText('not measured');
 
   await nav.getByRole('button', { name: 'Software factory', exact: true }).click();
@@ -301,9 +385,10 @@ test('unmeasured builds show not measured across dashboard, history, analytics, 
   const qualityBreakdown = page
     .locator('section')
     .filter({ has: page.getByText('60. Build Quality Score Breakdown') });
-  await expect(
-    qualityBreakdown.getByText('Performance', { exact: true }).locator('..')
-  ).toContainText('not measured');
+  for (const pillar of ['Completeness', 'Functionality', 'Testing', 'Security', 'Accessibility']) {
+    await expect(qualityBreakdown.getByText(pillar, { exact: true })).toBeVisible();
+  }
+  await expect(qualityBreakdown.getByText('Performance', { exact: true })).toHaveCount(0);
 
   await nav.getByRole('button', { name: 'Workspace', exact: true }).click();
   const dag = page.getByTestId('dag-force-container');
@@ -564,3 +649,951 @@ test('Composio authorization callback returns to Integrations and checks account
   await expect(page.getByText('GitHub · octo-demo', { exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Reconnect account' })).toBeVisible();
 });
+
+const CHECK_NAMES: Record<string, string> = {
+  ...BUILD_REQUIRED_CHECK_NAMES,
+  ...FULL_STACK_CHECK_NAMES,
+};
+
+function checkRow(
+  id: VerificationCheckResult['id'],
+  status: VerificationCheckResult['status']
+): VerificationCheckResult {
+  return {
+    id,
+    name: CHECK_NAMES[id] ?? id,
+    category: 'Build',
+    agentId: 'review-repair-agent',
+    status,
+    durationMs: status === 'not-run' ? 0 : 5,
+    details:
+      status === 'passed'
+        ? 'Real check passed.'
+        : status === 'repaired'
+          ? 'Real check passed after repair.'
+          : status === 'failed'
+            ? 'Real check failed.'
+            : 'Not run in this fixture.',
+  };
+}
+
+function scoredProject(id: string, name: string, elapsedSeconds: number): BuildProject {
+  const base = buildTestProject();
+  return {
+    ...base,
+    id,
+    name,
+    elapsedSeconds,
+    status: 'completed',
+    checks: [checkRow('typescript-validation', 'passed')],
+  };
+}
+
+type RequiredCheckId =
+  | (typeof BUILD_REQUIRED_CHECK_IDS)[number]
+  | (typeof FULL_STACK_CHECK_IDS)[number];
+
+function gateProject(
+  id: string,
+  name: string,
+  options: {
+    fastPassed: boolean;
+    fullStackPassed: boolean;
+    sandbox: 'fresh' | 'stale' | 'missing';
+    /** Marks one required check as failed by a real run, as the sandbox does. */
+    failedCheckId?: RequiredCheckId;
+    /** Marks one required check as repaired by a real run. */
+    repairedCheckId?: RequiredCheckId;
+  }
+): BuildProject {
+  const base = buildTestProject();
+  const statusFor = (
+    checkId: RequiredCheckId,
+    passed: boolean
+  ): VerificationCheckResult['status'] =>
+    checkId === options.failedCheckId
+      ? 'failed'
+      : checkId === options.repairedCheckId
+        ? 'repaired'
+        : passed
+          ? 'passed'
+          : 'not-run';
+  const checks: VerificationCheckResult[] = [
+    ...BUILD_REQUIRED_CHECK_IDS.map((checkId) =>
+      checkRow(checkId, statusFor(checkId, options.fastPassed))
+    ),
+    ...FULL_STACK_CHECK_IDS.map((checkId) =>
+      checkRow(checkId, statusFor(checkId, options.fullStackPassed))
+    ),
+  ];
+  const project: BuildProject = { ...base, id, name, checks, status: 'completed', elapsedSeconds: 42 };
+  if (options.sandbox === 'fresh') {
+    project.sandboxVerification = {
+      ranAt: '2026-01-01T00:00:00.000Z',
+      fingerprint: filesFingerprint(project.files),
+      rows: checks,
+    };
+  } else if (options.sandbox === 'stale') {
+    const olderFiles = project.files.map((file, index) =>
+      index === 0 ? { ...file, content: `${file.content}\n// older file` } : file
+    );
+    project.sandboxVerification = {
+      ranAt: '2026-01-01T00:00:00.000Z',
+      fingerprint: filesFingerprint(olderFiles),
+      rows: checks,
+    };
+  }
+  return project;
+}
+
+function previewPublishButton(page: Page) {
+  return page.locator('form').filter({ hasText: 'Publish a preview' }).locator('button[type="submit"]');
+}
+
+async function stubDeploymentApis(page: Page, project?: BuildProject) {
+  await page.route('**/api/deploy', (route) =>
+    route.fulfill({
+      status: 200,
+      json: {
+        provider: 'Cloudflare Workers',
+        cloudflareConfigured: false,
+        cloudflareAccountId: '',
+        workerName: 'multi-agent1',
+        ollamaConfigured: true,
+        maxConcurrency: 16,
+        fastBuildTargetSeconds: 180,
+        composio: {
+          configured: false,
+          cloudflareAuthConfigured: false,
+          connected: false,
+          connectionId: null,
+          accounts: [],
+          detail: 'Composio is not connected.',
+        },
+      },
+    })
+  );
+  await page.route('**/api/deploy/previews', (route) =>
+    route.fulfill({ status: 200, json: { workers: [] } })
+  );
+  await page.route('**/api/deploy/verify/rebuild', (route) =>
+    route.fulfill({ status: 200, json: { damaged: [] } })
+  );
+  // The release panel asks for the current gate state, so the stub evaluates
+  // the same project the workspace shows instead of returning a fixed gate.
+  const verificationGate = project
+    ? evaluateVerificationGate(project.checks, {
+        files: project.files,
+        sandbox: project.sandboxVerification,
+      })
+    : null;
+  const releaseState = {
+    releases: [],
+    activeRelease: null,
+    productionWorkerName: 'multi-agent1-production',
+    currentBuild: {
+      checkpointVersion: project?.checkpointVersion ?? 1,
+      buildKey: 'browser-test-build',
+      isActive: false,
+    },
+    gates: {
+      verification: verificationGate
+        ? {
+            open: verificationGate.open,
+            reason: verificationGate.reason,
+            blockingChecks: verificationGate.blockingChecks,
+          }
+        : {
+            open: true,
+            reason: 'Promotion gate open: all verification checks that ran passed.',
+            blockingChecks: [],
+          },
+      clientApproved: false,
+    },
+    canWrite: true,
+  };
+  await page.route('**/api/deploy/releases*', (route) =>
+    route.fulfill({ status: 200, json: releaseState })
+  );
+  await page.route('**/api/deploy/domains', (route) =>
+    route.fulfill({ status: 200, json: { domains: [] } })
+  );
+  await page.route('**/api/deploy/app-settings', (route) =>
+    route.fulfill({ status: 200, json: { settings: [], secretKeys: [] } })
+  );
+}
+
+async function openDeployment(page: Page) {
+  const nav = page.getByRole('navigation', { name: 'Primary' });
+  await nav.getByRole('button', { name: 'Deployment', exact: true }).click();
+  await expect(page.getByTestId('preview-verification-summary')).toBeVisible();
+}
+
+test('Dashboard and Analytics explain small-sample averages with counts and the three-build minimum', async ({ page }) => {
+  await stubWorkspaceApis(page, {
+    projects: [
+      scoredProject('proj-small-a', 'Small Sample Alpha', 42),
+      scoredProject('proj-small-b', 'Small Sample Beta', 100),
+    ],
+  });
+  await signIn(page);
+
+  const fleet = page.getByRole('region', { name: 'Fleet summary' });
+  const meanTime = page.getByTestId('summary-average-build-duration');
+  await expect(meanTime).toContainText('needs 3 builds');
+  await expect(meanTime).not.toContainText('not measured');
+  await expect(meanTime).toContainText('2 of 2 measured within the 180s target');
+  await expect(meanTime).toContainText('mean shown at 3 measured builds');
+  await expect(fleet).toContainText('2 scored · 2 measured with time');
+  await expect(fleet).toContainText('average shown at 3 scored builds');
+  await expect(page.getByTestId('efficiency-formula')).toContainText(
+    'Measured builds: 2 · scored builds: 2 · minimum sample for an average: 3. Mean build time hides below 3 measured builds; mean efficiency hides below 3 scored builds.'
+  );
+
+  const nav = page.getByRole('navigation', { name: 'Primary' });
+  await nav.getByRole('button', { name: 'Analytics', exact: true }).click();
+  const averageCard = page.getByTestId('analytics-average-efficiency');
+  await expect(averageCard).toContainText('needs 3 builds');
+  await expect(averageCard).not.toContainText('not measured');
+  await expect(averageCard).toContainText('2 scored · 2 measured · average shown at 3+ scored builds');
+  await expect(page.getByTestId('analytics-efficiency-formula')).toContainText(
+    'Scored builds: 2 · measured builds: 2 · minimum average sample: 3.'
+  );
+  const section = page.getByTestId('performance-metrics-section');
+  await expect(section).toContainText(
+    'The workspace efficiency average appears at 3+ scored builds; individual build scores stay visible.'
+  );
+  await expect(section).not.toContainText('Mean build time hides');
+});
+
+test('Dashboard and Analytics show averages once three builds are scored', async ({ page }) => {
+  await stubWorkspaceApis(page, {
+    projects: [
+      scoredProject('proj-three-a', 'Three Build Alpha', 42),
+      scoredProject('proj-three-b', 'Three Build Beta', 100),
+      scoredProject('proj-three-c', 'Three Build Gamma', 180),
+    ],
+  });
+  await signIn(page);
+
+  const meanTime = page.getByTestId('summary-average-build-duration');
+  await expect(meanTime).toContainText('107');
+  await expect(meanTime).not.toContainText('mean shown at');
+  const fleet = page.getByRole('region', { name: 'Fleet summary' });
+  await expect(fleet.getByText('not measured')).toHaveCount(0);
+  await expect(fleet).not.toContainText('average shown at');
+  await expect(page.getByTestId('efficiency-formula')).toContainText(
+    'Measured builds: 3 · scored builds: 3 · minimum sample for an average: 3.'
+  );
+
+  const nav = page.getByRole('navigation', { name: 'Primary' });
+  await nav.getByRole('button', { name: 'Analytics', exact: true }).click();
+  const averageCard = page.getByTestId('analytics-average-efficiency');
+  await expect(averageCard).not.toContainText('not measured');
+  await expect(averageCard).toContainText('/100');
+  await expect(averageCard).toContainText('3 scored · 3 measured · average shown at 3+ scored builds');
+});
+
+const NOT_RUN_SUFFIX = ' (not run on the current files)';
+
+function fastCheckBlockerLabels(): string[] {
+  return BUILD_REQUIRED_CHECK_IDS.map(
+    (id) => `${BUILD_REQUIRED_CHECK_NAMES[id]}${NOT_RUN_SUFFIX}`
+  );
+}
+
+test('Deployment names a missing sandbox result as the preview blocker', async ({ page }) => {
+  const project = gateProject('proj-e2e-no-sandbox', 'No Sandbox Preview', {
+    fastPassed: true,
+    fullStackPassed: true,
+    sandbox: 'missing',
+  });
+  await stubWorkspaceApis(page, { projects: [project] });
+  await stubDeploymentApis(page, project);
+  await signIn(page);
+  await openDeployment(page);
+
+  await expect(page.getByTestId('preview-verification-summary')).toContainText(
+    '6/6 checks that ran passed · Preview blocked: no real sandbox result is recorded for the current files. Run the sandbox checks (install, tsc, build and tests) before publishing a preview.'
+  );
+  await expect(page.getByText('Preview blocked', { exact: true })).toBeVisible();
+  const notice = page.getByTestId('deploy-gate-notice');
+  await expect(notice).toContainText('Fix these checks before publishing a preview');
+  await expect(notice).toContainText('Preview blocked: no real sandbox result is recorded for the current files.');
+  await expect(notice.getByRole('listitem')).toHaveText(fastCheckBlockerLabels());
+  await expect(page.getByTestId('promotion-gate-notice')).toHaveCount(0);
+  await expect(previewPublishButton(page)).toBeDisabled();
+});
+
+test('Deployment names a stale sandbox result as the preview blocker', async ({ page }) => {
+  const project = gateProject('proj-e2e-stale-sandbox', 'Stale Sandbox Preview', {
+    fastPassed: true,
+    fullStackPassed: true,
+    sandbox: 'stale',
+  });
+  await stubWorkspaceApis(page, { projects: [project] });
+  await stubDeploymentApis(page, project);
+  await signIn(page);
+  await openDeployment(page);
+
+  await expect(page.getByTestId('preview-verification-summary')).toContainText(
+    '6/6 checks that ran passed · Preview blocked: the real sandbox check ran on older files. Run the sandbox checks again before publishing a preview.'
+  );
+  await expect(page.getByText('Preview blocked', { exact: true })).toBeVisible();
+  const notice = page.getByTestId('deploy-gate-notice');
+  await expect(notice).toContainText('Fix these checks before publishing a preview');
+  await expect(notice).toContainText('Preview blocked: the real sandbox check ran on older files.');
+  await expect(notice.getByRole('listitem')).toHaveText(fastCheckBlockerLabels());
+  await expect(page.getByTestId('promotion-gate-notice')).toHaveCount(0);
+  await expect(previewPublishButton(page)).toBeDisabled();
+});
+
+test('Deployment keeps preview readiness separate from the promotion full-stack check', async ({ page }) => {
+  const project = gateProject('proj-e2e-preview-open', 'Preview Open Build', {
+    fastPassed: true,
+    fullStackPassed: false,
+    sandbox: 'fresh',
+  });
+  await stubWorkspaceApis(page, { projects: [project] });
+  await stubDeploymentApis(page, project);
+  await signIn(page);
+  await openDeployment(page);
+
+  await expect(page.getByTestId('preview-verification-summary')).toContainText(
+    '4/4 checks that ran passed · 2 did not run in this environment · Preview checks passing · promotion needs the real full-stack check'
+  );
+  await expect(page.getByText('Preview checks passing', { exact: true })).toBeVisible();
+  const notice = page.getByTestId('deploy-gate-notice');
+  await expect(notice).toContainText('Ready to publish a preview');
+  await expect(notice).toContainText(
+    'Preview gate open: 4/4 verification checks that ran passed. The full-stack check is only required before the build is ready to deploy. 2 check(s) did not run in this environment and are not counted.'
+  );
+  await expect(notice).not.toContainText('Fix these checks before publishing');
+  const promotionNotice = page.getByTestId('promotion-gate-notice');
+  await expect(promotionNotice).toContainText('Production release still needs the real full-stack check');
+  await expect(promotionNotice).toContainText('Promotion blocked: the real full-stack check has not passed.');
+  await expect(promotionNotice).toContainText(
+    '7. API Endpoint Contract & Error Sanitization (not run on the current files)'
+  );
+  await expect(promotionNotice).toContainText(
+    '8. PostgreSQL Schema & Migration Integrity (not run on the current files)'
+  );
+
+  // The production release panel uses the same wording for checks that did not run.
+  const releaseGate = page.getByTestId('release-verification-gate');
+  await expect(releaseGate).toContainText('Production checks are not ready');
+  await expect(releaseGate.getByRole('listitem')).toHaveText([
+    `${FULL_STACK_CHECK_NAMES['api-endpoint-checks']}${NOT_RUN_SUFFIX}`,
+    `${FULL_STACK_CHECK_NAMES['database-schema-checks']}${NOT_RUN_SUFFIX}`,
+  ]);
+  await expect(releaseGate).not.toContainText('(not-run)');
+  const releaseButton = page.getByTestId('create-production-release');
+  await expect(releaseButton).toBeDisabled();
+  await expect(releaseButton).toHaveText('Verification gate not ready');
+  await expect(releaseButton).toHaveAttribute(
+    'aria-describedby',
+    'release-verification-gate release-client-approval-gate'
+  );
+});
+
+test('Deployment names a failed fast check as the preview blocker', async ({ page }) => {
+  const project = gateProject('proj-e2e-failed-fast-check', 'Failed Fast Check Build', {
+    fastPassed: true,
+    fullStackPassed: true,
+    sandbox: 'fresh',
+    failedCheckId: 'unit-tests',
+  });
+  await stubWorkspaceApis(page, { projects: [project] });
+  await stubDeploymentApis(page, project);
+  await signIn(page);
+  await openDeployment(page);
+
+  const failedName = BUILD_REQUIRED_CHECK_NAMES['unit-tests'];
+  const reason =
+    `Preview blocked: 1 required verification check(s) are not passing. Failing checks: ${failedName}. Repair the build before publishing a preview.`;
+  await expect(page.getByTestId('preview-verification-summary')).toContainText(
+    `5/6 checks that ran passed · ${reason}`
+  );
+  await expect(page.getByText('Preview blocked', { exact: true })).toBeVisible();
+  const notice = page.getByTestId('deploy-gate-notice');
+  await expect(notice).toContainText('Fix these checks before publishing a preview');
+  await expect(notice).toContainText(reason);
+  await expect(notice.getByRole('listitem')).toHaveText([`${failedName} (failed)`]);
+  await expect(notice).not.toContainText('not run on the current files');
+  await expect(page.getByTestId('promotion-gate-notice')).toHaveCount(0);
+  await expect(previewPublishButton(page)).toBeDisabled();
+});
+
+test('Deployment names a failed full-stack check as the promotion blocker', async ({ page }) => {
+  const project = gateProject('proj-e2e-failed-full-stack', 'Failed Full-Stack Build', {
+    fastPassed: true,
+    fullStackPassed: true,
+    sandbox: 'fresh',
+    failedCheckId: 'api-endpoint-checks',
+  });
+  await stubWorkspaceApis(page, { projects: [project] });
+  await stubDeploymentApis(page, project);
+  await signIn(page);
+  await openDeployment(page);
+
+  await expect(page.getByTestId('preview-verification-summary')).toContainText(
+    '5/6 checks that ran passed · Preview checks passing · promotion needs the real full-stack check'
+  );
+  await expect(page.getByText('Preview checks passing', { exact: true })).toBeVisible();
+  const notice = page.getByTestId('deploy-gate-notice');
+  await expect(notice).toContainText('Ready to publish a preview');
+  await expect(notice).toContainText(
+    'Preview gate open: 5/6 verification checks that ran passed. The full-stack check is only required before the build is ready to deploy.'
+  );
+  await expect(notice).not.toContainText('Fix these checks before publishing');
+  const failedRow = '7. API Endpoint Contract & Error Sanitization (failed)';
+  const promotionNotice = page.getByTestId('promotion-gate-notice');
+  await expect(promotionNotice).toContainText('Production release still needs the real full-stack check');
+  await expect(promotionNotice).toContainText(
+    'Promotion blocked: the real full-stack check has not passed. It must run the app, apply its SQL migrations to Postgres, and call its API against Postgres before this build is ready to deploy.'
+  );
+  await expect(promotionNotice.getByRole('listitem')).toHaveText([failedRow]);
+  await expect(promotionNotice).not.toContainText('not run on the current files');
+
+  // The production release control reads the promotion gate too, so a failed
+  // full-stack check must also block the release button itself.
+  const releaseGate = page.getByTestId('release-verification-gate');
+  await expect(releaseGate).toHaveAttribute('role', 'status');
+  await expect(releaseGate).toHaveAttribute('aria-live', 'polite');
+  await expect(releaseGate).toContainText('Production checks are not ready');
+  await expect(releaseGate).toContainText(
+    'Promotion blocked: the real full-stack check has not passed. It must run the app, apply its SQL migrations to Postgres, and call its API against Postgres before this build is ready to deploy.'
+  );
+  await expect(releaseGate.getByRole('listitem')).toHaveText([failedRow]);
+  const releaseButton = page.getByTestId('create-production-release');
+  await expect(releaseButton).toBeDisabled();
+  await expect(releaseButton).toHaveText('Verification gate not ready');
+  await expect(releaseButton).toHaveAttribute(
+    'aria-describedby',
+    'release-verification-gate release-client-approval-gate'
+  );
+});
+
+test('Deployment shows the open gate when sandbox and full-stack checks pass', async ({ page }) => {
+  const project = gateProject('proj-e2e-all-passed', 'All Checks Fresh Build', {
+    fastPassed: true,
+    fullStackPassed: true,
+    sandbox: 'fresh',
+  });
+  await stubWorkspaceApis(page, { projects: [project] });
+  await stubDeploymentApis(page, project);
+  await signIn(page);
+  await openDeployment(page);
+
+  await expect(page.getByTestId('preview-verification-summary')).toContainText(
+    '6/6 checks that ran passed · Preview checks passing · promotion checks passing'
+  );
+  await expect(page.getByText('Preview checks passing', { exact: true })).toBeVisible();
+  const notice = page.getByTestId('deploy-gate-notice');
+  await expect(notice).toContainText('Ready to publish');
+  await expect(notice).toContainText(
+    'Promotion gate open: 6/6 verification checks that ran passed, including the real full-stack check on the current files.'
+  );
+  await expect(page.getByTestId('promotion-gate-notice')).toHaveCount(0);
+
+  const releaseGate = page.getByTestId('release-verification-gate');
+  await expect(releaseGate).toContainText('Production checks passed');
+  await expect(releaseGate).toHaveAttribute('role', 'status');
+  const releaseButton = page.getByTestId('create-production-release');
+  await expect(releaseButton).toBeDisabled();
+  await expect(releaseButton).toHaveText('Waiting for client approval');
+  await expect(releaseButton).toHaveAttribute('aria-describedby', 'release-client-approval-gate');
+});
+
+test('Deployment treats a repaired check as passing and opens both gates', async ({ page }) => {
+  const project = gateProject('proj-e2e-repaired-check', 'Repaired Check Build', {
+    fastPassed: true,
+    fullStackPassed: true,
+    sandbox: 'fresh',
+    repairedCheckId: 'typescript-validation',
+  });
+  await stubWorkspaceApis(page, { projects: [project] });
+  await stubDeploymentApis(page, project);
+  await signIn(page);
+  await openDeployment(page);
+
+  await expect(page.getByTestId('preview-verification-summary')).toContainText(
+    '6/6 checks that ran passed · Preview checks passing · promotion checks passing'
+  );
+  await expect(page.getByText('Preview checks passing', { exact: true })).toBeVisible();
+  const notice = page.getByTestId('deploy-gate-notice');
+  await expect(notice).toContainText('Ready to publish');
+  await expect(notice).toContainText(
+    'Promotion gate open: 6/6 verification checks that ran passed, including the real full-stack check on the current files.'
+  );
+  await expect(notice).not.toContainText('(repaired)');
+  await expect(notice).not.toContainText('not run on the current files');
+  await expect(page.getByTestId('promotion-gate-notice')).toHaveCount(0);
+  await expect(page.getByTestId('release-verification-gate')).toContainText('Production checks passed');
+  await expect(page.getByTestId('create-production-release')).toHaveText('Waiting for client approval');
+});
+
+test('Deployment names a failed database schema check as the promotion blocker', async ({ page }) => {
+  const project = gateProject('proj-e2e-failed-schema-check', 'Failed Schema Check Build', {
+    fastPassed: true,
+    fullStackPassed: true,
+    sandbox: 'fresh',
+    failedCheckId: 'database-schema-checks',
+  });
+  await stubWorkspaceApis(page, { projects: [project] });
+  await stubDeploymentApis(page, project);
+  await signIn(page);
+  await openDeployment(page);
+
+  const failedRow = `${FULL_STACK_CHECK_NAMES['database-schema-checks']} (failed)`;
+  await expect(page.getByTestId('preview-verification-summary')).toContainText(
+    '5/6 checks that ran passed · Preview checks passing · promotion needs the real full-stack check'
+  );
+  const notice = page.getByTestId('deploy-gate-notice');
+  await expect(notice).toContainText('Ready to publish a preview');
+  await expect(notice).toContainText(
+    'Preview gate open: 5/6 verification checks that ran passed. The full-stack check is only required before the build is ready to deploy.'
+  );
+  const promotionNotice = page.getByTestId('promotion-gate-notice');
+  await expect(promotionNotice).toHaveAttribute('role', 'status');
+  await expect(promotionNotice).toHaveAttribute('aria-live', 'polite');
+  await expect(promotionNotice).toContainText(
+    'Promotion blocked: the real full-stack check has not passed. It must run the app, apply its SQL migrations to Postgres, and call its API against Postgres before this build is ready to deploy.'
+  );
+  await expect(promotionNotice.getByRole('listitem')).toHaveText([failedRow]);
+  const releaseGate = page.getByTestId('release-verification-gate');
+  await expect(releaseGate).toContainText('Production checks are not ready');
+  await expect(releaseGate.getByRole('listitem')).toHaveText([failedRow]);
+  await expect(page.getByTestId('create-production-release')).toHaveText('Verification gate not ready');
+});
+
+test('Deployment blocks preview on a stale sandbox even when the full-stack row also failed', async ({ page }) => {
+  const project = gateProject('proj-e2e-stale-failed-full-stack', 'Stale Failed Full-Stack Build', {
+    fastPassed: true,
+    fullStackPassed: true,
+    sandbox: 'stale',
+    failedCheckId: 'api-endpoint-checks',
+  });
+  await stubWorkspaceApis(page, { projects: [project] });
+  await stubDeploymentApis(page, project);
+  await signIn(page);
+  await openDeployment(page);
+
+  const failedRow = `${FULL_STACK_CHECK_NAMES['api-endpoint-checks']} (failed)`;
+  const notRunRow = `${FULL_STACK_CHECK_NAMES['database-schema-checks']}${NOT_RUN_SUFFIX}`;
+  const stalePreview =
+    'Preview blocked: the real sandbox check ran on older files. Run the sandbox checks again before publishing a preview.';
+  await expect(page.getByTestId('preview-verification-summary')).toContainText(
+    `5/6 checks that ran passed · ${stalePreview}`
+  );
+  await expect(page.getByText('Preview blocked', { exact: true })).toBeVisible();
+  const notice = page.getByTestId('deploy-gate-notice');
+  await expect(notice).toContainText('Fix these checks before publishing a preview');
+  await expect(notice).toContainText(stalePreview);
+  await expect(notice.getByRole('listitem')).toHaveText(fastCheckBlockerLabels());
+  await expect(page.getByTestId('promotion-gate-notice')).toHaveCount(0);
+  await expect(previewPublishButton(page)).toBeDisabled();
+
+  const releaseGate = page.getByTestId('release-verification-gate');
+  await expect(releaseGate).toContainText('Production checks are not ready');
+  await expect(releaseGate).toContainText(
+    'Promotion blocked: the real full-stack check ran on older files. Run the app, apply its SQL migrations to Postgres, and call its API against Postgres again before this build is ready to deploy.'
+  );
+  await expect(releaseGate.getByRole('listitem')).toHaveText([failedRow, notRunRow]);
+  const releaseButton = page.getByTestId('create-production-release');
+  await expect(releaseButton).toBeDisabled();
+  await expect(releaseButton).toHaveText('Verification gate not ready');
+});
+
+test('Deployment says no verification checks ran when a build has no check rows', async ({ page }) => {
+  const project = gateProject('proj-e2e-no-checks', 'No Check Rows Build', {
+    fastPassed: true,
+    fullStackPassed: true,
+    sandbox: 'missing',
+  });
+  project.checks = [];
+  project.sandboxVerification = undefined;
+  project.status = 'running';
+  project.elapsedSeconds = null;
+  await stubWorkspaceApis(page, { projects: [project] });
+  await stubDeploymentApis(page, project);
+  await signIn(page);
+  await openDeployment(page);
+
+  await expect(page.getByTestId('preview-verification-summary')).toContainText(
+    'No verification checks ran · Preview is staged, not verified'
+  );
+  await expect(page.getByText('Preview blocked', { exact: true })).toBeVisible();
+  const notice = page.getByTestId('deploy-gate-notice');
+  await expect(notice).toContainText('Fix these checks before publishing a preview');
+  await expect(notice).toContainText(
+    'Preview blocked: no verification checks have been recorded for this build. Run the checks first.'
+  );
+  await expect(notice.getByRole('listitem')).toHaveText(fastCheckBlockerLabels());
+  await expect(page.getByTestId('promotion-gate-notice')).toHaveCount(0);
+  await expect(previewPublishButton(page)).toBeDisabled();
+
+  const releaseGate = page.getByTestId('release-verification-gate');
+  await expect(releaseGate).toContainText('Production checks are not ready');
+  await expect(releaseGate).toContainText(
+    'Promotion blocked: no verification checks have been recorded for this build. Run the checks first.'
+  );
+  await expect(releaseGate.getByRole('listitem')).toHaveText([
+    ...fastCheckBlockerLabels(),
+    `${FULL_STACK_CHECK_NAMES['api-endpoint-checks']}${NOT_RUN_SUFFIX}`,
+    `${FULL_STACK_CHECK_NAMES['database-schema-checks']}${NOT_RUN_SUFFIX}`,
+  ]);
+  const releaseButton = page.getByTestId('create-production-release');
+  await expect(releaseButton).toBeDisabled();
+  await expect(releaseButton).toHaveText('Verification gate not ready');
+});
+
+async function expectNoticeFitsPhone(page: Page, notice: Locator) {
+  const metrics = await notice.evaluate((element) => {
+    const rect = element.getBoundingClientRect();
+    let widestOverflow = 0;
+    for (const node of [element, ...Array.from(element.querySelectorAll('*'))]) {
+      widestOverflow = Math.max(widestOverflow, node.scrollWidth - node.clientWidth);
+    }
+    return {
+      left: rect.left,
+      right: rect.right,
+      viewport: window.innerWidth,
+      widestOverflow,
+      pageOverflow: document.documentElement.scrollWidth - window.innerWidth,
+    };
+  });
+  expect(metrics.left).toBeGreaterThanOrEqual(0);
+  expect(metrics.right).toBeLessThanOrEqual(metrics.viewport + 1);
+  expect(metrics.widestOverflow).toBeLessThanOrEqual(1);
+  expect(metrics.pageOverflow).toBeLessThanOrEqual(1);
+}
+
+test('Deployment gate notices fit phone width and link disabled buttons to their notices', async ({ page }) => {
+  const project = gateProject('proj-e2e-phone-gate', 'Phone Gate Build', {
+    fastPassed: true,
+    fullStackPassed: true,
+    sandbox: 'fresh',
+    failedCheckId: 'unit-tests',
+  });
+  await stubWorkspaceApis(page, { projects: [project] });
+  await stubDeploymentApis(page, project);
+  await signIn(page);
+  await openDeployment(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+
+  const notice = page.getByTestId('deploy-gate-notice');
+  await expect(notice).toBeVisible();
+  await expect(notice).toHaveAttribute('role', 'status');
+  await expect(notice).toHaveAttribute('aria-live', 'polite');
+  const publishButton = previewPublishButton(page);
+  await expect(publishButton).toBeDisabled();
+  await expect(publishButton).toHaveAttribute('aria-describedby', 'deploy-gate-notice');
+  await expectNoticeFitsPhone(page, notice);
+
+  const releaseGate = page.getByTestId('release-verification-gate');
+  await expect(releaseGate).toBeVisible();
+  await expect(releaseGate).toHaveAttribute('role', 'status');
+  await expect(releaseGate).toHaveAttribute('aria-live', 'polite');
+  const releaseButton = page.getByTestId('create-production-release');
+  await expect(releaseButton).toBeDisabled();
+  await expect(releaseButton).toHaveAttribute(
+    'aria-describedby',
+    'release-verification-gate release-client-approval-gate'
+  );
+  await expectNoticeFitsPhone(page, releaseGate);
+  await expectNoticeFitsPhone(page, page.getByTestId('release-client-approval-gate'));
+});
+
+test('Deployment promotion notice fits phone width when the full-stack checks did not run', async ({ page }) => {
+  const project = gateProject('proj-e2e-phone-promotion', 'Phone Promotion Build', {
+    fastPassed: true,
+    fullStackPassed: false,
+    sandbox: 'fresh',
+  });
+  await stubWorkspaceApis(page, { projects: [project] });
+  await stubDeploymentApis(page, project);
+  await signIn(page);
+  await openDeployment(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+
+  const notice = page.getByTestId('deploy-gate-notice');
+  await expect(notice).toContainText('Ready to publish a preview');
+  await expect(notice).toHaveAttribute('role', 'status');
+  await expect(notice).toHaveAttribute('aria-live', 'polite');
+  await expectNoticeFitsPhone(page, notice);
+
+  const promotionNotice = page.getByTestId('promotion-gate-notice');
+  await expect(promotionNotice).toBeVisible();
+  await expect(promotionNotice).toHaveAttribute('role', 'status');
+  await expect(promotionNotice).toHaveAttribute('aria-live', 'polite');
+  await expect(promotionNotice.getByRole('listitem')).toHaveText([
+    `${FULL_STACK_CHECK_NAMES['api-endpoint-checks']}${NOT_RUN_SUFFIX}`,
+    `${FULL_STACK_CHECK_NAMES['database-schema-checks']}${NOT_RUN_SUFFIX}`,
+  ]);
+  await expectNoticeFitsPhone(page, promotionNotice);
+
+  const publishButton = previewPublishButton(page);
+  await expect(publishButton).toBeDisabled();
+  await expect(publishButton).toHaveAttribute('aria-describedby', 'client-review-gate');
+  await expectNoticeFitsPhone(page, page.getByTestId('release-verification-gate'));
+});
+
+test('Test results repairs a controlled fault locally without calling a model', async ({ page }) => {
+  const project = buildTestProject();
+  await stubWorkspaceApis(page, { projects: [project] });
+  const requests: AgentExecuteRequest[] = [];
+  await page.route('**/api/agents/execute', async (route) => {
+    requests.push(route.request().postDataJSON() as AgentExecuteRequest);
+    await route.fulfill({ status: 500, json: { error: { message: 'Unexpected model call.' } } });
+  });
+  await signIn(page);
+  const nav = page.getByRole('navigation', { name: 'Primary' });
+  await nav.getByRole('button', { name: 'Test results', exact: true }).click();
+
+  await page.getByRole('button', { name: 'Inject Controlled Build Error' }).click();
+  await page.getByRole('button', { name: 'Run Review & Repair Agent' }).click();
+  await expect(page.getByTestId('repair-notice')).toContainText(
+    'Local controlled-fault repair patched 1 file(s). Every check that ran passes.'
+  );
+  expect(requests).toHaveLength(0);
+  await expect(
+    page.getByText(
+      'Replaced the controlled fault literal in src/app/page.tsx and re-ran the verification pipeline.'
+    )
+  ).toBeVisible();
+  await expect(page.getByText(/RESOLVED & RE-VERIFIED/)).toBeVisible();
+});
+
+test('Review and Repair sends other failed checks to the saved Review & Repair agent model', async ({ page }) => {
+  const base = buildTestProject();
+  const failedCheck = checkRow('typescript-validation', 'failed');
+  const project: BuildProject = {
+    ...base,
+    id: 'proj-e2e-model-repair',
+    name: 'Model Repair Build',
+    status: 'failed',
+    checks: [failedCheck],
+  };
+  const repairedProject: BuildProject = {
+    ...project,
+    status: 'running',
+    checks: [checkRow('typescript-validation', 'repaired')],
+    repairs: [
+      {
+        id: 'repair-model-1',
+        attemptNumber: 1,
+        timestamp: '2026-01-01T00:00:00.000Z',
+        checkId: 'typescript-validation',
+        failureSymptom: 'TypeScript Type Checker failed',
+        rootCause: 'Syntax error in the page component.',
+        targetFile: 'src/app/page.tsx',
+        patchSummary:
+          'Model repair via glm-5.3-flash updated 1 file(s): Fixed the page syntax.',
+        resolved: true,
+        durationMs: 1200,
+      },
+    ],
+    checkpointVersion: project.checkpointVersion + 1,
+  };
+  await stubWorkspaceApis(page, { projects: [project] });
+  const requests: AgentExecuteRequest[] = [];
+  await page.route('**/api/agents/execute', async (route) => {
+    requests.push(route.request().postDataJSON() as AgentExecuteRequest);
+    await route.fulfill({
+      status: 200,
+      json: {
+        project: repairedProject,
+        execution: {
+          agentId: 'review-repair-agent',
+          model: 'glm-5.3-flash',
+          latencyMs: 1200,
+          promptTokens: 10,
+          completionTokens: 20,
+          totalTokens: 30,
+          changedPaths: ['src/app/page.tsx'],
+        },
+      },
+    });
+  });
+  await signIn(page);
+  const nav = page.getByRole('navigation', { name: 'Primary' });
+  await nav.getByRole('button', { name: 'Test results', exact: true }).click();
+  await page.getByRole('button', { name: 'Run Review & Repair Agent' }).click();
+
+  await expect(page.getByTestId('repair-notice')).toContainText(
+    'review-repair-agent completed with glm-5.3-flash'
+  );
+  await expect(page.getByText('Repair Attempts Used: 1 / 3 Max')).toBeVisible();
+  await expect(
+    page.getByText(/Model repair via glm-5\.3-flash updated 1 file\(s\)/)
+  ).toBeVisible();
+  expect(requests).toHaveLength(1);
+  expect(requests[0]?.mode).toBe('targeted');
+  expect(requests[0]?.agentId).toBe('review-repair-agent');
+  expect(requests[0]?.directive).toContain('TypeScript Type Checker');
+});
+
+test('Build history lists saved checkpoints and restores the selected version', async ({ page }) => {
+  const project = buildTestProject();
+  const restoredProject: BuildProject = {
+    ...project,
+    name: 'Restored Snapshot Build',
+    checkpointVersion: 3,
+  };
+  await stubWorkspaceApis(page, { projects: [project] });
+  const requests = await stubCheckpointRoute(page, ({ method }) => {
+    if (method === 'GET') {
+      return {
+        json: {
+          checkpoints: [
+            {
+              projectId: project.id,
+              checkpointVersion: 2,
+              savedAt: '2026-01-02T00:00:00.000Z',
+            },
+            {
+              projectId: project.id,
+              checkpointVersion: 1,
+              savedAt: '2026-01-01T00:00:00.000Z',
+            },
+          ],
+        },
+      };
+    }
+    return { json: { project: restoredProject } };
+  });
+
+  const panel = await openBuildHistoryCheckpoints(page);
+  await expect(panel).toContainText('v2');
+  await expect(panel).toContainText('v1');
+  await expect(panel).toContainText('2026-01-02 00:00:00 UTC');
+  await panel.getByRole('button', { name: 'Restore checkpoint v2' }).click();
+
+  await expect(page.getByTestId('checkpoint-notice')).toContainText(
+    'Restored checkpoint v2'
+  );
+  expect(requests.filter((entry) => entry.method === 'POST')).toEqual([
+    {
+      method: 'POST',
+      path: `/api/projects/${project.id}/checkpoints`,
+      checkpointVersion: 2,
+    },
+  ]);
+  await expect(
+    page.getByRole('heading', { name: 'Restored Snapshot Build' })
+  ).toBeVisible();
+});
+
+test('Build history checkpoint panel shows the empty state when no checkpoints exist', async ({ page }) => {
+  const project = buildTestProject();
+  await stubWorkspaceApis(page, { projects: [project] });
+  const requests = await stubCheckpointRoute(page, ({ method }) =>
+    method === 'GET'
+      ? { json: { checkpoints: [] } }
+      : { status: 405, json: { error: 'Unexpected checkpoint write.' } }
+  );
+
+  const panel = await openBuildHistoryCheckpoints(page);
+
+  await expect(panel).toContainText('Current v1');
+  await expect(panel).toContainText('No checkpoints saved for this build yet.');
+  await expect(panel).toContainText('Click Save Checkpoint (+1) to create one.');
+  await expect(panel.getByRole('button', { name: /Restore checkpoint/ })).toHaveCount(0);
+  expect(requests.length).toBeGreaterThan(0);
+  expect(
+    requests.every(
+      (entry) =>
+        entry.method === 'GET' &&
+        entry.path === `/api/projects/${project.id}/checkpoints`
+    )
+  ).toBe(true);
+});
+
+test('Build history checkpoint panel shows an error and reloads from Try again', async ({ page }) => {
+  const project = buildTestProject();
+  await stubWorkspaceApis(page, { projects: [project] });
+  let failRequests = true;
+  const requests = await stubCheckpointRoute(page, ({ method }) => {
+    if (method !== 'GET') {
+      return { status: 405, json: { error: 'Unexpected checkpoint write.' } };
+    }
+    if (failRequests) {
+      return { status: 503, json: { error: 'Checkpoint store is unavailable.' } };
+    }
+    return {
+      json: {
+        checkpoints: [
+          {
+            projectId: project.id,
+            checkpointVersion: 1,
+            savedAt: '2026-01-01T00:00:00.000Z',
+          },
+        ],
+      },
+    };
+  });
+
+  const panel = await openBuildHistoryCheckpoints(page);
+
+  await expect(panel.getByRole('alert')).toContainText('Checkpoint store is unavailable.');
+  await expect(panel.getByRole('button', { name: 'Restore checkpoint v1' })).toHaveCount(0);
+  const requestsBeforeRetry = requests.length;
+
+  failRequests = false;
+  await panel.getByRole('button', { name: 'Try again' }).click();
+
+  await expect(panel.getByRole('alert')).toHaveCount(0);
+  await expect(panel).toContainText('2026-01-01 00:00:00 UTC');
+  await expect(panel.getByRole('button', { name: 'Restore checkpoint v1' })).toBeEnabled();
+  expect(requests.length).toBeGreaterThan(requestsBeforeRetry);
+  expect(requests.every((entry) => entry.method === 'GET')).toBe(true);
+});
+
+test('Build history checkpoint panel lets viewers see checkpoints but not restore them', async ({ page }) => {
+  const project = buildTestProject();
+  await stubWorkspaceApis(page, { projects: [project], role: 'viewer' });
+  const requests = await stubCheckpointRoute(page, ({ method }) =>
+    method === 'GET'
+      ? {
+          json: {
+            checkpoints: [
+              {
+                projectId: project.id,
+                checkpointVersion: 1,
+                savedAt: '2026-01-01T00:00:00.000Z',
+              },
+            ],
+          },
+        }
+      : { status: 403, json: { error: 'Viewers cannot restore checkpoints.' } }
+  );
+
+  const panel = await openBuildHistoryCheckpoints(page);
+
+  await expect(panel).toContainText('Current v1');
+  await expect(panel).toContainText('2026-01-01 00:00:00 UTC');
+  await expect(panel).toContainText('Read-only access cannot restore checkpoints.');
+  await expect(
+    panel.getByRole('button', { name: 'Restore checkpoint v1' })
+  ).toBeDisabled();
+  expect(requests.length).toBeGreaterThan(0);
+  expect(requests.every((entry) => entry.method === 'GET')).toBe(true);
+});
+
+test('Deployment shows an empty state when a build has no env template', async ({ page }) => {
+  const project = buildTestProject();
+  await stubWorkspaceApis(page, { projects: [project] });
+  await stubDeploymentApis(page, project);
+  await signIn(page);
+  await openDeployment(page);
+
+  await expect(page.getByTestId('env-template-empty')).toContainText(
+    'No .env.example file exists in this build'
+  );
+  await expect(page.getByText('OLLAMA_API_KEY=""')).toHaveCount(0);
+  await expect(
+    page.getByText('OLLAMA_BASE_URL="https://ollama.com/v1"')
+  ).toHaveCount(0);
+});
+

@@ -2,7 +2,7 @@
 
 ForgePilot is an independent, standalone multi-agent AI Software Factory built with **Next.js 15 (App Router)**, **React 19**, **TypeScript**, **Tailwind CSS v4**, **Recharts**, **D3.js Force-Directed DAG Visualization**, and the official **Ollama Cloud SDK (`ollama` -> `https://ollama.com`)**.
 
-From a single natural-language prompt, OpenAPI specification, or factory blueprint, ForgePilot plans, architects, builds, red-teams, verifies, previews, deploys, and self-heals complete digital products and SaaS businesses.
+From a single natural-language prompt or factory blueprint, ForgePilot plans, architects, builds, verifies, previews, deploys, and self-heals complete digital products and SaaS businesses. Labs can also parse an OpenAPI document and run static security scans on project files.
 
 ---
 
@@ -57,7 +57,7 @@ Net-new specialists deduplicated against the Core 16 roster and routed by the **
 40. `aiops` — AIOps (`Anomaly detection, alert correlation and safe auto-remediation`)
 
 ### Tier 3 · 10 Autonomous Lab Specialist Agents (`#41–#50`)
-Power the 5 Advanced Autonomous Engineering Suites:
+Support the advanced labs tools listed in Section 2. These roster agents are prompt-only unless their tool is wired:
 41. `red-team-agent` — Red-Team Adversarial Agent (`deepseek-r1:32b`)
 42. `chaos-engineer` — Chaos & Fault-Injection Engineer (`qwen3-coder-next`)
 43. `consensus-judge-agent` — Multi-Model Consensus Judge (`qwen3-coder-next`)
@@ -71,35 +71,35 @@ Power the 5 Advanced Autonomous Engineering Suites:
 
 ### Tier 4 & 5 · Meta-Router (`+1`) & Dynamic Ephemeral Swarm (`+4`)
 - **Auto Meta-Router (`auto`)**: Picks 1 lead engineer + up to 3 supporting engineers; enforces the rule that Frontend leads design whenever a job involves a screen.
-- **Dynamic Agent Swarm (`#1`)**: Spawns 4 temporary task-scoped sub-agents (`swarm-1..4`), coordinates dependencies, and terminates them on completion.
+- **Dynamic Agent Swarm (`#1`)**: Spawns 4 temporary task-scoped tasks, runs them one at a time and records each result, then terminates them.
 
 ---
 
-## 2. Twelve Platform Views & Eight AI Software Factory Modules
+## 2. Platform Views & Eight AI Software Factory Modules
 
 1. **1. Dashboard (`01 Command Center`)**:
-   - **High-Level Cross-Project Summary Card**: Aggregated total active build time, average build success percentage (`100%`), and mean build duration across all projects in state.
+   - **High-Level Cross-Project Summary Card**: Aggregated total active build time, build success rate from project statuses, and mean build duration across measured builds (`not measured` until three builds have measured times).
    - **Build Success Trends LineChart (Recharts)**: Rolling success rate, verification pass score, and build efficiency (%) over the last 10 executions.
-   - **Performance Metrics Table**: Individual project efficiency scores and total multi-agent compute hours consumed.
-   - **Quick Tasks Floating Action Button (FAB) & Header Menu**: One-click batch access to **Run All Pending Builds** and **Audit All Projects** (11-point verification + secret scan across every repo).
+   - **Performance Metrics Table**: Project efficiency scores from checks that ran and elapsed time, plus an estimated multi-agent compute load (an estimate, not a measured billing figure).
+   - **Quick Tasks Floating Action Button (FAB) & Header Menu**: One-click batch access to **Run All Pending Builds** and **Audit All Projects** (re-run in-process checks, keep saved sandbox rows, and run a secret scan across every project).
 2. **11. AI Software Factory (60 Features · 8 Product Modules · P0–P3 Priorities)**:
    - Complete catalog of all **60 numbered Software Factory features** organized across 8 modules (`01 Command Center` through `08 Marketplace & Admin`) and 4 implementation priority tiers (`P0`–`P3`).
-   - **Flagship 11-Stage Self-Directed Project Builder**: Turns a high-level business prompt into a complete SaaS business while enforcing preview approval before production deployment.
+   - **Flagship Self-Directed Project Builder**: Sends a high-level business prompt to the real build path, then records four stages: model build, planned task DAG, verification checks that ran, and the release approval gate.
    - **8 Domain Product & Business Creation Factories (`#6–#13`)**: App Factory, Website Factory, Blog Factory, Funnel Factory, E-commerce Factory, Business Factory, Automation Factory, and AI Agent Factory.
-   - **Build Quality Score (`#60`)**: 6-pillar automated rubric (Completeness, Functionality, Testing, Security, Accessibility, Performance).
-3. **12. Advanced Engineering Labs (5 Enterprise Suites · Agents `#41–#50`)**:
-   - **Suite 01 · Autonomous Red-Team & Chaos Engineering Lab**: 6 OWASP adversarial probes (SQLi, XSS, JWT `"alg: none"`, mass-assignment, SSRF, secret exfiltration) + `src/lib/security-guard.ts` auto-commit + 4 Chaos Fault-Injection scenarios with 5-phase circuit-breaker timelines.
-   - **Suite 02 · Multi-Model Consensus & Cost/Latency Frontier Arena**: 3-model code review quorum (`kimi-k2.7-code`, `deepseek-v4.1-flash`, `glm-5.3-flash`) arbitrated by `qwen3-coder-next` + 50-agent Pareto Frontier Router.
-   - **Suite 03 · Visual ER Architecture & Reverse-Engineering Studio**: Interactive Entity-Relationship graph & Drizzle/SQL migration workbench (`src/db/migrations/0002_er_workbench.sql`) + OpenAPI 3.1 / legacy GitHub repo ingestion.
-   - **Suite 04 · Time-Travel Debugger & Side-by-Side Checkpoint Diff**: Step-by-step Wave 1–5 DAG scrubber, forensic prompt/response inspector, intermediate wave branch forking, and side-by-side checkpoint diff matrix.
-   - **Suite 05 · Server4Agent MCP Self-Healing Loop & Autonomous A/B Optimizer**: Post-deploy runtime exception interceptor (`https://mcp.server4agent.com`) with automated hotfix branch patching and 3-stage canary rollouts (`10% -> 50% -> 100%`), plus a 10,000-visitor cohort A/B experiment simulator with 1-click promotion into `src/app/page.tsx`.
+   - **Build Quality Score (`#60`)**: 5-pillar rubric (Completeness, Functionality, Testing, Security, Accessibility) from the saved files and checks that ran.
+3. **12. Advanced Engineering Labs (live tools · Agents `#41–#50`)**:
+   - **Static security and resilience scans**: 6 static OWASP-style pattern probes (unsafe HTML sinks, interpolated SQL, client secret leak, `eval`/`new Function`, unguarded request JSON, hardcoded credentials) and resilience pattern checks (error handling, timeouts, retry, rate limits, health route, error boundary). These scan files; they do not run live attacks or simulate chaos.
+   - **Live multi-model consensus and routing planner**: 3-model code review quorum (`kimi-k2.7-code`, `deepseek-v4.1-flash`, `glm-5.3-flash`) judged by `qwen3-coder-next`, plus a heuristic model routing planner that can apply its recommended models to the saved agents.
+   - **ER schema workbench and document ingest**: parses SQL/TypeScript tables, adds columns, writes migration DDL and interface fields, and parses a fetched OpenAPI or repository file-list document.
+   - **Time-Travel Debugger and Checkpoint Diff agents (`#47–#48`)**: prompt-only specialist agents. No built-in replay scrubber, branch forking or checkpoint diff tool exists.
+   - **Live model self-heal and A/B challenger generation**: sends a selected file and incident or hypothesis to Ollama, checks syntax, and lets the user apply the generated patch; A/B results wait for live traffic and declare no winner or lift.
 4. **2. New Project (`03 Build Studio`)**: Prompt planner, project type selector, and Quick (`<180s`) vs Standard vs Advanced profile selector.
 5. **3. Build Workspace (`04 Workflow & DAG`)**: Interactive **D3.js Force-Directed DAG Task Graph** with zoom/pan/drag, critical-path highlighting, live file lock matrix, and an embedded **sandboxed preview of the generated app**.
-6. **4. Agent Control Center (`02 Agent Intelligence`)**: Per-agent model routing, system prompt editor, timeout controls, session task telemetry, and the interactive **Auto (`auto`) Meta-Router Workbench**.
+6. **4. Agent Control Center (`02 Agent Intelligence`)**: Per-agent model routing, saved system prompt editor, a saved on-demand task timeout (1,000–120,000 ms), session task telemetry, and the interactive **Auto (`auto`) Meta-Router Workbench**.
 7. **5. Model Settings (`Ollama Cloud Models`)**: Live connection tester and multi-model benchmark runner against `https://ollama.com` (`glm-5.3-flash`, `kimi-k2.7-code`, `qwen3-coder-next`, `deepseek-v4.1-flash`, `gemma4:31b`, `deepseek-r1:32b`, `qwen2.5-coder:32b`).
-8. **6. Build History (`Checkpoints`)**: Checkpoint creation, retention controls, and rollback recovery.
-9. **7. Project Files (`05 Code Editor`)**: Single-owner file lock inspector, AST diff summary, controlled patch simulator, JSON bundle export, and a split-pane **sandboxed preview of the generated app**.
-10. **8. Test Results (`05 Verification Lab`)**: 11-point verification gate runner, controlled fault injector, and automated repair loop (`review-repair-agent`).
+8. **6. Build History (`Checkpoints`)**: Checkpoint version creation, a saved checkpoint list with a restore control, retention setting, and JSON export. Restoring an older checkpoint writes its saved files back and saves the result as a new checkpoint version.
+9. **7. Project Files (`05 Code Editor`)**: Single-owner file lock inspector, line-diff summary, live patch editor, JSON bundle export, and a split-pane **sandboxed preview of the generated app**.
+10. **8. Test Results (`05 Verification Lab`)**: 11-row verification table with real sandbox checks (install, tsc, build, tests, API and database when a sandbox result exists), in-process parse and lint checks, and a controlled fault injector. The Review & Repair button fixes the two controlled demo faults locally; other failed checks go to the saved Review & Repair agent model.
 11. **9. Deployment Settings (`06 Deployment Center`)**: Gated preview publication of a finished build to its own **Cloudflare Worker** via `POST /api/deploy`, returning the live `*.workers.dev` URL, using the server-side `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`. Cloudflare Workers is the only wired target; every other provider path has been removed. Platform owner accounts keep this platform Cloudflare target (`target: "platform"`); every other member publishes through their own connected Cloudflare account with Composio (`target: "composio"`) and selects the Cloudflare account on the Deployment page. The publish builds the checkpoint's `src/app/page.tsx` into a browser app (`lib/forgepilot/preview-build.ts`: TypeScript/JSX transpiled to CommonJS modules, inlined React runtime, fixed utility stylesheet), so the preview URL runs the product instead of listing its source. The React runtime is bundled offline by `scripts/build-preview-runtime.mjs` into `lib/forgepilot/preview-runtime.generated.ts`; rerun it after upgrading React. Publishing also waits for client approval: create a review link under **Deployment → 3. Client review link**, send `/review/<token>` to the client, and wait for them to approve that exact checkpoint. The link freezes the shared build and shows a sandboxed, read-only preview with comments and an approve button. Creating a new link or revoking it closes the old approval, and an edited build needs a fresh approval. Only the token hash is stored; the full URL is shown once when the link is created. Once the build has client approval and the full-stack verification gate passes, **Deployment → 4. Production releases & one-click rollback** releases it to the app's stable production Worker. Each release stores the exact uploaded Worker module and metadata (the last 10 releases are kept). Custom web addresses switch to that production Worker and keep serving it across later releases and rollbacks. Rolling back re-uploads an earlier stored module in one click without rebuilding the app or running database migrations; database changes are not reversed. Viewer accounts can read releases but cannot create or roll them back. **Deployment → 5. Custom web address & HTTPS** connects a domain or subdomain the user owns to the active production release, or to the preview Worker before the first release. The default **CNAME record** option keeps the user's current DNS: ForgePilot creates a Cloudflare for SaaS custom hostname and Worker routes on the platform SaaS zone (`CLOUDFLARE_SAAS_ZONE`, enabled in the Cloudflare dashboard), returns the CNAME target to add at the user's DNS provider, and marks the address live only after both the hostname and its HTTPS certificate are active. The user's name servers, email and other websites do not change, and a CNAME only works on a subdomain such as `app.example.com`; if the user's domain is on Cloudflare the record must be DNS only, not Proxied. The **Cloudflare name servers** option remains available: ForgePilot adds the domain's zone to the Cloudflare account, shows the Cloudflare name servers to set at the registrar when the zone is still pending, attaches the Worker custom domain once the zone is active, and confirms the active HTTPS certificate before marking the address live. Up to five addresses can be connected per app. Each name-server zone is owned by the workspace that added it, so another workspace cannot attach an app to the same zone. Disconnecting a CNAME address removes its Worker routes and custom hostname and leaves the user's DNS untouched; disconnecting a name-server route removes the Cloudflare route and, when the last address for that zone is disconnected, deletes the zone from the Cloudflare account and tells the user to change the name servers back at their registrar. Published (live) addresses get a health check every 15 minutes from the Worker cron: DNS uses DNS-over-HTTPS to confirm the saved CNAME target or Cloudflare name servers, HTTPS confirms a trusted certificate through an HTTPS request, and uptime confirms the site answers without a network error or HTTP 5xx. Each live address shows its last DNS, HTTPS and uptime results, details and check time in the panel. One email goes to `ALERT_EMAIL_TO` (through `RESEND_API_KEY` and subject to the Resend suppression check) when a check newly breaks; it is not repeated until that check recovers and breaks again, and a failed send is retried on the next run.
 
    **Interactive preview.** The panel (`components/forgepilot/InteractiveProjectPreview.tsx` → `PreviewFrame.tsx`) no longer draws stand-in records: it fetches `GET /api/preview/app?project=<id>`, which compiles the saved checkpoint into one self-contained document, and mounts it with `srcDoc` in a frame carrying `sandbox="allow-scripts allow-forms allow-modals"` and **no** `allow-same-origin`. Because the stylesheet and script are inlined the frame requests nothing, and its origin is opaque: the generated app cannot read this workspace's session cookie, storage or page. No second site is involved, so there is no sandbox host to configure or deploy.
@@ -122,7 +122,7 @@ Power the 5 Advanced Autonomous Engineering Suites:
 │   ├── layout.tsx                # Root application layout & metadata
 │   └── page.tsx                  # Primary 12-screen ForgePilot platform shell
 ├── components/forgepilot/
-│   ├── AdvancedEngineeringLabsView.tsx # View 12: 55-Agent Census + 5 Advanced Autonomous Engineering Suites
+│   ├── AdvancedEngineeringLabsView.tsx # View 12: Agent census + live security, consensus, schema and model tools
 │   ├── AgentsAndModelsView.tsx         # Views 4 & 5: Agent Control Center, Auto Router & Ollama Cloud Settings
 │   ├── BuildWorkspaceView.tsx          # View 3: Live DAG execution workspace & preview toggle
 │   ├── DagForceDirectedGraph.tsx       # Interactive D3.js Force-Directed DAG Task Graph & Node Inspector
@@ -131,16 +131,16 @@ Power the 5 Advanced Autonomous Engineering Suites:
 │   ├── HistoryDeployAccountView.tsx    # Views 6, 9 & 10: Checkpoints, Cloudflare Workers Deploy & Readiness Report
 │   ├── InteractiveProjectPreview.tsx   # Preview panel: the saved checkpoint, sandboxed, with viewport sizes
 │   ├── PreviewFrame.tsx                # Cross-site sandboxed iframe that runs the generated app
-│   └── SoftwareFactoryView.tsx         # View 11: 60 Features, 8 Modules, 8 Factories & 11-Stage Self-Directed Builder
+│   └── SoftwareFactoryView.tsx         # View 11: 60 Features, 8 Modules, 8 Factories & Self-Directed Builder
 ├── lib/forgepilot/
-│   ├── advanced-labs.ts          # Pure logic for 55-Agent Census & all 5 Advanced Engineering Suites
+│   ├── advanced-labs.ts          # Pure logic for the agent census and static lab scanners
 │   ├── config.ts                 # 50 Named Persistent Agents (#1–#50), Auto Router, and Ollama Cloud model catalog
 │   ├── agent-execution.ts        # Specialist agent execution, auto-routing and project patching
 │   ├── engine.ts                 # Core DAG planner, file ownership merge, 11-gate verification, Quick Tasks batch runner
 │   ├── engine.test.ts            # Node.js unit & integration test harness (node:test, also run by Bun)
 │   ├── ollama-client.ts          # Official Ollama Cloud SDK wrapper (https://ollama.com)
 │   ├── labs-real.ts              # Live labs: consensus, competition, self-heal, A/B and URL ingest
-│   ├── software-factory.ts       # 60 Software Factory features, 8 domain factories, 11-stage Self-Directed Builder
+│   ├── software-factory.ts       # 60 Software Factory features, 8 domain factories, Self-Directed Builder
 │   └── types.ts                  # Strict TypeScript interfaces across all modules
 └── .env.example                  # Documented environment variable template (no hardcoded secrets)
 ```

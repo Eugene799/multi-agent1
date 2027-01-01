@@ -1,9 +1,19 @@
+import {
+  BUILD_REQUIRED_CHECK_IDS,
+  BUILD_REQUIRED_CHECK_NAMES,
+  FULL_STACK_CHECK_IDS,
+  FULL_STACK_CHECK_NAMES,
+  SANDBOX_REQUIRED_CHECK_IDS,
+  deriveBuildStatusFromChecks,
+} from './build-gates';
 import type {
   BuildProject,
   GeneratedProjectFile,
   SandboxVerification,
   VerificationCheckResult,
 } from './types';
+
+export { FULL_STACK_CHECK_IDS, FULL_STACK_CHECK_NAMES } from './build-gates';
 
 export interface TscIssue {
   file: string;
@@ -19,6 +29,8 @@ export interface SandboxCommandResult {
   output: string;
   /** Exit status, when the command ran at all. */
   code?: number | null;
+  /** False when the runner skipped this command on purpose. */
+  ran?: boolean;
 }
 
 export interface SandboxFullStackResult {
@@ -29,21 +41,15 @@ export interface SandboxFullStackResult {
 }
 
 export interface SandboxRunResult {
+  /** Real `npm install` result. Older runners sent no result for it. */
+  install?: SandboxCommandResult;
   tsc: SandboxCommandResult;
   build: SandboxCommandResult;
+  /** Real `npm test` result. Older runners sent no result for it. */
+  tests?: SandboxCommandResult;
   /** The real full-stack check. Older runners sent no result for it. */
   fullStack?: SandboxFullStackResult;
 }
-
-export const FULL_STACK_CHECK_IDS = [
-  'api-endpoint-checks',
-  'database-schema-checks',
-] as const;
-
-export const FULL_STACK_CHECK_NAMES: Record<string, string> = {
-  'api-endpoint-checks': '7. API Endpoint Contract & Error Sanitization',
-  'database-schema-checks': '8. PostgreSQL Schema & Migration Integrity',
-};
 
 const TSC_LINE = /^(.+?)\((\d+),(\d+)\):\s+error\s+(TS\d+):\s+(.*)$/gm;
 
@@ -96,6 +102,19 @@ function firstLine(output: string): string {
   ).slice(0, 240);
 }
 
+function skipped(command: SandboxCommandResult | undefined): boolean {
+  return !command || command.ran === false;
+}
+
+function skippedNote(command: SandboxCommandResult | undefined, fallback: string): string {
+  const output = command ? firstLine(command.output) : '';
+  return output ? `Not run: ${output}` : `Not run: ${fallback}`;
+}
+
+function explicitSkip(command: SandboxCommandResult | undefined): { skipped?: boolean } {
+  return command && command.ran === false ? { skipped: true } : {};
+}
+
 function fullStackRow(
   id: (typeof FULL_STACK_CHECK_IDS)[number],
   command: SandboxCommandResult | undefined,
@@ -103,41 +122,87 @@ function fullStackRow(
   failedDetails: (output: string) => string
 ): VerificationCheckResult {
   const isApi = id === 'api-endpoint-checks';
+  const wasSkipped = skipped(command);
   return {
     id,
     name: FULL_STACK_CHECK_NAMES[id] ?? id,
     category: isApi ? 'Runtime' : 'Build',
     agentId: isApi ? 'backend-engineer' : 'database-engineer',
-    status: !command ? 'not-run' : command.ok ? 'passed' : 'failed',
+    status: wasSkipped ? 'not-run' : command!.ok ? 'passed' : 'failed',
     durationMs: command?.durationMs ?? 0,
-    details: !command
-      ? 'Not run: the sandbox did not run the real full-stack check for this build.'
-      : command.ok
-        ? passedDetails(firstLine(command.output))
-        : failedDetails(seconds(command.durationMs)),
-    diagnostics: command && !command.ok ? tailLines(command.output) || undefined : undefined,
+    details: wasSkipped
+      ? skippedNote(
+          command,
+          'the sandbox did not run the real full-stack check for this build.'
+        )
+      : command!.ok
+        ? passedDetails(firstLine(command!.output))
+        : failedDetails(seconds(command!.durationMs)),
+    diagnostics: !wasSkipped && !command!.ok ? tailLines(command!.output) || undefined : undefined,
+    ...explicitSkip(command),
   };
 }
 
 /**
- * Turns one sandbox run into the two gate rows it covers. The rows carry the
- * real command, its real duration and, on failure, the tool's own words.
+ * Turns one sandbox run into the gate rows it covers: dependency install,
+ * tsc, production build, unit tests and the real full-stack checks. The rows
+ * carry the real command, its real duration and, on failure, the tool's own
+ * words.
  */
+/** Install result for `--reuse`: dependencies are present from the last run. */
+export function reusedInstallResult(): SandboxCommandResult {
+  return {
+    ok: true,
+    durationMs: 0,
+    output: 'node_modules was reused from the last sandbox run; install was not run again.',
+    code: 0,
+  };
+}
+
 export function sandboxCheckRows(run: SandboxRunResult): VerificationCheckResult[] {
   const issues = parseTscOutput(run.tsc.output);
   const typeErrors = issues.length;
-  const buildFailed = !run.build.ok;
+  const installSkipped = skipped(run.install);
+  const tscSkipped = skipped(run.tsc);
+  const buildSkipped = skipped(run.build);
+  const testsSkipped = skipped(run.tests);
+  const tscOk = !tscSkipped && typeErrors === 0 && run.tsc.ok;
+  const buildOk = !buildSkipped && run.build.ok;
 
   return [
     {
+      id: 'dependency-install',
+      name: BUILD_REQUIRED_CHECK_NAMES['dependency-install'],
+      category: 'Build',
+      agentId: 'devops-agent',
+      status: installSkipped ? 'not-run' : run.install!.ok ? 'passed' : 'failed',
+      durationMs: run.install?.durationMs ?? 0,
+      details: installSkipped
+        ? skippedNote(
+            run.install,
+            'the sandbox recorded no dependency installation for this build.'
+          )
+        : run.install!.ok
+          ? /reused/i.test(run.install!.output)
+            ? run.install!.output
+            : `npm install finished in ${seconds(run.install!.durationMs)}.`
+          : `npm install failed in ${seconds(run.install!.durationMs)}.`,
+      diagnostics:
+        !installSkipped && !run.install!.ok
+          ? tailLines(run.install!.output) || undefined
+          : undefined,
+      ...explicitSkip(run.install),
+    },
+    {
       id: 'typescript-validation',
-      name: '2. TypeScript Type Checker (tsc --noEmit)',
+      name: BUILD_REQUIRED_CHECK_NAMES['typescript-validation'],
       category: 'Build',
       agentId: 'testing-agent',
-      status: typeErrors === 0 && run.tsc.ok ? 'passed' : 'failed',
+      status: tscSkipped ? 'not-run' : tscOk ? 'passed' : 'failed',
       durationMs: run.tsc.durationMs,
-      details:
-        typeErrors === 0 && run.tsc.ok
+      details: tscSkipped
+        ? skippedNote(run.tsc, 'tsc --noEmit did not run for this build.')
+        : tscOk
           ? `tsc --noEmit finished with 0 type errors in ${seconds(run.tsc.durationMs)}.`
           : typeErrors > 0
             ? `${typeErrors} type error(s) from tsc --noEmit in ${seconds(run.tsc.durationMs)}.`
@@ -145,7 +210,7 @@ export function sandboxCheckRows(run: SandboxRunResult): VerificationCheckResult
                 typeof run.tsc.code === 'number' ? ` (exit code ${run.tsc.code})` : ''
               } in ${seconds(run.tsc.durationMs)}.`,
       diagnostics:
-        typeErrors === 0 && run.tsc.ok
+        tscSkipped || tscOk
           ? undefined
           : typeErrors > 0
             ? issues
@@ -156,18 +221,41 @@ export function sandboxCheckRows(run: SandboxRunResult): VerificationCheckResult
                 )
                 .join('\n')
             : tailLines(run.tsc.output) || undefined,
+      ...explicitSkip(run.tsc),
     },
     {
       id: 'production-build',
-      name: '4. Production Bundle Compilation',
+      name: BUILD_REQUIRED_CHECK_NAMES['production-build'],
       category: 'Build',
       agentId: 'devops-agent',
-      status: buildFailed ? 'failed' : 'passed',
+      status: buildSkipped ? 'not-run' : buildOk ? 'passed' : 'failed',
       durationMs: run.build.durationMs,
-      details: buildFailed
-        ? `next build failed in ${seconds(run.build.durationMs)}.`
-        : `next build finished in ${seconds(run.build.durationMs)}.`,
-      diagnostics: buildFailed ? buildFailureSummary(run.build.output) : undefined,
+      details: buildSkipped
+        ? skippedNote(run.build, 'next build did not run for this build.')
+        : buildOk
+          ? `next build finished in ${seconds(run.build.durationMs)}.`
+          : `next build failed in ${seconds(run.build.durationMs)}.`,
+      diagnostics:
+        !buildSkipped && !buildOk ? buildFailureSummary(run.build.output) : undefined,
+      ...explicitSkip(run.build),
+    },
+    {
+      id: 'unit-tests',
+      name: BUILD_REQUIRED_CHECK_NAMES['unit-tests'],
+      category: 'Quality',
+      agentId: 'testing-agent',
+      status: testsSkipped ? 'not-run' : run.tests!.ok ? 'passed' : 'failed',
+      durationMs: run.tests?.durationMs ?? 0,
+      details: testsSkipped
+        ? skippedNote(run.tests, 'npm test did not run for this build.')
+        : run.tests!.ok
+          ? `npm test finished in ${seconds(run.tests!.durationMs)}.`
+          : `npm test failed in ${seconds(run.tests!.durationMs)}.`,
+      diagnostics:
+        !testsSkipped && !run.tests!.ok
+          ? tailLines(run.tests!.output) || undefined
+          : undefined,
+      ...explicitSkip(run.tests),
     },
     fullStackRow(
       'api-endpoint-checks',
@@ -223,15 +311,23 @@ export function sandboxMatchesFiles(
  */
 export function sandboxHasFullStackResult(sandbox?: SandboxVerification): boolean {
   if (!sandbox) return false;
-  // A failed build never reached the app start, so its run is complete and the
-  // failed production row already blocks the gate. Re-running it on a timer
-  // would only compile the same broken files again.
-  const buildRow = sandbox.rows.find((entry) => entry.id === 'production-build');
-  if (buildRow?.status === 'failed') return true;
-  return FULL_STACK_CHECK_IDS.every((id) => {
-    const row = sandbox.rows.find((entry) => entry.id === id);
+  const byId = new Map(sandbox.rows.map((row) => [row.id, row]));
+  // A failed install, tsc or build is a real result that stops the run. The
+  // failed row blocks the gate, and a timer rerun would repeat the same
+  // failure, so the build leaves the queue.
+  const earlyIds = ['dependency-install', 'typescript-validation', 'production-build'] as const;
+  if (earlyIds.some((id) => byId.get(id)?.status === 'failed')) return true;
+  // Otherwise every row must have a final result or be an explicit skip. An
+  // older result that never had install, tests or full-stack rows stays in
+  // the queue until a new runner adds them.
+  return SANDBOX_REQUIRED_CHECK_IDS.every((id) => {
+    const row = byId.get(id);
     return Boolean(
-      row && row.status !== 'not-run' && row.status !== 'running' && row.status !== 'pending'
+      row &&
+        (row.skipped === true ||
+          row.status === 'passed' ||
+          row.status === 'failed' ||
+          row.status === 'repaired')
     );
   });
 }
@@ -298,7 +394,7 @@ export function sandboxPendingLabel(project: BuildProject, now = Date.now()): st
   if (pending.expired) {
     return `The sandbox run requested at ${pending.stamp} did not arrive. Save the build again to ask for a new run.`;
   }
-  return `Sandbox run requested at ${pending.stamp}; the real tsc and build result arrives in a minute or two.`;
+  return `Sandbox run requested at ${pending.stamp}; the real install, tsc, build, test and full-stack results arrive in a minute or two.`;
 }
 
 /** Which of the two secrets a real sandbox run needs are set on the Worker. */
@@ -381,9 +477,34 @@ export function withSandboxVerification(
   rows: VerificationCheckResult[],
   ranAt = new Date().toISOString()
 ): BuildProject {
+  const checks = mergeSandboxRows(project.checks, rows);
+  const status = deriveBuildStatusFromChecks(checks);
+  const measuredSandboxSeconds = Number(
+    (
+      rows.reduce(
+        (total, row) =>
+          total + (row.status === 'not-run' ? 0 : Math.max(0, row.durationMs)),
+        0
+      ) / 1000
+    ).toFixed(2)
+  );
+  const needsElapsed = project.elapsedSeconds === null || project.elapsedSeconds === undefined;
+  const elapsedSeconds =
+    needsElapsed && measuredSandboxSeconds > 0
+      ? measuredSandboxSeconds
+      : project.elapsedSeconds;
   return {
     ...project,
-    checks: mergeSandboxRows(project.checks, rows),
+    status,
+    checks,
+    elapsedSeconds,
+    ...(needsElapsed && measuredSandboxSeconds > 0
+      ? { elapsedSource: 'sandbox-command-time' as const }
+      : {}),
+    metFastBuildTarget:
+      typeof elapsedSeconds === 'number'
+        ? elapsedSeconds <= project.targetSeconds
+        : null,
     sandboxVerification: {
       ranAt,
       fingerprint: filesFingerprint(project.files),
