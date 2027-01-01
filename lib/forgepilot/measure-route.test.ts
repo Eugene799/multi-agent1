@@ -174,7 +174,7 @@ test('POST measure counts only in-process checks and keeps fresh saved sandbox r
   assert.equal(buildRow?.status, 'passed');
   assert.match(buildRow?.details ?? '', /next build finished/);
   const audit = await all<{ detail: string }>(
-    "SELECT detail FROM audit_log WHERE workspace_id = ? AND action = 'project.measure' ORDER BY rowid DESC LIMIT 1",
+    "SELECT detail FROM audit_log WHERE workspace_id = ? AND action = 'project.measure' ORDER BY id DESC LIMIT 1",
     [workspaceId]
   );
   assert.match(audit[0].detail, /2 in-process checks/);
