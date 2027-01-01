@@ -1,5 +1,6 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import type { BuildProject, VerificationCheckResult } from '../lib/forgepilot/types';
+import type { WorkspaceRole } from '../lib/forgepilot/store';
 import {
   AGENT_TASK_TIMEOUT_MAX_MS,
   AGENT_TASK_TIMEOUT_MIN_MS,
@@ -34,12 +35,16 @@ const user = {
   name: 'Browser Test',
   workspaceId: 'browser-test-workspace',
   workspaceName: 'Browser Test Workspace',
-  role: 'owner' as const,
+  role: 'owner' as WorkspaceRole,
 };
 
 async function stubWorkspaceApis(
   page: Page,
-  options: { composioConnected?: boolean; projects?: BuildProject[] } = {}
+  options: {
+    composioConnected?: boolean;
+    projects?: BuildProject[];
+    role?: WorkspaceRole;
+  } = {}
 ) {
   await page.route('**/api/auth/me', (route) => route.fulfill({ status: 401, json: {} }));
   await page.route('**/api/auth/login', async (route) => {
@@ -48,7 +53,10 @@ async function stubWorkspaceApis(
       await route.fulfill({ status: 401, json: { error: 'Email or password is incorrect.' } });
       return;
     }
-    await route.fulfill({ status: 200, json: { user } });
+    await route.fulfill({
+      status: 200,
+      json: { user: { ...user, role: options.role ?? user.role } },
+    });
   });
   const projects = options.projects ?? [];
   await page.route('**/api/projects', async (route) => {
@@ -107,6 +115,52 @@ async function signIn(page: Page) {
   await openSignIn(page);
   await fillAndSubmitSignIn(page, user.email, 'test-password');
   await expect(page.getByRole('button', { name: 'Build studio' })).toBeVisible();
+}
+
+async function openBuildHistoryCheckpoints(page: Page): Promise<Locator> {
+  await signIn(page);
+  await page
+    .getByRole('navigation', { name: 'Primary' })
+    .getByRole('button', { name: 'Build history', exact: true })
+    .click();
+  await page.getByRole('button', { name: 'Checkpoints', exact: true }).click();
+  return page.getByTestId('checkpoint-panel');
+}
+
+type CheckpointRequest = {
+  method: string;
+  path: string;
+  checkpointVersion?: number;
+};
+
+async function stubCheckpointRoute(
+  page: Page,
+  respond: (request: CheckpointRequest & { getCount: number }) => {
+    status?: number;
+    json: unknown;
+  }
+): Promise<CheckpointRequest[]> {
+  const requests: CheckpointRequest[] = [];
+  await page.route('**/api/projects/*/checkpoints', async (route) => {
+    const request = route.request();
+    const method = request.method();
+    const entry: CheckpointRequest = {
+      method,
+      path: new URL(request.url()).pathname,
+    };
+    if (method === 'POST') {
+      const body = request.postDataJSON() as { checkpointVersion?: number };
+      entry.checkpointVersion = Number(body.checkpointVersion);
+    }
+    requests.push(entry);
+    const getCount = requests.filter((item) => item.method === 'GET').length;
+    const response = respond({ ...entry, getCount });
+    await route.fulfill({
+      status: response.status ?? 200,
+      json: response.json,
+    });
+  });
+  return requests;
 }
 
 async function pastePrompt(page: Page, prompt: string) {
@@ -1388,11 +1442,9 @@ test('Build history lists saved checkpoints and restores the selected version', 
     checkpointVersion: 3,
   };
   await stubWorkspaceApis(page, { projects: [project] });
-  const restoreVersions: number[] = [];
-  await page.route('**/api/projects/*/checkpoints', async (route) => {
-    if (route.request().method() === 'GET') {
-      await route.fulfill({
-        status: 200,
+  const requests = await stubCheckpointRoute(page, ({ method }) => {
+    if (method === 'GET') {
+      return {
         json: {
           checkpoints: [
             {
@@ -1407,19 +1459,12 @@ test('Build history lists saved checkpoints and restores the selected version', 
             },
           ],
         },
-      });
-      return;
+      };
     }
-    const body = route.request().postDataJSON() as { checkpointVersion?: number };
-    restoreVersions.push(Number(body.checkpointVersion));
-    await route.fulfill({ status: 200, json: { project: restoredProject } });
+    return { json: { project: restoredProject } };
   });
-  await signIn(page);
-  const nav = page.getByRole('navigation', { name: 'Primary' });
-  await nav.getByRole('button', { name: 'Build history', exact: true }).click();
-  await page.getByRole('button', { name: 'Checkpoints', exact: true }).click();
 
-  const panel = page.getByTestId('checkpoint-panel');
+  const panel = await openBuildHistoryCheckpoints(page);
   await expect(panel).toContainText('v2');
   await expect(panel).toContainText('v1');
   await expect(panel).toContainText('2026-01-02 00:00:00 UTC');
@@ -1428,10 +1473,112 @@ test('Build history lists saved checkpoints and restores the selected version', 
   await expect(page.getByTestId('checkpoint-notice')).toContainText(
     'Restored checkpoint v2'
   );
-  expect(restoreVersions).toEqual([2]);
+  expect(requests.filter((entry) => entry.method === 'POST')).toEqual([
+    {
+      method: 'POST',
+      path: `/api/projects/${project.id}/checkpoints`,
+      checkpointVersion: 2,
+    },
+  ]);
   await expect(
     page.getByRole('heading', { name: 'Restored Snapshot Build' })
   ).toBeVisible();
+});
+
+test('Build history checkpoint panel shows the empty state when no checkpoints exist', async ({ page }) => {
+  const project = buildTestProject();
+  await stubWorkspaceApis(page, { projects: [project] });
+  const requests = await stubCheckpointRoute(page, ({ method }) =>
+    method === 'GET'
+      ? { json: { checkpoints: [] } }
+      : { status: 405, json: { error: 'Unexpected checkpoint write.' } }
+  );
+
+  const panel = await openBuildHistoryCheckpoints(page);
+
+  await expect(panel).toContainText('Current v1');
+  await expect(panel).toContainText('No checkpoints saved for this build yet.');
+  await expect(panel).toContainText('Click Save Checkpoint (+1) to create one.');
+  await expect(panel.getByRole('button', { name: /Restore checkpoint/ })).toHaveCount(0);
+  expect(requests.length).toBeGreaterThan(0);
+  expect(
+    requests.every(
+      (entry) =>
+        entry.method === 'GET' &&
+        entry.path === `/api/projects/${project.id}/checkpoints`
+    )
+  ).toBe(true);
+});
+
+test('Build history checkpoint panel shows an error and reloads from Try again', async ({ page }) => {
+  const project = buildTestProject();
+  await stubWorkspaceApis(page, { projects: [project] });
+  let failRequests = true;
+  const requests = await stubCheckpointRoute(page, ({ method }) => {
+    if (method !== 'GET') {
+      return { status: 405, json: { error: 'Unexpected checkpoint write.' } };
+    }
+    if (failRequests) {
+      return { status: 503, json: { error: 'Checkpoint store is unavailable.' } };
+    }
+    return {
+      json: {
+        checkpoints: [
+          {
+            projectId: project.id,
+            checkpointVersion: 1,
+            savedAt: '2026-01-01T00:00:00.000Z',
+          },
+        ],
+      },
+    };
+  });
+
+  const panel = await openBuildHistoryCheckpoints(page);
+
+  await expect(panel.getByRole('alert')).toContainText('Checkpoint store is unavailable.');
+  await expect(panel.getByRole('button', { name: 'Restore checkpoint v1' })).toHaveCount(0);
+  const requestsBeforeRetry = requests.length;
+
+  failRequests = false;
+  await panel.getByRole('button', { name: 'Try again' }).click();
+
+  await expect(panel.getByRole('alert')).toHaveCount(0);
+  await expect(panel).toContainText('2026-01-01 00:00:00 UTC');
+  await expect(panel.getByRole('button', { name: 'Restore checkpoint v1' })).toBeEnabled();
+  expect(requests.length).toBeGreaterThan(requestsBeforeRetry);
+  expect(requests.every((entry) => entry.method === 'GET')).toBe(true);
+});
+
+test('Build history checkpoint panel lets viewers see checkpoints but not restore them', async ({ page }) => {
+  const project = buildTestProject();
+  await stubWorkspaceApis(page, { projects: [project], role: 'viewer' });
+  const requests = await stubCheckpointRoute(page, ({ method }) =>
+    method === 'GET'
+      ? {
+          json: {
+            checkpoints: [
+              {
+                projectId: project.id,
+                checkpointVersion: 1,
+                savedAt: '2026-01-01T00:00:00.000Z',
+              },
+            ],
+          },
+        }
+      : { status: 403, json: { error: 'Viewers cannot restore checkpoints.' } }
+  );
+
+  const panel = await openBuildHistoryCheckpoints(page);
+
+  await expect(panel).toContainText('Current v1');
+  await expect(panel).toContainText('2026-01-01 00:00:00 UTC');
+  await expect(panel).toContainText('Read-only access cannot restore checkpoints.');
+  await expect(
+    panel.getByRole('button', { name: 'Restore checkpoint v1' })
+  ).toBeDisabled();
+  expect(requests.length).toBeGreaterThan(0);
+  expect(requests.every((entry) => entry.method === 'GET')).toBe(true);
 });
 
 test('Deployment shows an empty state when a build has no env template', async ({ page }) => {
