@@ -92,6 +92,11 @@ ForgePilot is a Next.js 15 app in `app/`, with domain code in `lib/forgepilot/` 
   `*.workers.dev` address returns 404. Preview URLs would be public and bypass the custom-domain
   route or any Cloudflare Access rule if enabled, so keep them off when a custom domain is the
   intended front door.
+- Pull request branches run Cloudflare Worker Previews (`npx wrangler preview`). The empty
+  `previews` block in `wrangler.jsonc` lets that command pass; without it every PR branch build
+  fails. Previews get no production vars, secrets, cron triggers or service bindings; assets and
+  compatibility settings stay at the top level. No preview host is enabled, so the build
+  succeeds without a public Preview URL.
 - Local Workers runtime: `npx opennextjs-cloudflare preview --port 8787`, secrets read from
   `.dev.vars` (`DATABASE_URL`, `OLLAMA_API_KEY`, `CLOUDFLARE_API_TOKEN`). Run it against a local
   Postgres (`sslmode=disable`): workerd does not accept the sandbox proxy CA, so the hosted
