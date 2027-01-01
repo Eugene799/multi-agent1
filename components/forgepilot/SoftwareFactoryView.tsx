@@ -664,8 +664,16 @@ export function SoftwareFactoryView({
             <div className="text-xs text-muted">
               01 Command Center · Success Rate Percentage
             </div>
-            <div className="mt-1 text-lg font-bold font-mono text-emerald-700 tabular-nums">
-              {commandCenterSummary.successRatePercentage}%
+            <div
+              className={`mt-1 text-lg font-bold font-mono tabular-nums ${
+                commandCenterSummary.successRatePercentage === null
+                  ? 'text-muted'
+                  : 'text-emerald-700'
+              }`}
+            >
+              {commandCenterSummary.successRatePercentage === null
+                ? 'no builds yet'
+                : `${commandCenterSummary.successRatePercentage}%`}
             </div>
             <div className="text-[11px] font-mono text-muted tabular-nums">
               {commandCenterSummary.successfulProjectsCount} passed · {commandCenterSummary.failedProjectsCount} failed

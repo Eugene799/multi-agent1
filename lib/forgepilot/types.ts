@@ -485,7 +485,8 @@ export interface CommandCenterSummaryStats {
   totalActiveBuildTimeFormatted: string;
   successfulProjectsCount: number;
   failedProjectsCount: number;
-  successRatePercentage: number;
+  /** Null when the workspace has no builds to score. */
+  successRatePercentage: number | null;
   measuredProjectsCount: number;
   averageBuildDurationSeconds: number | null;
   withinSlaCount: number;

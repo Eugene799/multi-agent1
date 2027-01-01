@@ -935,6 +935,7 @@ test('01 Command Center Summary Card: unmeasured builds stay out of averages, SL
     buildLastTenExecutionTrends,
     calculateCommandCenterSummary,
     calculateProjectPerformanceMetrics,
+    summarizeVerificationChecks,
   } = await import('./engine');
   const { createInitialProjects } = await import('./demo-fixtures');
   const initialProjects = createInitialProjects(INITIAL_AGENTS);
@@ -954,6 +955,25 @@ test('01 Command Center Summary Card: unmeasured builds stay out of averages, SL
   assert.equal(unmeasuredSummary.failedProjectsCount, 0);
   assert.equal(unmeasuredSummary.successRatePercentage, 0);
   assert.ok(initialProjects.every((project) => project.status === 'running'));
+
+  const emptySummary = calculateCommandCenterSummary([]);
+  assert.equal(emptySummary.totalProjects, 0);
+  assert.equal(
+    emptySummary.successRatePercentage,
+    null,
+    'an empty workspace has no success rate to show'
+  );
+  assert.equal(emptySummary.totalActiveBuildTimeFormatted, 'not measured');
+  assert.deepEqual(
+    summarizeVerificationChecks([
+      { ...initialProjects[0].checks[0], status: 'passed' },
+      { ...initialProjects[0].checks[1], status: 'repaired' },
+      { ...initialProjects[0].checks[2], status: 'failed' },
+      { ...initialProjects[0].checks[3], status: 'not-run' },
+    ]),
+    { ran: 3, passed: 2 },
+    'checks that did not run stay out of the ran and passed counts'
+  );
 
   const measuredProjects = [
     { ...initialProjects[0], status: 'completed' as const, elapsedSeconds: 114, metFastBuildTarget: true },
@@ -1023,6 +1043,47 @@ test('01 Command Center Summary Card: unmeasured builds stay out of averages, SL
     )
   );
   assert.ok(measuredPerf.totalComputeHours > 0);
+
+  const taskMeasuredProject = {
+    ...initialProjects[0],
+    elapsedSeconds: null,
+    tasks: [
+      {
+        ...initialProjects[0].tasks[0],
+        status: 'completed' as const,
+        startedAt: '2026-12-31T00:00:00.000Z',
+        completedAt: '2026-12-31T00:00:36.000Z',
+        durationMs: 5000,
+      },
+    ],
+  };
+  const taskMeasuredPerf = calculateProjectPerformanceMetrics([taskMeasuredProject]);
+  assert.equal(
+    taskMeasuredPerf.rows[0]?.computeHoursConsumed,
+    0.01,
+    'compute uses the measured task timestamps, not the saved duration'
+  );
+  assert.equal(taskMeasuredPerf.rows[0]?.computeAgentMinutes, 0.6);
+
+  const legacyTaskProject = {
+    ...initialProjects[0],
+    elapsedSeconds: null,
+    tasks: [
+      {
+        ...initialProjects[0].tasks[0],
+        status: 'completed' as const,
+        startedAt: undefined,
+        completedAt: undefined,
+        durationMs: 4200,
+      },
+    ],
+  };
+  const legacyTaskPerf = calculateProjectPerformanceMetrics([legacyTaskProject]);
+  assert.equal(
+    legacyTaskPerf.rows[0]?.computeHoursConsumed,
+    0,
+    'a saved task duration without start and end timestamps is not counted in compute'
+  );
 
   const mixedPerf = calculateProjectPerformanceMetrics(mixed);
   const mixedScored = mixedPerf.rows.filter((row) => row.efficiencyScore !== null);

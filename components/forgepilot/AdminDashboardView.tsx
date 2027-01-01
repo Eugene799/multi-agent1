@@ -390,6 +390,15 @@ export function AdminDashboardView() {
   const deployCounts = new Map(data.deployments.byStatus.map((row) => [row.status, row.count]));
   const health = billingHealth?.health ?? null;
   const healthResult = billingHealth?.result ?? null;
+  const priceTotal = healthResult?.checks.prices.total;
+  const priceCount =
+    typeof priceTotal === 'number' && priceTotal > 0 ? priceTotal : null;
+  const pricesCheckLabel =
+    priceCount !== null && healthResult?.checks.prices.ok === true
+      ? `All ${priceCount} prices`
+      : 'Stripe prices';
+  const pricesCopy =
+    priceCount !== null ? `all ${priceCount} prices` : 'the configured prices';
   const noResultDetail = health?.configured
     ? 'No live check result yet.'
     : 'Stripe billing is not configured here.';
@@ -405,7 +414,7 @@ export function AdminDashboardView() {
       detail: healthResult?.checks.key.detail ?? noResultDetail,
     },
     {
-      label: 'All 7 prices',
+      label: pricesCheckLabel,
       ok: healthResult?.checks.prices.ok ?? null,
       detail:
         healthResult?.checks.prices.detail ??
@@ -525,9 +534,9 @@ export function AdminDashboardView() {
               Live billing health
             </h2>
             <p className="mt-0.5 text-xs text-muted">
-              Checks the Stripe key, all seven prices, the customer portal and recent Stripe
-              notices. The safe Checkout test creates and expires a Basic session without a card
-              or a charge.
+              Checks the Stripe key, {pricesCopy}, the customer portal and recent Stripe notices.
+              The safe Checkout test creates and expires a Basic session without a card or a
+              charge.
             </p>
           </div>
           <div className="flex shrink-0 flex-wrap items-center gap-2">

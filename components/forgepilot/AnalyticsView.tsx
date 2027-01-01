@@ -2,7 +2,10 @@
 
 import { useState } from 'react';
 import type { BuildProject, NavigationTabId } from '@/lib/forgepilot/types';
-import { calculateProjectPerformanceMetrics } from '@/lib/forgepilot/engine';
+import {
+  calculateProjectPerformanceMetrics,
+  COMPUTE_ESTIMATE_FORMULA,
+} from '@/lib/forgepilot/engine';
 
 function StatusPill({ status }: { status: BuildProject['status'] }) {
   const styles: Record<BuildProject['status'], string> = {
@@ -55,7 +58,7 @@ export function AnalyticsView({
         <p className="eyebrow">Workspace insights</p>
         <h1 className="mt-2 text-[28px] font-semibold leading-tight sm:text-[32px]">Analytics</h1>
         <p className="mt-1.5 max-w-2xl text-sm leading-relaxed text-muted">
-          Compare verification, efficiency, and compute usage across your builds.
+          Compare verification, efficiency, and estimated compute usage across your builds.
         </p>
       </header>
       <section className="grid gap-3 sm:grid-cols-3" aria-label="Build analytics summary">
@@ -88,10 +91,13 @@ export function AnalyticsView({
           </p>
         </div>
         <div className="surface p-5">
-          <p className="eyebrow">Compute used</p>
+          <p className="eyebrow">Estimated compute</p>
           <p className="mt-2 font-mono text-3xl tabular-nums">
             {metrics.totalComputeHours}
             <span className="text-sm text-muted">h</span>
+          </p>
+          <p className="mt-1 font-mono text-[11px] text-muted tabular-nums">
+            {COMPUTE_ESTIMATE_FORMULA}
           </p>
         </div>
       </section>
@@ -129,7 +135,7 @@ export function AnalyticsView({
         <div className="border-b border-line px-5 py-4">
           <h2 className="text-[15px] font-semibold">Build efficiency</h2>
           <p className="mt-0.5 text-xs text-muted">
-            Verification pass rate, efficiency score and compute cost per project. The workspace
+            Verification pass rate, efficiency score and estimated compute per project. The workspace
             efficiency average appears at {metrics.minimumSampleForAverage}+ scored builds;
             individual build scores stay visible.
           </p>
@@ -145,7 +151,7 @@ export function AnalyticsView({
                   <th scope="col">Profile</th>
                   <th scope="col" className="text-right">Checks that ran</th>
                   <th scope="col" className="text-right">Efficiency</th>
-                  <th scope="col" className="text-right">Compute</th>
+                  <th scope="col" className="text-right">Est. compute</th>
                   <th scope="col">Status</th>
                   {onMeasureProject && <th scope="col" className="text-right">Action</th>}
                 </tr>

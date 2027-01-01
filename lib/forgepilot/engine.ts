@@ -216,6 +216,12 @@ export const MIN_AVERAGE_SAMPLE = 3;
 export const EFFICIENCY_FORMULA =
   'Efficiency = 65% check pass rate + 35% speed score (target time divided by actual time, capped at 1). A score needs measured build time and at least one check that ran.';
 
+/** Share of measured build time counted for each planned agent in compute estimates. */
+export const COMPUTE_ESTIMATE_AGENT_SHARE = 0.65;
+
+/** Plain description of the compute hours estimate used on the dashboard. */
+export const COMPUTE_ESTIMATE_FORMULA = `Estimate from measured task times and ${Math.round(COMPUTE_ESTIMATE_AGENT_SHARE * 100)}% of build time × agents`;
+
 export function buildTaskGraph(
   projectName: string,
   agentsCatalog: AgentDefinition[],
@@ -3164,6 +3170,22 @@ export function buildDagForceGraphData(
 }
 
 /**
+ * Counts the verification checks that ran, and those among them that passed
+ * or were repaired. Checks that did not run stay out of both counts.
+ */
+export function summarizeVerificationChecks(
+  checks: VerificationCheckResult[]
+): { ran: number; passed: number } {
+  const ranChecks = checks.filter((check) => check.status !== 'not-run');
+  return {
+    ran: ranChecks.length,
+    passed: ranChecks.filter(
+      (check) => check.status === 'passed' || check.status === 'repaired'
+    ).length,
+  };
+}
+
+/**
  * Computes the '01 Command Center' dashboard summary telemetry across all projects:
  * - totalActiveBuildTimeSeconds & formatted string
  * - successRatePercentage across all projects
@@ -3200,7 +3222,7 @@ export function calculateCommandCenterSummary(
   const successRatePercentage =
     totalProjects > 0
       ? Number(((successfulProjectsCount / totalProjects) * 100).toFixed(1))
-      : 100;
+      : null;
 
   const measuredProjectsCount = measuredProjects.length;
   const averageBuildDurationSeconds =
@@ -3226,7 +3248,7 @@ export function calculateCommandCenterSummary(
 }
 
 /**
- * Computes individual project efficiency scores and total compute hours consumed
+ * Computes individual project efficiency scores and the estimated compute hours
  * for the Dashboard 'Performance Metrics' table.
  */
 export function calculateProjectPerformanceMetrics(
@@ -3243,13 +3265,11 @@ export function calculateProjectPerformanceMetrics(
   const rows: ProjectPerformanceMetricRow[] = projects.map((proj) => {
     // Rows that did not run are left out, so the rate cannot read as a pass.
     // With no ran checks the rate and the efficiency score stay unmeasured.
-    const ranChecks = proj.checks.filter((c) => c.status !== 'not-run');
-    const passedChecks = ranChecks.filter(
-      (c) => c.status === 'passed' || c.status === 'repaired'
-    ).length;
+    const { ran: ranCheckCount, passed: passedCheckCount } =
+      summarizeVerificationChecks(proj.checks);
     const checkPassPercentage =
-      ranChecks.length > 0
-        ? Number(((passedChecks / ranChecks.length) * 100).toFixed(1))
+      ranCheckCount > 0
+        ? Number(((passedCheckCount / ranCheckCount) * 100).toFixed(1))
         : null;
 
     const elapsedSeconds = proj.elapsedSeconds;
@@ -3265,13 +3285,17 @@ export function calculateProjectPerformanceMetrics(
             Math.round(checkPassPercentage * 0.65 + speedRatio * 100 * 0.35)
           );
 
+    // Compute is an estimate, not a metered cost: measured task time plus a
+    // fixed share of measured build time for the agents planned on the build.
     const taskComputeSeconds = proj.tasks.reduce(
-      (acc, t) => acc + t.durationMs / 1000,
+      (acc, t) => acc + measuredTaskDurationMs(t) / 1000,
       0
     );
     const agentParallelSeconds =
       taskComputeSeconds +
-      (elapsedSeconds ?? 0) * Math.max(1, proj.selectedAgents.length) * 0.65;
+      (elapsedSeconds ?? 0) *
+        Math.max(1, proj.selectedAgents.length) *
+        COMPUTE_ESTIMATE_AGENT_SHARE;
     const computeHoursConsumed = Number(
       (agentParallelSeconds / 3600).toFixed(3)
     );
@@ -3289,8 +3313,8 @@ export function calculateProjectPerformanceMetrics(
       elapsedSeconds,
       targetSeconds: proj.targetSeconds,
       checkPassPercentage,
-      checksRan: ranChecks.length,
-      checksPassed: passedChecks,
+      checksRan: ranCheckCount,
+      checksPassed: passedCheckCount,
       efficiencyScore,
       computeHoursConsumed,
       computeAgentMinutes,
