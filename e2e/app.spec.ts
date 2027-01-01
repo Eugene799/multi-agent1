@@ -1285,3 +1285,168 @@ test('Deployment promotion notice fits phone width when the full-stack checks di
   await expectNoticeFitsPhone(page, page.getByTestId('release-verification-gate'));
 });
 
+test('Test results repairs a controlled fault locally without calling a model', async ({ page }) => {
+  const project = buildTestProject();
+  await stubWorkspaceApis(page, { projects: [project] });
+  const requests: AgentExecuteRequest[] = [];
+  await page.route('**/api/agents/execute', async (route) => {
+    requests.push(route.request().postDataJSON() as AgentExecuteRequest);
+    await route.fulfill({ status: 500, json: { error: { message: 'Unexpected model call.' } } });
+  });
+  await signIn(page);
+  const nav = page.getByRole('navigation', { name: 'Primary' });
+  await nav.getByRole('button', { name: 'Test results', exact: true }).click();
+
+  await page.getByRole('button', { name: 'Inject Controlled Build Error' }).click();
+  await page.getByRole('button', { name: 'Run Review & Repair Agent' }).click();
+  await expect(page.getByTestId('repair-notice')).toContainText(
+    'Local controlled-fault repair patched 1 file(s). Every check that ran passes.'
+  );
+  expect(requests).toHaveLength(0);
+  await expect(
+    page.getByText(
+      'Replaced the controlled fault literal in src/app/page.tsx and re-ran the verification pipeline.'
+    )
+  ).toBeVisible();
+  await expect(page.getByText(/RESOLVED & RE-VERIFIED/)).toBeVisible();
+});
+
+test('Review and Repair sends other failed checks to the saved Review & Repair agent model', async ({ page }) => {
+  const base = buildTestProject();
+  const failedCheck = checkRow('typescript-validation', 'failed');
+  const project: BuildProject = {
+    ...base,
+    id: 'proj-e2e-model-repair',
+    name: 'Model Repair Build',
+    status: 'failed',
+    checks: [failedCheck],
+  };
+  const repairedProject: BuildProject = {
+    ...project,
+    status: 'running',
+    checks: [checkRow('typescript-validation', 'repaired')],
+    repairs: [
+      {
+        id: 'repair-model-1',
+        attemptNumber: 1,
+        timestamp: '2026-01-01T00:00:00.000Z',
+        checkId: 'typescript-validation',
+        failureSymptom: 'TypeScript Type Checker failed',
+        rootCause: 'Syntax error in the page component.',
+        targetFile: 'src/app/page.tsx',
+        patchSummary:
+          'Model repair via glm-5.3-flash updated 1 file(s): Fixed the page syntax.',
+        resolved: true,
+        durationMs: 1200,
+      },
+    ],
+    checkpointVersion: project.checkpointVersion + 1,
+  };
+  await stubWorkspaceApis(page, { projects: [project] });
+  const requests: AgentExecuteRequest[] = [];
+  await page.route('**/api/agents/execute', async (route) => {
+    requests.push(route.request().postDataJSON() as AgentExecuteRequest);
+    await route.fulfill({
+      status: 200,
+      json: {
+        project: repairedProject,
+        execution: {
+          agentId: 'review-repair-agent',
+          model: 'glm-5.3-flash',
+          latencyMs: 1200,
+          promptTokens: 10,
+          completionTokens: 20,
+          totalTokens: 30,
+          changedPaths: ['src/app/page.tsx'],
+        },
+      },
+    });
+  });
+  await signIn(page);
+  const nav = page.getByRole('navigation', { name: 'Primary' });
+  await nav.getByRole('button', { name: 'Test results', exact: true }).click();
+  await page.getByRole('button', { name: 'Run Review & Repair Agent' }).click();
+
+  await expect(page.getByTestId('repair-notice')).toContainText(
+    'review-repair-agent completed with glm-5.3-flash'
+  );
+  await expect(page.getByText('Repair Attempts Used: 1 / 3 Max')).toBeVisible();
+  await expect(
+    page.getByText(/Model repair via glm-5\.3-flash updated 1 file\(s\)/)
+  ).toBeVisible();
+  expect(requests).toHaveLength(1);
+  expect(requests[0]?.mode).toBe('targeted');
+  expect(requests[0]?.agentId).toBe('review-repair-agent');
+  expect(requests[0]?.directive).toContain('TypeScript Type Checker');
+});
+
+test('Build history lists saved checkpoints and restores the selected version', async ({ page }) => {
+  const project = buildTestProject();
+  const restoredProject: BuildProject = {
+    ...project,
+    name: 'Restored Snapshot Build',
+    checkpointVersion: 3,
+  };
+  await stubWorkspaceApis(page, { projects: [project] });
+  const restoreVersions: number[] = [];
+  await page.route('**/api/projects/*/checkpoints', async (route) => {
+    if (route.request().method() === 'GET') {
+      await route.fulfill({
+        status: 200,
+        json: {
+          checkpoints: [
+            {
+              projectId: project.id,
+              checkpointVersion: 2,
+              savedAt: '2026-01-02T00:00:00.000Z',
+            },
+            {
+              projectId: project.id,
+              checkpointVersion: 1,
+              savedAt: '2026-01-01T00:00:00.000Z',
+            },
+          ],
+        },
+      });
+      return;
+    }
+    const body = route.request().postDataJSON() as { checkpointVersion?: number };
+    restoreVersions.push(Number(body.checkpointVersion));
+    await route.fulfill({ status: 200, json: { project: restoredProject } });
+  });
+  await signIn(page);
+  const nav = page.getByRole('navigation', { name: 'Primary' });
+  await nav.getByRole('button', { name: 'Build history', exact: true }).click();
+  await page.getByRole('button', { name: 'Checkpoints', exact: true }).click();
+
+  const panel = page.getByTestId('checkpoint-panel');
+  await expect(panel).toContainText('v2');
+  await expect(panel).toContainText('v1');
+  await expect(panel).toContainText('2026-01-02 00:00:00 UTC');
+  await panel.getByRole('button', { name: 'Restore checkpoint v2' }).click();
+
+  await expect(page.getByTestId('checkpoint-notice')).toContainText(
+    'Restored checkpoint v2'
+  );
+  expect(restoreVersions).toEqual([2]);
+  await expect(
+    page.getByRole('heading', { name: 'Restored Snapshot Build' })
+  ).toBeVisible();
+});
+
+test('Deployment shows an empty state when a build has no env template', async ({ page }) => {
+  const project = buildTestProject();
+  await stubWorkspaceApis(page, { projects: [project] });
+  await stubDeploymentApis(page, project);
+  await signIn(page);
+  await openDeployment(page);
+
+  await expect(page.getByTestId('env-template-empty')).toContainText(
+    'No .env.example file exists in this build'
+  );
+  await expect(page.getByText('OLLAMA_API_KEY=""')).toHaveCount(0);
+  await expect(
+    page.getByText('OLLAMA_BASE_URL="https://ollama.com/v1"')
+  ).toHaveCount(0);
+});
+

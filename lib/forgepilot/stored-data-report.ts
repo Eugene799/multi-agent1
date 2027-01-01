@@ -97,7 +97,7 @@ export async function buildStoredDataDryRunReport(
     migrations.some((migration) => migration.version === 33)
   ) {
     warnings.push(
-      'Migrations 31 and 32 are also pending. The v33 report reads the current stored rows; a real upgrade runs 31 and 32 first.'
+      'Migrations 31 and 32 are also pending. Every preview reads the current stored rows; a real upgrade runs the migrations in order, so later previews can differ.'
     );
   }
   return {

@@ -11,7 +11,7 @@ import {
   type AgentModelChatFn,
 } from './agent-execution';
 import { resolveAgentSettings } from './agent-settings';
-import { INITIAL_AGENTS } from './config';
+import { INITIAL_AGENTS, PLATFORM_CONFIG } from './config';
 import {
   calculateAgentSessionStats,
   createBuildProject,
@@ -139,6 +139,84 @@ test('executeTargetedAgentTaskWithModel sends the agent prompt and project files
   const log = outcome.project.logs.at(-1);
   assert.match(log?.message ?? '', /glm-5\.3-flash/);
   assert.match(log?.message ?? '', /50 tokens/);
+});
+
+test('a Review & Repair targeted run records a repair attempt and stops at the attempt limit', async () => {
+  const base = testProject();
+  const project = {
+    ...base,
+    status: 'failed' as const,
+    checks: base.checks.map((check) =>
+      check.id === 'typescript-validation'
+        ? {
+            ...check,
+            status: 'failed' as const,
+            details: 'Controlled fault in src/app/page.tsx.',
+            diagnostics: 'unexpected token',
+          }
+        : check
+    ),
+  };
+  const agent = INITIAL_AGENTS.find((candidate) => candidate.id === 'review-repair-agent')!;
+  let calls = 0;
+  const chat: AgentModelChatFn = async () => {
+    calls += 1;
+    return modelReply(
+      JSON.stringify({
+        summary: 'Fixed the failing page syntax.',
+        files: [
+          {
+            path: 'src/app/page.tsx',
+            content: 'export default function Page() { return <main>Fixed page</main>; }\n',
+            summary: 'Fixed page syntax.',
+          },
+        ],
+      })
+    );
+  };
+
+  const outcome = await executeTargetedAgentTaskWithModel(
+    project,
+    agent,
+    'Repair the failing verification checks in this build',
+    { chat }
+  );
+  assert.equal(outcome.ok, true);
+  if (!outcome.ok) return;
+  assert.equal(outcome.project.repairs.length, 1);
+  const repair = outcome.project.repairs[0];
+  assert.equal(repair?.attemptNumber, 1);
+  assert.equal(repair?.checkId, 'typescript-validation');
+  assert.equal(repair?.resolved, true);
+  assert.equal(repair?.targetFile, 'src/app/page.tsx');
+  assert.match(repair?.patchSummary ?? '', /Model repair via glm-5\.3-flash/);
+  assert.equal(
+    outcome.project.checks.find((c) => c.id === 'typescript-validation')?.status,
+    'passed'
+  );
+
+  const exhausted = {
+    ...project,
+    repairs: Array.from(
+      { length: PLATFORM_CONFIG.maxRepairAttempts },
+      (_, index) => ({
+        ...repair!,
+        id: `repair-existing-${index}`,
+        attemptNumber: index + 1,
+      })
+    ),
+  };
+  const beforeCalls = calls;
+  const limited = await executeTargetedAgentTaskWithModel(
+    exhausted,
+    agent,
+    'Repair again',
+    { chat }
+  );
+  assert.equal(limited.ok, false);
+  if (limited.ok) return;
+  assert.match(limited.errorReason, /Repair limit reached/);
+  assert.equal(calls, beforeCalls, 'the model is not called after the repair limit');
 });
 
 test('all 50 catalog agents execute through the model-backed targeted task path', async () => {

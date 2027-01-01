@@ -16,6 +16,7 @@ const { cleanUpTestRun, dropTestSchema } = await import('./test-run');
 const { createBuildProject } = await import('./engine');
 const {
   applyVersionedStoredDataUpgrade,
+  dryRunStoredDataMigrations,
   runStoredDataMigrations,
   STORED_DATA_MIGRATION_VERSION,
 } = await import('./stored-data-migrations');
@@ -436,3 +437,299 @@ test('store write, read, checkpoint restore and review snapshots sanitize drifte
   assert.equal(restored.profile, 'standard');
   assert.match((restored.storedDataWarnings ?? []).join(' '), /Cloud Run/);
 });
+
+function projectWithInternalPreview(id: string, name: string): BuildProject {
+  const base = createBuildProject({
+    id,
+    name,
+    prompt: 'A legacy build with an internal preview record.',
+    projectType: 'fullstack-web-app',
+    profile: 'quick',
+    concurrencyLimit: PLATFORM_CONFIG.defaultConcurrency,
+    agentsCatalog: INITIAL_AGENTS,
+  });
+  return {
+    ...base,
+    deployments: [
+      {
+        id: `dep-internal-${id}`,
+        environment: 'preview',
+        provider: 'ForgePilot Preview Sandbox',
+        status: 'ready-for-preview',
+        timestamp: new Date(0).toISOString(),
+        userAuthorized: false,
+        credentialsConfigured: true,
+        notes: 'Old internal preview record',
+        url: `https://preview.forgepilot.internal/${id}`,
+      },
+    ],
+  };
+}
+
+test(
+  'dry-run previews migration 31 and matches the real run without writing',
+  { timeout: 15_000 },
+  async () => {
+    const suffix = randomUUID().slice(0, 12);
+    const workspaceId = `ws-legacy-preview-${suffix}`;
+    const projectId = `proj-legacy-preview-${suffix}`;
+    const demoId = 'proj-global-erp';
+    const linkId = `link-legacy-preview-${suffix}`;
+    const now = new Date().toISOString();
+    const keptRaw = JSON.stringify(projectWithInternalPreview(projectId, 'Kept build'));
+    const demoRaw = JSON.stringify(
+      projectWithInternalPreview(demoId, 'OmniSupply Global Procurement Suite')
+    );
+
+    try {
+      await run(UPSERT_META, ['legacyDemoCleanup', 'pending']);
+      // Capture rows that other tests in this file leave behind so the test
+      // can assert the exact counts added by its own fixture.
+      const baselineDry = await transaction((tx) =>
+        dryRunStoredDataMigrations(tx, 30, 31)
+      );
+      const baseline = baselineDry[0]?.result ?? {};
+      await run(
+        `INSERT INTO projects (id, name, status, profile, updated_at, data, workspace_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        [projectId, 'Kept build', 'running', 'quick', now, keptRaw, workspaceId]
+      );
+      await run(
+        `INSERT INTO projects (id, name, status, profile, updated_at, data, workspace_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        [demoId, 'OmniSupply Global Procurement Suite', 'completed', 'quick', now, demoRaw, 'ws-default']
+      );
+      await run(
+        `INSERT INTO checkpoint_snapshots (workspace_id, project_id, checkpoint_version, saved_at, data)
+         VALUES (?, ?, 1, ?, ?)`,
+        [workspaceId, projectId, now, keptRaw]
+      );
+      await run(
+        `INSERT INTO project_review_links
+           (id, workspace_id, project_id, token_hash, checkpoint_version, build_key,
+            snapshot_data, created_by, created_at)
+         VALUES (?, ?, ?, ?, 1, ?, ?, 'test-user', ?)`,
+        [linkId, workspaceId, projectId, `hash-${suffix}`, `key-${suffix}`, keptRaw, now]
+      );
+      await run(
+        `INSERT INTO preview_checks
+           (workspace_id, project_id, deployment_id, checked_at, verified, note, created_at)
+         VALUES (?, ?, ?, ?, 1, 'old', ?), (?, ?, ?, ?, 1, 'old', ?)`,
+        [
+          workspaceId,
+          projectId,
+          `dep-internal-${projectId}`,
+          now,
+          now,
+          'ws-default',
+          demoId,
+          `dep-internal-${demoId}`,
+          now,
+          now,
+        ]
+      );
+
+      const dry = await transaction((tx) => dryRunStoredDataMigrations(tx, 30, 31));
+      assert.deepEqual(
+        dry.map((entry) => [entry.version, entry.supported]),
+        [[31, true]]
+      );
+      const preview = dry[0]?.result;
+      assert.ok(preview);
+      assert.equal(preview.dryRun, true);
+      assert.equal(
+        Number(preview.deletedProjects) - Number(baseline.deletedProjects ?? 0),
+        1
+      );
+      assert.equal(
+        Number(preview.cleanedProjects) - Number(baseline.cleanedProjects ?? 0),
+        1
+      );
+      assert.equal(
+        Number(preview.removedDeployments) -
+          Number(baseline.removedDeployments ?? 0),
+        4
+      );
+      assert.equal(
+        Number(preview.cleanedSnapshots) - Number(baseline.cleanedSnapshots ?? 0),
+        2
+      );
+      assert.equal(preview.legacyMarkerRemoved, true);
+
+      const keptBefore = await all<{ data: string }>(
+        'SELECT data FROM projects WHERE id = ?',
+        [projectId]
+      );
+      assert.equal(keptBefore[0]?.data, keptRaw, 'preview leaves the project row unchanged');
+      const demoBefore = await all<{ id: string }>(
+        'SELECT id FROM projects WHERE id = ?',
+        [demoId]
+      );
+      assert.equal(demoBefore.length, 1, 'preview leaves the demo row in place');
+      const checkpointBefore = await all<{ data: string }>(
+        'SELECT data FROM checkpoint_snapshots WHERE project_id = ?',
+        [projectId]
+      );
+      assert.equal(checkpointBefore[0]?.data, keptRaw);
+      const linkBefore = await all<{ snapshot_data: string }>(
+        'SELECT snapshot_data FROM project_review_links WHERE id = ?',
+        [linkId]
+      );
+      assert.equal(linkBefore[0]?.snapshot_data, keptRaw);
+      const checksBefore = await all<{ n: number | string }>(
+        'SELECT COUNT(*) AS n FROM preview_checks WHERE project_id IN (?, ?)',
+        [projectId, demoId]
+      );
+      assert.equal(Number(checksBefore[0]?.n), 2);
+      const markerBefore = await all<{ key: string }>(
+        "SELECT key FROM meta WHERE key = 'legacyDemoCleanup'"
+      );
+      assert.equal(markerBefore.length, 1);
+
+      const applied = await transaction((tx) => runStoredDataMigrations(tx, 30, 31));
+      assert.deepEqual(
+        applied.map((entry) => entry.version),
+        [31]
+      );
+      assert.deepEqual(
+        preview,
+        { ...applied[0]?.result, dryRun: true },
+        'the v31 preview counts match the real migration'
+      );
+
+      const demoAfter = await all<{ id: string }>(
+        'SELECT id FROM projects WHERE id = ?',
+        [demoId]
+      );
+      assert.equal(demoAfter.length, 0, 'the real v31 run deletes the demo row');
+      const keptAfter = await all<{ data: string }>(
+        'SELECT data FROM projects WHERE id = ?',
+        [projectId]
+      );
+      const cleaned = JSON.parse(String(keptAfter[0]?.data)) as BuildProject;
+      assert.equal(cleaned.deployments.length, 0);
+      const checksAfter = await all<{ n: number | string }>(
+        'SELECT COUNT(*) AS n FROM preview_checks WHERE project_id IN (?, ?)',
+        [projectId, demoId]
+      );
+      assert.equal(Number(checksAfter[0]?.n), 0);
+      const markerAfter = await all<{ key: string }>(
+        "SELECT key FROM meta WHERE key = 'legacyDemoCleanup'"
+      );
+      assert.equal(markerAfter.length, 0);
+    } finally {
+      await run('DELETE FROM preview_checks WHERE project_id IN (?, ?)', [projectId, demoId]);
+      await run('DELETE FROM project_review_links WHERE id = ?', [linkId]);
+      await run('DELETE FROM checkpoint_snapshots WHERE project_id IN (?, ?)', [projectId, demoId]);
+      await run('DELETE FROM projects WHERE id IN (?, ?)', [projectId, demoId]);
+      await run("DELETE FROM meta WHERE key = 'legacyDemoCleanup'");
+    }
+  }
+);
+
+test(
+  'dry-run previews migration 32 and matches the real run without writing',
+  { timeout: 15_000 },
+  async () => {
+    const suffix = randomUUID().slice(0, 12);
+    const workspaceId = `ws-drift-preview-${suffix}`;
+    const projectId = `proj-drift-preview-${suffix}`;
+    const linkId = `link-drift-preview-${suffix}`;
+    const now = new Date().toISOString();
+    const drifted = driftedProject(projectId);
+    // Migration 31 runs before 32. Keep its internal preview rows out of this
+    // fixture, so the preview and the real v32 run see the same stored rows.
+    const baseRaw = JSON.stringify({
+      ...drifted,
+      deployments: drifted.deployments.filter(
+        (entry) => !String(entry.url ?? '').includes('preview.forgepilot.internal')
+      ),
+    });
+
+    try {
+      // Capture rows that other tests in this file leave behind so the test
+      // can assert the exact counts added by its own fixture.
+      const baselineDry = await transaction((tx) =>
+        dryRunStoredDataMigrations(tx, 31, 32)
+      );
+      const baseline = baselineDry[0]?.result ?? {};
+      await run(
+        `INSERT INTO projects (id, name, status, profile, updated_at, data, workspace_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        [projectId, 'Drift preview build', 'queued', 'turbo', now, baseRaw, workspaceId]
+      );
+      await run(
+        `INSERT INTO checkpoint_snapshots (workspace_id, project_id, checkpoint_version, saved_at, data)
+         VALUES (?, ?, 1, ?, ?)`,
+        [workspaceId, projectId, now, baseRaw]
+      );
+      await run(
+        `INSERT INTO project_review_links
+           (id, workspace_id, project_id, token_hash, checkpoint_version, build_key,
+            snapshot_data, created_by, created_at)
+         VALUES (?, ?, ?, ?, 1, ?, ?, 'test-user', ?)`,
+        [linkId, workspaceId, projectId, `hash-${suffix}`, `key-${suffix}`, baseRaw, now]
+      );
+
+      const dry = await transaction((tx) => dryRunStoredDataMigrations(tx, 31, 32));
+      assert.deepEqual(
+        dry.map((entry) => [entry.version, entry.supported]),
+        [[32, true]]
+      );
+      const preview = dry[0]?.result;
+      assert.ok(preview);
+      assert.equal(preview.dryRun, true);
+      assert.equal(
+        Number(preview.repairedProjects) - Number(baseline.repairedProjects ?? 0),
+        1
+      );
+      assert.equal(
+        Number(preview.repairedSnapshots) -
+          Number(baseline.repairedSnapshots ?? 0),
+        2
+      );
+      assert.ok(
+        Number(preview.warningCount) > Number(baseline.warningCount ?? 0),
+        'the fixture adds stored-data warnings'
+      );
+
+      const beforeRows = await all<{ data: string }>(
+        'SELECT data FROM projects WHERE id = ?',
+        [projectId]
+      );
+      assert.equal(beforeRows[0]?.data, baseRaw, 'preview leaves the project row unchanged');
+      const checkpointBefore = await all<{ data: string }>(
+        'SELECT data FROM checkpoint_snapshots WHERE project_id = ?',
+        [projectId]
+      );
+      assert.equal(checkpointBefore[0]?.data, baseRaw);
+      const linkBefore = await all<{ snapshot_data: string }>(
+        'SELECT snapshot_data FROM project_review_links WHERE id = ?',
+        [linkId]
+      );
+      assert.equal(linkBefore[0]?.snapshot_data, baseRaw);
+
+      const applied = await transaction((tx) => runStoredDataMigrations(tx, 31, 32));
+      assert.deepEqual(
+        applied.map((entry) => entry.version),
+        [32]
+      );
+      assert.deepEqual(
+        preview,
+        { ...applied[0]?.result, dryRun: true },
+        'the v32 preview counts match the real migration'
+      );
+      const afterRows = await all<{ data: string }>(
+        'SELECT data FROM projects WHERE id = ?',
+        [projectId]
+      );
+      const repaired = JSON.parse(String(afterRows[0]?.data)) as BuildProject;
+      assert.equal(repaired.profile, 'standard');
+      assert.equal(repaired.deployments.some((entry) => entry.id === 'dep-cloudrun'), false);
+    } finally {
+      await run('DELETE FROM project_review_links WHERE id = ?', [linkId]);
+      await run('DELETE FROM checkpoint_snapshots WHERE project_id = ?', [projectId]);
+      await run('DELETE FROM projects WHERE id = ?', [projectId]);
+    }
+  }
+);

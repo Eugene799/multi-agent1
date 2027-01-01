@@ -982,6 +982,50 @@ export default function ForgePilotPlatformPage({
     }
   };
 
+  const handleRestoreCheckpoint = async (
+    projectId: string,
+    checkpointVersion: number
+  ): Promise<{ ok: boolean; error?: string }> => {
+    try {
+      const response = await fetch(
+        `/api/projects/${encodeURIComponent(projectId)}/checkpoints`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ checkpointVersion }),
+        }
+      );
+      const data = (await response.json().catch(() => null)) as
+        | { project?: BuildProject; error?: string }
+        | null;
+      if (!response.ok || !data?.project) {
+        return {
+          ok: false,
+          error:
+            typeof data?.error === 'string'
+              ? data.error
+              : `Could not restore checkpoint (HTTP ${response.status}).`,
+        };
+      }
+      const restored = data.project;
+      const nextProjects = projectsRef.current.map((project) =>
+        project.id === restored.id ? restored : project
+      );
+      projectsRef.current = nextProjects;
+      setProjects(nextProjects);
+      setSaveStatus('saved');
+      return { ok: true };
+    } catch (error) {
+      return {
+        ok: false,
+        error:
+          error instanceof Error
+            ? `Could not reach the checkpoint service: ${error.message}`
+            : 'Could not reach the checkpoint service.',
+      };
+    }
+  };
+
   const handleRunTargetedAgentTask = (
     agent: AgentDefinition,
     customDirective?: string
@@ -1080,54 +1124,119 @@ export default function ForgePilotPlatformPage({
     persistPlatformState({ projects: nextProjects });
   };
 
-  const handleRunAutoRepair = () => {
-    if (!activeProject) return;
+  const handleRunAutoRepair = async (): Promise<{
+    ok: boolean;
+    notice?: string;
+    error?: string;
+  }> => {
+    const currentProject = activeProject
+      ? projectsRef.current.find((project) => project.id === activeProject.id) ??
+        activeProject
+      : undefined;
+    if (!currentProject) {
+      return { ok: false, error: 'Create or open a project before repairing checks.' };
+    }
+    const failedChecks = currentProject.checks.filter(
+      (check) => check.status === 'failed'
+    );
+    if (failedChecks.length === 0) {
+      return { ok: true, notice: 'No failed checks to repair.' };
+    }
+    if (currentProject.repairs.length >= PLATFORM_CONFIG.maxRepairAttempts) {
+      return {
+        ok: false,
+        error: `Repair limit reached (${PLATFORM_CONFIG.maxRepairAttempts} attempts). Inspect the failed checks and edit the files manually.`,
+      };
+    }
+
     const repairOutcome = executeAutomaticRepair(
-      activeProject.files,
-      activeProject.checks,
-      activeProject.repairs,
+      currentProject.files,
+      currentProject.checks,
+      currentProject.repairs,
       PLATFORM_CONFIG.maxRepairAttempts
     );
 
-    const derivedStatus = deriveBuildStatusFromChecks(repairOutcome.updatedChecks);
-    const repairedAnyCheck = repairOutcome.updatedChecks.some(
-      (check) => check.status === 'repaired'
-    );
-    const updatedProject: BuildProject = {
-      ...activeProject,
-      status:
-        derivedStatus === 'failed'
-          ? 'failed'
-          : derivedStatus === 'running'
-            ? 'running'
-            : repairedAnyCheck
-              ? 'repaired'
-              : 'completed',
-      files: repairOutcome.repairedFiles,
-      checks: repairOutcome.updatedChecks,
-      // The repair patched files, so the old sandbox result no longer fits them.
-      sandboxVerification: undefined,
-      repairs: repairOutcome.newRepairs,
-      checkpointVersion: activeProject.checkpointVersion + 1,
-      logs: [
-        ...activeProject.logs,
-        {
-          id: `log-rep-${Date.now()}`,
-          timestamp: new Date().toISOString(),
-          level: repairOutcome.allResolved ? 'success' : 'warn',
-          agentId: 'review-repair-agent',
-          message: repairOutcome.allResolved
-            ? 'Review & Repair Agent synthesized a targeted patch; every check that ran passes.'
-            : 'Repair limit reached; manual inspection required.',
-        },
-      ],
-    };
+    if (repairOutcome.appliedCount > 0) {
+      const derivedStatus = deriveBuildStatusFromChecks(repairOutcome.updatedChecks);
+      const repairedAnyCheck = repairOutcome.updatedChecks.some(
+        (check) => check.status === 'repaired'
+      );
+      const updatedProject: BuildProject = {
+        ...currentProject,
+        status:
+          derivedStatus === 'failed'
+            ? 'failed'
+            : derivedStatus === 'running'
+              ? 'running'
+              : repairedAnyCheck
+                ? 'repaired'
+                : 'completed',
+        files: repairOutcome.repairedFiles,
+        checks: repairOutcome.updatedChecks,
+        // The repair patched files, so the old sandbox result no longer fits them.
+        sandboxVerification: undefined,
+        repairs: repairOutcome.newRepairs,
+        checkpointVersion: currentProject.checkpointVersion + 1,
+        logs: [
+          ...currentProject.logs,
+          {
+            id: `log-rep-${Date.now()}`,
+            timestamp: new Date().toISOString(),
+            level: repairOutcome.allResolved ? 'success' : 'warn',
+            agentId: 'review-repair-agent',
+            message: repairOutcome.allResolved
+              ? `Local controlled-fault repair patched ${repairOutcome.appliedCount} file(s); every check that ran passes. No model call was made.`
+              : `Local controlled-fault repair patched ${repairOutcome.appliedCount} file(s); some checks still fail and need manual or model-backed repair.`,
+          },
+        ],
+      };
 
-    const nextProjects = projects.map((p) =>
-      p.id === activeProject.id ? updatedProject : p
-    );
-    setProjects(nextProjects);
-    persistPlatformState({ projects: nextProjects });
+      const nextProjects = projectsRef.current.map((project) =>
+        project.id === updatedProject.id ? updatedProject : project
+      );
+      projectsRef.current = nextProjects;
+      setProjects(nextProjects);
+      persistPlatformState({ projects: nextProjects });
+      return repairOutcome.allResolved
+        ? {
+            ok: true,
+            notice: `Local controlled-fault repair patched ${repairOutcome.appliedCount} file(s). Every check that ran passes.`,
+          }
+        : {
+            ok: false,
+            error: `Local controlled-fault repair patched ${repairOutcome.appliedCount} file(s), but some checks still fail.`,
+          };
+    }
+
+    // No controlled demo fault matched. Ask the real Review & Repair agent
+    // model, using its saved model, system prompt and timeout settings.
+    const repairDirective = [
+      'Repair the failing verification checks in this build and return the corrected files in the JSON response.',
+      'Failed checks:',
+      ...failedChecks.map(
+        (check) =>
+          `- ${check.name}: ${(check.diagnostics || check.details || '')
+            .replace(/\s+/g, ' ')
+            .trim()}`
+      ),
+    ]
+      .join('\n')
+      .slice(0, 3000);
+    const outcome = await runServerAgentTask({
+      mode: 'targeted',
+      agentId: 'review-repair-agent',
+      directive: repairDirective,
+    });
+    if (!outcome.ok) {
+      return {
+        ok: false,
+        error: outcome.error ?? 'The Review & Repair agent could not repair this build.',
+      };
+    }
+    return {
+      ok: true,
+      notice: outcome.notice ?? 'Review & Repair agent finished.',
+    };
   };
 
   const handleReRunChecks = () => {
@@ -1617,6 +1726,8 @@ export default function ForgePilotPlatformPage({
               projects={projects}
               activeProject={activeProject}
               retentionDays={retentionDays}
+              role={authUser?.role}
+              onRestoreCheckpoint={handleRestoreCheckpoint}
               onSelectProject={handleSelectProject}
               onUpdateRetention={(days) => {
                 setRetentionDays(days);

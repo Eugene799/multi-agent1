@@ -7,6 +7,7 @@ import {
 import {
   AGENT_TASK_TIMEOUT_MAX_MS,
   INITIAL_AGENTS,
+  PLATFORM_CONFIG,
   clampAgentTimeoutMs,
 } from './config';
 import {
@@ -23,6 +24,7 @@ import type {
   BuildProject,
   GeneratedProjectFile,
   OrchestrationTask,
+  RepairAttemptRecord,
 } from './types';
 
 const MAX_CONTEXT_FILES = 6;
@@ -405,6 +407,9 @@ export async function executeTargetedAgentTaskWithModel(
   const directive =
     customDirective?.trim() ||
     'Execute deep verification and module boundary optimization for your owned area.';
+  const failedChecks = project.checks.filter((check) => check.status === 'failed');
+  const isRepairAttempt =
+    agent.id === 'review-repair-agent' && failedChecks.length > 0;
   const prompt = buildAgentTaskPrompt({ project, agent, directive });
   const requestedModel = agentModel(options, agent);
   const requestedTimeoutMs = resolveAgentExecutionTimeoutMs(
@@ -422,6 +427,13 @@ export async function executeTargetedAgentTaskWithModel(
     totalTokens: details.totalTokens,
     project: withFailedTask(project, agent, directive, startedAt, requestedModel, details),
   });
+  if (isRepairAttempt && project.repairs.length >= PLATFORM_CONFIG.maxRepairAttempts) {
+    return failure({
+      statusCode: 400,
+      errorReason: `Repair limit reached (${PLATFORM_CONFIG.maxRepairAttempts} attempts). Inspect the failed checks and edit the files manually.`,
+      latencyMs: 0,
+    });
+  }
   const chat: AgentModelChatFn =
     options.chat ??
     ((input, chatOptions) =>
@@ -517,10 +529,40 @@ export async function executeTargetedAgentTaskWithModel(
   // describe this build. Re-run the in-process checks and leave the required
   // sandbox rows not run until the sandbox runs on these files.
   const freshChecks = runVerificationPipeline(files);
+  const repairResolved =
+    isRepairAttempt &&
+    failedChecks.every((failedCheck) => {
+      const fresh = freshChecks.find((check) => check.id === failedCheck.id);
+      if (!fresh) return false;
+      if (fresh.status === 'passed' || fresh.status === 'repaired') return true;
+      return fresh.id === 'secret-scanning' && fresh.status !== 'failed';
+    });
+  const modelRepair: RepairAttemptRecord | undefined = isRepairAttempt
+    ? {
+        id: `repair-model-${completedAt.getTime()}`,
+        attemptNumber: project.repairs.length + 1,
+        timestamp: now,
+        checkId: failedChecks[0].id,
+        failureSymptom: failedChecks
+          .map((check) => check.name)
+          .join('; ')
+          .slice(0, 300),
+        rootCause: summary.slice(0, 300),
+        targetFile:
+          changedPaths.length > 0 ? changedPaths.join(', ') : 'No file changed',
+        patchSummary: `Model repair via ${output.model || requestedModel} updated ${changedPaths.length} file(s): ${summary}`.slice(
+          0,
+          600
+        ),
+        resolved: repairResolved,
+        durationMs: latencyMs,
+      }
+    : undefined;
   const updatedProject: BuildProject = {
     ...project,
     files,
     checks: freshChecks,
+    repairs: modelRepair ? [modelRepair, ...project.repairs] : project.repairs,
     status: deriveBuildStatusFromChecks(freshChecks),
     tasks: [
       ...project.tasks,

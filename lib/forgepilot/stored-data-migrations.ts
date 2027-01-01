@@ -39,8 +39,10 @@ function parseProject(raw: string): Record<string, unknown> | null {
 }
 
 async function repairStoredProjectRecords(
-  tx: Db
+  tx: Db,
+  options: { dryRun?: boolean } = {}
 ): Promise<Record<string, unknown>> {
+  const dryRun = options.dryRun === true;
   let repairedProjects = 0;
   let repairedSnapshots = 0;
   let warningCount = 0;
@@ -53,10 +55,12 @@ async function repairStoredProjectRecords(
     if (!parsed) continue;
     const repaired = repairStoredProjectTypeDrift(parsed);
     if (!repaired.changed) continue;
-    await tx.run(
-      'UPDATE projects SET data = ? WHERE workspace_id = ? AND id = ?',
-      [JSON.stringify(repaired.project), row.workspace_id, row.id]
-    );
+    if (!dryRun) {
+      await tx.run(
+        'UPDATE projects SET data = ? WHERE workspace_id = ? AND id = ?',
+        [JSON.stringify(repaired.project), row.workspace_id, row.id]
+      );
+    }
     repairedProjects += 1;
     warningCount += repaired.warnings.length;
   }
@@ -74,16 +78,18 @@ async function repairStoredProjectRecords(
     if (!parsed) continue;
     const repaired = repairStoredProjectTypeDrift(parsed);
     if (!repaired.changed) continue;
-    await tx.run(
-      `UPDATE checkpoint_snapshots SET data = ?
-        WHERE workspace_id = ? AND project_id = ? AND checkpoint_version = ?`,
-      [
-        JSON.stringify(repaired.project),
-        row.workspace_id,
-        row.project_id,
-        row.checkpoint_version,
-      ]
-    );
+    if (!dryRun) {
+      await tx.run(
+        `UPDATE checkpoint_snapshots SET data = ?
+          WHERE workspace_id = ? AND project_id = ? AND checkpoint_version = ?`,
+        [
+          JSON.stringify(repaired.project),
+          row.workspace_id,
+          row.project_id,
+          row.checkpoint_version,
+        ]
+      );
+    }
     repairedSnapshots += 1;
     warningCount += repaired.warnings.length;
   }
@@ -97,15 +103,44 @@ async function repairStoredProjectRecords(
     if (!parsed) continue;
     const repaired = repairStoredProjectTypeDrift(parsed);
     if (!repaired.changed) continue;
-    await tx.run(
-      'UPDATE project_review_links SET snapshot_data = ? WHERE id = ?',
-      [JSON.stringify(repaired.project), row.id]
-    );
+    if (!dryRun) {
+      await tx.run(
+        'UPDATE project_review_links SET snapshot_data = ? WHERE id = ?',
+        [JSON.stringify(repaired.project), row.id]
+      );
+    }
     repairedSnapshots += 1;
     warningCount += repaired.warnings.length;
   }
 
   return { repairedProjects, repairedSnapshots, warningCount };
+}
+
+async function hasLegacyCleanupMarker(tx: Db): Promise<boolean> {
+  const rows = await tx.all<{ key: string }>(
+    "SELECT key FROM meta WHERE key = 'legacyDemoCleanup'"
+  );
+  return rows.length > 0;
+}
+
+async function runLegacyCleanupMigration(
+  tx: Db
+): Promise<Record<string, unknown>> {
+  const result = await cleanupLegacyStoredData(tx, LEGACY_WORKSPACE_ID);
+  const legacyMarkerRemoved = await hasLegacyCleanupMarker(tx);
+  // The old separate marker is replaced by the shared schema version.
+  await tx.run("DELETE FROM meta WHERE key = 'legacyDemoCleanup'");
+  return { ...result, legacyMarkerRemoved };
+}
+
+async function previewLegacyCleanupMigration(
+  tx: Db
+): Promise<Record<string, unknown>> {
+  const result = await cleanupLegacyStoredData(tx, LEGACY_WORKSPACE_ID, {
+    dryRun: true,
+  });
+  const legacyMarkerRemoved = await hasLegacyCleanupMarker(tx);
+  return { ...result, legacyMarkerRemoved, dryRun: true };
 }
 
 /**
@@ -117,17 +152,17 @@ export const STORED_DATA_MIGRATIONS: StoredDataMigration[] = [
   {
     version: 31,
     name: 'legacy-demo-and-preview-cleanup',
-    run: async (tx) => {
-      const result = await cleanupLegacyStoredData(tx, LEGACY_WORKSPACE_ID);
-      // The old separate marker is replaced by the shared schema version.
-      await tx.run("DELETE FROM meta WHERE key = 'legacyDemoCleanup'");
-      return { ...result };
-    },
+    run: runLegacyCleanupMigration,
+    dryRun: previewLegacyCleanupMigration,
   },
   {
     version: 32,
     name: 'stored-record-type-drift',
-    run: repairStoredProjectRecords,
+    run: async (tx) => repairStoredProjectRecords(tx),
+    dryRun: async (tx) => ({
+      ...(await repairStoredProjectRecords(tx, { dryRun: true })),
+      dryRun: true,
+    }),
   },
   {
     version: 33,

@@ -921,7 +921,7 @@ test('dry-run report matches a real v33 run and leaves the SQLite folder unchang
   }
 });
 
-test('dry-run report at version 30 marks v31 and v32 unsupported and warns', async () => {
+test('dry-run report at version 30 previews v31 and v32 without writing', async () => {
   const db: import('./db').Db = {
     all: async <T>(sql: string) => {
       if (sql === 'PRAGMA user_version') {
@@ -942,17 +942,30 @@ test('dry-run report at version 30 marks v31 and v32 unsupported and warns', asy
       migration.supported,
     ]),
     [
-      [31, false],
-      [32, false],
+      [31, true],
+      [32, true],
       [33, true],
       [34, true],
     ]
   );
-  assert.match(
-    report.warnings.join(' '),
-    /No dry-run report exists for migration\(s\) 31, 32/
+  assert.equal(
+    report.warnings.some((warning) => warning.includes('No dry-run report exists')),
+    false,
+    'every pending migration has a preview'
   );
-  assert.match(report.warnings.join(' '), /runs 31 and 32 first/);
+  assert.match(report.warnings.join(' '), /runs the migrations in order/);
+  const legacy = report.migrations[0]?.result as Record<string, unknown>;
+  assert.equal(legacy.dryRun, true);
+  assert.equal(legacy.deletedProjects, 0);
+  assert.equal(legacy.cleanedProjects, 0);
+  assert.equal(legacy.removedDeployments, 0);
+  assert.equal(legacy.cleanedSnapshots, 0);
+  assert.equal(legacy.legacyMarkerRemoved, false);
+  const drift = report.migrations[1]?.result as Record<string, unknown>;
+  assert.equal(drift.dryRun, true);
+  assert.equal(drift.repairedProjects, 0);
+  assert.equal(drift.repairedSnapshots, 0);
+  assert.equal(drift.warningCount, 0);
   const result = report.migrations[2]?.result as Record<string, unknown>;
   assert.equal(result.dryRun, true);
   assert.equal(result.repairedProjects, 0);

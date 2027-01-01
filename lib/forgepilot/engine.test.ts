@@ -541,7 +541,14 @@ test('Phase 6: runVerificationPipeline and executeAutomaticRepair detect control
     3
   );
   assert.equal(repairResult.allResolved, true);
+  assert.equal(repairResult.appliedCount, 1);
   assert.ok(repairResult.newRepairs.length >= 1);
+  assert.equal(repairResult.newRepairs[0]?.resolved, true);
+  assert.match(
+    repairResult.newRepairs[0]?.patchSummary ?? '',
+    /controlled fault literal/i,
+    'the repair ledger says it replaced the controlled fault literal'
+  );
   assert.ok(
     repairResult.updatedChecks.some((c) => c.status === 'repaired'),
     'Previously failed checks are marked as repaired'
@@ -550,6 +557,68 @@ test('Phase 6: runVerificationPipeline and executeAutomaticRepair detect control
     containsHardcodedSecret('const key = "HARDCODED_SECRET_TOKEN_LEAK";'),
     true
   );
+});
+
+test('executeAutomaticRepair replaces the controlled secret literal and marks the secret scan repaired', () => {
+  const files = generateProjectFileTree(
+    'RepairSecret App',
+    'Verify secret repair pipeline',
+    'fullstack-web-app'
+  );
+  const pageFile = files.find((f) => f.path === 'src/app/page.tsx');
+  assert.ok(pageFile, 'the generated tree has the page the fault is injected into');
+  const secretPatch = applyControlledFilePatch(
+    files,
+    'src/app/page.tsx',
+    'frontend-engineer',
+    pageFile.content + '\nconst leakedToken = "HARDCODED_SECRET_TOKEN_LEAK";',
+    'Inject controlled secret token'
+  );
+  const initialChecks = runVerificationPipeline(secretPatch.updatedFiles);
+  assert.equal(
+    initialChecks.find((c) => c.id === 'secret-scanning')?.status,
+    'failed',
+    'the secret scanner flags the controlled token'
+  );
+
+  const result = executeAutomaticRepair(secretPatch.updatedFiles, initialChecks, [], 3);
+  assert.equal(result.appliedCount, 1);
+  assert.equal(result.allResolved, true, 'a clean rescan resolves the secret fault');
+  assert.equal(result.newRepairs[0]?.checkId, 'secret-scanning');
+  assert.equal(result.newRepairs[0]?.resolved, true);
+  assert.equal(
+    result.updatedChecks.find((c) => c.id === 'secret-scanning')?.status,
+    'repaired'
+  );
+  const repairedPage = result.repairedFiles.find((f) => f.path === 'src/app/page.tsx');
+  assert.match(repairedPage?.content ?? '', /process\.env\.OLLAMA_API_KEY/);
+  assert.equal(repairedPage?.content.includes('HARDCODED_SECRET_TOKEN_LEAK'), false);
+});
+
+test('executeAutomaticRepair leaves failures outside the two controlled faults for the model repair path', () => {
+  const files = generateProjectFileTree(
+    'RepairNoop App',
+    'Check unrelated failures',
+    'saas-starter'
+  );
+  const failedCheck: VerificationCheckResult = {
+    id: 'production-build',
+    name: '4. Production Bundle Compilation',
+    category: 'Build',
+    agentId: 'devops-agent',
+    status: 'failed',
+    durationMs: 12,
+    details: 'next build failed with an unrelated module error.',
+    diagnostics: 'Module not found: ./missing',
+  };
+  const checks = [failedCheck];
+  const result = executeAutomaticRepair(files, checks, [], 3);
+  assert.equal(result.appliedCount, 0);
+  assert.equal(result.allResolved, false);
+  assert.equal(result.newRepairs.length, 0, 'it does not record a repair it did not make');
+  assert.equal(result.repairedFiles, files, 'it does not rewrite files without a controlled fault');
+  assert.equal(result.updatedChecks, checks, 'it keeps the failed checks unchanged');
+  assert.equal(result.updatedChecks[0]?.status, 'failed');
 });
 
 test('Session Telemetry & Follow-Up Features: calculateAgentSessionStats and executeTargetedAgentTaskWithModel increment agent task counts', async () => {

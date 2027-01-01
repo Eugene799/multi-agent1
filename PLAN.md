@@ -163,7 +163,7 @@ for old preview deployments, and keeps release rows with a visible note; version
 `build_credit_charges` ledger used to refund failed model builds once. The old
 `legacyDemoCleanup` marker is deleted by version 31 and is no longer a separate gate.
 `bun run migration:report` prints what pending stored-data work would change without writing to the
-source database. Set `FORGEPILOT_DB_PATH` to select SQLite even when `DATABASE_URL` is set;
+source database, including previews for migrations 31 and 32. Set `FORGEPILOT_DB_PATH` to select SQLite even when `DATABASE_URL` is set;
 SQLite files and sidecars are copied to a temp folder before reading.
 `npm run backup` writes `pg_dump | gzip` when
 `DATABASE_URL` is set and a SQLite `.backup` otherwise (both verified). `.env.example` documents

@@ -152,10 +152,17 @@ function parseProjectData(raw: string): { deployments?: unknown } | null {
  * old preview.forgepilot.internal deployment records from stored projects,
  * checkpoints and review snapshots. Runs inside the caller's transaction.
  */
+export interface LegacyStoredDataCleanupOptions {
+  /** Counts the rows the cleanup would change without writing them. */
+  dryRun?: boolean;
+}
+
 export async function cleanupLegacyStoredData(
   tx: Db,
-  legacyWorkspaceId: string
+  legacyWorkspaceId: string,
+  options: LegacyStoredDataCleanupOptions = {}
 ): Promise<LegacyStoredDataCleanupResult> {
+  const dryRun = options.dryRun === true;
   const rows = await tx.all<{ id: string; workspace_id: string; data: string }>(
     'SELECT id, workspace_id, data FROM projects'
   );
@@ -181,14 +188,16 @@ export async function cleanupLegacyStoredData(
       : [];
     const legacyDeployments = deployments.filter(isLegacyPreviewDeployment);
     if (legacyDeployments.length === 0) continue;
-    await tx.run(
-      'UPDATE projects SET data = ? WHERE workspace_id = ? AND id = ?',
-      [
-        JSON.stringify(sanitizeLegacyPreviewDeployments(project)),
-        row.workspace_id,
-        row.id,
-      ]
-    );
+    if (!dryRun) {
+      await tx.run(
+        'UPDATE projects SET data = ? WHERE workspace_id = ? AND id = ?',
+        [
+          JSON.stringify(sanitizeLegacyPreviewDeployments(project)),
+          row.workspace_id,
+          row.id,
+        ]
+      );
+    }
     cleanedProjects += 1;
     removedDeployments += legacyDeployments.length;
     for (const deployment of legacyDeployments) {
@@ -198,7 +207,7 @@ export async function cleanupLegacyStoredData(
         typeof (deployment as { id?: unknown }).id === 'string'
           ? (deployment as { id: string }).id
           : '';
-      if (deploymentId) {
+      if (!dryRun && deploymentId) {
         await tx.run(
           'DELETE FROM preview_checks WHERE project_id = ? AND deployment_id = ?',
           [row.id, deploymentId]
@@ -221,16 +230,18 @@ export async function cleanupLegacyStoredData(
     const snapshot = parseProjectData(String(row.data));
     const removed = countLegacyPreviewDeployments(snapshot);
     if (removed === 0 || !snapshot) continue;
-    await tx.run(
-      `UPDATE checkpoint_snapshots SET data = ?
-        WHERE workspace_id = ? AND project_id = ? AND checkpoint_version = ?`,
-      [
-        JSON.stringify(sanitizeLegacyPreviewDeployments(snapshot)),
-        row.workspace_id,
-        row.project_id,
-        row.checkpoint_version,
-      ]
-    );
+    if (!dryRun) {
+      await tx.run(
+        `UPDATE checkpoint_snapshots SET data = ?
+          WHERE workspace_id = ? AND project_id = ? AND checkpoint_version = ?`,
+        [
+          JSON.stringify(sanitizeLegacyPreviewDeployments(snapshot)),
+          row.workspace_id,
+          row.project_id,
+          row.checkpoint_version,
+        ]
+      );
+    }
     cleanedSnapshots += 1;
     removedDeployments += removed;
   }
@@ -245,15 +256,17 @@ export async function cleanupLegacyStoredData(
     const snapshot = parseProjectData(String(row.snapshot_data));
     const removed = countLegacyPreviewDeployments(snapshot);
     if (removed === 0 || !snapshot) continue;
-    await tx.run(
-      'UPDATE project_review_links SET snapshot_data = ? WHERE id = ?',
-      [JSON.stringify(sanitizeLegacyPreviewDeployments(snapshot)), row.id]
-    );
+    if (!dryRun) {
+      await tx.run(
+        'UPDATE project_review_links SET snapshot_data = ? WHERE id = ?',
+        [JSON.stringify(sanitizeLegacyPreviewDeployments(snapshot)), row.id]
+      );
+    }
     cleanedSnapshots += 1;
     removedDeployments += removed;
   }
 
-  if (demoProjectIds.length > 0) {
+  if (!dryRun && demoProjectIds.length > 0) {
     await deleteLegacyDemoProjects(tx, legacyWorkspaceId, demoProjectIds);
   }
 

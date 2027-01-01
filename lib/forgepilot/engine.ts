@@ -2219,6 +2219,12 @@ export function runVerificationPipeline(
   });
 }
 
+/**
+ * Deterministic local repair for the two faults the controlled fault injector
+ * creates: the __CONTROLLED_SYNTAX_ERROR__ literal and a hardcoded secret
+ * token. It never calls a model and never patches other failed checks; those
+ * go through the saved Review & Repair agent model instead.
+ */
 export function executeAutomaticRepair(
   files: GeneratedProjectFile[],
   checks: VerificationCheckResult[],
@@ -2228,6 +2234,8 @@ export function executeAutomaticRepair(
   repairedFiles: GeneratedProjectFile[];
   updatedChecks: VerificationCheckResult[];
   newRepairs: RepairAttemptRecord[];
+  /** Files this helper changed. Zero means no controlled fault matched. */
+  appliedCount: number;
   allResolved: boolean;
 } {
   const failedChecks = checks.filter((c) => c.status === 'failed');
@@ -2236,6 +2244,7 @@ export function executeAutomaticRepair(
       repairedFiles: files,
       updatedChecks: checks,
       newRepairs: existingRepairs,
+      appliedCount: 0,
       allResolved: true,
     };
   }
@@ -2245,6 +2254,7 @@ export function executeAutomaticRepair(
       repairedFiles: files,
       updatedChecks: checks,
       newRepairs: existingRepairs,
+      appliedCount: 0,
       allResolved: false,
     };
   }
@@ -2253,61 +2263,113 @@ export function executeAutomaticRepair(
   const repairStartedAt = Date.now();
   const addedRepairs: RepairAttemptRecord[] = [];
 
-  for (const file of currentFiles) {
-    if (
-      file.content.includes('__CONTROLLED_SYNTAX_ERROR__') ||
-      !file.secretScanClean
-    ) {
-      const cleanedContent = file.content
-        .replace(/__CONTROLLED_SYNTAX_ERROR__/g, 'active')
-        .replace(/HARDCODED_SECRET_TOKEN_LEAK/g, 'process.env.OLLAMA_API_KEY');
+  const fixSyntaxFault = failedChecks.some(
+    (check) => check.id === 'typescript-validation'
+  );
+  const fixSecretFault = failedChecks.some(
+    (check) => check.id === 'secret-scanning'
+  );
 
-      const patched = applyControlledFilePatch(
-        currentFiles,
-        file.path,
-        'review-repair-agent',
-        cleanedContent,
-        'Automated repair: restored valid status union literal and stripped exposed token.'
+  for (const file of [...currentFiles]) {
+    const hasControlledSyntaxFault =
+      fixSyntaxFault && file.content.includes('__CONTROLLED_SYNTAX_ERROR__');
+    const hasControlledSecretFault =
+      fixSecretFault && file.content.includes('HARDCODED_SECRET_TOKEN_LEAK');
+    if (!hasControlledSyntaxFault && !hasControlledSecretFault) continue;
+
+    let cleanedContent = file.content;
+    if (hasControlledSyntaxFault) {
+      cleanedContent = cleanedContent.replace(
+        /__CONTROLLED_SYNTAX_ERROR__/g,
+        'active'
       );
-      currentFiles = patched.updatedFiles;
-
-      addedRepairs.push({
-        id: `repair-${Date.now()}-${addedRepairs.length + 1}`,
-        attemptNumber: existingRepairs.length + addedRepairs.length + 1,
-        timestamp: new Date().toISOString(),
-        checkId: failedChecks[0].id,
-        failureSymptom:
-          failedChecks[0].diagnostics || failedChecks[0].details,
-        rootCause: `Controlled defect in ${file.path} violated TypeScript union contract / secret hygiene.`,
-        targetFile: file.path,
-        patchSummary: `Replaced invalid literal in ${file.path} and re-ran verification pipeline.`,
-        resolved: true,
-        durationMs: Math.max(1, Date.now() - repairStartedAt),
-      });
     }
+    if (hasControlledSecretFault) {
+      cleanedContent = cleanedContent.replace(
+        /HARDCODED_SECRET_TOKEN_LEAK/g,
+        'process.env.OLLAMA_API_KEY'
+      );
+    }
+    if (cleanedContent === file.content) continue;
+
+    const relatedCheckId: VerificationCheckResult['id'] =
+      hasControlledSyntaxFault ? 'typescript-validation' : 'secret-scanning';
+    const relatedCheck =
+      failedChecks.find((check) => check.id === relatedCheckId) ?? failedChecks[0];
+
+    const patched = applyControlledFilePatch(
+      currentFiles,
+      file.path,
+      'review-repair-agent',
+      cleanedContent,
+      hasControlledSyntaxFault
+        ? 'Local controlled-fault repair: restored the status literal in the marked file.'
+        : 'Local controlled-fault repair: replaced the exposed token literal with process.env.OLLAMA_API_KEY.'
+    );
+    currentFiles = patched.updatedFiles;
+
+    addedRepairs.push({
+      id: `repair-${Date.now()}-${addedRepairs.length + 1}`,
+      attemptNumber: existingRepairs.length + addedRepairs.length + 1,
+      timestamp: new Date().toISOString(),
+      checkId: relatedCheck.id,
+      failureSymptom: relatedCheck.diagnostics || relatedCheck.details,
+      rootCause: hasControlledSyntaxFault
+        ? `The controlled fault literal in ${file.path} was marked broken for the repair demo.`
+        : `The controlled secret token literal in ${file.path} violated secret hygiene.`,
+      targetFile: file.path,
+      patchSummary: `Replaced the controlled fault literal in ${file.path} and re-ran the verification pipeline.`,
+      resolved: false,
+      durationMs: Math.max(1, Date.now() - repairStartedAt),
+    });
+  }
+
+  if (addedRepairs.length === 0) {
+    // Keep the failed checks as they are: this helper has no patch for them.
+    return {
+      repairedFiles: files,
+      updatedChecks: checks,
+      newRepairs: existingRepairs,
+      appliedCount: 0,
+      allResolved: false,
+    };
   }
 
   const reRunChecks = runVerificationPipeline(currentFiles, false).map((c) => {
     const wasFailed = failedChecks.some((f) => f.id === c.id);
-    if (wasFailed && c.status === 'passed') {
+    // A clean in-process secret scan reports "not run" (no scanner process),
+    // so a failed secret scan that is now clean counts as repaired.
+    const clearedSecretScan = c.id === 'secret-scanning' && c.status !== 'failed';
+    if (wasFailed && (c.status === 'passed' || clearedSecretScan)) {
       return {
         ...c,
         status: 'repaired' as const,
-        details: `${c.details} (Verified after automated patch by Review & Repair Agent)`,
+        details: `${c.details} (Verified after the local repair by Review & Repair Agent)`,
       };
     }
     return c;
   });
 
-  const allResolved = reRunChecks.every(
-    (c) =>
-      c.status === 'passed' || c.status === 'repaired' || c.status === 'not-run'
-  );
+  const finalRepairs = addedRepairs.map((repair) => {
+    const check = reRunChecks.find((entry) => entry.id === repair.checkId);
+    return {
+      ...repair,
+      resolved: check?.status === 'passed' || check?.status === 'repaired',
+    };
+  });
+
+  // Every check that failed before the repair must now pass. A failed sandbox
+  // row that the in-process re-run cannot execute stays unresolved.
+  const allResolved = failedChecks.every((failedCheck) => {
+    const current = reRunChecks.find((entry) => entry.id === failedCheck.id);
+    return current?.status === 'passed' || current?.status === 'repaired';
+  });
 
   return {
     repairedFiles: currentFiles,
     updatedChecks: reRunChecks,
-    newRepairs: [...addedRepairs, ...existingRepairs],
+    newRepairs: [...finalRepairs, ...existingRepairs],
+    appliedCount: finalRepairs.length,
     allResolved,
   };
 }

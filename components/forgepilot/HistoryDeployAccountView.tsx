@@ -165,22 +165,241 @@ interface BuildHistoryViewProps {
   projects: BuildProject[];
   activeProject: BuildProject;
   retentionDays: number;
+  role?: 'owner' | 'admin' | 'member' | 'viewer';
+  onRestoreCheckpoint: (
+    projectId: string,
+    checkpointVersion: number
+  ) => Promise<{ ok: boolean; error?: string }>;
   onSelectProject: (projectId: string, navigateTo?: NavigationTabId) => void;
   onUpdateRetention: (days: number) => void;
   onDeleteProject: (projectId: string) => void;
   onCreateCheckpoint: (projectId: string) => void;
 }
 
+interface CheckpointSummary {
+  projectId: string;
+  checkpointVersion: number;
+  savedAt: string;
+}
+
+function parseCheckpointList(body: unknown): CheckpointSummary[] | null {
+  if (!body || typeof body !== 'object') return null;
+  const raw = (body as { checkpoints?: unknown }).checkpoints;
+  if (!Array.isArray(raw)) return null;
+  const list: CheckpointSummary[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object') return null;
+    const item = entry as {
+      projectId?: unknown;
+      checkpointVersion?: unknown;
+      savedAt?: unknown;
+    };
+    if (
+      typeof item.projectId !== 'string' ||
+      typeof item.checkpointVersion !== 'number' ||
+      !Number.isFinite(item.checkpointVersion) ||
+      typeof item.savedAt !== 'string'
+    ) {
+      return null;
+    }
+    list.push({
+      projectId: item.projectId,
+      checkpointVersion: item.checkpointVersion,
+      savedAt: item.savedAt,
+    });
+  }
+  return list;
+}
+
+function formatCheckpointTime(savedAt: string): string {
+  const date = new Date(savedAt);
+  return Number.isFinite(date.getTime())
+    ? `${date.toISOString().replace('T', ' ').slice(0, 19)} UTC`
+    : savedAt;
+}
+
+function ProjectCheckpointsPanel({
+  projectId,
+  currentVersion,
+  canWrite,
+  onRestoreCheckpoint,
+}: {
+  projectId: string;
+  currentVersion: number;
+  canWrite: boolean;
+  onRestoreCheckpoint: (
+    projectId: string,
+    checkpointVersion: number
+  ) => Promise<{ ok: boolean; error?: string }>;
+}) {
+  const [reloadKey, setReloadKey] = useState(0);
+  const [state, setState] = useState<
+    | { status: 'loading' }
+    | { status: 'error'; message: string }
+    | { status: 'ready'; checkpoints: CheckpointSummary[] }
+  >({ status: 'loading' });
+  const [busyVersion, setBusyVersion] = useState<number | null>(null);
+  const [notice, setNotice] = useState<{
+    tone: 'ok' | 'error';
+    text: string;
+  } | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    fetch(`/api/projects/${encodeURIComponent(projectId)}/checkpoints`, {
+      cache: 'no-store',
+    })
+      .then(async (response) => {
+        const body = (await response.json().catch(() => null)) as {
+          checkpoints?: unknown;
+          error?: unknown;
+        } | null;
+        if (!response.ok) {
+          throw new Error(
+            typeof body?.error === 'string'
+              ? body.error
+              : `Could not load checkpoints (HTTP ${response.status}).`
+          );
+        }
+        const checkpoints = parseCheckpointList(body);
+        if (!checkpoints) {
+          throw new Error('The checkpoint list response was not valid.');
+        }
+        if (active) setState({ status: 'ready', checkpoints });
+      })
+      .catch((error: unknown) => {
+        if (!active) return;
+        setState({
+          status: 'error',
+          message:
+            error instanceof Error ? error.message : 'Could not load checkpoints.',
+        });
+      });
+    return () => {
+      active = false;
+    };
+  }, [projectId, reloadKey]);
+
+  const handleRestore = async (checkpointVersion: number) => {
+    if (busyVersion !== null || !canWrite) return;
+    setBusyVersion(checkpointVersion);
+    setNotice(null);
+    const result = await onRestoreCheckpoint(projectId, checkpointVersion);
+    if (result.ok) {
+      setNotice({
+        tone: 'ok',
+        text: `Restored checkpoint v${checkpointVersion}. A new checkpoint version now holds the restored files.`,
+      });
+      setState({ status: 'loading' });
+      setReloadKey((key) => key + 1);
+    } else {
+      setNotice({
+        tone: 'error',
+        text: result.error ?? `Could not restore checkpoint v${checkpointVersion}.`,
+      });
+    }
+    setBusyVersion(null);
+  };
+
+  return (
+    <div
+      data-testid="checkpoint-panel"
+      className="mt-4 rounded-lg border border-line bg-surface-2 p-4 space-y-2"
+    >
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-xs font-semibold text-text">Saved checkpoints</span>
+        <span className="text-[11px] text-muted font-mono">
+          Current v{currentVersion}
+        </span>
+      </div>
+      {state.status === 'loading' && (
+        <p className="text-xs text-muted">Loading checkpoints…</p>
+      )}
+      {state.status === 'error' && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center gap-2 text-xs text-red-800"
+        >
+          <span>{state.message}</span>
+          <button
+            type="button"
+            onClick={() => {
+              setState({ status: 'loading' });
+              setReloadKey((key) => key + 1);
+            }}
+            className="underline"
+          >
+            Try again
+          </button>
+        </div>
+      )}
+      {state.status === 'ready' && state.checkpoints.length === 0 && (
+        <p className="text-xs text-muted">
+          No checkpoints saved for this build yet. Click Save Checkpoint (+1) to
+          create one.
+        </p>
+      )}
+      {state.status === 'ready' && state.checkpoints.length > 0 && (
+        <ul className="divide-y divide-line rounded-lg border border-line bg-surface">
+          {state.checkpoints.map((checkpoint) => (
+            <li
+              key={checkpoint.checkpointVersion}
+              className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs"
+            >
+              <span className="font-mono text-text">
+                v{checkpoint.checkpointVersion}
+                {checkpoint.checkpointVersion === currentVersion ? ' · current' : ''}
+              </span>
+              <span className="text-muted">
+                {formatCheckpointTime(checkpoint.savedAt)}
+              </span>
+              <button
+                type="button"
+                disabled={!canWrite || busyVersion !== null}
+                aria-label={`Restore checkpoint v${checkpoint.checkpointVersion}`}
+                onClick={() => void handleRestore(checkpoint.checkpointVersion)}
+                className="rounded-lg border border-line-strong bg-surface px-2.5 py-1 text-xs font-medium text-text hover:bg-surface-2 disabled:opacity-50"
+              >
+                {busyVersion === checkpoint.checkpointVersion ? 'Restoring…' : 'Restore'}
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {!canWrite && (
+        <p className="text-[11px] text-muted">
+          Read-only access cannot restore checkpoints.
+        </p>
+      )}
+      {notice && (
+        <p
+          role={notice.tone === 'error' ? 'alert' : 'status'}
+          data-testid="checkpoint-notice"
+          className={`text-xs ${
+            notice.tone === 'error' ? 'text-red-800' : 'text-emerald-800'
+          }`}
+        >
+          {notice.text}
+        </p>
+      )}
+    </div>
+  );
+}
+
 export function BuildHistoryView({
   projects,
   activeProject,
   retentionDays,
+  role,
+  onRestoreCheckpoint,
   onSelectProject,
   onUpdateRetention,
   onDeleteProject,
   onCreateCheckpoint,
 }: BuildHistoryViewProps) {
   const [searchQuery, setSearchQuery] = useState('');
+  const [openCheckpointsFor, setOpenCheckpointsFor] = useState<string | null>(null);
+  const canWrite = role !== 'viewer';
 
   const filtered = projects.filter(
     (p) =>
@@ -304,6 +523,18 @@ export function BuildHistoryView({
                   </button>
                   <button
                     type="button"
+                    aria-expanded={openCheckpointsFor === proj.id}
+                    onClick={() =>
+                      setOpenCheckpointsFor((current) =>
+                        current === proj.id ? null : proj.id
+                      )
+                    }
+                    className="px-3 py-1.5 rounded-lg border border-line-strong text-text text-xs font-medium hover:bg-surface-2 whitespace-nowrap shrink-0"
+                  >
+                    Checkpoints
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => handleExportProjectJson(proj)}
                     className="px-3 py-1.5 rounded-lg border border-line-strong text-text text-xs font-medium hover:bg-surface-2 whitespace-nowrap shrink-0"
                   >
@@ -356,6 +587,15 @@ export function BuildHistoryView({
                   </strong>
                 </div>
               </div>
+
+              {openCheckpointsFor === proj.id && (
+                <ProjectCheckpointsPanel
+                  projectId={proj.id}
+                  currentVersion={proj.checkpointVersion}
+                  canWrite={canWrite}
+                  onRestoreCheckpoint={onRestoreCheckpoint}
+                />
+              )}
             </div>
           );
         })}
@@ -1281,10 +1521,20 @@ export function DeploymentSettingsView({
             <span className="block text-xs font-semibold text-[#334155] mb-1">
               Environment variable template
             </span>
-            <pre className="p-3 rounded-lg bg-[#020617] text-[#f1f5f9] font-mono text-xs overflow-x-auto">
-              {envExampleFile?.content ||
-                'OLLAMA_API_KEY=""\nOLLAMA_BASE_URL="https://ollama.com/v1"'}
-            </pre>
+            {envExampleFile ? (
+              <pre className="p-3 rounded-lg bg-[#020617] text-[#f1f5f9] font-mono text-xs overflow-x-auto">
+                {envExampleFile.content}
+              </pre>
+            ) : (
+              <p
+                data-testid="env-template-empty"
+                className="p-3 rounded-lg border border-dashed border-line-strong text-xs text-muted"
+              >
+                No <code className="font-mono">.env.example</code> file exists in
+                this build, so no environment variable template is shown. Add one
+                to the project files to document its variables.
+              </p>
+            )}
           </div>
         </div>
 
@@ -2003,7 +2253,7 @@ export function AccountSettingsView({
             ),
     },
     {
-      item: 'Server-side Ollama Cloud (ollama.com/v1)',
+      item: `Server-side Ollama Cloud (${PLATFORM_CONFIG.ollamaBaseUrl})`,
       status: !serverDeployStatus
         ? 'Server status unavailable'
         : serverDeployStatus.ollamaConfigured
@@ -2121,7 +2371,7 @@ export function AccountSettingsView({
                 3. External Credential Requirements (Non-Fabricated)
               </div>
               <p className="mt-0.5 text-text">
-                • Configure <code className="font-mono text-text">OLLAMA_API_KEY</code> in server environment variables to enable live Ollama Cloud model responses at <code className="font-mono text-text">https://ollama.com/v1</code>.<br />
+                • Configure <code className="font-mono text-text">OLLAMA_API_KEY</code> in server environment variables to enable live Ollama Cloud model responses at <code className="font-mono text-text">{PLATFORM_CONFIG.ollamaBaseUrl}</code>.<br />
                 • Configure <code className="font-mono text-text">CLOUDFLARE_API_TOKEN</code> (and <code className="font-mono text-text">CLOUDFLARE_ACCOUNT_ID</code>) on the server before promoting preview builds to the Cloudflare Worker.
               </p>
             </div>
