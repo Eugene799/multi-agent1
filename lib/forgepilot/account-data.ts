@@ -41,6 +41,7 @@ function escapeRegex(value: string): string {
  * cleanup keeps a workspace when any of these has a row for it.
  */
 export const WORKSPACE_CONTENT_TABLES = [
+  'build_credit_charges',
   'credit_purchases',
   'workspace_credits',
   'workspace_billing',

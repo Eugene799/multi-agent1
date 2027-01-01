@@ -74,12 +74,33 @@ function driftedProject(id: string): BuildProject {
     {
       id: 'dep-valid',
       environment: 'preview',
-      provider: 'ForgePilot Preview Sandbox',
+      provider: 'Cloudflare Workers',
       status: 'ready-for-preview',
       timestamp: new Date(0).toISOString(),
       userAuthorized: false,
       credentialsConfigured: true,
       notes: 'Kept record',
+    },
+    {
+      id: 'dep-old-sandbox',
+      environment: 'preview',
+      provider: 'ForgePilot Preview Sandbox',
+      status: 'ready-for-preview',
+      timestamp: new Date(0).toISOString(),
+      userAuthorized: false,
+      credentialsConfigured: true,
+      notes: 'Old provider record',
+    },
+    {
+      id: 'dep-internal-preview',
+      environment: 'preview',
+      provider: 'Cloudflare Workers',
+      status: 'ready-for-preview',
+      timestamp: new Date(0).toISOString(),
+      userAuthorized: false,
+      credentialsConfigured: true,
+      notes: 'Internal preview record',
+      url: 'https://preview.forgepilot.internal/drift',
     },
   ];
   const firstTask = base.tasks[0];
@@ -131,6 +152,8 @@ test('type drift repair removes old providers, fixes enums and is idempotent', (
   assert.equal(first.project.checks.some((check) => (check.id as string) === 'unknown-check'), false);
   assert.equal(first.project.checks[0]?.status, 'not-run');
   assert.match((first.project.storedDataWarnings ?? []).join(' '), /Cloud Run/);
+  assert.match((first.project.storedDataWarnings ?? []).join(' '), /ForgePilot Preview Sandbox/);
+  assert.match((first.project.storedDataWarnings ?? []).join(' '), /preview\.forgepilot\.internal/);
   assert.match((first.project.storedDataWarnings ?? []).join(' '), /Unsupported build profile/);
   assert.equal(first.project.tasks.every((entry) => typeof entry === 'object' && entry !== null), true);
   assert.equal(first.project.files.every((entry) => typeof entry === 'object' && entry !== null), true);
@@ -185,6 +208,7 @@ test(
           lock: false,
           readVersion,
           writeVersion,
+          toVersion: 32,
           migrations: [firstMigration, failingMigration],
         });
       }),
@@ -213,6 +237,7 @@ test(
         lock: false,
         readVersion,
         writeVersion,
+        toVersion: 32,
         migrations: [firstMigration, fixedMigration],
       })
     );
@@ -239,6 +264,7 @@ test(
         lock: false,
         readVersion,
         writeVersion,
+        toVersion: 32,
         migrations: [firstMigration, fixedMigration],
       })
     );
@@ -307,7 +333,7 @@ test(
   }
 );
 
-test('migration version 32 repairs stored projects, checkpoints and review snapshots', async () => {
+test('stored-data migrations repair stored projects, checkpoints and review snapshots', async () => {
   const suffix = randomUUID().slice(0, 12);
   const workspaceId = `ws-drift-migration-${suffix}`;
   const projectId = `proj-drift-migration-${suffix}`;
@@ -335,9 +361,9 @@ test('migration version 32 repairs stored projects, checkpoints and review snaps
     const applied = await transaction((tx) => runStoredDataMigrations(tx, 30));
     assert.deepEqual(
       applied.map((entry) => entry.version),
-      [31, 32]
+      [31, 32, 33, 34]
     );
-    assert.equal(STORED_DATA_MIGRATION_VERSION, 32);
+    assert.equal(STORED_DATA_MIGRATION_VERSION, 34);
 
     const projectRow = await all<{ data: string }>(
       'SELECT data FROM projects WHERE id = ?',

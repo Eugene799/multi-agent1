@@ -6,11 +6,16 @@ import { Client } from 'pg';
 import { getCloudflareContext } from '@opennextjs/cloudflare';
 import { INITIAL_AGENTS, PLATFORM_CONFIG } from './config';
 import {
+  BUILD_CREDIT_CHARGES_INDEX_SQL,
+  BUILD_CREDIT_CHARGES_TABLE_SQL,
+} from './build-credit-schema';
+import { LEGACY_WORKSPACE_ID } from './legacy-data-cleanup';
+import {
   applyVersionedStoredDataUpgrade,
   STORED_DATA_MIGRATION_VERSION,
 } from './stored-data-migrations';
 
-export const LEGACY_WORKSPACE_ID = 'ws-default';
+export { LEGACY_WORKSPACE_ID };
 const DEFAULT_RETENTION_DAYS = 90;
 /** One version covers both schema migrations and stored-data repairs. */
 export const SCHEMA_VERSION = STORED_DATA_MIGRATION_VERSION;
@@ -1218,6 +1223,8 @@ const POSTGRES_SCHEMA = `
     event_type TEXT NOT NULL,
     processed_at TEXT NOT NULL
   );
+  ${BUILD_CREDIT_CHARGES_TABLE_SQL};
+  ${BUILD_CREDIT_CHARGES_INDEX_SQL};
   CREATE TABLE IF NOT EXISTS workspace_credits (
     workspace_id TEXT NOT NULL,
     stripe_livemode INTEGER NOT NULL,
@@ -1372,7 +1379,7 @@ export function sqliteStoreIsScratch(): boolean {
   return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
 }
 
-function toPostgresSql(sql: string, params: unknown[]): string {
+export function toPostgresSql(sql: string, params: unknown[]): string {
   let index = 0;
   void params;
   return sql.replace(/\?/g, () => `$${++index}`);

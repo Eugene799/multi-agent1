@@ -12,7 +12,6 @@ export type ValidationResult =
   | { ok: false; issues: ValidationIssue[] };
 
 const PROJECT_STATUSES = new Set([
-  'queued',
   'running',
   'completed',
   'failed',

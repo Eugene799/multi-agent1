@@ -1,4 +1,5 @@
-import { all, isPostgres, transaction, type Db } from './db';
+import { randomUUID } from 'node:crypto';
+import { all, isPostgres, run, transaction, type Db } from './db';
 import { CREDIT_PACKS, type CreditBalance, type CreditPackId } from './plans';
 
 /**
@@ -138,6 +139,117 @@ export async function consumeBuildCredit(
     );
     return { allowed: true, remaining: planCredits + packCredits, spentFrom };
   });
+}
+
+/**
+ * Records one credit charged for a model-backed build. Sandbox verification
+ * uses this row to refund the same bucket and Stripe mode at most once.
+ */
+export async function recordBuildCreditCharge(
+  workspaceId: string,
+  projectId: string,
+  stripeLivemode: boolean,
+  spentFrom: 'plan' | 'pack'
+): Promise<void> {
+  const now = new Date().toISOString();
+  const id = `${Date.now().toString(36).padStart(9, '0')}-${randomUUID()}`;
+  await transaction(async (tx) => {
+    if (await isPostgres()) {
+      await tx.run('SELECT pg_advisory_xact_lock(hashtextextended(?, 0))', [
+        `build-credit-charge:${workspaceId}:${projectId}`,
+      ]);
+    }
+    // A new model build replaces the old one for this project, so an older
+    // unrefunded charge can no longer be claimed by a later verification.
+    await tx.run(
+      `UPDATE build_credit_charges SET superseded_at = ?
+       WHERE workspace_id = ? AND project_id = ?
+         AND refunded_at IS NULL AND superseded_at IS NULL`,
+      [now, workspaceId, projectId]
+    );
+    await tx.run(
+      `INSERT INTO build_credit_charges
+         (id, workspace_id, project_id, stripe_livemode, spent_from, created_at,
+          refunded_at, superseded_at)
+       VALUES (?, ?, ?, ?, ?, ?, NULL, NULL)`,
+      [
+        id,
+        workspaceId,
+        projectId,
+        stripeLivemode ? 1 : 0,
+        spentFrom === 'pack' ? 'pack' : 'plan',
+        now,
+      ]
+    );
+  });
+}
+
+export interface BuildCreditRefundResult {
+  /** False when this build has no unrefunded, current model build charge. */
+  refunded: boolean;
+}
+
+/**
+ * Refunds one model-backed build credit once inside a caller-owned transaction.
+ * Sandbox verification uses this with its failed-state write so both commit
+ * together.
+ */
+export async function refundBuildCreditForFailedProjectInTransaction(
+  tx: Db,
+  workspaceId: string,
+  projectId: string
+): Promise<BuildCreditRefundResult> {
+  const lockClause = (await isPostgres()) ? ' FOR UPDATE' : '';
+  const chargeRows = await tx.all<{
+    id: string;
+    stripe_livemode: number | boolean | string | null;
+    spent_from: string | null;
+  }>(
+    `SELECT id, stripe_livemode, spent_from FROM build_credit_charges
+     WHERE workspace_id = ? AND project_id = ?
+       AND refunded_at IS NULL AND superseded_at IS NULL
+     ORDER BY created_at DESC, id DESC LIMIT 1${lockClause}`,
+    [workspaceId, projectId]
+  );
+  const charge = chargeRows[0];
+  if (!charge) return { refunded: false };
+
+  const spentFrom = charge.spent_from === 'pack' ? 'pack' : 'plan';
+  const livemode =
+    charge.stripe_livemode === true ||
+    charge.stripe_livemode === 1 ||
+    charge.stripe_livemode === '1';
+  const mode = livemode ? 1 : 0;
+  const now = new Date().toISOString();
+  await tx.run(
+    `UPDATE build_credit_charges SET refunded_at = ?
+     WHERE id = ? AND refunded_at IS NULL AND superseded_at IS NULL`,
+    [now, String(charge.id)]
+  );
+  const row = await lockCreditRow(tx, workspaceId, mode, lockClause);
+  const balance = toBalance(row);
+  const planCredits = spentFrom === 'plan' ? balance.planCredits + 1 : balance.planCredits;
+  const packCredits = spentFrom === 'pack' ? balance.packCredits + 1 : balance.packCredits;
+  await tx.run(
+    `UPDATE workspace_credits SET plan_credits = ?, pack_credits = ?, updated_at = ?
+     WHERE workspace_id = ? AND stripe_livemode = ?`,
+    [planCredits, packCredits, now, workspaceId, mode]
+  );
+  return { refunded: true };
+}
+
+/**
+ * Refunds one model-backed build credit once when sandbox verification fails
+ * the build. The charge row and the balance change commit together, so two
+ * verification requests cannot both give the credit back.
+ */
+export async function refundBuildCreditForFailedProject(
+  workspaceId: string,
+  projectId: string
+): Promise<BuildCreditRefundResult> {
+  return transaction((tx) =>
+    refundBuildCreditForFailedProjectInTransaction(tx, workspaceId, projectId)
+  );
 }
 
 /**

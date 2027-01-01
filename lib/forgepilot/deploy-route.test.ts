@@ -1,5 +1,6 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -128,10 +129,15 @@ async function savePassingProject(
   assert.ok(seed, 'seed project should exist');
   const passed = withFreshVerification(withCheckStatus(seed, 'passed'));
   // A distinct id gives a test its own publish lease and replay marker, so one
-  // test's publish cannot replay into the next.
-  const savedPassing = projectId
-    ? { ...passed, id: projectId, name: `${passed.name} ${projectId}` }
-    : passed;
+  // test's publish cannot replay into the next. It also keeps the old demo id
+  // out of the legacy workspace, where writes are blocked.
+  const resolvedId =
+    projectId ?? `deploy-preview-test-${randomUUID().slice(0, 12)}`;
+  const savedPassing = {
+    ...passed,
+    id: resolvedId,
+    name: `${passed.name} ${resolvedId}`,
+  };
   await writePlatformState(LEGACY_WORKSPACE_ID, {
     agents: INITIAL_AGENTS,
     projects: [savedPassing],
@@ -243,7 +249,11 @@ test('POST /api/deploy refuses saved failing checks even when the body claims th
   assert.ok(seed, 'seed project should exist');
   assert.ok(seed.checks.length > 0, 'seed project should carry verification checks');
 
-  const savedFailing = withCheckStatus(seed, 'failed');
+  const savedFailing = {
+    ...withCheckStatus(seed, 'failed'),
+    id: 'preview-saved-failing-checks-test',
+    name: 'Preview Saved Failing Checks Test',
+  };
   const claimedPassing = withCheckStatus(savedFailing, 'passed');
 
   await writePlatformState(LEGACY_WORKSPACE_ID, {
@@ -404,7 +414,11 @@ test('POST /api/deploy uses saved passing checks even when the body claims failu
   assert.ok(seed, 'seed project should exist');
   assert.ok(seed.checks.length > 0, 'seed project should carry verification checks');
 
-  const savedPassing = withFreshVerification(withCheckStatus(seed, 'passed'));
+  const savedPassing = {
+    ...withFreshVerification(withCheckStatus(seed, 'passed')),
+    id: 'preview-saved-passing-checks-test',
+    name: 'Preview Saved Passing Checks Test',
+  };
   const claimedFailing = withCheckStatus(savedPassing, 'failed');
 
   await writePlatformState(LEGACY_WORKSPACE_ID, {

@@ -1,9 +1,16 @@
+import {
+  BUILD_CREDIT_CHARGES_INDEX_SQL,
+  BUILD_CREDIT_CHARGES_TABLE_SQL,
+} from './build-credit-schema';
 import type { Db } from './db';
-import { cleanupLegacyStoredData } from './legacy-data-cleanup';
+import {
+  cleanupLegacyStoredData,
+  LEGACY_WORKSPACE_ID,
+} from './legacy-data-cleanup';
 import { repairStoredProjectTypeDrift } from './stored-record-drift';
+import { runStoredDataV33 } from './stored-data-v33';
 
-export const STORED_DATA_MIGRATION_VERSION = 32;
-const LEGACY_WORKSPACE_ID = 'ws-default';
+export const STORED_DATA_MIGRATION_VERSION = 34;
 
 export interface StoredDataMigrationApplied {
   version: number;
@@ -15,6 +22,8 @@ export interface StoredDataMigration {
   version: number;
   name: string;
   run(tx: Db): Promise<Record<string, unknown>>;
+  /** Reports what the migration would change without writing. */
+  dryRun?(tx: Db): Promise<Record<string, unknown>>;
 }
 
 function parseProject(raw: string): Record<string, unknown> | null {
@@ -120,7 +129,64 @@ export const STORED_DATA_MIGRATIONS: StoredDataMigration[] = [
     name: 'stored-record-type-drift',
     run: repairStoredProjectRecords,
   },
+  {
+    version: 33,
+    name: 'legacy-claims-and-preview-repair',
+    run: async (tx) => ({ ...(await runStoredDataV33(tx)) }),
+    dryRun: async (tx) => ({ ...(await runStoredDataV33(tx, { dryRun: true })) }),
+  },
+  {
+    // One row for each charged model-backed build, so sandbox verification can
+    // refund the same credit bucket and Stripe mode exactly once.
+    version: 34,
+    name: 'build-credit-charge-ledger',
+    run: async (tx) => {
+      await tx.run(BUILD_CREDIT_CHARGES_TABLE_SQL);
+      await tx.run(BUILD_CREDIT_CHARGES_INDEX_SQL);
+      return { createdTable: 'build_credit_charges' };
+    },
+    dryRun: async () => ({ createdTable: 'build_credit_charges' }),
+  },
 ];
+
+export interface StoredDataMigrationDryRun {
+  version: number;
+  name: string;
+  supported: boolean;
+  result: Record<string, unknown> | null;
+}
+
+/**
+ * Reports pending stored-data migrations without writing. Migrations without
+ * a dryRun hook are listed as unsupported and are not run.
+ */
+export async function dryRunStoredDataMigrations(
+  tx: Db,
+  fromVersion: number,
+  toVersion = STORED_DATA_MIGRATION_VERSION,
+  migrations: StoredDataMigration[] = STORED_DATA_MIGRATIONS
+): Promise<StoredDataMigrationDryRun[]> {
+  const report: StoredDataMigrationDryRun[] = [];
+  for (const migration of migrations) {
+    if (migration.version <= fromVersion || migration.version > toVersion) continue;
+    if (!migration.dryRun) {
+      report.push({
+        version: migration.version,
+        name: migration.name,
+        supported: false,
+        result: null,
+      });
+      continue;
+    }
+    report.push({
+      version: migration.version,
+      name: migration.name,
+      supported: true,
+      result: await migration.dryRun(tx),
+    });
+  }
+  return report;
+}
 
 /** Runs every stored-data migration newer than `fromVersion`, in order. */
 export async function runStoredDataMigrations(

@@ -1315,6 +1315,29 @@ test('API contract: validatePlatformState rejects out-of-range scalar settings',
 });
 
 test('API contract: validatePlatformState rejects an unknown build status', () => {
+  const queuedResult = validatePlatformState({
+    agents: INITIAL_AGENTS,
+    projects: [
+      {
+        id: 'p-queued',
+        name: 'Queued status build',
+        status: 'queued',
+        profile: 'quick',
+        projectType: 'fullstack-web-app',
+        selectedAgents: [],
+        tasks: [],
+        files: [],
+        checks: [],
+        repairs: [],
+        logs: [],
+        deployments: [],
+      },
+    ],
+    concurrencyLimit: 6,
+    retentionDays: 30,
+  });
+  assert.equal(queuedResult.ok, false, 'queued is not a valid project status');
+
   const result = validatePlatformState({
     agents: INITIAL_AGENTS,
     projects: [

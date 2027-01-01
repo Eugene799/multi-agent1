@@ -1,5 +1,8 @@
 import type { Db } from './db';
 
+/** Default workspace that holds the old seeded demo projects. */
+export const LEGACY_WORKSPACE_ID = 'ws-default';
+
 /** Project ids inserted by the old demo seed into the legacy workspace. */
 export const LEGACY_SEEDED_DEMO_PROJECT_IDS = [
   'proj-sla-portal',
@@ -10,6 +13,50 @@ export const LEGACY_SEEDED_DEMO_PROJECT_IDS = [
 
 export const LEGACY_PREVIEW_HOST = 'preview.forgepilot.internal';
 export const LEGACY_DEMO_CLEANUP_META_KEY = 'legacyDemoCleanup';
+
+/** Exact names of the four old seeded demo projects. */
+export const LEGACY_SEEDED_DEMO_NAMES = [
+  'Sentinel SLA & Incident Portal',
+  'ClauseGuard AI Risk Analyzer',
+  'Apex Robotics Industrial Launch',
+  'OmniSupply Global Procurement Suite',
+] as const;
+
+/** Exact prompts of the four old seeded demo projects. */
+export const LEGACY_SEEDED_DEMO_PROMPTS = [
+  'Build a customer onboarding & SLA tracking portal with team workspaces, role-based access, PostgreSQL schema migrations, and webhook alerts.',
+  'Build a contract clause risk analyzer that extracts obligations into structured tables using server-side Ollama Cloud routing and redline export.',
+  'Create a B2B industrial robotics product launch website with interactive spec comparison, ROI calculator, and structured JSON-LD schema.',
+  'Build a multi-region supply chain procurement & vendor reconciliation system with full 16-agent security audit, database migrations, and CI/CD packaging.',
+] as const;
+
+export function isLegacySeededDemoProjectId(id: unknown): boolean {
+  return (
+    typeof id === 'string' &&
+    (LEGACY_SEEDED_DEMO_PROJECT_IDS as readonly string[]).includes(id)
+  );
+}
+
+export function matchesLegacyDemoIdentity(project: {
+  id?: unknown;
+  name?: unknown;
+  prompt?: unknown;
+}): boolean {
+  return (
+    isLegacySeededDemoProjectId(project.id) ||
+    (typeof project.name === 'string' &&
+      (LEGACY_SEEDED_DEMO_NAMES as readonly string[]).includes(project.name)) ||
+    (typeof project.prompt === 'string' &&
+      (LEGACY_SEEDED_DEMO_PROMPTS as readonly string[]).includes(project.prompt))
+  );
+}
+
+export function containsLegacyPreviewHost(value: unknown): boolean {
+  return (
+    typeof value === 'string' &&
+    value.toLowerCase().includes(LEGACY_PREVIEW_HOST)
+  );
+}
 
 const PROJECT_CONTENT_TABLES = [
   'preview_checks',
@@ -30,10 +77,41 @@ export interface LegacyStoredDataCleanupResult {
 
 export function isLegacyPreviewDeployment(deployment: unknown): boolean {
   if (!deployment || typeof deployment !== 'object') return false;
-  const url = (deployment as { url?: unknown }).url;
-  return (
-    typeof url === 'string' &&
-    url.toLowerCase().includes(LEGACY_PREVIEW_HOST)
+  return containsLegacyPreviewHost((deployment as { url?: unknown }).url);
+}
+
+/** Deletes the listed legacy demo projects and all rows that belong to them. */
+export async function deleteLegacyDemoProjects(
+  tx: Db,
+  legacyWorkspaceId: string,
+  demoProjectIds: readonly string[]
+): Promise<void> {
+  if (demoProjectIds.length === 0) return;
+  const ids = [...demoProjectIds];
+  const placeholders = ids.map(() => '?').join(', ');
+  await tx.run(
+    `DELETE FROM project_review_comments
+      WHERE link_id IN (
+        SELECT id FROM project_review_links
+         WHERE project_id IN (${placeholders})
+      )`,
+    ids
+  );
+  for (const table of PROJECT_CONTENT_TABLES) {
+    await tx.run(
+      `DELETE FROM ${table} WHERE project_id IN (${placeholders})`,
+      ids
+    );
+  }
+  await tx.run(
+    `UPDATE founding_claims SET project_id = NULL
+      WHERE project_id IN (${placeholders})`,
+    ids
+  );
+  await tx.run(
+    `DELETE FROM projects
+      WHERE workspace_id = ? AND id IN (${placeholders})`,
+    [legacyWorkspaceId, ...ids]
   );
 }
 
@@ -90,9 +168,7 @@ export async function cleanupLegacyStoredData(
     const project = parseProjectData(String(row.data));
     if (
       row.workspace_id === legacyWorkspaceId &&
-      (LEGACY_SEEDED_DEMO_PROJECT_IDS as readonly string[]).includes(
-        String(row.id)
-      )
+      isLegacySeededDemoProjectId(String(row.id))
     ) {
       demoProjectIds.push(String(row.id));
       removedDeployments += countLegacyPreviewDeployments(project);
@@ -178,31 +254,7 @@ export async function cleanupLegacyStoredData(
   }
 
   if (demoProjectIds.length > 0) {
-    const placeholders = demoProjectIds.map(() => '?').join(', ');
-    await tx.run(
-      `DELETE FROM project_review_comments
-        WHERE link_id IN (
-          SELECT id FROM project_review_links
-           WHERE project_id IN (${placeholders})
-        )`,
-      demoProjectIds
-    );
-    for (const table of PROJECT_CONTENT_TABLES) {
-      await tx.run(
-        `DELETE FROM ${table} WHERE project_id IN (${placeholders})`,
-        demoProjectIds
-      );
-    }
-    await tx.run(
-      `UPDATE founding_claims SET project_id = NULL
-        WHERE project_id IN (${placeholders})`,
-      demoProjectIds
-    );
-    await tx.run(
-      `DELETE FROM projects
-        WHERE workspace_id = ? AND id IN (${placeholders})`,
-      [legacyWorkspaceId, ...demoProjectIds]
-    );
+    await deleteLegacyDemoProjects(tx, legacyWorkspaceId, demoProjectIds);
   }
 
   return {

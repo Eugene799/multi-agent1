@@ -1,5 +1,8 @@
 import { DEDUPLICATED_EXISTING_ROSTER_MAP, INITIAL_AGENTS } from './config';
-import { sanitizeLegacyPreviewDeployments } from './legacy-data-cleanup';
+import {
+  isLegacyPreviewDeployment,
+  LEGACY_PREVIEW_HOST,
+} from './legacy-data-cleanup';
 import type { BuildProject, VerificationCheckResult } from './types';
 
 /**
@@ -8,9 +11,7 @@ import type { BuildProject, VerificationCheckResult } from './types';
  * restore so drifted data cannot return after the one-time migration.
  */
 export function sanitizeStoredProject<T>(project: T): T {
-  return repairStoredProjectTypeDrift(
-    sanitizeLegacyPreviewDeployments(project)
-  ).project;
+  return repairStoredProjectTypeDrift(project).project;
 }
 
 const PROJECT_STATUSES = new Set([
@@ -30,10 +31,7 @@ const PROJECT_TYPES = new Set([
   'ai-powered-app',
   'business-ops-dashboard',
 ]);
-const DEPLOYMENT_PROVIDERS = new Set([
-  'Cloudflare Workers',
-  'ForgePilot Preview Sandbox',
-]);
+const DEPLOYMENT_PROVIDERS = new Set(['Cloudflare Workers']);
 const DEPLOYMENT_ENVIRONMENTS = new Set(['preview', 'production']);
 const DEPLOYMENT_STATUSES = new Set([
   'ready-for-preview',
@@ -127,6 +125,24 @@ function languageForFile(path: string, current: unknown): unknown {
 
 function addWarning(warnings: string[], message: string) {
   if (!warnings.includes(message)) warnings.push(message);
+}
+
+/**
+ * Merges warning text, removes duplicates and caps the list at 50 entries.
+ * New warnings take priority over old ones so a new flag is never dropped.
+ */
+export function mergeStoredDataWarnings(
+  existing: unknown,
+  additions: readonly string[]
+): string[] {
+  const merged: string[] = [];
+  if (Array.isArray(existing)) {
+    for (const entry of existing) {
+      if (typeof entry === 'string') addWarning(merged, entry);
+    }
+  }
+  for (const addition of additions) addWarning(merged, addition);
+  return merged.length > 50 ? merged.slice(merged.length - 50) : merged;
 }
 
 function repairDeployments(
@@ -413,6 +429,103 @@ function repairFiles(
   return { value: files, changed };
 }
 
+function repairStoredTimings(
+  raw: unknown,
+  warnings: string[]
+): { value: unknown; changed: boolean } {
+  if (raw === undefined) return { value: raw, changed: false };
+  if (!isRecord(raw)) {
+    addWarning(warnings, 'Build timings were not an object and were removed.');
+    return { value: undefined, changed: true };
+  }
+  let changed = false;
+  let invalidDurations = 0;
+  const next: Record<string, unknown> = { ...raw };
+  if (!isFiniteNumber(next.durationMs) || next.durationMs < 0) {
+    next.durationMs = 0;
+    changed = true;
+    invalidDurations += 1;
+  }
+  if (next.steps !== undefined) {
+    if (!Array.isArray(next.steps)) {
+      addWarning(warnings, 'Build timing steps were not an array and were reset to empty.');
+      next.steps = [];
+      changed = true;
+    } else {
+      let dropped = 0;
+      const steps: unknown[] = [];
+      for (const step of next.steps) {
+        if (!isRecord(step)) {
+          dropped += 1;
+          changed = true;
+          continue;
+        }
+        if (!isFiniteNumber(step.durationMs) || step.durationMs < 0) {
+          steps.push({ ...step, durationMs: 0 });
+          invalidDurations += 1;
+          changed = true;
+        } else {
+          steps.push(step);
+        }
+      }
+      if (dropped > 0) {
+        addWarning(warnings, `Removed ${dropped} build timing step(s) that were not objects.`);
+      }
+      if (dropped > 0 || invalidDurations > 0) next.steps = steps;
+    }
+  }
+  if (invalidDurations > 0) {
+    addWarning(warnings, 'Repaired invalid build timing duration(s).');
+  }
+  return { value: changed ? next : raw, changed };
+}
+
+function repairStoredSandboxVerification(
+  raw: unknown,
+  warnings: string[]
+): { value: unknown; changed: boolean } {
+  if (raw === undefined) return { value: raw, changed: false };
+  if (!isRecord(raw)) {
+    addWarning(warnings, 'Sandbox verification was not an object and was removed.');
+    return { value: undefined, changed: true };
+  }
+  let changed = false;
+  let invalidDurations = 0;
+  let droppedRows = 0;
+  const next: Record<string, unknown> = { ...raw };
+  if (next.rows !== undefined) {
+    if (!Array.isArray(next.rows)) {
+      addWarning(warnings, 'Sandbox verification rows were not an array and were reset to empty.');
+      next.rows = [];
+      changed = true;
+    } else {
+      const rows: unknown[] = [];
+      for (const row of next.rows) {
+        if (!isRecord(row)) {
+          droppedRows += 1;
+          changed = true;
+          continue;
+        }
+        if (!isFiniteNumber(row.durationMs) || row.durationMs < 0) {
+          rows.push({ ...row, durationMs: 0 });
+          invalidDurations += 1;
+          changed = true;
+        } else {
+          rows.push(row);
+        }
+      }
+      if (droppedRows > 0) {
+        addWarning(warnings, `Removed ${droppedRows} sandbox verification row(s) that were not objects.`);
+      }
+      if (droppedRows > 0 || invalidDurations > 0) next.rows = rows;
+    }
+  }
+  if (invalidDurations > 0) {
+    addWarning(warnings, 'Repaired invalid sandbox check duration(s).');
+  }
+  return { value: changed ? next : raw, changed };
+}
+
 export interface StoredProjectRepairResult<T = BuildProject> {
   project: T;
   changed: boolean;
@@ -453,6 +566,19 @@ export function repairStoredProjectTypeDrift<T>(
     }
   }
 
+  if (Array.isArray(next.deployments)) {
+    const deployments = next.deployments as unknown[];
+    const legacyPreviews = deployments.filter(isLegacyPreviewDeployment);
+    if (legacyPreviews.length > 0) {
+      next.deployments = deployments.filter((entry) => !isLegacyPreviewDeployment(entry));
+      changed = true;
+      addWarning(
+        warnings,
+        `Removed ${legacyPreviews.length} internal preview deployment record(s) (${LEGACY_PREVIEW_HOST}).`
+      );
+    }
+  }
+
   const deployments = repairDeployments(next.deployments, warnings);
   if (deployments.changed) {
     next.deployments = deployments.value;
@@ -463,12 +589,35 @@ export function repairStoredProjectTypeDrift<T>(
     if (!Array.isArray(next[key])) continue;
     const entries = next[key] as unknown[];
     const kept = entries.filter(isRecord);
-    if (kept.length !== entries.length) {
-      next[key] = kept;
+    const loopChanged = kept.length !== entries.length;
+    let invalidDurations = 0;
+    const repaired = kept.map((entry) => {
+      if (!('durationMs' in entry)) return entry;
+      if (isFiniteNumber(entry.durationMs) && entry.durationMs >= 0) return entry;
+      invalidDurations += 1;
+      if (key === 'logs') {
+        const copy = { ...entry };
+        delete copy.durationMs;
+        return copy;
+      }
+      return { ...entry, durationMs: 0 };
+    });
+    if (loopChanged || invalidDurations > 0) {
+      next[key] = repaired;
       changed = true;
+    }
+    if (loopChanged) {
       addWarning(
         warnings,
         `Removed ${entries.length - kept.length} ${key} record(s) that were not objects.`
+      );
+    }
+    if (invalidDurations > 0) {
+      addWarning(
+        warnings,
+        key === 'logs'
+          ? `Removed invalid duration from ${invalidDurations} log record(s).`
+          : `Repaired duration on ${invalidDurations} repair record(s).`
       );
     }
   }
@@ -488,6 +637,20 @@ export function repairStoredProjectTypeDrift<T>(
   const files = repairFiles(next.files, warnings);
   if (files.changed) {
     next.files = files.value;
+    changed = true;
+  }
+
+  const timings = repairStoredTimings(next.timings, warnings);
+  if (timings.changed) {
+    if (timings.value === undefined) delete next.timings;
+    else next.timings = timings.value;
+    changed = true;
+  }
+
+  const sandbox = repairStoredSandboxVerification(next.sandboxVerification, warnings);
+  if (sandbox.changed) {
+    if (sandbox.value === undefined) delete next.sandboxVerification;
+    else next.sandboxVerification = sandbox.value;
     changed = true;
   }
 
@@ -568,13 +731,21 @@ export function repairStoredProjectTypeDrift<T>(
     changed = true;
   }
 
-  const existingWarnings = Array.isArray(next.storedDataWarnings)
-    ? next.storedDataWarnings.filter((entry): entry is string => typeof entry === 'string')
+  const rawWarnings = next.storedDataWarnings;
+  const existingWarnings = Array.isArray(rawWarnings)
+    ? rawWarnings.filter((entry): entry is string => typeof entry === 'string')
     : [];
-  const mergedWarnings = [...existingWarnings];
-  for (const warning of warnings) addWarning(mergedWarnings, warning);
-  if (mergedWarnings.length > 0 && JSON.stringify(mergedWarnings) !== JSON.stringify(existingWarnings)) {
-    next.storedDataWarnings = mergedWarnings.slice(0, 50);
+  const mergedWarnings = mergeStoredDataWarnings(existingWarnings, warnings);
+  if (mergedWarnings.length > 0) {
+    if (JSON.stringify(mergedWarnings) !== JSON.stringify(rawWarnings)) {
+      next.storedDataWarnings = mergedWarnings;
+      changed = true;
+    }
+  } else if (rawWarnings !== undefined && !Array.isArray(rawWarnings)) {
+    next.storedDataWarnings = [];
+    changed = true;
+  } else if (Array.isArray(rawWarnings) && existingWarnings.length !== rawWarnings.length) {
+    next.storedDataWarnings = existingWarnings;
     changed = true;
   }
 

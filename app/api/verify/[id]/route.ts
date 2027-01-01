@@ -1,5 +1,7 @@
 import { NextResponse } from 'next/server';
 
+import { transaction } from '@/lib/forgepilot/db';
+import { refundBuildCreditForFailedProjectInTransaction } from '@/lib/forgepilot/credits';
 import { logError } from '@/lib/forgepilot/logger';
 import {
   sandboxCheckRows,
@@ -8,7 +10,7 @@ import {
   type SandboxFullStackResult,
   type SandboxRunResult,
 } from '@/lib/forgepilot/sandbox-verify';
-import { readPlatformState, writePlatformState } from '@/lib/forgepilot/store';
+import { readPlatformState, writePlatformStateInTransaction } from '@/lib/forgepilot/store';
 import { verifyAuth, verifyWorkspace } from '@/lib/forgepilot/verify-api';
 
 export const dynamic = 'force-dynamic';
@@ -140,9 +142,19 @@ export async function POST(
       ...(record.fullStack !== undefined ? { fullStack: record.fullStack } : {}),
     };
     const updated = withSandboxVerification(project, sandboxCheckRows(run));
-    await writePlatformState(workspaceId, {
-      ...state,
-      projects: state.projects.map((entry) => (entry.id === id ? updated : entry)),
+    const becameFailed = project.status !== 'failed' && updated.status === 'failed';
+    await transaction(async (tx) => {
+      if (becameFailed && project.generationSource === 'model') {
+        // The refund and the failed status commit together. A retry after a
+        // failure sees no unrefunded charge and never refunds twice.
+        await refundBuildCreditForFailedProjectInTransaction(tx, workspaceId, project.id);
+      }
+      await writePlatformStateInTransaction(tx, workspaceId, {
+        agents: state.agents,
+        projects: state.projects.map((entry) => (entry.id === id ? updated : entry)),
+        concurrencyLimit: state.concurrencyLimit,
+        retentionDays: state.retentionDays,
+      });
     });
 
     const rows = updated.sandboxVerification?.rows ?? [];

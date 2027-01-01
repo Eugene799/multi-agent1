@@ -9,6 +9,7 @@
     "dev": "node scripts/dev.mjs",
     "start": "next start",
     "backup": "bash scripts/backup.sh",
+    "migration:report": "bun scripts/stored-data-report.ts",
     "billing:setup": "bun scripts/setup-stripe-billing.ts",
     "app-secrets:rotate": "bun scripts/rotate-app-secrets-key.ts",
     "lint": "eslint .",

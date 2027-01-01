@@ -8,6 +8,7 @@ import {
   resetStoreForTests,
   type Db,
 } from './db';
+import { isLegacySeededDemoProjectId } from './legacy-data-cleanup';
 import { sanitizeStoredProject } from './stored-record-drift';
 import { logError } from './logger';
 import type { AgentDefinition, BuildProject, DeploymentRecord } from './types';
@@ -260,6 +261,12 @@ export async function recordDeployment(
   });
 }
 
+function isLegacyDemoWrite(workspaceId: string, projectId: string): boolean {
+  return (
+    workspaceId === LEGACY_WORKSPACE_ID && isLegacySeededDemoProjectId(projectId)
+  );
+}
+
 export type PlatformStateInput = Omit<PlatformState, 'updatedAt'> & {
   /** Projects this save deletes on purpose; saves otherwise only merge. */
   removedProjectIds?: string[];
@@ -298,6 +305,7 @@ export async function writePlatformStateInTransaction(
   // rows first would drop a build another client saved at the same moment.
   // Deletions and restores are explicit, by id.
   for (const projectId of input.restoredProjectIds ?? []) {
+    if (isLegacyDemoWrite(workspaceId, projectId)) continue;
     await tx.run(
       'UPDATE projects SET deleted_at = NULL WHERE workspace_id = ? AND id = ?',
       [workspaceId, projectId]
@@ -305,6 +313,8 @@ export async function writePlatformStateInTransaction(
   }
 
   for (const inputProject of input.projects) {
+    // The old seeded demo IDs must never return to the legacy workspace.
+    if (isLegacyDemoWrite(workspaceId, inputProject.id)) continue;
     const project = sanitizeStoredProject(inputProject);
     const previous = await tx.all<{ data: string }>(
       'SELECT data FROM projects WHERE workspace_id = ? AND id = ? AND deleted_at IS NULL',

@@ -16,7 +16,11 @@ import {
   loadBillingConfig,
   testBillingBlockedForRequest,
 } from '@/lib/forgepilot/billing';
-import { consumeBuildCredit, refundBuildCredit } from '@/lib/forgepilot/credits';
+import {
+  consumeBuildCredit,
+  recordBuildCreditCharge,
+  refundBuildCredit,
+} from '@/lib/forgepilot/credits';
 import { isEmailSuppressed } from '@/lib/forgepilot/email-delivery';
 import { resolveAgentSettings } from '@/lib/forgepilot/agent-settings';
 import { logError, logWarn } from '@/lib/forgepilot/logger';
@@ -219,6 +223,19 @@ export async function POST(request: Request) {
       });
     }
   };
+  // A successful model build keeps the credit charge so sandbox verification
+  // can refund it if the build later changes to failed.
+  const recordChargedModelBuild = async (projectId: string) => {
+    if (!chargedCredit) return;
+    const charge = chargedCredit;
+    await recordBuildCreditCharge(
+      user.workspaceId,
+      projectId,
+      charge.livemode,
+      charge.spentFrom
+    );
+    chargedCredit = null;
+  };
 
   if (!complimentaryWorkspace) {
     let testModeBlocked = false;
@@ -302,6 +319,8 @@ export async function POST(request: Request) {
       // Without a model the improvement is a no-op, so give the credit back.
       if (project.generationSource !== 'model') {
         await refundChargedCredit();
+      } else {
+        await recordChargedModelBuild(project.id);
       }
 
       return NextResponse.json(
@@ -339,6 +358,9 @@ export async function POST(request: Request) {
         },
         { status: 503, headers: { 'Cache-Control': 'no-store' } }
       );
+    }
+    if (project.generationSource === 'model') {
+      await recordChargedModelBuild(project.id);
     }
 
     return NextResponse.json(
