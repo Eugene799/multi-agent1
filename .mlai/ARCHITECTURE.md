@@ -104,6 +104,15 @@ ForgePilot is a Next.js 15 app in `app/`, with domain code in `lib/forgepilot/` 
   reaches it fine.
 - Production secrets on the Worker: `wrangler secret put DATABASE_URL`, `OLLAMA_API_KEY`,
   `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, `RESEND_WEBHOOK_SECRET`.
+- `GITHUB_ACTIONS_TOKEN` (cron workflow dispatch and `/api/health` outside-check read) is a
+  fine-grained GitHub token owned by `Eugene799` with access to `Eugene799/multi-agent1` only
+  and repository permission **Actions: Read and write**; pick a long expiration. To rotate it,
+  replace it in Freebuff under **Settings → Project settings → Secrets** and set the same value
+  on the Worker with `npx wrangler secret put GITHUB_ACTIONS_TOKEN --name multi-agent1`. Then
+  check that `/api/health` shows `outsideCheckReason: null` and `verifyCron.outcome: "sent"`
+  after the next 15-minute cron. An expired or revoked token sets `verifyCron.reason` to
+  `GitHub answered 401 — Bad credentials` and `outsideCheckReason` to
+  `GitHub answered 401, so the last outside check was not read.`
 - Resend webhooks arrive at `POST /api/resend/webhook` and are checked against
   `RESEND_WEBHOOK_SECRET`. Delivery, bounce, and complaint events go to
   `email_delivery_events`; hard bounces and complaints also add the address to
