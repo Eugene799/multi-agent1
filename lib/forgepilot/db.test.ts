@@ -430,10 +430,10 @@ test('migration version 31 removes old seeded demo projects and preview.forgepil
     assert.equal(marker.length, 0, 'the old separate cleanup marker is removed');
     if (postgres) {
       const version = await readMeta(['schema_version']);
-      assert.equal(version[0]?.value, '34', 'Postgres records the shared migration version');
+      assert.equal(version[0]?.value, '35', 'Postgres records the shared migration version');
     } else {
       const version = await all<{ user_version: number | string }>('PRAGMA user_version');
-      assert.equal(Number(version[0]?.user_version), 34, 'SQLite records the shared migration version');
+      assert.equal(Number(version[0]?.user_version), 35, 'SQLite records the shared migration version');
     }
   } finally {
     if (file) process.env.FORGEPILOT_DB_PATH = file;

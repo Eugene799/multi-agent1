@@ -9,8 +9,9 @@ import {
 } from './legacy-data-cleanup';
 import { repairStoredProjectTypeDrift } from './stored-record-drift';
 import { runStoredDataV33 } from './stored-data-v33';
+import { runStoredDataV35 } from './stored-data-v35';
 
-export const STORED_DATA_MIGRATION_VERSION = 34;
+export const STORED_DATA_MIGRATION_VERSION = 35;
 
 export interface StoredDataMigrationApplied {
   version: number;
@@ -181,6 +182,14 @@ export const STORED_DATA_MIGRATIONS: StoredDataMigration[] = [
       return { createdTable: 'build_credit_charges' };
     },
     dryRun: async () => ({ createdTable: 'build_credit_charges' }),
+  },
+  {
+    version: 35,
+    name: 'elapsed-source-and-orphan-snapshots',
+    run: async (tx) => ({ ...(await runStoredDataV35(tx)) }),
+    dryRun: async (tx) => ({
+      ...(await runStoredDataV35(tx, { dryRun: true })),
+    }),
   },
 ];
 

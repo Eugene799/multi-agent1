@@ -156,14 +156,16 @@ and `lib/forgepilot/auth.ts`. SQLite migrations are versioned through `PRAGMA us
 Postgres gets an idempotent schema on first connect and records `schema_version` in `meta`. The
 defaults seed once, guarded by a `seeded` meta row, and insert 50 agents without demo projects.
 Opening the store runs the shared versioned stored-data migrations (SQLite `PRAGMA user_version`,
-Postgres `meta.schema_version`), currently version 34: versions 31 and 32 remove the old seeded
+Postgres `meta.schema_version`), currently version 35: versions 31 and 32 remove the old seeded
 demo projects and internal preview deployment records and repair type drift; version 33 clears
 legacy claims and timings, flags demo-like records outside `ws-default`, removes preview checks
 for old preview deployments, and keeps release rows with a visible note; version 34 adds the
-`build_credit_charges` ledger used to refund failed model builds once. The old
+`build_credit_charges` ledger used to refund failed model builds once; version 35 clears elapsed
+times without a valid measured source and reports checkpoint snapshots left for soft-deleted or
+missing projects without deleting them. The old
 `legacyDemoCleanup` marker is deleted by version 31 and is no longer a separate gate.
 `bun run migration:report` prints what pending stored-data work would change without writing to the
-source database, including previews for migrations 31 and 32. Set `FORGEPILOT_DB_PATH` to select SQLite even when `DATABASE_URL` is set;
+source database, including a preview for every pending migration. Set `FORGEPILOT_DB_PATH` to select SQLite even when `DATABASE_URL` is set;
 SQLite files and sidecars are copied to a temp folder before reading.
 `npm run backup` writes `pg_dump | gzip` when
 `DATABASE_URL` is set and a SQLite `.backup` otherwise (both verified). `.env.example` documents
