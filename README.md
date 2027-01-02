@@ -1,4 +1,4 @@
-# ForgePilot — Standalone AI Software Factory & 55-Agent Engineering Platform
+# ForgePilot — Standalone AI Software Factory & 50-Agent Engineering Platform
 
 ForgePilot is an independent, standalone multi-agent AI Software Factory built with **Next.js 15 (App Router)**, **React 19**, **TypeScript**, **Tailwind CSS v4**, **Recharts**, **D3.js Force-Directed DAG Visualization**, and the official **Ollama Cloud SDK (`ollama` -> `https://ollama.com`)**.
 
@@ -6,9 +6,9 @@ From a single natural-language prompt or factory blueprint, ForgePilot plans, ar
 
 ---
 
-## 1. Platform Agent Census: 55 Total Platform Agents
+## 1. Platform Agent Census: 50 Named Agents, Auto Router & Swarm Tasks
 
-ForgePilot coordinates **50 Named Persistent Engineering Agents**, **1 `auto` Meta-Router**, and **4 Dynamic Ephemeral Swarm Sub-Agent Slots** (**55 Total Agents**):
+ForgePilot coordinates **50 Named Persistent Engineering Agents** and **1 `auto` Meta-Router**, plus up to **4 temporary task-scoped swarm tasks**:
 
 ### Tier 1 · Core 16 DAG Orchestration Agents (`#1–#16`)
 Execute across the 5-wave Directed Acyclic Graph (DAG) build pipeline with deterministic file ownership locks:
@@ -69,9 +69,9 @@ Support the advanced labs tools listed in Section 2. These roster agents are pro
 49. `self-healing-agent` — Server4Agent MCP Self-Healing Agent (`kimi-k2.7-code`)
 50. `ab-experiment-optimizer` — Autonomous A/B Conversion Optimizer (`gemma4:31b`)
 
-### Tier 4 & 5 · Meta-Router (`+1`) & Dynamic Ephemeral Swarm (`+4`)
-- **Auto Meta-Router (`auto`)**: Picks 1 lead engineer + up to 3 supporting engineers; enforces the rule that Frontend leads design whenever a job involves a screen.
-- **Dynamic Agent Swarm (`#1`)**: Spawns 4 temporary task-scoped tasks, runs them one at a time and records each result, then terminates them.
+### Tier 4 & 5 · Meta-Router & Dynamic Swarm Tasks
+- **Auto Meta-Router (`auto`)**: Picks 1 lead engineer + up to 3 supporting engineers with a local keyword router. Named specialist branches (full stack, red team, chaos, consensus, and others) run before the generic screen branch, so Frontend leads only when no higher-priority branch matches.
+- **Dynamic Agent Swarm (`#1`)**: Spawns up to 4 temporary task-scoped tasks, runs them one at a time and records each result, then terminates them.
 
 ---
 
@@ -96,7 +96,7 @@ Support the advanced labs tools listed in Section 2. These roster agents are pro
 4. **2. New Project (`03 Build Studio`)**: Prompt planner, project type selector, and Quick (`<180s`) vs Standard vs Advanced profile selector.
 5. **3. Build Workspace (`04 Workflow & DAG`)**: Interactive **D3.js Force-Directed DAG Task Graph** with zoom/pan/drag, critical-path highlighting, live file lock matrix, and an embedded **sandboxed preview of the generated app**.
 6. **4. Agent Control Center (`02 Agent Intelligence`)**: Per-agent model routing, saved system prompt editor, a saved on-demand task timeout (1,000–120,000 ms), session task telemetry, and the interactive **Auto (`auto`) Meta-Router Workbench**.
-7. **5. Model Settings (`Ollama Cloud Models`)**: Live connection tester and multi-model benchmark runner against `https://ollama.com` (`glm-5.3-flash`, `kimi-k2.7-code`, `qwen3-coder-next`, `deepseek-v4.1-flash`, `gemma4:31b`, `deepseek-r1:32b`, `qwen2.5-coder:32b`).
+7. **5. Model Settings (`Ollama Cloud Models`)**: Live connection tester and multi-model benchmark runner against `https://ollama.com` (`glm-5.3-flash`, `kimi-k2.7-code`, `deepseek-v4.1-flash`, `gemma4:31b`, `mistral-large-4`, `gpt-oss:20b`).
 8. **6. Build History (`Checkpoints`)**: Checkpoint version creation, a saved checkpoint list with a restore control, retention setting, and JSON export. Restoring an older checkpoint writes its saved files back and saves the result as a new checkpoint version.
 9. **7. Project Files (`05 Code Editor`)**: Single-owner file lock inspector, line-diff summary, live patch editor, JSON bundle export, and a split-pane **sandboxed preview of the generated app**.
 10. **8. Test Results (`05 Verification Lab`)**: 11-row verification table with real sandbox checks (install, tsc, build, tests, API and database when a sandbox result exists), in-process parse and lint checks, and a controlled fault injector. The Review & Repair button fixes the two controlled demo faults locally; other failed checks go to the saved Review & Repair agent model.
@@ -114,24 +114,24 @@ Support the advanced labs tools listed in Section 2. These roster agents are pro
 ```text
 ├── app/
 │   ├── api/
-│   │   ├── deploy/route.ts       # Cloudflare Workers production gate (token verify + handoff)
+│   │   ├── deploy/route.ts       # Cloudflare Workers preview publish (verification + client approval gates)
 │   │   ├── build/route.ts        # Build pipeline: model generation, template fallback, and full-stack gate
 │   │   ├── ollama/route.ts       # Server-side Ollama Cloud SDK adapter & multi-model benchmark API
 │   │   └── projects/route.ts     # Durable project, checkpoint, and 50-agent state persistence API
 │   ├── globals.css               # Tailwind CSS v4 global stylesheet
 │   ├── layout.tsx                # Root application layout & metadata
-│   └── page.tsx                  # Primary 12-screen ForgePilot platform shell
+│   └── page.tsx                  # Primary ForgePilot platform shell (18 tabs, Admin for platform owners)
 ├── components/forgepilot/
-│   ├── AdvancedEngineeringLabsView.tsx # View 12: Agent census + live security, consensus, schema and model tools
-│   ├── AgentsAndModelsView.tsx         # Views 4 & 5: Agent Control Center, Auto Router & Ollama Cloud Settings
-│   ├── BuildWorkspaceView.tsx          # View 3: Live DAG execution workspace & preview toggle
+│   ├── AdvancedEngineeringLabsView.tsx # Advanced labs tab: agent census + live security, consensus, schema and model tools
+│   ├── AgentsAndModelsView.tsx         # Agents & Models tabs: Agent Control Center, Auto Router & Ollama Cloud Settings
+│   ├── BuildWorkspaceView.tsx          # Workspace tab: live DAG execution workspace & preview toggle
 │   ├── DagForceDirectedGraph.tsx       # Interactive D3.js Force-Directed DAG Task Graph & Node Inspector
-│   ├── DashboardAndNewProjectView.tsx  # Views 1 & 2: 01 Command Center, Recharts Trends, Performance Table, Quick Tasks FAB
-│   ├── FilesAndTestsView.tsx           # Views 7 & 8: Live Code Editor, Ownership Locks & 11-Gate Verification Lab
-│   ├── HistoryDeployAccountView.tsx    # Views 6, 9 & 10: Checkpoints, Cloudflare Workers Deploy & Readiness Report
+│   ├── DashboardAndNewProjectView.tsx  # Dashboard & Build studio tabs: Command Center, trends, performance table, Quick Tasks FAB
+│   ├── FilesAndTestsView.tsx           # Project files & Test results tabs: live code editor, ownership locks & 11-gate verification lab
+│   ├── HistoryDeployAccountView.tsx    # Build history, Integrations, Deployment & Settings tabs: checkpoints, Cloudflare Workers deploy & readiness report
 │   ├── InteractiveProjectPreview.tsx   # Preview panel: the saved checkpoint, sandboxed, with viewport sizes
-│   ├── PreviewFrame.tsx                # Cross-site sandboxed iframe that runs the generated app
-│   └── SoftwareFactoryView.tsx         # View 11: 60 Features, 8 Modules, 8 Factories & Self-Directed Builder
+│   ├── PreviewFrame.tsx                # Sandboxed srcDoc iframe that runs the generated app with an opaque origin
+│   └── SoftwareFactoryView.tsx         # Software factory tab: 60 features, 8 modules, 8 factories & Self-Directed Builder
 ├── lib/forgepilot/
 │   ├── advanced-labs.ts          # Pure logic for the agent census and static lab scanners
 │   ├── config.ts                 # 50 Named Persistent Agents (#1–#50), Auto Router, and Ollama Cloud model catalog
@@ -482,8 +482,9 @@ Legacy connections under Composio's `cloudflare` toolkit (Global API Key) still
 resolve and use `CLOUDFLARE_DEPLOY_WORKER_SCRIPT`. It enables the
 Worker's `workers.dev` subdomain and reads the account subdomain through the
 Composio REST proxy. Preview listing, deletion and stale-preview sweeps cover
-both the platform account and every Composio-connected Cloudflare account, and
-publish claims and replays are separated by target. Workers deployed to a
+the platform account and the signed-in member's Composio-connected Cloudflare
+accounts. Connections made by other workspace members are not included.
+Publish claims and replays are separated by target. Workers deployed to a
 member's own Cloudflare account have no `PLATFORM` service binding, so their
 API runtime calls `/api/deploy/app-env` and `/api/deploy/db` on the public
 `APP_URL` origin with the same signed project token; the app-env route refuses
