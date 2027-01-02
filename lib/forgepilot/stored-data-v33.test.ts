@@ -534,7 +534,7 @@ test('migration v33 repairs rows, deletes demo and old preview checks, and is id
     const applied = await transaction((tx) => runStoredDataMigrations(tx, 32));
     assert.deepEqual(
       applied.map((entry) => entry.version),
-      [33, 34]
+      [33, 34, 35]
     );
     const result = applied[0]?.result as Record<string, unknown>;
     assert.equal(result.dryRun, false);
@@ -845,12 +845,16 @@ test('dry-run report matches a real v33 run and leaves the SQLite folder unchang
     assert.equal(report.dryRun, true);
     assert.equal(report.database, 'sqlite');
     assert.equal(report.currentVersion, 32);
-    assert.equal(report.targetVersion, 34);
-    assert.deepEqual(report.pendingVersions, [33, 34]);
+    assert.equal(report.targetVersion, 35);
+    assert.deepEqual(report.pendingVersions, [33, 34, 35]);
     assert.deepEqual(report.warnings, []);
-    assert.equal(report.migrations.length, 2);
+    assert.equal(report.migrations.length, 3);
     assert.equal(report.migrations[0]?.version, 33);
     assert.equal(report.migrations[0]?.supported, true);
+    assert.equal(report.migrations[2]?.version, 35);
+    assert.equal(report.migrations[2]?.supported, true);
+    const v35Report = report.migrations[2]?.result as Record<string, unknown>;
+    assert.equal(v35Report.dryRun, true);
     const reportResult = report.migrations[0]?.result;
     assert.ok(reportResult);
     assert.equal(reportResult.dryRun, true);
@@ -913,7 +917,7 @@ test('dry-run report matches a real v33 run and leaves the SQLite folder unchang
     );
     assert.ok(String(releaseAfter[0]?.notes).includes('preview.forgepilot.internal'));
   } finally {
-    await run('PRAGMA user_version = 34').catch(() => undefined);
+    await run('PRAGMA user_version = 35').catch(() => undefined);
     await run('DELETE FROM preview_checks WHERE project_id IN (?, ?)', [projectId, demoId]);
     await run('DELETE FROM checkpoint_snapshots WHERE project_id IN (?, ?)', [projectId, demoId]);
     await run('DELETE FROM project_releases WHERE id = ?', [releaseId]);
@@ -921,7 +925,7 @@ test('dry-run report matches a real v33 run and leaves the SQLite folder unchang
   }
 });
 
-test('dry-run report at version 30 previews v31 and v32 without writing', async () => {
+test('dry-run report at version 30 previews all pending migrations without writing', async () => {
   const db: import('./db').Db = {
     all: async <T>(sql: string) => {
       if (sql === 'PRAGMA user_version') {
@@ -935,7 +939,7 @@ test('dry-run report at version 30 previews v31 and v32 without writing', async 
   };
   const report = await buildStoredDataDryRunReport(db, { database: 'sqlite' });
   assert.equal(report.currentVersion, 30);
-  assert.deepEqual(report.pendingVersions, [31, 32, 33, 34]);
+  assert.deepEqual(report.pendingVersions, [31, 32, 33, 34, 35]);
   assert.deepEqual(
     report.migrations.map((migration) => [
       migration.version,
@@ -946,6 +950,7 @@ test('dry-run report at version 30 previews v31 and v32 without writing', async 
       [32, true],
       [33, true],
       [34, true],
+      [35, true],
     ]
   );
   assert.equal(
@@ -969,6 +974,11 @@ test('dry-run report at version 30 previews v31 and v32 without writing', async 
   const result = report.migrations[2]?.result as Record<string, unknown>;
   assert.equal(result.dryRun, true);
   assert.equal(result.repairedProjects, 0);
+  const v35 = report.migrations[4]?.result as Record<string, unknown>;
+  assert.equal(v35.dryRun, true);
+  assert.equal(v35.repairedProjects, 0);
+  assert.equal(v35.clearedElapsed, 0);
+  assert.equal(v35.orphanSnapshots, 0);
 });
 
 test('dry-run report leaves a closed SQLite WAL database folder unchanged', async () => {
@@ -1010,7 +1020,7 @@ test('dry-run report leaves a closed SQLite WAL database folder unchanged', asyn
     );
     assert.equal(report.database, 'sqlite');
     assert.equal(report.currentVersion, 32);
-    assert.equal(report.migrations.length, 2);
+    assert.equal(report.migrations.length, 3);
     const result = report.migrations[0]?.result as Record<string, unknown>;
     assert.equal(result.repairedProjects, 1);
     assert.equal(result.resetTasks, 1);

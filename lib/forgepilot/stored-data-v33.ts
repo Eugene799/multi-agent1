@@ -19,7 +19,7 @@ import type {
   VerificationCheckResult,
 } from './types';
 
-const ELAPSED_SOURCES = new Set(['measured-build', 'sandbox-command-time']);
+export const ELAPSED_SOURCES = new Set(['measured-build', 'sandbox-command-time']);
 const NON_SANDBOX_CHECK_IDS = new Set<VerificationCheckResult['id']>([
   'dependency-install',
   'production-build',
@@ -39,7 +39,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function parseStoredRecord(raw: string): Record<string, unknown> | null {
+export function parseStoredRecord(raw: string): Record<string, unknown> | null {
   if (!raw) return null;
   try {
     const parsed = JSON.parse(raw) as unknown;

@@ -30,7 +30,12 @@ import {
   improveBuildProjectWithModel,
 } from '@/lib/forgepilot/model-build';
 import { getProjectById } from '@/lib/forgepilot/store';
-import type { AgentDefinition, BuildProfileId, ProjectType } from '@/lib/forgepilot/types';
+import type {
+  AgentDefinition,
+  BuildProfileId,
+  BuildProject,
+  ProjectType,
+} from '@/lib/forgepilot/types';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -223,16 +228,18 @@ export async function POST(request: Request) {
       });
     }
   };
-  // A successful model build keeps the credit charge so sandbox verification
-  // can refund it if the build later changes to failed.
-  const recordChargedModelBuild = async (projectId: string) => {
+  // A successful model build keeps the credit charge so a later failed save
+  // or sandbox verification can refund it once. A model build that is already
+  // failed records its charge and refund together in one transaction.
+  const recordChargedModelBuild = async (project: BuildProject) => {
     if (!chargedCredit) return;
     const charge = chargedCredit;
     await recordBuildCreditCharge(
       user.workspaceId,
-      projectId,
+      project.id,
       charge.livemode,
-      charge.spentFrom
+      charge.spentFrom,
+      { refundImmediately: project.status === 'failed' }
     );
     chargedCredit = null;
   };
@@ -320,7 +327,7 @@ export async function POST(request: Request) {
       if (project.generationSource !== 'model') {
         await refundChargedCredit();
       } else {
-        await recordChargedModelBuild(project.id);
+        await recordChargedModelBuild(project);
       }
 
       return NextResponse.json(
@@ -347,20 +354,24 @@ export async function POST(request: Request) {
       agentsCatalog,
     });
 
-    if (projectType === 'fullstack-web-app' && project.generationSource !== 'model') {
+    // Only a model-backed build costs one credit. Any non-model fallback
+    // gives the charged credit back, including project types other than
+    // full-stack; full-stack still refuses the template fallback below.
+    if (project.generationSource !== 'model') {
       await refundChargedCredit();
-      return NextResponse.json(
-        {
-          error: {
-            code: 'fullstack_generation_unavailable',
-            message: project.generationNote ?? 'AI generation did not return a runnable full-stack app.',
+      if (projectType === 'fullstack-web-app') {
+        return NextResponse.json(
+          {
+            error: {
+              code: 'fullstack_generation_unavailable',
+              message: project.generationNote ?? 'AI generation did not return a runnable full-stack app.',
+            },
           },
-        },
-        { status: 503, headers: { 'Cache-Control': 'no-store' } }
-      );
-    }
-    if (project.generationSource === 'model') {
-      await recordChargedModelBuild(project.id);
+          { status: 503, headers: { 'Cache-Control': 'no-store' } }
+        );
+      }
+    } else {
+      await recordChargedModelBuild(project);
     }
 
     return NextResponse.json(

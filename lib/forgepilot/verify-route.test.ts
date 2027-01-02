@@ -16,7 +16,8 @@ const { GET: queue } = await import('@/app/api/verify/route');
 const { GET: readBuild, POST: saveResult } = await import('@/app/api/verify/[id]/route');
 const { POST: saveState } = await import('@/app/api/projects/route');
 const { createAccount, createSession, sessionCookieName } = await import('./auth');
-const { LEGACY_WORKSPACE_ID, readPlatformState, writePlatformState } = await import('./store');
+const { LEGACY_WORKSPACE_ID, readPlatformState, restoreProjectCheckpoint, writePlatformState } =
+  await import('./store');
 const { INITIAL_AGENTS, PLATFORM_CONFIG } = await import('./config');
 const { createInitialProjects } = await import('./demo-fixtures');
 const { sandboxCheckRows, sandboxPendingLabel, sandboxRowsNote, withSandboxVerification } =
@@ -610,7 +611,7 @@ test('sandbox verification refunds only the Stripe mode the build charge used', 
   });
 });
 
-test('sandbox verification does not refund a fallback build or an already failed build', async () => {
+test('sandbox verification does not refund a fallback build and refunds an already failed model build once', async () => {
   const fallbackId = 'proj-verify-refund-fallback';
   await setCredits(2, 0, false);
   await consumeBuildCredit(LEGACY_WORKSPACE_ID, false);
@@ -633,19 +634,160 @@ test('sandbox verification does not refund a fallback build or an already failed
   assert.equal(fallbackCharges[0]?.refunded_at, null);
 
   const failedId = 'proj-verify-refund-already-failed';
-  await setCredits(2, 0, false);
-  await consumeBuildCredit(LEGACY_WORKSPACE_ID, false);
-  await recordBuildCreditCharge(LEGACY_WORKSPACE_ID, failedId, false, 'plan');
   await saveProject(failedId, '2026-01-01T00:00:04.000Z', {
     status: 'failed',
     generationSource: 'model',
   });
+  await setCredits(2, 0, false);
+  await consumeBuildCredit(LEGACY_WORKSPACE_ID, false);
+  await recordBuildCreditCharge(LEGACY_WORKSPACE_ID, failedId, false, 'plan');
+  assert.equal(
+    (await readCreditBalance(LEGACY_WORKSPACE_ID, false)).planCredits,
+    1,
+    'the setup keeps the already failed model build charge unrefunded'
+  );
   const alreadyFailed = await saveSandboxResult(failedId, false);
   assert.equal(alreadyFailed.status, 200);
   assert.equal(
     (await readCreditBalance(LEGACY_WORKSPACE_ID, false)).planCredits,
-    1,
-    'sandbox verification that does not change the status to failed refunds nothing'
+    2,
+    'sandbox verification refunds an already failed model build'
+  );
+  const failedCharges = await all<{ refunded_at: string | null }>(
+    'SELECT refunded_at FROM build_credit_charges WHERE workspace_id = ? AND project_id = ?',
+    [LEGACY_WORKSPACE_ID, failedId]
+  );
+  assert.ok(failedCharges[0]?.refunded_at, 'its charge row is marked refunded');
+  const alreadyFailedAgain = await saveSandboxResult(failedId, false);
+  assert.equal(alreadyFailedAgain.status, 200);
+  assert.equal(
+    (await readCreditBalance(LEGACY_WORKSPACE_ID, false)).planCredits,
+    2,
+    'a repeated failed result for an already failed model build does not refund again'
+  );
+});
+
+test('saving failed model builds through /api/projects refunds each credit once', async () => {
+  const [seed] = createInitialProjects(INITIAL_AGENTS);
+  assert.ok(seed);
+  const projectId = 'proj-save-refund-failed-model';
+  const secondId = 'proj-save-refund-failed-model-2';
+  const makeFailedModel = (id: string, name: string) => ({
+    ...seed,
+    id,
+    name,
+    status: 'failed' as const,
+    generationSource: 'model' as const,
+  });
+  const project = makeFailedModel(projectId, 'Saved Failed Model');
+  const second = makeFailedModel(secondId, 'Saved Failed Model Two');
+  await setCredits(2, 0, false);
+  for (const id of [projectId, secondId]) {
+    const spent = await consumeBuildCredit(LEGACY_WORKSPACE_ID, false);
+    assert.equal(spent.allowed, true);
+    await recordBuildCreditCharge(LEGACY_WORKSPACE_ID, id, false, 'plan');
+  }
+  assert.equal((await readCreditBalance(LEGACY_WORKSPACE_ID, false)).planCredits, 0);
+
+  const body = JSON.stringify({
+    agents: INITIAL_AGENTS,
+    projects: [second, project],
+    concurrencyLimit: PLATFORM_CONFIG.defaultConcurrency,
+    retentionDays: 90,
+  });
+  const response = await saveState(
+    new Request('http://localhost/api/projects', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie },
+      body,
+    })
+  );
+  assert.equal(response.status, 200);
+  assert.equal(
+    (await readCreditBalance(LEGACY_WORKSPACE_ID, false)).planCredits,
+    2,
+    'saving failed model builds refunds each credit'
+  );
+  const charges = await all<{ project_id: string; refunded_at: string | null }>(
+    `SELECT project_id, refunded_at FROM build_credit_charges
+     WHERE workspace_id = ? AND project_id IN (?, ?) ORDER BY project_id`,
+    [LEGACY_WORKSPACE_ID, projectId, secondId]
+  );
+  assert.equal(charges.length, 2);
+  assert.ok(
+    charges.every((charge) => charge.refunded_at !== null),
+    'both saved build charges are marked refunded'
+  );
+
+  const repeat = await saveState(
+    new Request('http://localhost/api/projects', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie },
+      body,
+    })
+  );
+  assert.equal(repeat.status, 200);
+  assert.equal(
+    (await readCreditBalance(LEGACY_WORKSPACE_ID, false)).planCredits,
+    2,
+    'a second save of the same failed builds does not refund again'
+  );
+});
+
+test('restoring a failed model checkpoint refunds its unrefunded credit once', async () => {
+  const [seed] = createInitialProjects(INITIAL_AGENTS);
+  assert.ok(seed);
+  const projectId = 'proj-checkpoint-refund-failed-model';
+  await saveProject(projectId, '2026-01-01T00:00:05.000Z', {
+    status: 'completed',
+    generationSource: 'model',
+    checkpointVersion: 2,
+  });
+  const failedCheckpoint = {
+    ...seed,
+    id: projectId,
+    name: 'Failed Checkpoint Model',
+    status: 'failed' as const,
+    generationSource: 'model' as const,
+    checkpointVersion: 1,
+  };
+  await run(
+    `INSERT INTO checkpoint_snapshots
+       (workspace_id, project_id, checkpoint_version, saved_at, data)
+     VALUES (?, ?, ?, ?, ?)`,
+    [
+      LEGACY_WORKSPACE_ID,
+      projectId,
+      1,
+      '2026-01-01T00:00:05.000Z',
+      JSON.stringify(failedCheckpoint),
+    ]
+  );
+  await setCredits(2, 0, false);
+  const spent = await consumeBuildCredit(LEGACY_WORKSPACE_ID, false);
+  assert.equal(spent.allowed, true);
+  await recordBuildCreditCharge(LEGACY_WORKSPACE_ID, projectId, false, 'plan');
+  assert.equal((await readCreditBalance(LEGACY_WORKSPACE_ID, false)).planCredits, 1);
+
+  const restored = await restoreProjectCheckpoint(LEGACY_WORKSPACE_ID, projectId, 1);
+  assert.equal(restored?.status, 'failed');
+  assert.equal(
+    (await readCreditBalance(LEGACY_WORKSPACE_ID, false)).planCredits,
+    2,
+    'restoring a failed model checkpoint refunds its credit'
+  );
+  const charges = await all<{ refunded_at: string | null }>(
+    'SELECT refunded_at FROM build_credit_charges WHERE workspace_id = ? AND project_id = ?',
+    [LEGACY_WORKSPACE_ID, projectId]
+  );
+  assert.ok(charges[0]?.refunded_at, 'the checkpoint build charge is marked refunded');
+
+  const again = await restoreProjectCheckpoint(LEGACY_WORKSPACE_ID, projectId, 1);
+  assert.equal(again?.status, 'failed');
+  assert.equal(
+    (await readCreditBalance(LEGACY_WORKSPACE_ID, false)).planCredits,
+    2,
+    'restoring the same failed checkpoint again does not refund twice'
   );
 });
 

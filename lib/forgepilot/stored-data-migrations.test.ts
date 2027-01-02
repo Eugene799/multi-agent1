@@ -362,9 +362,9 @@ test('stored-data migrations repair stored projects, checkpoints and review snap
     const applied = await transaction((tx) => runStoredDataMigrations(tx, 30));
     assert.deepEqual(
       applied.map((entry) => entry.version),
-      [31, 32, 33, 34]
+      [31, 32, 33, 34, 35]
     );
-    assert.equal(STORED_DATA_MIGRATION_VERSION, 34);
+    assert.equal(STORED_DATA_MIGRATION_VERSION, 35);
 
     const projectRow = await all<{ data: string }>(
       'SELECT data FROM projects WHERE id = ?',

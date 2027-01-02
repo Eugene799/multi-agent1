@@ -238,6 +238,7 @@ test('POST /api/build refuses a full-stack template fallback when AI generation 
 });
 
 test('POST /api/build returns the model-backed build behind the 11-point gate', async () => {
+  const creditsBefore = await storedPlanCredits(workspaceId);
   const response = await POST(
     buildRequest(
       {
@@ -271,41 +272,74 @@ test('POST /api/build returns the model-backed build behind the 11-point gate', 
 
   const playwright = body.project.tasks.find((task) => task.agentId === 'frontend-engineer');
   assert.equal(playwright?.assignedModel, 'kimi-k2.7-code');
+  assert.equal(
+    await storedPlanCredits(workspaceId),
+    creditsBefore,
+    'a non-model fallback build refunds its charged credit'
+  );
+  const fallbackCharges = await all<{ id: string }>(
+    'SELECT id FROM build_credit_charges WHERE workspace_id = ? AND project_id = ?',
+    [workspaceId, body.project.id]
+  );
+  assert.equal(fallbackCharges.length, 0, 'a non-model fallback records no model charge');
 });
 
 // Twenty builds in a row, each behind the model gate, outlast the default
 // five seconds on a slower test database.
-test('POST /api/build spends one credit per build and stops when credits run out', { timeout: 30_000 }, async () => {
-  const before = await readPlatformState(workspaceId);
-
-  // The 201 test above already spent one of the workspace's build credits.
-  for (let started = 1; started < BUILD_LIMIT; started += 1) {
-    const response = await POST(buildRequest(VALID_BODY, cookie));
-    assert.equal(response.status, 201, `build ${started + 1} keeps spending credits`);
-  }
-
-  const limited = await POST(buildRequest(VALID_BODY, cookie));
-  assert.equal(limited.status, 402);
-  assert.equal(limited.headers.get('cache-control'), 'no-store');
-
-  const body = (await limited.json()) as {
-    error?: {
-      code?: string;
-      message?: string;
-      details?: { credits?: number; plan?: string };
-    };
+test('POST /api/build spends one credit per model build and stops when credits run out', { timeout: 30_000 }, async () => {
+  const savedKey = process.env.OLLAMA_API_KEY;
+  const originalFetch = globalThis.fetch;
+  process.env.OLLAMA_API_KEY = 'test-ollama-key';
+  globalThis.fetch = (async () =>
+    new Response(
+      JSON.stringify({
+        model: 'test-model',
+        message: { role: 'assistant', content: MODEL_CHARGE_REPLY },
+        done: true,
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } }
+    )) as unknown as typeof fetch;
+  const modelBody = {
+    ...VALID_BODY,
+    projectType: 'fullstack-web-app',
+    prompt: 'Build a full-stack item portal with an API and PostgreSQL schema.',
   };
-  assert.equal(body.error?.code, 'credits_exhausted');
-  assert.match(body.error?.message ?? '', /credit pack/i);
-  assert.equal(body.error?.details?.credits, 0);
-  assert.equal(body.error?.details?.plan, 'basic');
+  try {
+    const before = await readPlatformState(workspaceId);
 
-  const after = await readPlatformState(workspaceId);
-  assert.equal(
-    after.projects.length,
-    before.projects.length,
-    'a build rejected for no credits creates no project'
-  );
+    for (let started = 0; started < BUILD_LIMIT; started += 1) {
+      const response = await POST(buildRequest(modelBody, cookie));
+      assert.equal(response.status, 201, `build ${started + 1} keeps spending credits`);
+    }
+
+    const limited = await POST(buildRequest(modelBody, cookie));
+    assert.equal(limited.status, 402);
+    assert.equal(limited.headers.get('cache-control'), 'no-store');
+
+    const body = (await limited.json()) as {
+      error?: {
+        code?: string;
+        message?: string;
+        details?: { credits?: number; plan?: string };
+      };
+    };
+    assert.equal(body.error?.code, 'credits_exhausted');
+    assert.match(body.error?.message ?? '', /credit pack/i);
+    assert.equal(body.error?.details?.credits, 0);
+    assert.equal(body.error?.details?.plan, 'basic');
+    assert.equal(await storedPlanCredits(workspaceId), 0, 'every model build spent one credit');
+
+    const after = await readPlatformState(workspaceId);
+    assert.equal(
+      after.projects.length,
+      before.projects.length,
+      'a build rejected for no credits creates no project'
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (savedKey === undefined) delete process.env.OLLAMA_API_KEY;
+    else process.env.OLLAMA_API_KEY = savedKey;
+  }
 });
 
 test('POST /api/build accepts a long prompt up to the shared limit', async () => {
@@ -1198,8 +1232,52 @@ test('POST /api/build records the build credit charge only for a model build', a
       'a repeated sandbox failure does not refund the build credit again'
     );
 
+    const leakingReply = JSON.parse(MODEL_CHARGE_REPLY) as {
+      files: Array<{ path: string; content: string }>;
+    };
+    const leakingPage = leakingReply.files.find(
+      (file) => file.path === 'src/app/page.tsx'
+    );
+    assert.ok(leakingPage);
+    leakingPage.content += '\nconst leaked = "sk-live-1234567890123";\n';
+    modelReply = JSON.stringify(leakingReply);
+    const failedModelId = 'proj-build-model-initial-failed';
+    const creditsBeforeFailedModel = await storedPlanCredits(builder.workspaceId);
+    const failedModel = await POST(
+      buildRequest(
+        {
+          ...VALID_BODY,
+          id: failedModelId,
+          name: 'Initial Failed Model',
+          projectType: 'fullstack-web-app',
+          prompt: 'Build a full-stack item portal with an API and PostgreSQL schema.',
+        },
+        builderCookie
+      )
+    );
+    assert.equal(failedModel.status, 201);
+    const failedModelBody = (await failedModel.json()) as {
+      project: BuildProject;
+      generationSource: string;
+    };
+    assert.equal(failedModelBody.generationSource, 'model');
+    assert.equal(failedModelBody.project.status, 'failed', 'a leaking model plan starts failed');
+    assert.equal(
+      await storedPlanCredits(builder.workspaceId),
+      creditsBeforeFailedModel,
+      'an already failed model build refunds its credit at once'
+    );
+    const failedModelCharges = await all<{ refunded_at: string | null }>(
+      `SELECT refunded_at FROM build_credit_charges
+       WHERE workspace_id = ? AND project_id = ?`,
+      [builder.workspaceId, failedModelId]
+    );
+    assert.equal(failedModelCharges.length, 1, 'the failed model build records its charge');
+    assert.ok(failedModelCharges[0]?.refunded_at, 'the failed model charge is refunded at once');
+
     process.env.OLLAMA_API_KEY = '';
     const fallbackId = 'proj-build-fallback-no-charge';
+    const creditsBeforeFallback = await storedPlanCredits(builder.workspaceId);
     const fallback = await POST(
       buildRequest(
         {
@@ -1214,6 +1292,11 @@ test('POST /api/build records the build credit charge only for a model build', a
     assert.equal(fallback.status, 201);
     const fallbackBody = (await fallback.json()) as { generationSource: string };
     assert.equal(fallbackBody.generationSource, 'deterministic-fallback');
+    assert.equal(
+      await storedPlanCredits(builder.workspaceId),
+      creditsBeforeFallback,
+      'a non-fullstack fallback build refunds its credit'
+    );
     const fallbackCharges = await all<{ id: string }>(
       'SELECT id FROM build_credit_charges WHERE workspace_id = ? AND project_id = ?',
       [builder.workspaceId, fallbackId]

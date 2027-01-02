@@ -10,7 +10,10 @@ import type {
   BuildProject,
   NavigationTabId,
 } from '@/lib/forgepilot/types';
-import { gateCheckStatusLabel } from '@/lib/forgepilot/build-gates';
+import {
+  deriveBuildStatusFromChecks,
+  gateCheckStatusLabel,
+} from '@/lib/forgepilot/build-gates';
 import {
   evaluatePreviewGate,
   evaluateVerificationGate,
@@ -335,8 +338,9 @@ function ProjectCheckpointsPanel({
       )}
       {state.status === 'ready' && state.checkpoints.length === 0 && (
         <p className="text-xs text-muted">
-          No checkpoints saved for this build yet. Click Save Checkpoint (+1) to
-          create one.
+          {canWrite
+            ? 'No checkpoints saved for this build yet. Click Save Checkpoint (+1) to create one.'
+            : 'No checkpoints saved for this build yet. Read-only access cannot create checkpoints.'}
         </p>
       )}
       {state.status === 'ready' && state.checkpoints.length > 0 && (
@@ -430,23 +434,34 @@ export function BuildHistoryView({
           </h1>
         </div>
 
-        <div className="flex items-center gap-3">
-          <label
-            htmlFor="retention-select"
-            className="text-xs font-medium text-muted"
-          >
-            History Retention:
-          </label>
-          <select
-            id="retention-select"
-            value={retentionDays}
-            onChange={(e) => onUpdateRetention(Number(e.target.value))}
-            className="rounded-lg border border-line-strong px-3 py-1.5 text-xs bg-surface font-mono"
-          >
-            <option value={30}>30 Days</option>
-            <option value={90}>90 Days</option>
-            <option value={365}>365 Days</option>
-          </select>
+        <div className="flex flex-col items-start gap-1 sm:items-end">
+          <div className="flex items-center gap-3">
+            <label
+              htmlFor="retention-select"
+              className="text-xs font-medium text-muted"
+            >
+              History Retention:
+            </label>
+            <select
+              id="retention-select"
+              value={retentionDays}
+              disabled={!canWrite}
+              onChange={(e) => {
+                if (!canWrite) return;
+                onUpdateRetention(Number(e.target.value));
+              }}
+              className="rounded-lg border border-line-strong px-3 py-1.5 text-xs bg-surface font-mono disabled:opacity-50"
+            >
+              <option value={30}>30 Days</option>
+              <option value={90}>90 Days</option>
+              <option value={365}>365 Days</option>
+            </select>
+          </div>
+          {!canWrite && (
+            <p className="text-[11px] text-muted">
+              Read-only access cannot change retention.
+            </p>
+          )}
         </div>
       </div>
 
@@ -473,6 +488,8 @@ export function BuildHistoryView({
             (c) => c.status === 'passed' || c.status === 'repaired'
           ).length;
           const ranChecks = proj.checks.filter((c) => c.status !== 'not-run').length;
+          const buildStatus = deriveBuildStatusFromChecks(proj.checks);
+          const verified = buildStatus === 'completed';
 
           return (
             <div
@@ -516,8 +533,12 @@ export function BuildHistoryView({
                   </button>
                   <button
                     type="button"
-                    onClick={() => onCreateCheckpoint(proj.id)}
-                    className="px-3 py-1.5 rounded-lg bg-[#e9edf3] text-[#1f242c] text-xs font-medium hover:bg-[#dde3ec] whitespace-nowrap shrink-0"
+                    disabled={!canWrite}
+                    onClick={() => {
+                      if (!canWrite) return;
+                      onCreateCheckpoint(proj.id);
+                    }}
+                    className="px-3 py-1.5 rounded-lg bg-[#e9edf3] text-[#1f242c] text-xs font-medium hover:bg-[#dde3ec] whitespace-nowrap shrink-0 disabled:opacity-50"
                   >
                     Save Checkpoint (+1)
                   </button>
@@ -543,9 +564,13 @@ export function BuildHistoryView({
                   {projects.length > 1 && (
                     <button
                       type="button"
+                      disabled={!canWrite}
                       aria-label={`Delete project ${proj.name}`}
-                      onClick={() => onDeleteProject(proj.id)}
-                      className="px-2.5 py-1.5 rounded-lg border border-red-200 text-red-700 text-xs font-medium hover:bg-red-50 whitespace-nowrap shrink-0"
+                      onClick={() => {
+                        if (!canWrite) return;
+                        onDeleteProject(proj.id);
+                      }}
+                      className="px-2.5 py-1.5 rounded-lg border border-red-200 text-red-700 text-xs font-medium hover:bg-red-50 whitespace-nowrap shrink-0 disabled:opacity-50"
                     >
                       Delete
                     </button>
@@ -576,9 +601,23 @@ export function BuildHistoryView({
                 </div>
                 <div>
                   <span className="text-subtle block">Verification</span>
-                  <strong className="text-emerald-700">
-                    {passedChecks}/{ranChecks} passed
+                  <strong
+                    className={
+                      verified
+                        ? 'text-emerald-700'
+                        : buildStatus === 'failed'
+                          ? 'text-red-700'
+                          : 'text-amber-700'
+                    }
+                  >
+                    {verified ? `${passedChecks}/${ranChecks} passed` : 'Not verified'}
                   </strong>
+                  {!verified && ranChecks > 0 && (
+                    <span className="block text-[11px] text-muted">
+                      {passedChecks}/{ranChecks} passed
+                      {buildStatus === 'failed' ? ' · failed' : ''}
+                    </span>
+                  )}
                 </div>
                 <div>
                   <span className="text-subtle block">Auto-Repairs</span>
@@ -1202,7 +1241,13 @@ export function DeploymentSettingsView({
   const handleRepoLinkChange = React.useCallback((url: string) => {
     setGitRepo({ projectId: project.id, url });
   }, [project.id]);
-  const [userAuthorized, setUserAuthorized] = useState(false);
+  const reviewBuildKey = React.useMemo(() => reviewUiBuildKey(project), [project]);
+  // Both approvals belong to one exact build, so an edit or rebuild clears
+  // them until the member confirms the new version again.
+  const [authorization, setAuthorization] = useState<{
+    buildKey: string;
+    authorized: boolean;
+  }>({ buildKey: '', authorized: false });
   const [deployMessage, setDeployMessage] = useState('');
   const [deployTone, setDeployTone] = useState<'info' | 'error'>('info');
   const [isDeploying, setIsDeploying] = useState(false);
@@ -1210,7 +1255,8 @@ export function DeploymentSettingsView({
     buildKey: string;
     approved: boolean;
   }>({ buildKey: '', approved: false });
-  const reviewBuildKey = React.useMemo(() => reviewUiBuildKey(project), [project]);
+  const userAuthorized =
+    authorization.buildKey === reviewBuildKey && authorization.authorized;
   const clientApproved =
     clientApproval.buildKey === reviewBuildKey && clientApproval.approved;
   const handleClientApprovalChange = React.useCallback(
@@ -1228,6 +1274,7 @@ export function DeploymentSettingsView({
     serverDeployStatus?.cloudflareConfigured
   );
   const composio = serverDeployStatus?.composio;
+  const canDeploy = role !== 'viewer';
   const effectiveTarget: 'platform' | 'composio' = isAdmin ? deployTarget : 'composio';
   const composioAccounts = composio?.accounts ?? [];
   const selectedCloudflareAccount =
@@ -1360,6 +1407,11 @@ export function DeploymentSettingsView({
 
   const handleProductionDeployRequest = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canDeploy) {
+      setDeployTone('error');
+      setDeployMessage('Read-only access cannot publish this build.');
+      return;
+    }
     if (!previewGate.open) {
       setDeployTone('error');
       setDeployMessage(previewGate.reason);
@@ -1369,6 +1421,13 @@ export function DeploymentSettingsView({
       setDeployTone('error');
       setDeployMessage(
         'Publishing waits for client approval. Create a review link in step 2 and wait for the client to approve this exact build.'
+      );
+      return;
+    }
+    if (!userAuthorized) {
+      setDeployTone('error');
+      setDeployMessage(
+        'Production deployment blocked: You must check the explicit user authorization confirmation gate first.'
       );
       return;
     }
@@ -1385,11 +1444,6 @@ export function DeploymentSettingsView({
       if (outcome && typeof outcome === 'object' && 'message' in outcome) {
         setDeployMessage(outcome.message);
         setDeployTone(outcome.deployed ? 'info' : 'error');
-      } else if (!userAuthorized) {
-        setDeployTone('error');
-        setDeployMessage(
-          'Production deployment blocked: You must check the explicit user authorization confirmation gate first.'
-        );
       } else {
         setDeployTone('info');
         setDeployMessage(
@@ -1565,6 +1619,17 @@ export function DeploymentSettingsView({
                 </span>
               )}
             </div>
+
+            {!canDeploy && (
+              <p
+                id="deploy-viewer-gate"
+                data-testid="deploy-viewer-gate"
+                role="status"
+                className="rounded-lg border border-[#fde68a] bg-[#fffbeb] p-3 text-xs text-[#92400e]"
+              >
+                Read-only access cannot publish this build. Ask a workspace writer to publish.
+              </p>
+            )}
 
             <div className="rounded-lg border border-line-strong px-3 py-2.5 text-xs bg-surface space-y-2">
               <span className="block text-[11px] font-semibold text-muted uppercase tracking-wide">
@@ -1864,8 +1929,15 @@ export function DeploymentSettingsView({
               <input
                 type="checkbox"
                 checked={userAuthorized}
-                onChange={(e) => setUserAuthorized(e.target.checked)}
-                className="mt-0.5 rounded border-line-strong accent-blue-600"
+                disabled={!canDeploy}
+                onChange={(e) =>
+                  setAuthorization({
+                    buildKey: reviewBuildKey,
+                    authorized: e.target.checked,
+                  })
+                }
+                aria-describedby="deploy-authorization-gate"
+                className="mt-0.5 rounded border-line-strong accent-blue-600 disabled:opacity-50"
               />
               <span>
                 I approve publishing <strong>{project.name}</strong>, version{' '}
@@ -1876,42 +1948,71 @@ export function DeploymentSettingsView({
                   : 'the platform owner Cloudflare credentials'}.
               </span>
             </label>
+            <p
+              id="deploy-authorization-gate"
+              data-testid="deploy-authorization-gate"
+              className={`text-[11px] ${
+                userAuthorized ? 'text-emerald-700' : 'text-[#92400e]'
+              }`}
+            >
+              {!canDeploy
+                ? 'Read-only access cannot authorize a publish.'
+                : userAuthorized
+                  ? 'Authorization is recorded for this build.'
+                  : 'Publishing stays blocked until you check the authorization box.'}
+            </p>
 
             <button
               type="submit"
               aria-describedby={
-                !previewGate.open
-                  ? 'deploy-gate-notice'
-                  : !clientApproved
-                    ? 'client-review-gate'
-                    : undefined
+                !canDeploy
+                  ? 'deploy-viewer-gate'
+                  : !previewGate.open
+                    ? 'deploy-gate-notice'
+                    : !clientApproved
+                      ? 'client-review-gate'
+                      : !userAuthorized
+                        ? 'deploy-authorization-gate'
+                        : undefined
               }
               disabled={
                 isDeploying ||
+                !canDeploy ||
                 !previewGate.open ||
                 !clientApproved ||
+                !userAuthorized ||
                 (effectiveTarget === 'composio' && !composioReady)
               }
               className="w-full py-2.5 px-4 rounded-lg bg-ink text-white text-xs font-semibold hover:bg-ink-2 disabled:opacity-50 transition-colors"
             >
               {isDeploying
                 ? `Promoting to ${provider}...`
-                : !clientApproved
-                  ? 'Waiting for client approval'
-                  : effectiveTarget === 'composio' && deployStatusLoading
-                    ? 'Checking Cloudflare connection…'
-                    : effectiveTarget === 'composio' && deployStatusFailed
-                      ? 'Cloudflare status unavailable'
-                      : effectiveTarget === 'composio' && !composioReady
-                        ? cloudflareConnect.reconnect
-                          ? 'Reconnect Cloudflare to deploy'
-                          : 'Connect Cloudflare to deploy'
-                        : `Deploy Checkpoint v${project.checkpointVersion} via ${provider}`}
+                : !canDeploy
+                  ? 'Read-only access cannot deploy'
+                  : !previewGate.open
+                    ? 'Verification checks block deploy'
+                    : !clientApproved
+                      ? 'Waiting for client approval'
+                      : !userAuthorized
+                        ? 'Check authorization to deploy'
+                        : effectiveTarget === 'composio' && deployStatusLoading
+                          ? 'Checking Cloudflare connection…'
+                          : effectiveTarget === 'composio' && deployStatusFailed
+                            ? 'Cloudflare status unavailable'
+                            : effectiveTarget === 'composio' && !composioReady
+                              ? cloudflareConnect.reconnect
+                                ? 'Reconnect Cloudflare to deploy'
+                                : 'Connect Cloudflare to deploy'
+                              : `Deploy Checkpoint v${project.checkpointVersion} via ${provider}`}
             </button>
             <p className="text-[11px] text-muted">
-              {clientApproved
-                ? 'Client approval is recorded for this exact build.'
-                : 'Publishing waits for client approval of this exact build.'}
+              {!canDeploy
+                ? 'Publishing is disabled for read-only access.'
+                : !clientApproved
+                  ? 'Publishing waits for client approval of this exact build.'
+                  : !userAuthorized
+                    ? 'Publishing also waits for the authorization box above.'
+                    : 'Client approval and authorization are recorded for this exact build.'}
             </p>
           </form>
 
