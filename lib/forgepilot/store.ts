@@ -1,4 +1,5 @@
 import { INITIAL_AGENTS, PLATFORM_CONFIG } from './config';
+import { refundFailedModelBuildCreditsInTransaction } from './credits';
 import {
   all,
   isPostgres,
@@ -291,6 +292,10 @@ export async function writePlatformStateInTransaction(
   if (await isPostgres()) {
     await tx.run('SELECT pg_advisory_xact_lock(hashtextextended(?, 0))', [workspaceId]);
   }
+  // Saving a failed model build is the single persistence point for its
+  // refund, so every route that writes state returns the credit once in the
+  // same transaction as the failed status.
+  await refundFailedModelBuildCreditsInTransaction(tx, workspaceId, input.projects);
   await tx.run('DELETE FROM agents WHERE workspace_id = ?', [workspaceId]);
   for (const agent of input.agents) {
     await tx.run(

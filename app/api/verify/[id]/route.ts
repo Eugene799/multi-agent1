@@ -1,7 +1,6 @@
 import { NextResponse } from 'next/server';
 
 import { transaction } from '@/lib/forgepilot/db';
-import { refundBuildCreditForFailedProjectInTransaction } from '@/lib/forgepilot/credits';
 import { logError } from '@/lib/forgepilot/logger';
 import {
   sandboxCheckRows,
@@ -142,13 +141,9 @@ export async function POST(
       ...(record.fullStack !== undefined ? { fullStack: record.fullStack } : {}),
     };
     const updated = withSandboxVerification(project, sandboxCheckRows(run));
-    const becameFailed = project.status !== 'failed' && updated.status === 'failed';
     await transaction(async (tx) => {
-      if (becameFailed && project.generationSource === 'model') {
-        // The refund and the failed status commit together. A retry after a
-        // failure sees no unrefunded charge and never refunds twice.
-        await refundBuildCreditForFailedProjectInTransaction(tx, workspaceId, project.id);
-      }
+      // The state writer refunds an unrefunded model build charge when the
+      // saved status is failed, including a build that was already failed.
       await writePlatformStateInTransaction(tx, workspaceId, {
         agents: state.agents,
         projects: state.projects.map((entry) => (entry.id === id ? updated : entry)),

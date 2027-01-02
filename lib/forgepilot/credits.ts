@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { all, isPostgres, run, transaction, type Db } from './db';
 import { CREDIT_PACKS, type CreditBalance, type CreditPackId } from './plans';
+import type { BuildProject } from './types';
 
 /**
  * Build credits live in their own table, one row per workspace and Stripe
@@ -141,20 +142,32 @@ export async function consumeBuildCredit(
   });
 }
 
+export interface RecordBuildCreditChargeOptions {
+  /** Refund the charge in the same transaction, for a build that is already failed. */
+  refundImmediately?: boolean;
+}
+
 /**
  * Records one credit charged for a model-backed build. Sandbox verification
- * uses this row to refund the same bucket and Stripe mode at most once.
+ * and failed-state saves use this row to refund the same bucket and Stripe
+ * mode at most once. With `refundImmediately`, the charge row and the credit
+ * balance change commit in one transaction, so a failed model build can never
+ * return with its credit still spent.
  */
 export async function recordBuildCreditCharge(
   workspaceId: string,
   projectId: string,
   stripeLivemode: boolean,
-  spentFrom: 'plan' | 'pack'
+  spentFrom: 'plan' | 'pack',
+  options: RecordBuildCreditChargeOptions = {}
 ): Promise<void> {
   const now = new Date().toISOString();
   const id = `${Date.now().toString(36).padStart(9, '0')}-${randomUUID()}`;
+  const bucket = spentFrom === 'pack' ? 'pack' : 'plan';
   await transaction(async (tx) => {
-    if (await isPostgres()) {
+    const postgres = await isPostgres();
+    const lockClause = postgres ? ' FOR UPDATE' : '';
+    if (postgres) {
       await tx.run('SELECT pg_advisory_xact_lock(hashtextextended(?, 0))', [
         `build-credit-charge:${workspaceId}:${projectId}`,
       ]);
@@ -172,21 +185,105 @@ export async function recordBuildCreditCharge(
          (id, workspace_id, project_id, stripe_livemode, spent_from, created_at,
           refunded_at, superseded_at)
        VALUES (?, ?, ?, ?, ?, ?, NULL, NULL)`,
-      [
-        id,
-        workspaceId,
-        projectId,
-        stripeLivemode ? 1 : 0,
-        spentFrom === 'pack' ? 'pack' : 'plan',
-        now,
-      ]
+      [id, workspaceId, projectId, stripeLivemode ? 1 : 0, bucket, now]
     );
+    if (options.refundImmediately === true) {
+      await applyChargeRefundsInTransaction(
+        tx,
+        workspaceId,
+        [
+          {
+            id,
+            stripe_livemode: stripeLivemode ? 1 : 0,
+            spent_from: bucket,
+          },
+        ],
+        lockClause
+      );
+    }
   });
 }
 
 export interface BuildCreditRefundResult {
   /** False when this build has no unrefunded, current model build charge. */
   refunded: boolean;
+}
+
+interface ChargeForRefund {
+  id: string;
+  stripe_livemode: number | boolean | string | null;
+  spent_from: string | null;
+}
+
+function chargeRefundMode(charge: ChargeForRefund): number {
+  const livemode =
+    charge.stripe_livemode === true ||
+    charge.stripe_livemode === 1 ||
+    charge.stripe_livemode === '1';
+  return livemode ? 1 : 0;
+}
+
+async function lockCurrentChargeInTransaction(
+  tx: Db,
+  workspaceId: string,
+  projectId: string,
+  lockClause: string
+): Promise<ChargeForRefund | undefined> {
+  const chargeRows = await tx.all<ChargeForRefund>(
+    `SELECT id, stripe_livemode, spent_from FROM build_credit_charges
+     WHERE workspace_id = ? AND project_id = ?
+       AND refunded_at IS NULL AND superseded_at IS NULL
+     ORDER BY created_at DESC, id DESC LIMIT 1${lockClause}`,
+    [workspaceId, projectId]
+  );
+  return chargeRows[0];
+}
+
+/**
+ * Marks already-locked charge rows refunded and adds each credit back to its
+ * bucket and Stripe mode. Workspace credit rows are locked in ascending mode
+ * order only after every charge row is held, so callers refunding several
+ * builds cannot deadlock with another refund.
+ */
+async function applyChargeRefundsInTransaction(
+  tx: Db,
+  workspaceId: string,
+  charges: readonly ChargeForRefund[],
+  lockClause: string
+): Promise<number> {
+  if (charges.length === 0) return 0;
+  const now = new Date().toISOString();
+  const byMode = new Map<number, ChargeForRefund[]>();
+  for (const charge of charges) {
+    const mode = chargeRefundMode(charge);
+    const list = byMode.get(mode);
+    if (list) list.push(charge);
+    else byMode.set(mode, [charge]);
+  }
+  let refunded = 0;
+  for (const mode of [...byMode.keys()].sort((a, b) => a - b)) {
+    const modeCharges = byMode.get(mode) ?? [];
+    const row = await lockCreditRow(tx, workspaceId, mode, lockClause);
+    const balance = toBalance(row);
+    let planAdd = 0;
+    let packAdd = 0;
+    for (const charge of modeCharges) {
+      await tx.run(
+        `UPDATE build_credit_charges SET refunded_at = ?
+         WHERE id = ? AND refunded_at IS NULL AND superseded_at IS NULL`,
+        [now, String(charge.id)]
+      );
+      if (charge.spent_from === 'pack') packAdd += 1;
+      else planAdd += 1;
+      refunded += 1;
+    }
+    await tx.run(
+      `UPDATE workspace_credits SET plan_credits = ?, pack_credits = ?, updated_at = ?
+       WHERE workspace_id = ? AND stripe_livemode = ?`,
+      [balance.planCredits + planAdd, balance.packCredits + packAdd, now, workspaceId, mode]
+    );
+  }
+  return refunded;
 }
 
 /**
@@ -200,41 +297,14 @@ export async function refundBuildCreditForFailedProjectInTransaction(
   projectId: string
 ): Promise<BuildCreditRefundResult> {
   const lockClause = (await isPostgres()) ? ' FOR UPDATE' : '';
-  const chargeRows = await tx.all<{
-    id: string;
-    stripe_livemode: number | boolean | string | null;
-    spent_from: string | null;
-  }>(
-    `SELECT id, stripe_livemode, spent_from FROM build_credit_charges
-     WHERE workspace_id = ? AND project_id = ?
-       AND refunded_at IS NULL AND superseded_at IS NULL
-     ORDER BY created_at DESC, id DESC LIMIT 1${lockClause}`,
-    [workspaceId, projectId]
+  const charge = await lockCurrentChargeInTransaction(
+    tx,
+    workspaceId,
+    projectId,
+    lockClause
   );
-  const charge = chargeRows[0];
   if (!charge) return { refunded: false };
-
-  const spentFrom = charge.spent_from === 'pack' ? 'pack' : 'plan';
-  const livemode =
-    charge.stripe_livemode === true ||
-    charge.stripe_livemode === 1 ||
-    charge.stripe_livemode === '1';
-  const mode = livemode ? 1 : 0;
-  const now = new Date().toISOString();
-  await tx.run(
-    `UPDATE build_credit_charges SET refunded_at = ?
-     WHERE id = ? AND refunded_at IS NULL AND superseded_at IS NULL`,
-    [now, String(charge.id)]
-  );
-  const row = await lockCreditRow(tx, workspaceId, mode, lockClause);
-  const balance = toBalance(row);
-  const planCredits = spentFrom === 'plan' ? balance.planCredits + 1 : balance.planCredits;
-  const packCredits = spentFrom === 'pack' ? balance.packCredits + 1 : balance.packCredits;
-  await tx.run(
-    `UPDATE workspace_credits SET plan_credits = ?, pack_credits = ?, updated_at = ?
-     WHERE workspace_id = ? AND stripe_livemode = ?`,
-    [planCredits, packCredits, now, workspaceId, mode]
-  );
+  await applyChargeRefundsInTransaction(tx, workspaceId, [charge], lockClause);
   return { refunded: true };
 }
 
@@ -250,6 +320,42 @@ export async function refundBuildCreditForFailedProject(
   return transaction((tx) =>
     refundBuildCreditForFailedProjectInTransaction(tx, workspaceId, projectId)
   );
+}
+
+/**
+ * Refunds the current unrefunded charge for each saved project that is a
+ * failed model build. Call it inside the same transaction that stores the
+ * failed status, so the status and refund commit together. Non-model builds
+ * and builds that are not failed are skipped, and the charge ledger makes a
+ * repeated save refund at most once. All charge rows are locked in project-id
+ * order before any workspace credit row, so concurrent saves and verifications
+ * cannot deadlock.
+ */
+export async function refundFailedModelBuildCreditsInTransaction(
+  tx: Db,
+  workspaceId: string,
+  projects: ReadonlyArray<
+    Pick<BuildProject, 'id' | 'status' | 'generationSource'>
+  >
+): Promise<void> {
+  const lockClause = (await isPostgres()) ? ' FOR UPDATE' : '';
+  const projectIds = new Set<string>();
+  for (const project of projects) {
+    if (project.status === 'failed' && project.generationSource === 'model') {
+      projectIds.add(project.id);
+    }
+  }
+  const charges: ChargeForRefund[] = [];
+  for (const projectId of [...projectIds].sort()) {
+    const charge = await lockCurrentChargeInTransaction(
+      tx,
+      workspaceId,
+      projectId,
+      lockClause
+    );
+    if (charge) charges.push(charge);
+  }
+  await applyChargeRefundsInTransaction(tx, workspaceId, charges, lockClause);
 }
 
 /**

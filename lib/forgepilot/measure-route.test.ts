@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import type { BuildProject } from './types';
 
 let dbDir = '';
 if (!process.env.FORGEPILOT_TEST_DATABASE_URL) {
@@ -16,7 +17,12 @@ const { readPlatformState, writePlatformState } = await import('./store');
 const { INITIAL_AGENTS, PLATFORM_CONFIG } = await import('./config');
 const { createInitialProjects } = await import('./demo-fixtures');
 const { sandboxCheckRows, withSandboxVerification } = await import('./sandbox-verify');
-const { all } = await import('./db');
+const { all, run } = await import('./db');
+const {
+  consumeBuildCredit,
+  readCreditBalance,
+  recordBuildCreditCharge,
+} = await import('./credits');
 const { cleanUpTestRun, dropTestSchema } = await import('./test-run');
 
 let cookie = '';
@@ -45,6 +51,20 @@ async function saveBuild(id: string) {
     retentionDays: 90,
   });
   return project;
+}
+
+async function setCredits(planCredits: number): Promise<void> {
+  const now = new Date().toISOString();
+  await run(
+    `INSERT INTO workspace_credits
+       (workspace_id, stripe_livemode, plan_credits, pack_credits, period_end, updated_at)
+     VALUES (?, 0, ?, 0, NULL, ?)
+     ON CONFLICT (workspace_id, stripe_livemode) DO UPDATE SET
+       plan_credits = excluded.plan_credits,
+       pack_credits = excluded.pack_credits,
+       updated_at = excluded.updated_at`,
+    [workspaceId, planCredits, now]
+  );
 }
 
 function request(id: string, cookieHeader?: string): Request {
@@ -222,4 +242,96 @@ test('POST measure asks for a sandbox run when a dispatch token is set and marks
   );
   assert.ok(stored?.sandboxRunRequestedAt);
   assert.equal(stored?.elapsedSeconds, null);
+});
+
+async function saveFailedSandboxBuild(
+  id: string,
+  generationSource: BuildProject['generationSource']
+) {
+  const [seed] = createInitialProjects(INITIAL_AGENTS);
+  assert.ok(seed);
+  const base = {
+    ...seed,
+    id,
+    name: `Measured ${id}`,
+    status: 'running' as const,
+    elapsedSeconds: null,
+    elapsedSource: undefined,
+    metFastBuildTarget: null,
+    generationSource,
+  };
+  const failedSandbox = withSandboxVerification(
+    base,
+    sandboxCheckRows({
+      install: { ok: true, durationMs: 10, output: 'added 10 packages' },
+      tsc: {
+        ok: false,
+        durationMs: 20,
+        output: 'src/app/page.tsx(1,1): error TS2322: Bad type.',
+      },
+      build: { ok: false, durationMs: 30, output: 'Build failed.' },
+    })
+  );
+  const project = { ...failedSandbox, status: 'running' as const };
+  saved = [...saved.filter((entry) => entry.id !== id), project];
+  await writePlatformState(workspaceId, {
+    agents: INITIAL_AGENTS,
+    projects: saved,
+    concurrencyLimit: PLATFORM_CONFIG.defaultConcurrency,
+    retentionDays: 90,
+  });
+}
+
+test('POST measure refunds a failed model build credit once and never refunds a fallback build', async () => {
+  const projectId = 'proj-measure-refund-model';
+  await saveFailedSandboxBuild(projectId, 'model');
+  await setCredits(2);
+  const spent = await consumeBuildCredit(workspaceId, false);
+  assert.equal(spent.allowed, true);
+  await recordBuildCreditCharge(workspaceId, projectId, false, 'plan');
+  assert.equal((await readCreditBalance(workspaceId, false)).planCredits, 1);
+
+  const response = await measureProject(request(projectId, cookie), params(projectId));
+  const body = (await response.json()) as { project?: { status: string } };
+  assert.equal(response.status, 200);
+  assert.equal(body.project?.status, 'failed');
+  assert.equal(
+    (await readCreditBalance(workspaceId, false)).planCredits,
+    2,
+    'measuring a failed model build refunds its credit'
+  );
+  const charges = await all<{ refunded_at: string | null }>(
+    'SELECT refunded_at FROM build_credit_charges WHERE workspace_id = ? AND project_id = ?',
+    [workspaceId, projectId]
+  );
+  assert.ok(charges[0]?.refunded_at, 'the charge row is marked refunded');
+
+  const repeat = await measureProject(request(projectId, cookie), params(projectId));
+  assert.equal(repeat.status, 200);
+  assert.equal(
+    (await readCreditBalance(workspaceId, false)).planCredits,
+    2,
+    'a repeated measure does not refund the same build again'
+  );
+
+  const fallbackId = 'proj-measure-refund-fallback';
+  await saveFailedSandboxBuild(fallbackId, 'deterministic-fallback');
+  await setCredits(1);
+  const fallbackSpent = await consumeBuildCredit(workspaceId, false);
+  assert.equal(fallbackSpent.allowed, true);
+  await recordBuildCreditCharge(workspaceId, fallbackId, false, 'plan');
+  const fallbackResponse = await measureProject(request(fallbackId, cookie), params(fallbackId));
+  const fallbackBody = (await fallbackResponse.json()) as { project?: { status: string } };
+  assert.equal(fallbackResponse.status, 200);
+  assert.equal(fallbackBody.project?.status, 'failed');
+  assert.equal(
+    (await readCreditBalance(workspaceId, false)).planCredits,
+    0,
+    'measuring a failed fallback build does not refund a model charge'
+  );
+  const fallbackCharges = await all<{ refunded_at: string | null }>(
+    'SELECT refunded_at FROM build_credit_charges WHERE workspace_id = ? AND project_id = ?',
+    [workspaceId, fallbackId]
+  );
+  assert.equal(fallbackCharges[0]?.refunded_at, null);
 });
