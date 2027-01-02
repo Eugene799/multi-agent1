@@ -310,6 +310,21 @@ project's preview and production Workers. `/api/health` reports the last cleanup
 `unverifiedAccountCleanup` and adds a warning when it has never recorded a run, failed or
 last ran more than 30 minutes ago.
 Keep `GITHUB_ACTIONS_TOKEN` set as a Worker secret: the cron and the save path both use it.
+To rotate `GITHUB_ACTIONS_TOKEN`:
+
+1. In GitHub, create a fine-grained personal access token owned by `Eugene799` with access
+   only to `Eugene799/multi-agent1` and repository permission **Actions: Read and write**
+   (`Metadata: Read-only` is added automatically). Pick a long expiration.
+2. In Freebuff, open **Settings → Project settings → Secrets** and replace
+   `GITHUB_ACTIONS_TOKEN` with the new token. The workspace loads the new value on the next
+   message and regenerates `.env.local`.
+3. Set the same value as the Cloudflare Worker secret on `multi-agent1`:
+   `npx wrangler secret put GITHUB_ACTIONS_TOKEN --name multi-agent1`.
+4. Check `GET /api/health`: `outsideCheckReason` must be `null` and `verifyCron.outcome` must
+   be `sent` after the next 15-minute cron. An expired or revoked token sets
+   `verifyCron.reason` to `GitHub answered 401 — Bad credentials` and `outsideCheckReason`
+   to `GitHub answered 401, so the last outside check was not read.`
+
 Keep `FORGEPILOT_VERIFY_TOKEN` the same in two places: as a Worker secret on the `multi-agent1`
 Worker and as a GitHub Actions repository secret. When you change it on the Worker, set the
 same value in the GitHub repository secret. A mismatch makes the preview check fail with
