@@ -44,6 +44,7 @@ async function stubWorkspaceApis(
     composioConnected?: boolean;
     projects?: BuildProject[];
     role?: WorkspaceRole;
+    isAdmin?: boolean;
   } = {}
 ) {
   await page.route('**/api/auth/me', (route) => route.fulfill({ status: 401, json: {} }));
@@ -55,7 +56,13 @@ async function stubWorkspaceApis(
     }
     await route.fulfill({
       status: 200,
-      json: { user: { ...user, role: options.role ?? user.role } },
+      json: {
+        user: {
+          ...user,
+          role: options.role ?? user.role,
+          isAdmin: options.isAdmin === true,
+        },
+      },
     });
   });
   const projects = options.projects ?? [];
@@ -1595,5 +1602,342 @@ test('Deployment shows an empty state when a build has no env template', async (
   await expect(
     page.getByText('OLLAMA_BASE_URL="https://ollama.com/v1"')
   ).toHaveCount(0);
+});
+
+test('Test results shows Not Verified when no checks ran', async ({ page }) => {
+  const project = gateProject('proj-e2e-unverified', 'No Checks Ran Build', {
+    fastPassed: false,
+    fullStackPassed: false,
+    sandbox: 'missing',
+  });
+  await stubWorkspaceApis(page, { projects: [project] });
+  await signIn(page);
+  await page
+    .getByRole('navigation', { name: 'Primary' })
+    .getByRole('button', { name: 'Test results', exact: true })
+    .click();
+
+  const banner = page.getByTestId('verification-banner');
+  await expect(banner).toContainText('Not Verified: No Pipeline Checks Have Run');
+  await expect(banner).toContainText('No verification checks have run yet.');
+  await expect(banner).not.toContainText('Build Verified');
+});
+
+test('Build history disables retention, checkpoint and delete controls for viewers', async ({ page }) => {
+  const first = {
+    ...buildTestProject(),
+    id: 'proj-e2e-viewer-one',
+    name: 'Viewer Build One',
+  };
+  const second = {
+    ...buildTestProject(),
+    id: 'proj-e2e-viewer-two',
+    name: 'Viewer Build Two',
+  };
+  await stubWorkspaceApis(page, { projects: [first, second], role: 'viewer' });
+  const checkpointRequests = await stubCheckpointRoute(page, () => ({
+    json: { checkpoints: [] },
+  }));
+  await signIn(page);
+  await page
+    .getByRole('navigation', { name: 'Primary' })
+    .getByRole('button', { name: 'Build history', exact: true })
+    .click();
+
+  await expect(page.locator('#retention-select')).toBeDisabled();
+  await expect(
+    page.getByText('Read-only access cannot change retention.')
+  ).toBeVisible();
+  await expect(
+    page.getByRole('button', { name: 'Save Checkpoint (+1)' }).first()
+  ).toBeDisabled();
+  await expect(
+    page.getByRole('button', { name: `Delete project ${first.name}` })
+  ).toBeDisabled();
+  await expect(
+    page.getByRole('button', { name: 'Checkpoints', exact: true }).first()
+  ).toBeEnabled();
+  await expect(page.getByText('Not verified', { exact: true })).toHaveCount(2);
+
+  await page
+    .getByRole('button', { name: 'Checkpoints', exact: true })
+    .first()
+    .click();
+  const panel = page.getByTestId('checkpoint-panel');
+  await expect(panel).toContainText('Read-only access cannot create checkpoints.');
+  await expect(panel).toContainText('Read-only access cannot restore checkpoints.');
+  expect(checkpointRequests.length).toBeGreaterThan(0);
+  expect(checkpointRequests.every((entry) => entry.method === 'GET')).toBe(true);
+});
+
+test('Deployment blocks publish until the authorization box is checked', async ({ page }) => {
+  const project = gateProject(
+    'proj-e2e-authorization-gate',
+    'Authorization Gate Build',
+    { fastPassed: true, fullStackPassed: true, sandbox: 'fresh' }
+  );
+  await stubWorkspaceApis(page, { projects: [project], isAdmin: true });
+  await stubDeploymentApis(page, project);
+  await page.route(`**/api/projects/${project.id}/review-links`, (route) =>
+    route.fulfill({
+      status: 200,
+      json: {
+        checkpointVersion: project.checkpointVersion,
+        currentBuildKey: 'browser-test-build',
+        approved: true,
+        link: null,
+        linkIsCurrent: false,
+      },
+    })
+  );
+  const deployRequests: Array<{
+    userAuthorized?: boolean;
+    project?: { id?: string };
+  }> = [];
+  await page.route('**/api/deploy', async (route) => {
+    if (route.request().method() !== 'POST') {
+      await route.fallback();
+      return;
+    }
+    deployRequests.push(route.request().postDataJSON());
+    await route.fulfill({
+      status: 200,
+      json: { deployed: true, message: 'Preview published to Cloudflare Workers.' },
+    });
+  });
+  await signIn(page);
+  await openDeployment(page);
+
+  await expect(page.getByTestId('client-review-gate')).toContainText(
+    'Client approval received'
+  );
+  const form = page.locator('form').filter({ hasText: 'Publish a preview' });
+  const checkbox = form.getByRole('checkbox');
+  const publishButton = previewPublishButton(page);
+  const authorizationGate = page.getByTestId('deploy-authorization-gate');
+
+  await expect(checkbox).not.toBeChecked();
+  await expect(publishButton).toBeDisabled();
+  await expect(publishButton).toHaveText('Check authorization to deploy');
+  await expect(publishButton).toHaveAttribute(
+    'aria-describedby',
+    'deploy-authorization-gate'
+  );
+  await expect(authorizationGate).toContainText(
+    'Publishing stays blocked until you check the authorization box.'
+  );
+
+  // A scripted submit must stop before any deploy request is sent.
+  await form.evaluate((element) => (element as HTMLFormElement).requestSubmit());
+  await expect(page.getByTestId('deploy-status-banner')).toContainText(
+    'Production deployment blocked: You must check the explicit user authorization confirmation gate first.'
+  );
+  expect(deployRequests).toHaveLength(0);
+
+  await checkbox.check();
+  await expect(authorizationGate).toContainText(
+    'Authorization is recorded for this build.'
+  );
+  await expect(publishButton).toBeEnabled();
+  await expect(publishButton).toHaveText(
+    'Deploy Checkpoint v1 via Cloudflare Workers'
+  );
+  await expect(publishButton).not.toHaveAttribute(
+    'aria-describedby',
+    'deploy-authorization-gate'
+  );
+
+  await publishButton.click();
+  await expect.poll(() => deployRequests.length).toBe(1);
+  expect(deployRequests[0]?.project?.id).toBe(project.id);
+  expect(deployRequests[0]?.userAuthorized).toBe(true);
+  await expect(page.getByTestId('deploy-status-banner')).toContainText(
+    'Preview published to Cloudflare Workers.'
+  );
+});
+
+test('Deployment blocks read-only viewers from publishing', async ({ page }) => {
+  const project = gateProject('proj-e2e-viewer-deploy', 'Viewer Deploy Build', {
+    fastPassed: true,
+    fullStackPassed: true,
+    sandbox: 'fresh',
+  });
+  await stubWorkspaceApis(page, { projects: [project], role: 'viewer' });
+  await stubDeploymentApis(page, project);
+  await page.route(`**/api/projects/${project.id}/review-links`, (route) =>
+    route.fulfill({
+      status: 200,
+      json: {
+        checkpointVersion: project.checkpointVersion,
+        currentBuildKey: 'browser-test-build',
+        approved: true,
+        link: null,
+        linkIsCurrent: false,
+      },
+    })
+  );
+  const deployRequests: unknown[] = [];
+  await page.route('**/api/deploy', async (route) => {
+    if (route.request().method() !== 'POST') {
+      await route.fallback();
+      return;
+    }
+    deployRequests.push(route.request().postDataJSON());
+    await route.fulfill({
+      status: 403,
+      json: { error: 'Forbidden' },
+    });
+  });
+  await signIn(page);
+  await openDeployment(page);
+
+  const form = page.locator('form').filter({ hasText: 'Publish a preview' });
+  const checkbox = form.getByRole('checkbox');
+  const publishButton = previewPublishButton(page);
+  await expect(page.getByTestId('deploy-viewer-gate')).toContainText(
+    'Read-only access cannot publish this build.'
+  );
+  await expect(checkbox).toBeDisabled();
+  await expect(publishButton).toBeDisabled();
+  await expect(publishButton).toHaveText('Read-only access cannot deploy');
+  await expect(publishButton).toHaveAttribute(
+    'aria-describedby',
+    'deploy-viewer-gate'
+  );
+  await expect(page.getByTestId('deploy-authorization-gate')).toContainText(
+    'Read-only access cannot authorize a publish.'
+  );
+
+  await form.evaluate((element) => (element as HTMLFormElement).requestSubmit());
+  await expect(page.getByTestId('deploy-status-banner')).toContainText(
+    'Read-only access cannot publish this build.'
+  );
+  expect(deployRequests).toHaveLength(0);
+});
+
+test('Deployment clears authorization when the build changes while open', async ({ page }) => {
+  const project = gateProject(
+    'proj-e2e-authorization-reset',
+    'Authorization Reset Build',
+    { fastPassed: true, fullStackPassed: true, sandbox: 'fresh' }
+  );
+  const updatedFiles = project.files.map((file, index) =>
+    index === 0
+      ? { ...file, content: `${file.content}\n// rebuilt with feedback` }
+      : file
+  );
+  const updatedProject: BuildProject = {
+    ...project,
+    files: updatedFiles,
+    sandboxVerification: project.sandboxVerification
+      ? {
+          ...project.sandboxVerification,
+          fingerprint: filesFingerprint(updatedFiles),
+          rows: project.checks,
+        }
+      : undefined,
+  };
+  await stubWorkspaceApis(page, { projects: [project], isAdmin: true });
+  await stubDeploymentApis(page, project);
+  await page.route(`**/api/projects/${project.id}/review-links`, (route) =>
+    route.fulfill({
+      status: 200,
+      json: {
+        checkpointVersion: project.checkpointVersion,
+        currentBuildKey: 'browser-test-build',
+        approved: true,
+        link: null,
+        linkIsCurrent: false,
+      },
+    })
+  );
+  await page.route('**/api/github/status', (route) =>
+    route.fulfill({
+      status: 200,
+      json: {
+        configured: true,
+        connected: true,
+        login: 'octo-demo',
+        scopes: [],
+      },
+    })
+  );
+  await page.route(`**/api/projects/${project.id}/github`, (route) =>
+    route.fulfill({
+      status: 200,
+      json: {
+        link: {
+          owner: 'octo-demo',
+          name: 'review-app',
+          defaultBranch: 'main',
+          htmlUrl: 'https://github.com/octo-demo/review-app',
+          privateRepo: false,
+          branchName: 'feature/feedback',
+          lastPrNumber: 1,
+        },
+      },
+    })
+  );
+  await page.route(`**/api/projects/${project.id}/github/pr`, (route) =>
+    route.fulfill({
+      status: 200,
+      json: {
+        state: 'open',
+        feedback: {
+          prompt: 'Fix the failing check before merge.',
+          reviewComments: [],
+          failedChecks: [],
+        },
+      },
+    })
+  );
+  const buildRequests: Array<{ feedback?: string }> = [];
+  await page.route('**/api/build', async (route) => {
+    if (route.request().method() !== 'POST') {
+      await route.fallback();
+      return;
+    }
+    buildRequests.push(route.request().postDataJSON());
+    await route.fulfill({
+      status: 200,
+      json: { project: updatedProject, improved: true },
+    });
+  });
+  await signIn(page);
+  await openDeployment(page);
+
+  await expect(page.getByTestId('client-review-gate')).toContainText(
+    'Client approval received'
+  );
+  const form = page.locator('form').filter({ hasText: 'Publish a preview' });
+  const checkbox = form.getByRole('checkbox');
+  const publishButton = previewPublishButton(page);
+  await expect(publishButton).toBeDisabled();
+  await checkbox.check();
+  await expect(checkbox).toBeChecked();
+  await expect(publishButton).toBeEnabled();
+  await expect(publishButton).toHaveText(
+    'Deploy Checkpoint v1 via Cloudflare Workers'
+  );
+
+  const fixButton = page.getByRole('button', { name: 'Fix feedback in next build' });
+  await expect(fixButton).toBeVisible();
+  await fixButton.click();
+  await expect.poll(() => buildRequests.length).toBe(1);
+  expect(buildRequests[0]?.feedback).toBe('Fix the failing check before merge.');
+
+  await expect(checkbox).not.toBeChecked();
+  await expect(page.getByTestId('client-review-gate')).toContainText(
+    'Client approval received'
+  );
+  await expect(publishButton).toBeDisabled();
+  await expect(publishButton).toHaveText('Check authorization to deploy');
+  await expect(publishButton).toHaveAttribute(
+    'aria-describedby',
+    'deploy-authorization-gate'
+  );
+  await expect(page.getByTestId('deploy-authorization-gate')).toContainText(
+    'Publishing stays blocked until you check the authorization box.'
+  );
 });
 

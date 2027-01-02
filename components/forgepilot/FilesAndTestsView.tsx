@@ -19,6 +19,7 @@ import {
   type SandboxSetup,
 } from '@/lib/forgepilot/sandbox-verify';
 import { PLATFORM_CONFIG } from '@/lib/forgepilot/config';
+import { deriveBuildStatusFromChecks } from '@/lib/forgepilot/build-gates';
 import { InteractiveProjectPreview } from './InteractiveProjectPreview';
 import {
   AlertTriangle,
@@ -492,6 +493,10 @@ export function TestResultsView({
   ).length;
   const ranCount = project.checks.filter((c) => c.status !== 'not-run').length;
   const notRunCount = project.checks.length - ranCount;
+  const buildStatus = deriveBuildStatusFromChecks(project.checks);
+  // A verified banner needs at least one real run and every required build
+  // check passing. Empty or all-not-run checks stay unverified.
+  const verified = ranCount > 0 && buildStatus === 'completed';
   // The two rows a real sandbox run produced, and when it ran on which files.
   const sandboxLabel = sandboxRunLabel(project);
   const sandboxRowIds = new Set(
@@ -646,28 +651,45 @@ export function TestResultsView({
 
       {/* Verification Status Summary Banner */}
       <div
+        data-testid="verification-banner"
         className={`p-5 rounded-lg border flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 ${
           failedCount > 0
             ? 'bg-red-50 border-red-200 text-red-900'
-            : 'bg-emerald-50 border-emerald-200 text-emerald-900'
+            : verified
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+              : 'bg-amber-50 border-amber-200 text-amber-900'
         }`}
       >
         <div>
           <div className="text-sm font-bold">
             {failedCount > 0
               ? `Verification Blocked: ${failedCount} Check(s) Failed — Ready for Automated Repair`
-              : `Build Verified: ${passedCount} / ${ranCount} Pipeline Checks Passed${
-                  notRunCount > 0
-                    ? ` · ${notRunCount} did not run in this environment`
-                    : ''
-                }`}
+              : verified
+                ? `Build Verified: ${passedCount} / ${ranCount} Pipeline Checks Passed${
+                    notRunCount > 0
+                      ? ` · ${notRunCount} did not run in this environment`
+                      : ''
+                  }`
+                : ranCount === 0
+                  ? 'Not Verified: No Pipeline Checks Have Run'
+                  : `Not Verified: ${passedCount} / ${ranCount} Pipeline Checks Passed${
+                      notRunCount > 0
+                        ? ` · ${notRunCount} did not run in this environment`
+                        : ''
+                    }`}
           </div>
           <p className="text-xs mt-1 opacity-90">
             {failedCount > 0
               ? 'Click "Run Review & Repair Agent". The two injected demo faults are fixed locally; other failed checks go to the saved Review & Repair agent model.'
-              : notRunCount > 0
-                ? `${passedCount} check(s) passed and ${notRunCount} have not run yet. Use "Measure Checks & Request Sandbox" to run the in-process checks with measured timing and ask for the real sandbox checks.`
-                : 'All dependency, TypeScript, build, unit test, route, API, PostgreSQL schema, secret scan, and security checks passed.'}
+              : verified
+                ? `All required build checks passed${
+                    notRunCount > 0
+                      ? `. ${notRunCount} check(s) did not run in this environment`
+                      : ''
+                  }.`
+                : ranCount === 0
+                  ? 'No verification checks have run yet. Use "Measure Checks & Request Sandbox" to run the checks before treating this build as verified.'
+                  : 'Some required build checks have not passed. Run the checks again or use the Review & Repair agent before treating this build as verified.'}
           </p>
         </div>
         <div className="font-mono text-xs font-semibold tabular-nums shrink-0">

@@ -1730,10 +1730,12 @@ export default function ForgePilotPlatformPage({
               onRestoreCheckpoint={handleRestoreCheckpoint}
               onSelectProject={handleSelectProject}
               onUpdateRetention={(days) => {
+                if (authUser?.role === 'viewer') return;
                 setRetentionDays(days);
                 persistPlatformState({ retentionDays: days });
               }}
               onDeleteProject={(id) => {
+                if (authUser?.role === 'viewer') return;
                 if (projects.length <= 1) return;
                 const remaining = projects.filter((p) => p.id !== id);
                 setProjects(remaining);
@@ -1743,6 +1745,7 @@ export default function ForgePilotPlatformPage({
                 persistPlatformState({ projects: remaining, removedProjectIds: [id] });
               }}
               onCreateCheckpoint={(id) => {
+                if (authUser?.role === 'viewer') return;
                 const nextProjects = projects.map((p) =>
                   p.id === id
                     ? { ...p, checkpointVersion: p.checkpointVersion + 1 }
